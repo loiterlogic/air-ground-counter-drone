@@ -105,7 +105,7 @@ cylinder / sphere → r
    拼错实体段（如 `cars`）**加载时即拒绝运行** —— 不必等到选中那张图。
 
 **不用改的**：`scripts/demo` 与场景不变量测试的地图白名单**已改为遍历清单**
-（[ADR-0036](../../../docs/adr/0036-dense-obstacle-map-and-per-map-spawn.md#top) (f)）；
+（[ADR-0036](../../../docs/adr/0036-dense-obstacle-map-and-per-map-spawn.md#top) (f)：地图清单只有一份）；
 `agc_perception` 的回退副本只服务 minimal，新图不需要副本。
 
 **"高密度"类地图另需一条按图断言**：核查 (o) 是 `yard` 专属（≤46 实体 / 覆盖率 5–12%），
