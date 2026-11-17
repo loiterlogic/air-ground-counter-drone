@@ -2,7 +2,7 @@
 //
 // 从单文件 1,664 行拆出：本头文件只放**声明与成员**，方法体按职责落到两个 .cpp：
 // * `run_logger.cpp` —— 订阅 / 逐拍判定 / 终态锁存 / config 身份（核心）；
-// * `run_logger_summary.cpp` —— `finalize()` 与 `summary.json` 的**唯一**发射点。
+// * `run_logger_summary.cpp` —— `finalize` 与 `summary.json` 的**唯一**发射点。
 //
 // 拆分纪律：**不复制状态**：成员只有一份、在本头文件里；两个 .cpp 都只是它的成员函数定义。
 //
@@ -204,7 +204,7 @@ private:
   std::string contact_topic_;
   double a_brake_mps2_{0.9};
 
-  // 
+  //
   int reset_retries_{0};
   bool reset_failed_{false};
   uint8_t cm_action_{0};

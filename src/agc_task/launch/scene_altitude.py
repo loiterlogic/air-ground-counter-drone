@@ -172,7 +172,7 @@ def cruise_altitude_block(merged, info=None, effective_spawn=None):
     cruise = idr.get('cruise_alt_m')
     alias = idr.get('alt_m')
     scene_over = (((info or {}).get('sc') or {}).get('params') or {}).get('intruder_driver') or {}
-    # ADR-0007（2026-11-02）：高度归**地图**。`apply_flight_altitude_params` 已在 `info` 里
+    # ADR-0007：高度归**地图**。`apply_flight_altitude_params` 已在 `info` 里
     # 登记本图派生块，故来源优先级变为：**map > scene > base**。
     # 这是对 H0「vision 平面必须 source=scene」口径的**显式修订**（见 ADR-0007）：
     # 地图是几何事实、场景是任务意图；高度属前者。场景仍可覆盖（向后兼容），但默认走地图。

@@ -32,7 +32,7 @@ MAP_GEOMETRY_FILES = {
     'minimal': 'world_geometry.yaml',
     'yard': os.path.join('maps', 'yard.yaml'),
     'open_field': os.path.join('maps', 'open_field.yaml'),
-    # 小障碍高密度能力图（ADR-0036；用户 2026-11-10 裁定）：目标居中、车与己方机在西边缘、
+    # 小障碍高密度能力图（ADR-0036；用户 裁定）：目标居中、车与己方机在西边缘、
     # 密集区 60×60 m 六角错排、全部构件 ≤3.0 m、**不留走廊**（跟踪终态不可达是设计意图）。
     'dense_map': os.path.join('maps', 'dense_map.yaml'),
     # 可通行正例图（ADR-0049）：障碍最小中心距 4.0 m（公式下限 3.765 m），
@@ -54,7 +54,7 @@ DEFAULT_SAFETY_RADIUS = 2.0
 # 支持的单图元形状（起含 sphere；ADR-0007 / 本单 schema 扩展）。
 SHAPES = ('box', 'cylinder', 'sphere')
 
-# 材质档（视觉保真；2026-10-29）：**可选**字段 `finish`，缺省不写 = 旧行为（无 PBR 块）。
+# 材质档（视觉保真；）：**可选**字段 `finish`，缺省不写 = 旧行为（无 PBR 块）。
 # 语义 = 真实材料类别的**标量 PBR 近似**（metalness / roughness）。依据：本机 sdformat 1.11
 # `material.sdf` 的 `<pbr><metal><metalness>|<roughness>` 是**标量**字段（无需贴图）
 # —— 本项目不引入外部资产（world_geometry.yaml 纪律），故只能走标量 PBR。
@@ -67,7 +67,7 @@ FINISHES = ('concrete', 'steel', 'paint', 'glass', 'rust', 'asphalt', 'rubber', 
 # specular 强度喂经典材质 `<specular>`；diffuse 系数用于压暗玻璃等。**纯视觉，不改几何**。
 FINISH_PBR = {
     'concrete': (0.00, 0.90, 0.12, 1.00),
-    # R6（2026-10-30）：**metalness 才是渲染亮度的杠杆**。本轮实测：无环境贴图时
+    # R6：**metalness 才是渲染亮度的杠杆**。本轮无环境贴图时
     # metalness=0.75 的构件几乎没有漫反射分量，`steel` 屋面在 118 m 俯视渲染里只有
     # 83/255，而旁边 metalness=0 的混凝土檐是 161/255 —— 即"提亮 albedo 对金属件无效"。
     # 故把 `steel` 从 0.75 降到 0.35（仍偏金属观感），并新增 `roofpanel`（近漫反射的
@@ -150,7 +150,7 @@ def obstacle_parts(ob):
         if not parts:
             raise RuntimeError('复合障碍 %s 的 parts 为空 → 拒绝运行' % ob.get('id'))
         # 锚点 z 必须为 0：part 的 z 是相对锚点的**绝对高度偏移**（注入器不再叠加锚点 z）。
-        # 非零锚点会让整段模型悬浮/埋地（实测 wall_w 曾被写成 z=1.1 → 整墙悬空 1.1 m）。
+        # 非零锚点会让整段模型悬浮/埋地（ wall_w 曾被写成 z=1.1 → 整墙悬空 1.1 m）。
         if abs(float(ob.get('z', 0.0))) > 1e-9:
             raise RuntimeError(
                 '复合障碍 %s 的锚点 z=%s 必须为 0（part 的 z 已是绝对高度偏移）→ 拒绝运行'

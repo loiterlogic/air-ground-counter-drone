@@ -82,6 +82,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | 文件 | 断言 | ADR |
 |---|---|---|
 | [`check_action_direction_escape.py`](checks/check_action_direction_escape.py) | 动作方向逃逸链路（节点级，需活图） | ADR-0045 |
+| [`check_adr_self_containment.py`](checks/check_adr_self_containment.py) | ADR 自足：Status 单行、必备小节、无合并史与临时物引用 | ADR-0050 |
 | [`check_config_orphans.py`](checks/check_config_orphans.py) | `src/*/config` 下每个 YAML 都被引用 | ADR-0036 |
 | [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0028 |
 | [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0036 |
@@ -104,7 +105,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 类 | 数量 | 判据 | 能否进**默认**冒烟 | 跑法 |
 |---|---|---|---|---|
-| `static` | **8** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
+| `static` | **9** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
 | `evidence` | **0** | 不 import `rclpy`，但接受 `--experiments-root` | 不能 | `run_evidence_checks.py` |
 | `needs_sim` | **4** | `import rclpy`：判定要活着的 ROS 图 / 仿真 | 不能 | `run_all.py --run <name>` |
 
@@ -114,9 +115,9 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 前提 | 数量 | 占比 | 说明 |
 |---|---|---|---|
-| **什么都不用准备** | **8** | **66.7%** | `static` 类；`git clone` 后直接跑 |
+| **什么都不用准备** | **9** | **69.2%** | `static` 类；`git clone` 后直接跑 |
 | 需 `experiments/` 历史证据 | **0** | **0.0%** | 现有判据不再依赖历史证据根 |
-| 需活着的仿真 / ROS 图 | **4** | **33.3%** | 要 `run_demo.sh` 先起链路 |
+| 需活着的仿真 / ROS 图 | **4** | **30.8%** | 要 `run_demo.sh` 先起链路 |
 
 **真正的回归防线在哪**：`run_smoke.py` 的 9 组（纯静态 + 离线单测，`git clone` 后可全绿）
 + `src/*/test/` 的 gtest（57 条，`colcon test` 可跑）+ `checks/self/` 的离线单测。

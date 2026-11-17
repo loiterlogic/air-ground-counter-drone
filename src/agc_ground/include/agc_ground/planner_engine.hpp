@@ -67,7 +67,7 @@ public:
 
     // ================= 阶段 A：规划前检查 =================
     // 参数自洽性（**先于**任何几何检查）：参数组合矛盾时，失败现象会伪装成
-    // 完全无关的形式（实测：转弯半径 < 1/kappa_max 表现为"接缝不连续"）。
+    // 完全无关的形式（转弯半径 < 1/kappa_max 表现为"接缝不连续"）。
     {
       const std::string perr = validateParams(p);
       if (!perr.empty()) {
@@ -91,7 +91,7 @@ public:
 
     // ================= 阶段 B：搜索 =================
     // 距离场在这里就建（不只给优化用）：搜索的离障代价查表比逐圈扫描快一个数量级。
-    // 实测：逐圈版本 ~1 ms/节点，3 s 预算只够 3 千节点，34 m 绕障路线直接超时。
+    // 逐圈版本 ~1 ms/节点，3 s 预算只够 3 千节点，34 m 绕障路线直接超时。
     DistanceField2D df;
     df.build(snap.grid);
 
@@ -118,7 +118,7 @@ public:
     // （ADR-0048）。重采样让点间距均匀，航向取切线。
     //
     // **平滑是路径构造的一部分，不是可选项**：Hybrid A* 的回溯路径是分段圆弧拼接，
-    // 曲率在基元边界处跳变，角加速度复核会把它算成几十 rad/s²（实测 16.9 vs 上限 2.0）。
+    // 曲率在基元边界处跳变，角加速度复核会把它算成几十 rad/s²（ 16.9 vs 上限 2.0）。
     // 不平滑则搜索路径永远过不了动力学复核，与 ADR-0048「优化失败回退到搜索
     // 原始路径」矛盾。见 `smoothPathMovingAverage` 的注释。
     std::vector<Pose2D> search_path =
@@ -127,7 +127,7 @@ public:
     const int smooth_hw = std::max(
       1, static_cast<int>(std::lround(p.smoothing_window_m / std::max(p.resample_spacing_m, 1e-3))));
     // **带碰撞守卫**：平滑是质量改善，不得以牺牲可行性为代价。
-    // 实测 sparse_map：不带守卫时平滑把路径推进障碍（index 106）。
+    //  sparse_map：不带守卫时平滑把路径推进障碍（index 106）。
     search_path = smoothPathMovingAverageGuarded(
       search_path, p.smoothing_passes, smooth_hw,
       [&](const Pose2D & q) {
@@ -135,9 +135,9 @@ public:
           snap.grid, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
       }, p.resample_spacing_m);
     // **平滑后必须再重采样一次**：移动平均把内部点挪动了，但端点固定，
-    // 于是首尾附近的弧长间隔变得极不均匀（实测 0.41 m 与 0.11 m 相邻）。
+    // 于是首尾附近的弧长间隔变得极不均匀（ 0.41 m 与 0.11 m 相邻）。
     // 时间参数化用 `dt = 2*ds/(v_i+v_{i-1})` 算角加速度，`ds` 一不均匀，
-    // `dω/dt` 就被小 `ds` 放大 —— 实测把 0.23 /m 的曲率算成 5.9 rad/s² 的角加速度，
+    // `dω/dt` 就被小 `ds` 放大 —— 把 0.23 /m 的曲率算成 5.9 rad/s² 的角加速度，
     // 导致本来可行的路径被判 `kDynamicsInfeasible`。
     // 重采样把点距恢复均匀，这是「平滑」与「时间参数化」之间的必要一步。
     search_path = resampleByArcLength(search_path, p.resample_spacing_m);
@@ -196,7 +196,7 @@ public:
     // 删末尾重复点 + 每点航向 = 到下一个点的方向 + 末点 = 末段切线。
     //
     // 为什么必须在这里再做一次：`validatePath` 是在**副本**上做这些整理的，
-    // 而真正发布的是 `chosen`。两处口径分叉过一次（实测：复核通过但发布出去
+    // 而真正发布的是 `chosen`。两处口径分叉过一次（复核通过但发布出去
     // 的路径末点航向与末段切线差 0.824 rad）。
     chosen = removeDuplicates(chosen);
     KinodynamicSearch::normalizeTerminalHeading(&chosen);
@@ -238,7 +238,7 @@ private:
     // **发布前统一航向口径**：每点 yaw = 到下一个点的方向，末点 = 末段切线。
     // 这是 ADR-0048 的用户裁定（终端航向 = 末段切线）。放在复核入口而不是搜索出口，
     // 是为了让「搜索路径」与「优化路径」走**同一条**口径 —— 否则两者对末点航向的
-    // 处理会分叉（实测优化路径继承 Dubins 的 to.yaw，与末段切线差 0.824 rad）。
+    // 处理会分叉（优化路径继承 Dubins 的 to.yaw，与末段切线差 0.824 rad）。
     // 先删重复点（零长度段会让「末段切线」无定义），再归一化航向。
     std::vector<Pose2D> poses = removeDuplicates(poses_in);
     KinodynamicSearch::normalizeTerminalHeading(&poses);
@@ -253,7 +253,7 @@ private:
 
     // ---- ⓪ 接缝连续性（**最先判**：它是几何构造缺陷，不是"参数太严"）----
     // 早先没有这一闸，接缝处的航向跳变被后处理（重采样/平滑）掩盖成曲率尖峰，
-    // 表现为"动力学不可行"，归因完全错位。实测 s19 只有 2 个尖峰点，全在接缝。
+    // 表现为"动力学不可行"，归因完全错位。 s19 只有 2 个尖峰点，全在接缝。
     {
       const SeamReport seam = validateSeamContinuity(poses, p.seam_heading_tol_rad);
       if (!seam.ok) {

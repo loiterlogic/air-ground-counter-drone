@@ -35,7 +35,7 @@ from scene_geometry import (
 # backend 能力表：每 backend 声明能力事实，驱动覆盖状态派生与 manifest 节点展开。
 # * air_link —— 是否含空中链路（PX4 / 空中节点）；False → requires_air_link 承载者 not_carried。
 # * px4 —— 是否起 PX4 SITL 实例。
-# * target_source —— 感知轴目标源。**2026-11-04 起恒为 `gt_adapter`**（air_fusion 已退役）。
+# * target_source —— 感知轴目标源。** 起恒为 `gt_adapter`**（air_fusion 已退役）。
 # * required_nodes —— 该 backend 完整展开的节点 / 进程名（manifest `nodes` 字段）。
 # * supported_axes —— 该 backend 实际执行的轴（不含即如实标注 not_carried / N/A）。
 BACKENDS = {
@@ -66,7 +66,7 @@ BACKENDS = {
             'capture_adjudicator', 'jammer', 'intruder_driver',
         ],
         # 整链承载 3 轴（obstacle / outcome + target_motion 的空中侧）。
-        # `perception` 轴已于 2026-11-06 退役（无消费者的 sensors_file 通道变体），不再登记。
+        # `perception` 轴已于 退役（无消费者的 sensors_file 通道变体），不再登记。
         'supported_axes': ['obstacle', 'outcome', 'target_motion'],
     },
 }
@@ -241,7 +241,7 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
         raise RuntimeError(
             '场景 %s support_status=%s（声明轴无承载者）→ 拒绝运行' % (scene, support_status))
 
-    # 按轴选择承载者文件（`perception` 轴已于 2026-11-06 退役，不再有 sensors_file）
+    # 按轴选择承载者文件（`perception` 轴已于 退役，不再有 sensors_file）
     obstacles_file_name = entries['obstacle']['obstacles_file']
     world_obstacles = entries['obstacle']['world_obstacles']
 
@@ -310,9 +310,9 @@ def compose_params(base, sc, backend, seed, own_uav=(0.0, 0.0), geometry=None,
     if goal_follow_target is not None:
         merged.setdefault('task_manager', {})['goal_follow_target'] = bool(goal_follow_target)
     # 复位就绪门的上界（**地图属性**，与出生位同一论证）：
-    # `dense_map` 有数百个障碍（620 时的实测：70–94 s），而默认 60 次 × 1 s = 60 s
+    # `dense_map` 有数百个障碍（620 时的70–94 s），而默认 60 次 × 1 s = 60 s
     # 必然失败。**必须写进参数文件**：`scenario_reset` 读的是 params_file，
-    # 靠 launch 字典覆盖在这里不生效（实测传了 :=300 但节点仍按 60 次跑）。
+    # 靠 launch 字典覆盖在这里不生效（传了 :=300 但节点仍按 60 次跑）。
     if startup_reset_max_attempts is not None:
         merged['scenario_reset']['startup_reset_max_attempts'] = int(
             startup_reset_max_attempts)

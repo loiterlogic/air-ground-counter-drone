@@ -1,4 +1,4 @@
-// 未知空间规划策略的纯逻辑测试（2026-11-08 用户裁定 Q9/Q11/Q21）。
+// 未知空间规划策略的纯逻辑测试（用户裁定 /）。
 //
 // **为什么需要它**：改造前 `track_unknown_space: true`（unknown→255）看起来是
 // "未知区不可走"，但 Navfn 的 `allow_unknown` 默认是 **true** —— 两者互相抵消，
@@ -41,7 +41,7 @@ TEST(PlanningPolicy, UnknownStartIsRejectedWithReason)
             PlanRejection::kNone);
 }
 
-// 终点在未知区 → 明确拒绝（这是 Q12 边缘直连要处理的场景）。
+// 终点在未知区 → 明确拒绝（这是 边缘直连要处理的场景）。
 TEST(PlanningPolicy, UnknownGoalIsRejectedWithReason)
 {
   EXPECT_EQ(planRejectionReason(CellClass::kFree, CellClass::kUnknown),
@@ -74,7 +74,7 @@ TEST(PlanningPolicy, RejectionReasonIsHumanReadable)
 }
 
 // ---------------------------------------------------------------------------------
-// 边缘直连兜底（2026-11-08 用户裁定 Q12）
+// 边缘直连兜底（用户裁定）
 // ---------------------------------------------------------------------------------
 using agc_ground::blocksDirectLink;
 using agc_ground::canAnchorDirectLink;

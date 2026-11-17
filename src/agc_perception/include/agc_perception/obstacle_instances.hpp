@@ -19,15 +19,15 @@
 //
 // **参照结论（决定了下面对生命周期的取舍）**：
 //   RACER 的 `GridInfo` 用**两个正交布尔**表达区域状态 —— `active_`（结构上存在）
-//   与 `is_cur_relevant_`（内容上值得上报），并用 `is_prev_relevant_` / `is_cur_relevant_`
-//   的**上升沿**表示"重新发现"事件。本文件照此形状：
+// 与 `is_cur_relevant_`（内容上值得上报），并用 `is_prev_relevant_` / `is_cur_relevant_`
+// 的**上升沿**表示"重新发现"事件。本文件照此形状：
 //   * `alive`       —— 实例还在（有观测支撑）；
 //   * `confirmed`   —— 实例已跨过确认门槛（可以进地图）；
 //   * 二者的**上升沿**（`justConfirmed` / `revived`）才是事件，不是状态本身。
 //
-//   不采用 RACER 的 `frontier_num_` / `frontier_cell_nums_`：那两个字段在参照实现里
-//   声明后从未被写入，是死字段（活跃判定实际用 `contained_frontier_ids_.empty()`）。
-//   照抄死字段等于照抄一个不存在的行为。
+// 不采用 RACER 的 `frontier_num_` / `frontier_cell_nums_`：那两个字段在参照实现里
+// 声明后从未被写入，是死字段（活跃判定实际用 `contained_frontier_ids_.empty`）。
+// 照抄死字段等于照抄一个不存在的行为。
 //
 // **本文件不做的**：不分配 id 给"格"（那是栅格层的事）、不做数据关联的启发式
 // 调参（门限由调用方给，本文件只保证语义正确）、不碰 ROS 消息。
@@ -120,7 +120,7 @@ struct ObstacleInstance
   // 而"它其实没动"这个判断只能由历史给出。
   //
   // **参照结论**：RACER 的 `ObjHistory`（`obj_predictor.cpp`）用 `list<Vector4d>`
-  // 存 `x,y,z,t`，`push_back` 后 `if (size > queue_size) pop_front()` ——
+  // 存 `x,y,z,t`，`push_back` 后 `if (size > queue_size) pop_front` ——
   // **有界、只增尾部、超界丢头部**。本仓照此形状（`std::deque` 前端淘汰），
   // 但不采用它的**用途**：RACER 用历史做多项式外推预测，本仓**不预测** ——
   // 小障碍的真实运动学未知，外推出来的位置是编的。历史只用于回答
@@ -251,11 +251,11 @@ inline InstanceShape classifyShape(
 // 实例层的**状态机**：吸收观测 → 关联 → 更新生命周期 → 回收死亡实例。
 //
 // 用法（每帧）：
-//   1. `beginFrame()` 把 confirmed/alive 存进 prev_*（上升沿检测的前提）
-//   2. 对每个观测调 `associate()` 找到匹配的实例下标（-1 = 新建）
-//   3. 对匹配到的实例调 `absorb()`；对未匹配的实例调 `miss()`
-//   4. 对未匹配的观测调 `spawn()`
-//   5. 调 `expire()` 回收死亡实例
+//   1. `beginFrame` 把 confirmed/alive 存进 prev_*（上升沿检测的前提）
+//   2. 对每个观测调 `associate` 找到匹配的实例下标（-1 = 新建）
+//   3. 对匹配到的实例调 `absorb`；对未匹配的实例调 `miss`
+//   4. 对未匹配的观测调 `spawn`
+//   5. 调 `expire` 回收死亡实例
 //
 // **为什么 prev_* 必须在"更新前"整体快照**：上升沿的定义是"这一拍刚变"，
 // 若在 absorb 里就地覆盖 prev_*，同一个实例在本拍内被更新两次（例如同一实例
@@ -269,7 +269,7 @@ public:
   void setParams(const InstanceParams & params) {params_ = params;}
   const InstanceParams & params() const {return params_;}
 
-  // 注入本拍时刻（秒）。纯逻辑类不持时钟，由调用方在 `beginFrame()` 前设。
+  // 注入本拍时刻（秒）。纯逻辑类不持时钟，由调用方在 `beginFrame` 前设。
   // NaN = 未注入 ⇒ 不记录轨迹（见 `recordTrack`）。
   void setClock(double stamp_s) {clock_s_ = stamp_s;}
 
@@ -297,7 +297,7 @@ public:
   // 最近邻关联：返回 instances_ 中的下标，-1 = 没有匹配。
   //
   // **只与 alive 的实例关联**：已死亡实例不该"抢走"新观测（否则 id 会复活到
-  // 一个已经不在原处的目标上）。死亡实例由 `expire()` 物理移除。
+  // 一个已经不在原处的目标上）。死亡实例由 `expire` 物理移除。
   int associate(double x, double y) const
   {
     int best = -1;
@@ -388,7 +388,7 @@ private:
   // 记录一拍轨迹（ADR-0042）。
   //
   // **时间戳从哪来**：`InstanceTracker` 不持有时钟（它是纯逻辑，必须能脱离 ROS 单测）。
-  // 故由调用方在 `beginFrame()` 之前用 `setClock()` 注入本拍时刻。
+  // 故由调用方在 `beginFrame` 之前用 `setClock` 注入本拍时刻。
   // 未注入（clock 保持 NaN）时**不记录** —— 没有时刻的历史无法算跨度，
   // 也无法判断"两次记录是不是同一拍"，宁可空着也不写一堆无时间的点。
   void recordTrack(ObstacleInstance & inst)
@@ -406,7 +406,7 @@ private:
   // 把观测写进实例：**位置与尺寸用指数滑动平均**，朝向用最短角差滑动。
   //
   // 为什么不用"直接覆盖"：单帧拟合的质心会随可见像素集合变化而抖动
-  // （参照实现里同一物体的尺寸跨度实测可达 3 m），直接覆盖等于把单帧噪声
+  // （参照实现里同一物体的尺寸跨度可达 3 m），直接覆盖等于把单帧噪声
   // 1:1 传导给实例；滑动平均让"稳定几何模型"名副其实。
   // 取 alpha=0.5：两帧等效，与 `confirm_hits=2` 同一时间尺度，不会让实例
   // 反应迟钝到跟不上真实移动。

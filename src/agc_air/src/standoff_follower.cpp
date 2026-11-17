@@ -62,9 +62,9 @@ protected:
       target_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
         // 空数组 = **本拍无新观测**（感知侧门控 / 丢包），**不是**目标消失（ADR-0009）。
-        // 2026-11-03 修正：旧实现 `have_target_ = false` 把"没新数据"当成"目标丢了"——
+        // 修正：旧实现 `have_target_ = false` 把"没新数据"当成"目标丢了"——
         // `drop_prob=0.1` 在 10 Hz 下每 ~10 拍就有一次空数组，每次都会立刻把航迹判死 →
-        // `targetFresh` 返回 false → 冻结（hold）。**丢包被放大成航迹中断**（实测 nominal 档
+        // `targetFresh` 返回 false → 冻结（hold）。**丢包被放大成航迹中断**（ nominal 档
         // 3 次 hold，全部对应空数组拍；ideal 档 0 次）。
         // 正确语义：保持上一有效航迹不动，由**年龄**判定失效——
         // 那才是契约 的"过期即冻结"。空数组只是"这一拍没送来新东西"。
@@ -76,7 +76,7 @@ protected:
         const auto & p = tr.pose.pose.position;
         target_pos_ = agc_air::Vector3(p.x, p.y, p.z);
         target_conf_ = tr.confidence;
-        // 新鲜度以消息自身时刻衡量（契约 ）
+        // 新鲜度以消息自身时刻衡量（契约）
         target_stamp_ = rclcpp::Time(tr.header.stamp, RCL_ROS_TIME);
         have_target_ = true;
       });
@@ -141,7 +141,7 @@ private:
         RCLCPP_WARN(get_logger(), "目标过期/置信度不足 → 冻结跟踪（hold）");
       }
       // 冻结语义 = **保持位置**：速度/加速度前馈清零，否则残留的参考速度会被 PX4 位置环
-      // 折算成稳态偏置（实测 vel.z 残留使机体稳定高出参考 ~3 m）。
+      // 折算成稳态偏置（ vel.z 残留使机体稳定高出参考 ~3 m）。
       agc_control::Reference hold = last_ref_;
       hold.vel = agc_air::Vector3::Zero();
       hold.acc = agc_air::Vector3::Zero();
@@ -185,7 +185,7 @@ private:
       ref.pos = drone_pos_ + move;
       ref.pos.z() = height_m_;
       // 速度前馈只取**水平**分量：高度参考 `height_m_` 是常量，其“参考速度”必须为 0。
-      // 若照搬 `move * rate_hz_`，z 误差会被放大成 ±20·e_z 的垂直速度前馈（实测 ±13 m/s），
+      // 若照搬 `move * rate_hz_`，z 误差会被放大成 ±20·e_z 的垂直速度前馈（ ±13 m/s），
       // 与位置环重复控制高度 → 高增益双环 → 机体上下大幅振荡（高度环全靠 LQR 的 PD 项即可）。
       ref.vel = agc_air::Vector3(move.x() * rate_hz_, move.y() * rate_hz_, 0.0);
     }

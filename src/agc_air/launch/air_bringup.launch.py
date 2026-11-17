@@ -85,7 +85,7 @@ def _generate(context, *args, **kwargs):
     gz_models = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'models')
     gz_worlds = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds')
 
-    # ---- 本仓己方机型：ADR-0030 正下视相机 + 2026-11-05 GUI 高亮，与 main.launch.py 同一口径 ----
+    # ---- 本仓己方机型：ADR-0030 正下视相机 +  GUI 高亮，与 main.launch.py 同一口径 ----
     # 模型资产在**本仓**（install/agc_sim/share/agc_sim/models/{agc_x500_nadir,agc_x500}），
     # 不在 PX4 工具链里；机型解析走 `PX4_SYS_AUTOSTART=4001`（rcS:41-44 优先于按名反查
     # rcS:52-63）→ rcS 仍 source 官方 `4001_gz_x500`，`PX4_SIM_MODEL` 只决定 spawn 给 gz 的
@@ -189,7 +189,7 @@ def _generate(context, *args, **kwargs):
     ]
 
     # ADR-0019：manager 启动**前**预热被管节点的 lifecycle 服务连接，避免其阻塞式
-    # `change_state` 在 DDS 发现预热期永久挂起（实测停在 `Configuring takeoff_controller`）。
+    # `change_state` 在 DDS 发现预热期永久挂起（停在 `Configuring takeoff_controller`）。
     prewarm_bin = os.path.join(
         get_package_prefix('agc_air'), 'lib', 'agc_air', 'air_lifecycle_prewarm')
     prewarm = ExecuteProcess(
@@ -248,7 +248,7 @@ def generate_launch_description():
                               description='gz sim 参数（加 -s 可无头）'),
         DeclareLaunchArgument('px4_gz_model_pose', default_value='0,0,0.2,0,0,0',
                               description='己方无人机 spawn 位姿（world 系 ENU，逗号分隔）'),
-        # 己方机型。**默认 gz_agc_x500_nadir**（2026-11-08，用户裁定）= 本仓 `agc_x500_nadir`
+        # 己方机型。**默认 gz_agc_x500_nadir**（，用户裁定）= 本仓 `agc_x500_nadir`
         # （x500 + 正下视 RGB / 语义分割相机）。相机为平台基本能力——分割标签是 /agc/map 的唯一
         # 障碍来源，故默认即带相机，不再 opt-in。其余：gz_agc_x500（旧默认，无相机，复现历史 run）、
         # gz_x500（PX4 官方原厂）、gz_x500_mono_cam（前视单目）。未知值由 PX4 rcS 报

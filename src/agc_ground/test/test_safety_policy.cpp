@@ -327,7 +327,7 @@ TEST(SafetyPolicy, SweptBlockedStopsEvenWhenCurrentClearanceIsLarge)
 
   Fixture f;
   // 制动距离**由生产函数算**，不写死数字：标定改 `a_brake` 后写死的期望会静默失真
-  // （实测踩过：a 从 0.9 标到 3.2754 后，写死的 2.0 m 落到扫掠区外，测试报"没扫到"）。
+  // （踩过：a 从 0.9 标到 3.2754 后，写死的 2.0 m 落到扫掠区外，测试报"没扫到"）。
   const double sb = pol.brakingDistance(1.5);
   // 障碍放在"净空远大于 d_safety、但落在制动扫掠区内"的位置
   f.block(0.6 + sb * 0.8, 0.0);
@@ -347,8 +347,8 @@ TEST(SafetyPolicy, SlowBandClipsBothLinearAndAngular)
   p.d_recover_slow = 1.0;
   p.d_recover_pass = 4.5;
   // **显式**给一个低于逃逸下限的裁剪比，才能测"裁剪确实同时作用在 ω 上"。
-  // 默认值 1.0 表示"实测横向能力贴着要求 ⇒ SLOW 不再降速"，那是对**默认配置**的正确行为，
-  // 但会让本用例测不到裁剪逻辑。逃逸下限由 `slowRatioFloor()` 反解。
+  // 默认值 1.0 表示"横向能力贴着要求 ⇒ SLOW 不再降速"，那是对**默认配置**的正确行为，
+  // 但会让本用例测不到裁剪逻辑。逃逸下限由 `slowRatioFloor` 反解。
   p.slow_min_ratio = 0.4;
   p.lateral_reach_required_m = 0.4;   // 相应放宽要求，使 0.4 合规
   pol.setParams(p);
@@ -379,9 +379,9 @@ TEST(SafetyPolicy, EmergencyBandStops)
   Fixture f;
   // 静止（v=0 ⇒ 扫掠区只有当前 footprint）。障碍必须落在
   //   **footprint + cell_epsilon 之外**（否则判 STOP_COLLISION，那是"已在格内擦碰"）
-  //   且净空 < d_emergency=1.0。
+  // 且净空 < d_emergency=1.0。
   // 车半长 0.5037、cell_epsilon 取半格对角 ⇒ 障碍中心需 > 0.857 m。取 1.1 m。
-  // （写死 0.8 会落进膨胀 footprint 内 —— 实测踩过，标定把 epsilon 从 0.05 提到 0.354 后暴露。）
+  // （写死 0.8 会落进膨胀 footprint 内 —— 踩过，标定把 epsilon 从 0.05 提到 0.354 后暴露。）
   f.block(1.1, 0.0);
   const auto d = pol.step(f.inputs(0.0, 0.0));
   EXPECT_EQ(d.state, SafetyState::kStopEmergency) << d.reason << " d_min=" << d.diag.d_min_m;
@@ -463,9 +463,9 @@ TEST(SafetyPolicy, PureRotationIsAlsoConstrained)
 }
 
 // ---------------------------------------------------------------- 逃逸能力（机动性）
-// 2026-11-13 实测裁定：SLOW 把 v/ω 同比例裁小之后，横向逃逸能力会**下降**
+// 裁定：SLOW 把 v/ω 同比例裁小之后，横向逃逸能力会**下降**
 // （横移 ≈ (v/ω)(1−cos ωT)，比值不变但 (1−cos ωT) 变小）。
-// 实测：ratio=0.20 → 2 s 横移 0.0002/0.030/0.048 m（车基本不动）；
+// ratio=0.20 → 2 s 横移 0.0002/0.030/0.048 m（车基本不动）；
 //       ratio=1.00 → 0.956/1.153/0.769 m。
 // 故"裁多少"有物理下限，**不能凭手感取小值**。
 TEST(SafetyPolicy, SlowRatioFloorIsDerivedNotGuessed)
@@ -481,7 +481,7 @@ TEST(SafetyPolicy, SlowRatioFloorIsDerivedNotGuessed)
   EXPECT_GT(floor_ideal, 0.0);
   EXPECT_LT(floor_ideal, 1.0);
 
-  // 打实测折扣后，同样的要求需要**更大的** ratio（能力打折 → 不能裁那么多）
+  // 打折扣后，同样的要求需要**更大的** ratio（能力打折 → 不能裁那么多）
   p.lateral_eff_ratio = 0.55;
   const double floor_real = computeSlowRatioFloor(p);
   EXPECT_GE(floor_real, floor_ideal) << "实测折扣只会抬高下限，不会降低";
@@ -498,7 +498,7 @@ TEST(SafetyPolicy, ParamsRejectRatioBelowEscapeFloor)
 
 TEST(SafetyPolicy, RatioOneIsAllowedAndMeansNoSlowdown)
 {
-  // ratio = 1.0 是**合法**值：它表示"实测横向能力贴着要求 ⇒ SLOW 不再降速"。
+  // ratio = 1.0 是**合法**值：它表示"横向能力贴着要求 ⇒ SLOW 不再降速"。
   // 那是诚实的表达，不是配置错误 —— 校验只拒绝 >1（放大）与 <=0（等于停车）。
   SafetyParams p;
   p.slow_min_ratio = 1.0;
@@ -657,7 +657,7 @@ TEST(SafetyPolicy, BrakingDistanceIsMonotonicAndPhysical)
   p.a_brake = 0.9;
   p.t_react = 0.3;
   pol.setParams(p);
-  // v=1.5：1.5*0.3 + 2.25/1.8 = 0.45 + 1.25 = 1.70 m（与 ADR-0010 的实测标定同量级）。
+  // v=1.5：1.5*0.3 + 2.25/1.8 = 0.45 + 1.25 = 1.70 m（与 ADR-0010 的标定同量级）。
   EXPECT_NEAR(pol.brakingDistance(1.5), 1.70, 1e-9);
   EXPECT_NEAR(pol.brakingDistance(-1.5), 1.70, 1e-9);
   EXPECT_NEAR(pol.brakingDistance(0.0), 0.0, 1e-12);
@@ -665,7 +665,7 @@ TEST(SafetyPolicy, BrakingDistanceIsMonotonicAndPhysical)
 }
 
 // =====================================================================================
-// 方向化净空（ADR-0047，用户 2026-11-13 裁定）
+// 方向化净空（ADR-0047，用户 裁定）
 //
 // 判据变更：`d_collision = 2.0 m` 的**数值与停车保证不变**，但它度量的东西从
 // "车周围 2 m 内有任何障碍就停"（各向同性圆形禁行区）改为
@@ -827,7 +827,7 @@ TEST(SafetyPolicy, SlowRatioUsesCorridorNotIsotropic)
   p.d_safety = 3.0;
   p.d_recover_slow = 1.0;
   p.d_recover_pass = 3.5;
-  // 注意：`slow_min_ratio` 的终值是 1.0（ADR-0046：实测横移能力贴着要求，
+  // 注意：`slow_min_ratio` 的终值是 1.0（ADR-0046：横移能力贴着要求，
   // 降速会取消逃逸能力 ⇒ 不降速才是诚实终值）。所以本用例要显式取一个**低于 1**
   // 的下限才能观察到插值效果；取 1.0 时 SLOW 恒不降速，插值不可见。
   p.slow_min_ratio = 0.2;
@@ -880,7 +880,7 @@ TEST(SafetyPolicy, DiagnosticsJsonCarriesCorridorFields)
 // 这是实现时真踩过的坑：`d_corridor_m < 0` 被当成"没有走廊数据"，退化去用各向同性的
 // `d_min_m`。当 `d_min_m`（如 4.00 m）小于 `d_recover_pass`（4.50 m）时，
 // 恢复条件**永远**不满足 ⇒ 车被永久钉在 STOP_COLLISION。
-// 实测形态：`dense_map` 新出生位朝 +x（走廊带内无阻挡、侧方 4.0 m 有障碍）。
+// 形态：`dense_map` 新出生位朝 +x（走廊带内无阻挡、侧方 4.0 m 有障碍）。
 TEST(SafetyPolicy, RecoveryWorksWhenCorridorIsClearButIsotropicIsClose)
 {
   SafetyParams p;
@@ -904,7 +904,7 @@ TEST(SafetyPolicy, RecoveryWorksWhenCorridorIsClearButIsotropicIsClose)
   //
   // **坐标必须在图内**：Fixture 是 8×8 @ 0.5 m、原点 (-4,-4)，即 x,y ∈ [-4, 4)。
   // 第一版写成 `block(0.0, 4.0)` —— 恰好落在图外、格根本没被设置，于是各向同性净空
-  // 依然很大，变异测试**抓不住**那个 bug（实测：把恢复逻辑改回"退化用 d_min_m" 后仍全绿）。
+  // 依然很大，变异测试**抓不住**那个 bug（把恢复逻辑改回"退化用 d_min_m" 后仍全绿）。
   // 现取 y=3.5（图内），使 d_min_m ≈ 3.0 < d_recover_pass = 4.5。
   Fixture side;
   side.block(0.0, 3.5);

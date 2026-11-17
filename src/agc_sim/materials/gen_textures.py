@@ -64,7 +64,7 @@ def build(name, base, lo_amp, hi_amp, cells, rng):
     for i in range(3):
         img[:, :, i] = np.clip(base[i] * (1.0 + delta), 0.0, 1.0)
     # **关键**：SDF 的 <diffuse> 是**线性**色，而 PNG 被渲染器按 **sRGB** 解释。
-    # 直接把线性值写进 PNG 会整体压暗一档（本轮实测：场坪 150 → 106）。
+    # 直接把线性值写进 PNG 会整体压暗一档（本轮场坪 150 → 106）。
     # 故落盘前做线性 → sRGB 编码，取样后再解码回同一线性值。
     img = np.where(img <= 0.0031308, img * 12.92, 1.055 * np.power(img, 1 / 2.4) - 0.055)
     return np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8)

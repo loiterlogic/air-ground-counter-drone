@@ -217,6 +217,14 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 - **未决**：`intruder_driver` / `jammer` 是否应归入独立「设备域」——若迁，按类别 ③ 调整 `exec_depend`、
   **不**引入库链接。
 
+## 代码位置
+
+- 包清单与依赖：`src/*/package.xml`、`src/*/CMakeLists.txt`
+- 入口编排与能力表：`src/agc_task/launch/main.launch.py`、`composition.py`（`BACKENDS`）
+- 单一参数注入：`src/agc_task/config/base.yaml`、`src/agc_air/config/air.yaml`
+- 消息定义：`src/agc_msgs/msg/`、`src/agc_msgs/srv/`
+- 边界核查：`scripts/tools/dep_audit.py`、`scripts/checks/self/test_branch_ledger.py`
+
 ## 参考
 - [ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 范式吸收：模式全覆盖、按命令源裁剪）
 - [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（共享控制库 `agc_control`）

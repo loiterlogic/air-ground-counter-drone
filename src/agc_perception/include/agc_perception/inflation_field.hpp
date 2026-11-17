@@ -4,12 +4,12 @@
 //
 // 参照实现的两种做法，只有一种能用在本仓：
 //   * ego-planner 用 `inf_step = ceil(obstacles_inflation_ / resolution_)`，
-//     配置 `obstacles_inflation=0.099` / `resolution=0.1` ⇒ `inf_step = 1` 格。
-//     它**恰好**等于一格，所以参数看上去"是米"，实际效果是"一格"。一旦分辨率
-//     从 0.1 换成 0.5，同一个参数会静默变成 0.5 m 的余量 —— **2.5 倍**的设计意图，
-//     而且没有任何报错。
+// 配置 `obstacles_inflation=0.099` / `resolution=0.1` ⇒ `inf_step = 1` 格。
+// 它**恰好**等于一格，所以参数看上去"是米"，实际效果是"一格"。一旦分辨率
+// 从 0.1 换成 0.5，同一个参数会静默变成 0.5 m 的余量 —— **2.5 倍**的设计意图，
+// 而且没有任何报错。
 //   * Nav2 的 `InflationLayer::computeCost(distance)` 是 `f(距离, inscribed_radius)`，
-//     与分辨率无关（`distance * resolution_` 才是米）。**这才是能换分辨率的写法。**
+// 与分辨率无关（`distance * resolution_` 才是米）。**这才是能换分辨率的写法。**
 //
 // 本仓的规划层分辨率将来还会变（0.5 m 只是当前消费格式），因此膨胀必须写成
 // **米**：先把"离最近占据格多远（米）"算出来，再按米阈值判风险。
@@ -40,8 +40,8 @@ namespace agc_perception
 
 // 距离变换的"无种子"哨兵值。
 //
-// **为什么不直接用 `std::numeric_limits<double>::max()`**：参照实现（Fast-Planner /
-// RACER 的 `fillESDF`）用它。它在本仓的栅格规模下**实测不会**溢出成 `inf`
+// **为什么不直接用 `std::numeric_limits<double>::max`**：参照实现（Fast-Planner /
+// RACER 的 `fillESDF`）用它。它在本仓的栅格规模下**不会**溢出成 `inf`
 // （`DBL_MAX + q²` 仍是 `DBL_MAX`，`DBL_MAX − DBL_MAX = 0`，包络不产生 NaN；
 // 已用 1×1–9×9 全尺寸单/多种子与暴力 O(N³) 对拍确认数值精确）。
 // 之所以仍换成有界哨兵，是因为"靠浮点溢出恰好不发生"不该是正确性的前提：

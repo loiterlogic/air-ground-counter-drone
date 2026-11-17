@@ -11,7 +11,7 @@
 //
 // 坐标口径：world 为 ENU（+x 东 / +y 北 / +z 上），地面平面 z=0。
 // 相机固定在机体上方 `kCamMountZ` 处（nadir_cam_joint z=+0.242），
-// 光轴经 pitch=+90° 指向机体 −Z（正下视）。轴映射由 gz GUI 实测靶点标定。
+// 光轴经 pitch=+90° 指向机体 −Z（正下视）。轴映射由 gz GUI 靶点标定。
 
 #ifndef AGC_PERCEPTION__CAMERA_GEOMETRY_HPP_
 #define AGC_PERCEPTION__CAMERA_GEOMETRY_HPP_
@@ -85,7 +85,7 @@ inline bool worldToGridChecked(
 
 
 // ---------------------------------------------------------------------------------
-// 四元数合法性（2026-11-09）：odom 的四元数此前被直接使用，没有校验。
+// 四元数合法性：odom 的四元数此前被直接使用，没有校验。
 // 旋转公式默认它是**单位四元数**：范数偏离 1 会让投影点整体缩放/偏移，
 // NaN 会让整帧障碍点变成 NaN（静默丢点）。不合法时调用方应**丢帧**，不要继续投影。
 // ---------------------------------------------------------------------------------
@@ -134,7 +134,7 @@ inline Vec3 pixelRay(const CamIntrinsics & k, double u, double v)
   return {(u - k.cx) / k.fx, (v - k.cy) / k.fy, 1.0};
 }
 
-// 相机光学系射线 → 机体系：**净轴映射**（实测标定，见 pixelToGround 注释）。
+// 相机光学系射线 → 机体系：**净轴映射**（标定，见 pixelToGround 注释）。
 // 两个入口（pixelToGround / pixelDepthToWorld / 画幅四角）必须都走这一个函数，
 // 否则轴映射会出现第二套写法。
 inline Vec3 opticalRayToBody(const Vec3 & ray)
@@ -149,15 +149,15 @@ inline Vec3 cameraWorldOrigin(const CamPose & pose)
   return {pose.body_pos.x + mount.x, pose.body_pos.y + mount.y, pose.body_pos.z + mount.z};
 }
 
-// 像素 + **深度** → 该像素对应的真实 3D 点（world 系）。这是 2026-11-08 起的**主路径**。
+// 像素 + **深度** → 该像素对应的真实 3D 点（world 系）。这是 起的**主路径**。
 //
 // `depth` 是 gz rgbd 深度图的原始值 = **沿光轴的轴向深度**（米），不是欧氏距离。
-// 实测判据（平坦地面、相机高 10 m）：画面各处恒为 10.0000；欧氏距离则应从 10.0
+// 判据（平坦地面、相机高 10 m）：画面各处恒为 10.0000；欧氏距离则应从 10.0
 // （中心）变到 15.55（半视场边缘）——故必须按轴向深度解释。
 //
 // 反投影（相机光学系 z-forward）：
 //   p_cam = ((u−cx)/fx · d, (v−cy)/fy · d, d)
-// 再套**同一个**实测轴映射，最后经 body→world 旋转并加上相机世界位置。
+// 再套**同一个**轴映射，最后经 body→world 旋转并加上相机世界位置。
 //
 // 返回 false 表示深度无效（<=0、NaN、inf，或超出 clip）。
 inline bool pixelDepthToWorld(
@@ -224,11 +224,11 @@ inline double bodySpeedBetween(
 
 // 像素 → 地面平面 z=0 交点。返回 false 表示射线平行/朝上/交点在相机背后。
 //
-// **2026-11-08 起不再用于障碍足迹**：它把「看到的像素」当成「地面上的点」，
-// 对高层建筑的侧墙会按 H/(H−h) 向外放大（yard 实测整图 IoU 仅 0.363、面积膨胀 2.17×）。
+// ** 起不再用于障碍足迹**：它把「看到的像素」当成「地面上的点」，
+// 对高层建筑的侧墙会按 H/(H−h) 向外放大（yard 整图 IoU 仅 0.363、面积膨胀 2.17×）。
 // 现在只用于**无深度时的回退**与**画幅四角**（画幅边界确实定义在地面上）。
 //
-// 轴映射由 gz GUI 实测靶点标定（/tmp/agc_nadir_probe.sdf：相机 (0,0,14) 正俯视、
+// 轴映射由 gz GUI 靶点标定（/tmp/agc_nadir_probe.sdf：相机 (0,0,14) 正俯视、
 // 障碍顶面中心 world (2,1,z=1) 落在像素 (299,199)，内参 f=268.6 cx=320 cy=240）：
 // 净变换为 (Δu,Δv,1)_ROS光学 → (−Δv, −Δu, −1)_机体 → 再经 body→world 姿态。
 // 成因：gz 相机光学系是 x-forward，SDF pitch=+90° 已把它旋成朝下；而
@@ -262,7 +262,7 @@ inline bool cameraGroundPoint(const CamPose & pose, Vec3 & out)
 }
 
 // ---------------------------------------------------------------------------------
-// 位姿按时间查询（2026-11-09）：标签帧、深度帧、odom 是三个独立流，
+// 位姿按时间查询：标签帧、深度帧、odom 是三个独立流，
 // 必须按**标签时间戳**取相机位姿，而不是拿"最新一条 odom"。
 // ---------------------------------------------------------------------------------
 struct PoseSample

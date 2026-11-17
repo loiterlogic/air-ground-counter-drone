@@ -23,7 +23,7 @@ namespace
 
 // 正下视相机：光轴沿 -Z（与 `nadir_cam_link` 的 pitch=+90° 同构）。
 // 用单位四元数 + 机体不旋转来近似 —— 本文件测的是**协方差传播**，
-// 不是轴映射（后者已由 test_nadir_geometry.cpp 的实测标定用例覆盖）。
+// 不是轴映射（后者已由 test_nadir_geometry.cpp 的标定用例覆盖）。
 CamPose levelPose(double z = 14.242)
 {
   CamPose p;
@@ -138,10 +138,10 @@ TEST(PointUncertainty, PoseSigmaDoesNotEnterPerPointCovariance)
   // **位姿误差是帧级相关误差，不得进逐点协方差**（ADR-0042 补正）。
   //
   // 为什么：它整帧同向，帧内点数再多也抵不掉，所以逐点门控拿它当判据
-  // 会把画幅边缘的点**全部**拒掉 —— 实测 11 m 力臂 × 0.02 rad = 0.22 m，
+  // 会把画幅边缘的点**全部**拒掉 ——  11 m 力臂 × 0.02 rad = 0.22 m，
   // 远超半格 0.125 m，结果整张地图一个 hit 都没有。
   //
-  // 正确做法：它由 `framePoseSigma()` 单独给，按批次级使用。
+  // 正确做法：它由 `framePoseSigma` 单独给，按批次级使用。
   const auto k = cam();
   const auto pose = levelPose();
   PointUncertaintyParams a;

@@ -1,4 +1,4 @@
-// run_logger —— run 产物落盘（加厚 / ）
+// run_logger —— run 产物落盘（加厚 /）
 //
 // 按 ADR-0006 落 experiments/<campaign>/<run_id>/{config,metrics}：
 // * config/：参数快照 + git commit hash
@@ -24,18 +24,18 @@
 // **不**用 scan≤contact 去推导 collision）。缺数据段以 `not_applicable` 掩码如实标注，**不**以 0 冒充。
 // 新增订阅 / 参数（`contact_topic` / `a_brake_mps2`）均为**诊断类**，非 ROS 命令者；**不改**冻结 9 消息 ABI。
 //
-// 修订（2026-10-19，ADR-0016「修订」节）—— scan 有效样本掩码 `scan_frame_fresh_v2`：
+// 修订（，ADR-0016「修订」节）—— scan 有效样本掩码 `scan_frame_fresh_v2`：
 // v1 把 `scan_fresh` 与「前向锥**有有限回波**」绑定 → **无障碍物场景**（如 s01/s08）前向锥全 inf，
-// 整窗被误判为「无效 scan」（实测 `ticks_invalid_scan = ticks_total`）、净空 `null`。修订后：
+// 整窗被误判为「无效 scan」（ `ticks_invalid_scan = ticks_total`）、净空 `null`。修订后：
 // * `scan_fresh` = **收到过 scan 帧**且未超龄（回波有无与数据可得性分离）；
 // * 净空 = 有限回波取最小值；**无回波**记入 `clearance_no_return_ticks`（= 范围内无遮挡），
 // `command_attribution.not_applicable.clearance` 只看「是否有新鲜帧」；
 // * 口径版本入 `definition_version`（`scan_valid_mask` / `command_attribution` → `raw_effective_v2`），
 // `metrics_comparability` 显式标注与 v1 **不可逐值对照**。
 //
-// 修订二（2026-10-19，ADR-0016「修订二」节）—— 窗口有效样本掩码 `window_valid_v2`（action 档）：
+// 修订二（，ADR-0016「修订二」节）—— 窗口有效样本掩码 `window_valid_v2`（action 档）：
 // v1 要求 `collision_monitor_state` **逐拍新鲜**（≤ `action_max_age_s`）。实证：Nav2 的 `state_topic`
-// 是**边沿（动作变化）发布**、**非心跳**——动作长期不变时不发（full 无障碍场景整窗实测 **0 条**），
+// 是**边沿（动作变化）发布**、**非心跳**——动作长期不变时不发（full 无障碍场景整窗 **0 条**），
 // 于是整窗被判「无效 action」（`ticks_invalid_action = ticks_total`、`ticks_valid = 0`）。
 // 修订后：action 档 = 「**状态已知**（曾收到过 state，其值即当前动作）**且安全层存活**（唯一执行口
 // `/agc/ground/cmd_vel` 新鲜）」；口径版本 `shield_infeasible_rate_window → window_valid_v2`。
@@ -133,7 +133,7 @@ using agc_task::jsonString;
     // 该臂**无** collision_monitor → 安全层相关的 action 新鲜度门**不适用**（不误判为无效样本）。
     // launch 传入的 'true'/'false' 由 launch_ros 归一为 **bool**，故此处按 bool 声明。
     shield_layer_enabled_ = declare_parameter<bool>("shield_layer_enabled", true);
-    // —— 感知路径与视觉模型标识：**2026-11-04 起不再读参数，恒写固定值** ——
+    // —— 感知路径与视觉模型标识：** 起不再读参数，恒写固定值** ——
     // 历史： 用这五个键区分 truth / vision 产物（ADR-0009「证据必须可区分」）。
     // 现状：视觉定位路径**整体退役**（项目不做目标识别，目标位置始终由真值给出），
     // `perception_path` 恒 `truth`、`detector_backend` / `vision_model.id` 恒 `none`。
@@ -150,7 +150,7 @@ using agc_task::jsonString;
     vision_model_version_.clear();
     vision_model_sha256_.clear();
     // —— 可见性度量口径（按 episode active 窗口切分）——
-    // 2026-11-04：空中跟踪误差与 hold 计数的取证输入（纯诊断，非 ABI）。
+    // ：空中跟踪误差与 hold 计数的取证输入（纯诊断，非 ABI）。
     // 为什么必须在 run_logger 里取：要求"逐档记录 hold 次数与跟踪误差 p50/p95"，
     // 而 summary.json 是唯一落盘产物；此前这些数只能靠 grep 日志（逐拍重复，无法当事件计数）。
     // 空中跟踪误差 / hold / 观测延迟取证：参数在此声明，状态与算法在 AirEvidence
@@ -170,7 +170,7 @@ using agc_task::jsonString;
     visibility_max_age_s_ = declare_parameter<double>("visibility_max_age_s", 0.5);
     // （ADR-0022，DV 口径修正）：可见 / 火控机会率改按**固定观测时长**计（自首个 active 拍起
     // `obs_window_s` 秒），**不**随"早成功"在终态处截断——否则该 DV 在早成功臂上**饱和**且受
-    // "成功需可见"的**选择效应**影响（实测：两臂都 ≈0.98，对"指向"自变量不敏感）。
+    // "成功需可见"的**选择效应**影响（两臂都 ≈0.98，对"指向"自变量不敏感）。
     obs_window_s_ = declare_parameter<double>("obs_window_s", 60.0);
     // ADR-0021：新固定预算任务 FCO 记录器（独立字段，不改旧 visibility_metrics）。
     // T 沿用 60 s 尺度；预算与旧固定窗相互独立，可分别配置。
@@ -203,7 +203,7 @@ using agc_task::jsonString;
     // （ADR-0010）：接触真值话题（GZ contact sensor → ROS，ros_gz_interfaces/Contacts）；
     // **空字符串 = 接触真值不可用**（not_applicable.collision_truth=true）。由 launch 单一注入。
     contact_topic_ = declare_parameter<std::string>("contact_topic", "/agc/ground/contact");
-    // 锁轮制动减速度（m/s^2）——取自 ADR-0010 实测锁轮制动；供剩余停车裕度
+    // 锁轮制动减速度（m/s^2）——取自 ADR-0010 锁轮制动；供剩余停车裕度
     // brake_d = v^2/(2a)、margin = scan_min_forward - brake_d（可标定量，非保证）。
     a_brake_mps2_ = declare_parameter<double>("a_brake_mps2", 0.9);
     // 有效样本掩码的采样新鲜度上限（s）——odom 拍时刻与最近 scan / 安全层存活证据的年龄
@@ -260,7 +260,7 @@ using agc_task::jsonString;
       [this](std_msgs::msg::Bool::SharedPtr m) {
         envelope_in_ = m->data; envelope_rx_s_ = now().seconds(); have_envelope_ = true;
       });
-    // 2026-11-04：空中跟踪误差 / hold 计数取证（纯诊断；disabled 时不建订阅）。
+    // ：空中跟踪误差 / hold 计数取证（纯诊断；disabled 时不建订阅）。
     if (air_.config().enabled) {
       air_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         air_.config().odom_topic, 50,
@@ -373,7 +373,7 @@ void RunLogger::onTargets(const agc_msgs::msg::TargetTrackArray & m)
     target_present_ = true;
     target_last_stamp_s_ = rclcpp::Time(m.tracks.front().header.stamp).seconds();
     // 「延迟可测」：交付时刻 − 源采样时刻。track.header.stamp 是**源采样时刻**
-    // （gt_adapter 明确不刷新为 now），故该差值就是 `latency_s` 链路延迟的实测值。
+    // （gt_adapter 明确不刷新为 now），故该差值就是 `latency_s` 链路延迟的值。
     {
       const double lat = now().seconds() - target_last_stamp_s_;
       if (lat >= 0.0 && lat < 10.0) {   // 上界剔除时钟跳变造成的伪值

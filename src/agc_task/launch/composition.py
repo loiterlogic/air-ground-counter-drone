@@ -30,7 +30,7 @@ import sys
 # 兄弟模块解析：本文件可能被两种方式加载——
 # ① 正常 `import composition`（`main.launch.py` 已把本目录放进 sys.path）；
 # ② `importlib.util.spec_from_file_location('composition_for_test', <abs path>)`
-#    （`test_scene_config_invariants.py` 用它隔离加载，此时**本目录不在 sys.path**）。
+# （`test_scene_config_invariants.py` 用它隔离加载，此时**本目录不在 sys.path**）。
 # 方式 ② 下 `from scene_geometry import ...` 会 ModuleNotFoundError，
 # 故这里显式把本文件所在目录加入 sys.path——与 `main.launch.py` 的既有做法同款。
 _HERE = os.path.dirname(os.path.realpath(__file__))

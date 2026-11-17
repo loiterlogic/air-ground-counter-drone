@@ -594,7 +594,7 @@ TEST(MultiResArbitrary, SnapshotRejectsWrongSizeInsteadOfHalfMap)
 // 源码层闸门：声明过的参数必须真的生效（ADR-0042）
 // ---------------------------------------------------------------------------
 //
-// **为什么需要这条**：实测发现 `instance_confirm_hits` / `instance_expire_misses` /
+// **为什么需要这条**：发现 `instance_confirm_hits` / `instance_expire_misses` /
 // `instance_associate_gate_m` 三个参数只被 `declare_parameter` 读了、**从未**传给
 // `InstanceTracker` —— 于是改配置毫无效果，而且没有任何提示。
 // 这类"参数存在即完成"的假象比缺参数更危险：它让调参变成自我安慰。

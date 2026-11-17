@@ -3,9 +3,9 @@
 // 态图：
 // IDLE ──(/agc/task/start：reset→reset_phase→门禁)──> AIR_SEARCH ──(目标新鲜且 confidence≥min)──>
 // TARGET_ACQUIRED ──(地面主控在追)──> GROUND_APPROACH
-// ├─(抵近持续达阈值, )──> TRACKING_SUCCESS
+// ├─(抵近持续达阈值,)──> TRACKING_SUCCESS
 // ├─(捕获 / 干扰命中, R11)──> INTERCEPT_CONFIRMED
-// ├─(wall-clock > T_max, )──> MISSION_FAILED(TIMEOUT)
+// ├─(wall-clock > T_max,)──> MISSION_FAILED(TIMEOUT)
 // └─(外部 abort)──> ABORTED
 // 门禁不过 ──> INFRA_FAILURE
 //
@@ -32,7 +32,7 @@
 // （步 1·甲-1）：空中控制权交接——整链（air_present=true）下，start 事务在门禁通过后**等「起飞完成
 // （悬停）」**再显式触发 `/agc/air/release_control`（takeoff_controller → trajectory_tracker）。
 // 为何必须「等悬停」：takeoff_controller 是**唯一**发 ARM / Offboard-mode 的节点，提前 release 会停其
-// tick（[release_control]）→ 飞机永不 arm；实测 start 时尚未 arm、悬停发生在 start 后 ~10–14 s。
+// tick（[release_control]）→ 飞机永不 arm； start 时尚未 arm、悬停发生在 start 后 ~10–14 s。
 
 #include <chrono>
 #include <cmath>
@@ -157,10 +157,10 @@ public:
       target_topic, 10,
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
         // 空数组 = **本拍无新观测**（感知侧门控 / 丢包），**不是**目标消失（ADR-0009）。
-        // 2026-11-03 修正，与 `standoff_follower` / `trajectory_tracker` 同款：
+        // 修正，与 `standoff_follower` / `trajectory_tracker` 同款：
         // 旧实现清 `have_target_` 会让 `targetFresh` 立刻返回 false，
         // 于是 `AIR_SEARCH` 永远等不到 fresh → 状态机**卡在 AIR_SEARCH 直到 TIMEOUT**。
-        // 实测（stress 档 drop=0.3）：全程只有 `start OK -> AIR_SEARCH`，再无任何状态迁移。
+        // （stress 档 drop=0.3）：全程只有 `start OK -> AIR_SEARCH`，再无任何状态迁移。
         // 正确语义：保持上一有效航迹，由**年龄**（`target_max_age_s`）判定失效。
         if (m->tracks.empty()) {
           ++diag_empty_;
@@ -237,7 +237,7 @@ public:
         capture_reason_ = firstToken(d);
         capture_rx_ = now();
       });
-    // 学习当前 episode epoch（transient_local 对齐 scenario_reset 发布端 / ）。
+    // 学习当前 episode epoch（transient_local 对齐 scenario_reset 发布端 /）。
     epoch_sub_ = create_subscription<std_msgs::msg::Int32>(
       epoch_topic, rclcpp::QoS(1).transient_local(),
       [this](std_msgs::msg::Int32::SharedPtr m) {current_epoch_ = m->data;});
@@ -262,7 +262,7 @@ public:
     // goal 有效性 / 身份 / 时刻伴随诊断（transient_local，与 goal 同步发布；含失效判定）
     goal_info_pub_ = create_publisher<std_msgs::msg::String>(
       goal_info_topic, rclcpp::QoS(1).transient_local());
-    // 新 episode 标识发布（transient_local，对齐 epoch 话题 / ）。
+    // 新 episode 标识发布（transient_local，对齐 epoch 话题 /）。
     episode_pub_ = create_publisher<std_msgs::msg::Int32>(
       episode_topic, rclcpp::QoS(1).transient_local());
     // dwell 分段事件发布（std_msgs/String，depth 10，非命令者）
@@ -719,7 +719,7 @@ private:
   {
     state_ = s;
     reason_ = reason;
-    // 纯类的状态必须与节点一致：否则下一拍 `step()` 会按旧状态判定。
+    // 纯类的状态必须与节点一致：否则下一拍 `step` 会按旧状态判定。
     fsm_.force_state(s);
     publishState();
   }

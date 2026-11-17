@@ -47,6 +47,8 @@ EXCLUDED_MARKERS = (
     # 反例本体：本文件必须**写出**被禁止的形态（如 R-031）才能测"闸门能否拦住它"。
     # 与 test_reference_discipline.py 同理豁免；新增需同样说明"为什么自指"。
     'scripts/checks/self/test_reference_discipline.py',
+    # 自足门禁必须**写出**被禁形态（临时计划 / 归档路径）才能拦住它们。
+    'scripts/checks/check_adr_self_containment.py',
     'scripts/checks/self/test_guard_bypasses.py',
     'docs/conventions/引用与注释纪律.md',
     'docs/plan/README.md',

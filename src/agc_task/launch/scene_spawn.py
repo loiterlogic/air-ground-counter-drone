@@ -121,7 +121,7 @@ def load_spawn_layout(task_share, path=None, world_map=None):
                     % (path, entity, k, raw))
             vals[k] = val
         out[entity] = vals
-    # 固定任务目标的派生偏移（F1 ）：缺省 (−2.5, 0)。缺键时用缺省而不是拒绝——
+    # 固定任务目标的派生偏移（F1）：缺省 (−2.5, 0)。缺键时用缺省而不是拒绝——
     # 它是"派生规则参数"，不是出生位本身；但一旦出现就必须是有限数值。
     off = layout.get('goal_offset_m') or {}
     if not isinstance(off, dict):
@@ -246,7 +246,7 @@ def apply_spawn_layout(merged, layout, sc=None):
     sr['target_z'] = eff_tgt['z']
     sr['target_yaw'] = eff_tgt['yaw']
 
-    # ---- 固定任务目标：默认场景由「目标出生位 + goal_offset_m」派生（F1 ）----
+    # ---- 固定任务目标：默认场景由「目标出生位 + goal_offset_m」派生（F1）----
     # 触发条件（三条同时成立才派生）：
     # ① 场景**未**显式给 `task_manager.goal_x/goal_y`（显式值属场景语义，如 s08/s11 的配套目标）；
     # ② `goal_follow_target` 为假（为真时任务目标由感知目标实时决定，固定点无意义）；

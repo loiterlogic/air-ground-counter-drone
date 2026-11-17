@@ -1,4 +1,4 @@
-// scan_self_filter —— 自体过滤（2026-10-15，评审风险 ）
+// scan_self_filter —— 自体过滤（，评审风险）
 //
 // 激光（`/agc/ground/scan`，`sensor_msgs/LaserScan`，360 束/360°、range [0.2, 20]，车顶 z=0.48）
 // 在水平扫描平面上会返回**车体自身**（如车头/外伸），使包围式旋转 / 后向 zone 误触发。

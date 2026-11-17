@@ -7,7 +7,7 @@
 // **参照结论（决定了下面的模型怎么给）**：
 //   * `refs/` 里没有任何实现存逐点协方差：ego-planner / Fast-Planner / RACER 的
 //     `SDFMap` / `GridMap` 只有**格级**概率（`p_hit_` / `p_miss_` / `prob_hit_log_`）；
-//     深度噪声在参照里甚至是**注释掉的**（`sdf_map.cpp` 的 `rand_noise_` 三行）。
+// 深度噪声在参照里甚至是**注释掉的**（`sdf_map.cpp` 的 `rand_noise_` 三行）。
 //   * ⇒ 没有现成规则可抄，模型必须自己给、自己证（下面每条都配单调性单测）。
 //
 // **四项独立误差源，方差相加**（线性化传播，各自可单测）：
@@ -34,7 +34,7 @@ namespace agc_perception
 {
 
 // 误差源参数。默认值是**声明值**（不是标定值），含义与 `confidence.hpp` 的
-// "声明置信度"同一纪律：它表达"我们假设传感器有多准"，不表达"实测有多准"。
+// "声明置信度"同一纪律：它表达"我们假设传感器有多准"，不表达"有多准"。
 // 改这些值等于改整条链的权重口径，必须走 ADR。
 //
 // **两类误差必须分开处理（ADR-0042 补正）**：
@@ -45,8 +45,8 @@ namespace agc_perception
 // | **帧级相关** | 位姿位置、位姿偏航 | **是**，整帧同向 | **不能** | 用**批次级**标量表达 |
 //
 // **为什么必须分开**：把偏航项塞进逐点门控会让画幅边缘的点全部被拒 ——
-// 实测 11 m 力臂 × 0.02 rad = 0.22 m，远超半格 0.125 m，于是**每一格都被拒、
-// 整张地图一个 hit 都没有**（实测 `σ拒格` 等于 `弱支持格` 全部候选）。
+//  11 m 力臂 × 0.02 rad = 0.22 m，远超半格 0.125 m，于是**每一格都被拒、
+// 整张地图一个 hit 都没有**（ `σ拒格` 等于 `弱支持格` 全部候选）。
 // 而偏航误差是整帧同向的，逐点门控本来就不该管它 ——
 // 那与 ADR-0039 对时间错位的判断是同一条：相关性误差只能靠跨帧抵消，
 // 靠"多点一致"是无效的（点都在一起偏）。
@@ -58,8 +58,8 @@ struct PointUncertaintyParams
   // ② 位姿偏航标准差（rad）。取 0.02（≈1.15°）。
   double sigma_yaw_rad{0.02};
   // ③ 深度：相对项 + 绝对项，σ_d = hypot(rel·d, abs)。
-  //    为什么要两项：结构光/双目在近处误差近似**常数**（绝对项主导），
-  //    远处误差近似**正比于距离**（相对项主导）。只留一项会在另一端失真。
+  // 为什么要两项：结构光/双目在近处误差近似**常数**（绝对项主导），
+  // 远处误差近似**正比于距离**（相对项主导）。只留一项会在另一端失真。
   //    rel 取 0.01（1%）、abs 取 0.02 m。
   double sigma_depth_rel{0.01};
   double sigma_depth_abs_m{0.02};
@@ -141,8 +141,8 @@ inline Cov2 pointCovariance(
   // 由批次级字段发布（见文件头那张表）。
 
   // ③ 深度：沿射线方向。p = origin + d·ray_world ⇒ ∂p/∂d = ray_world，
-  //    但其**长度**是 斜距/深度（画幅边缘 > 1）。σ_d 是**轴向**深度误差，
-  //    故位移量级 = σ_d · |ray_world|。
+  // 但其**长度**是 斜距/深度（画幅边缘 > 1）。σ_d 是**轴向**深度误差，
+  // 故位移量级 = σ_d · |ray_world|。
   const double slant_per_depth = std::hypot(ray_world.x, ray_world.y, ray_world.z);
   const double sigma_d = std::hypot(
     p.sigma_depth_rel * depth, p.sigma_depth_abs_m);
@@ -152,7 +152,7 @@ inline Cov2 pointCovariance(
   }
 
   // ④ 像素落位：u 方向 → 光学系 x̂，v 方向 → ŷ，各经同一轴映射与旋转。
-  //    位移量级 = σ_px · d / f。
+  // 位移量级 = σ_px · d / f。
   const Vec3 du_world = rotateByQuat(pose.body_q, opticalRayToBody(Vec3{1.0, 0.0, 0.0}));
   const Vec3 dv_world = rotateByQuat(pose.body_q, opticalRayToBody(Vec3{0.0, 1.0, 0.0}));
   addRank1(cov, du_world.x, du_world.y, p.sigma_pixel_px * depth / k.fx);
@@ -184,7 +184,7 @@ inline double viewCosine(
 //
 // **为什么要单独给**：位姿位置与偏航是**整帧同向**的误差，帧内点数再多也抵不掉
 // （点都在一起偏）。所以它不进逐点协方差，也不该被逐点门控拿去做判据 ——
-// 那会让画幅边缘的点全被拒（实测会拒掉**全部**候选格）。
+// 那会让画幅边缘的点全被拒（会拒掉**全部**候选格）。
 // 它的正确用法是**批次级**：整帧一起衰减 hit 强度、或让确认依赖更多地图帧，
 // 与 ADR-0039 处理时间错位的方式一致。
 inline double framePoseSigma(

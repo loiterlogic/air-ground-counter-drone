@@ -11,7 +11,7 @@
 //
 // 重放能复现的是**判定**（状态 / 输出速度 / 诊断原因），不复现：
 //   * ROS 的 QoS、发现、时钟同步；
-//   * 节点里 `budget_ms` 的**实测**耗时检查（重放时为空闲机器上的实测值，不代表在线）；
+//   * 节点里 `budget_ms` 的****耗时检查（重放时为空闲机器上的值，不代表在线）；
 //   * 命令年龄的**单调钟**口径（录制时已折算成 `stamp_s`，见 recorder）。
 // 因此"逐拍一致"指的是：喂同样的输入，`SafetyPolicy::step` 给出同样的结论。
 //
@@ -229,7 +229,7 @@ int main(int argc, char ** argv)
 
     // **年龄优先用在线值**：`online_diag` 里的四个年龄是安全层自己做判定时算出来的，
     // 原样喂回去才能让对拍只检验"判定逻辑"，而不是再引入一次采样相位误差
-    // （实测：自算年龄导致 body age=0.508 而在线是 NO_PERMIT 的错配）。
+    // （自算年龄导致 body age=0.508 而在线是 NO_PERMIT 的错配）。
     // 做法：由 `now_s - online_age` 反解出各输入的 `stamp_s`，下面若样本自带 stamp 则不覆盖。
     std::string odiag;
     const bool has_odiag = findKey(s, "online_diag", &odiag) && !odiag.empty() &&

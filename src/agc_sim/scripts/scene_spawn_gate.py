@@ -155,7 +155,7 @@ class Gate:
                 return False
             log('create 第 %d/%d 次未应答（服务端可能仍在加载世界），重试…'
                 % (attempt, attempts))
-            # 短退避：世界加载完成后第一个应答通常在 1 s 内（实测 0.3 s），
+            # 短退避：世界加载完成后第一个应答通常在 1 s 内（ 0.3 s），
             # 长退避只会把"就绪后还要再等一轮"的时间拉长。
             time.sleep(0.5)
         log('create 请求 %d 次均未应答：%s' % (attempts, entity))
@@ -277,7 +277,7 @@ def publish_and_exit(topic, ok, reason):
         pub = node.create_publisher(Bool, topic, qos)
         # **立刻发**（不等订阅者）：等订阅者会把"发布结果"变成启动路径上的额外延时。
         # 然后**保活一小段**：`TRANSIENT_LOCAL` 的 latched 语义依附于**活着的发布者**——
-        # 发布者一销毁，晚到的订阅者就查不到这条历史（实测：进程退出后 `ros2 topic echo`
+        # 发布者一销毁，晚到的订阅者就查不到这条历史（进程退出后 `ros2 topic echo`
         # 报 "does not appear to be published yet"）。保活窗口远小于就绪门预算，可接受。
         msg = Bool(data=bool(ok))
         keepalive_s = 5.0

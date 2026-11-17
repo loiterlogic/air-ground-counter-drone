@@ -1,4 +1,4 @@
-// map_adapter —— 场景地图适配器（修订 2026-10-15）
+// map_adapter —— 场景地图适配器（修订）
 //
 // 发布 /agc/map（nav_msgs/OccupancyGrid，world 系，latched）：
 // 0 = free / 100 = occupied / 1–99 = 量化占据概率 / -1 = unknown（ADR-0035 (c)）。
@@ -19,12 +19,12 @@
 // 障碍内容（感知地图模式）：/agc/map 内容**完全来自** `/agc/obstacle_footprints`
 // 的足迹点经 log-odds 累积的证据（ADR-0035 (b)），不加载静态先验，不设两源回退分支。
 // * 静态先验与动态轨集合（`static_prior_` / `live_` / `unknown_idx_`）已**整体退役**：
-//   它们在改成 log-odds 累积后不再决定任何栅格内容，只余诊断计数。
+// 它们在改成 log-odds 累积后不再决定任何栅格内容，只余诊断计数。
 // * 证据单位 = **每格每帧一次**（同一格在同一帧内最多一次 hit、一次 miss）：
-//   否则证据强度取决于像素采样密度而不是时序观测，边缘格会在门限两侧反复翻转。
+// 否则证据强度取决于像素采样密度而不是时序观测，边缘格会在门限两侧反复翻转。
 // * 空数组 = 本拍无新观测（契约），仍刷新源时效。
 //
-// /agc/map/valid = geometry_ok_ && knowledge_current()：
+// /agc/map/valid = geometry_ok_ && knowledge_current：
 // 只有「收到过 /agc/obstacles 且源静默 ≤ source_max_age_s_」才为 true；
 // 知识不新鲜时照常发布当前栅格（可能开洞），只是 valid=false（不恒 true、不静默陈旧）。
 //
@@ -161,7 +161,7 @@ public:
     instance_associate_gate_m_ = declare_parameter<double>("instance_associate_gate_m", 1.5);
     // 轨迹历史上限（ADR-0042）：0 = 不记录（退回"只存当前几何"的旧行为）。
     instance_track_points_ = declare_parameter<int>("instance_track_points", 50);
-    // 实例参数**必须真正生效**（2026-11-11 实测 bug）：改造前这三个参数只被
+    // 实例参数**必须真正生效**（ bug）：改造前这三个参数只被
     // `declare_parameter` 读了、从未传给 `InstanceTracker` —— 于是 `InstanceTracker`
     // 一直用它自己的默认值（恰好与配置默认值相同），改配置**毫无效果**且无任何提示。
     // 这类"参数存在即完成"的假象比缺参数更危险：它让调参变成自我安慰。
@@ -199,10 +199,10 @@ public:
     // 不设「感知失效回退静态先验」的两源分支；丢包 / 遮挡时地图开洞为已登记边界。
     // （见 ADR-0009）：地图几何 / 角度**启动期合法性校验**，非法即**拒绝启动**。
     validateStartupOrThrow();
-    // **2026-11-08（批次 3）**：碎片合并门 `merge_gate_m` 已随框层退役。
+    // 碎片合并门 `merge_gate_m` 已随框层退役。
     // 同帧碎片在栅格层天然合并（落在同一个连通证据里），不需要物体级打包；
     // 留一个没有消费者的参数等于留一个"顺手接回来"的入口。
-    // ---- log-odds 增量累积参数（2026-11-08）----
+    // ---- log-odds 增量累积参数----
     // p_hit=0.70 / p_miss=0.35 沿用 ego-planner 的工程经验（plan_env/src/grid_map.cpp）。
     // occupied 门限 0.60：从 p_init=0.30 起步，需约 2 次连续命中才跨过 ⇒ 单帧毛刺画不出来。
     log_odds_p_hit_ = declare_parameter<double>("log_odds_p_hit", 0.70);
@@ -210,28 +210,28 @@ public:
     log_odds_occ_thr_ = declare_parameter<double>("log_odds_occupied_threshold", 0.60);
     // 全局时间衰减（与 p_miss 分开，理由见 LogOddsParams::p_decay 注释）。
     log_odds_p_decay_ = declare_parameter<double>("log_odds_p_decay", 0.48);
-    // 发布值量化步长（2026-11-09）：中间概率按此步长量化后再比较/发布。
+    // 发布值量化步长：中间概率按此步长量化后再比较/发布。
     // 取 5：一格从 48 变 47 不再触发整图重发；5% 是"看不出差异"的量级。
     // 1 = 不量化（逐字节比较，与改造前等价）。
     publish_deadband_ = declare_parameter<int>("publish_deadband", 5);
-    // 视野外栅格的时间衰减（2026-11-09 用户裁定）：decayMiss() 此前每帧对**全图**
+    // 视野外栅格的时间衰减（用户裁定）：decayMiss 此前每帧对**全图**
     // 曾命中过的格衰减，与"是否在视场内"无关 —— 视野外的真实障碍也被持续削弱，
     // 于是"消失—重新出现"成周期。现在只对**本帧被画幅覆盖**的格衰减；
     // 视野外保持原状（不衰减也不清除），由 stale_after_s 单独处理"很久没看"。
     decay_inside_footprint_only_ = declare_parameter<bool>("decay_inside_footprint_only", true);
-    // ---- 观测空窗衰减（2026-11-09 用户裁定 Q19）----
+    // ---- 观测空窗衰减（用户裁定）----
     // 某格超过该时长没被任何射线扫到 ⇒ 按 p_decay 持续衰减（清成 unknown，不是 free）。
-    // 实测：35% 的误覆盖格在相机当前画幅之外 —— 那是飞过去后留下的陈旧残留。
+    // 35% 的误覆盖格在相机当前画幅之外 —— 那是飞过去后留下的陈旧残留。
     // 取 3 s：3 s 内相机至少移动 6 m、画幅挪动 6 m，正常应该扫到。
     stale_after_s_ = declare_parameter<double>("stale_after_s", 3.0);
-    // ---- occupied 的生命周期（2026-11-10，ADR-0039）----
+    // ---- occupied 的生命周期（，ADR-0039）----
     // 已确认占据的格超过该时长没有被**正向 hit** 就按 p_decay 削弱，降到退出门限
     // 以下即退出 occupied；一路削到 unknown_floor_p 为止（**unknown，不是 free**）。
     // 0 = 关闭（旧口径：occupied 只能被射线 carve 擦掉）。
     occupied_expire_s_ = declare_parameter<double>("occupied_expire_s", 3.0);
     // 纯时间流逝削弱的下限（概率）：低于它只能由**真实射线穿过**给出 free。
     unknown_floor_p_ = declare_parameter<double>("unknown_floor_p", 0.22);
-    // ---- 小障碍的空间/时间支持门槛（2026-11-10，ADR-0039）----
+    // ---- 小障碍的空间/时间支持门槛（，ADR-0039）----
     // 单帧内一个格至少要有这么多独立足迹点，才允许进 hit 证据（1 = 关闭）。
     min_hit_points_per_cell_ = declare_parameter<int>("min_hit_points_per_cell", 3);
     // 单格内足迹点 z 极差上限（m）：超过即判"混了两种表面"，整格不进 hit 证据。0 = 关闭。
@@ -243,7 +243,7 @@ public:
     min_hits_for_occupied_ = declare_parameter<int>("min_hits_for_occupied", 2);
     // 遮挡体最低置信度：carving 只被这么可信的格终止（低于它的格射线穿过、只弱衰减）。
     occluder_min_confidence_ = declare_parameter<double>("occluder_min_confidence", 0.60);
-    // ---- free-space carving（2026-11-08 用户裁定 Q3：本次的根因修复）----
+    // ---- free-space carving（用户裁定 ：本次的根因修复）----
     // 只有"障碍点"观测时，地图只能单调生长（旧形状永不擦除）。有了相机地面投影，
     // 就能对「相机 → 障碍落点」的射线途经格打**真实负证据**，把残影擦掉。
     // 开关留作对照（0 = 关闭），但主链默认开启。
@@ -254,7 +254,7 @@ public:
     carve_max_range_m_ = declare_parameter<double>("carve_max_range_m", 0.0);
     // 相机位姿来源：/agc/air/odom（与 nadir_projection 同源）。
     //
-    // **2026-11-09 修正（用户裁定的 P0 根因）**：此前只存 odom 的 x/y/z，把相机当成
+    // ** 修正（用户裁定的 P0 根因）**：此前只存 odom 的 x/y/z，把相机当成
     // "位于机体位置、画幅轴与 world 轴对齐、永远正下视无旋转"。而投影端按**实际姿态**
     // 反投影出障碍点的 world 坐标 —— 两边各算一套相机几何，相机一转向/倾斜就错位：
     // 障碍点落在一处、carving 射线从另一处出发、画幅边界与真实视场不符。
@@ -285,7 +285,7 @@ public:
         }
         have_odom_ = true;
       });
-    // ---- 相机内参（2026-11-09 用户裁定 Q7/Q15）----
+    // ---- 相机内参（用户裁定）----
     // **为什么订阅它**：地面画幅必须从 `camera_info` 的 width/height/fx/fy **推导**，
     // 不能写死 hfov —— 写死会与 SDF 静默漂移（地图边界悄悄变错，没人发现）。
     // 内参是相机自己报的，换机型/改分辨率自动跟随。
@@ -307,19 +307,19 @@ public:
         cam_h_ = h;
         have_cam_info_ = true;
       });
-    // **2026-11-08 用户裁定 Q7（批次 3）**：`/agc/map/obstacles`（合并后的障碍框）已退役。
+    // 用户裁定：`/agc/map/obstacles`（合并后的障碍框）已退役。
     // 障碍表示改为足迹点，viz 直接显示 `/agc/map` 栅格 —— "看到的"就是"车看到的"，
     // 不再有第二份表示需要保持同源。
     sub_obstacles_ = create_subscription<agc_msgs::msg::ObstacleTrackArray>(
       "/agc/obstacles", rclcpp::QoS(10),
       std::bind(&MapAdapter::onObstacles, this, std::placeholders::_1));
-    // ---- 足迹点订阅（2026-11-08 用户裁定 Q7/Q28）----
+    // ---- 足迹点订阅（用户裁定）----
     // **为什么需要它**：`/agc/obstacles` 传的是"连通域 → 旋转外接矩形"，
-    // 地面侧再把框栅格化 = 用更差的表示覆盖更好的表示（框面积/真实足迹实测 1.65×）。
+    // 地面侧再把框栅格化 = 用更差的表示覆盖更好的表示（框面积/真实足迹 1.65×）。
     // 有了足迹点，栅格化就是"点落在哪个格"——表示误差归零。
     //
-    // **为什么与 OBB 并行而不是替换**：批次 3 才会删框（那时 OBB 话题一并退役）；
-    // 现在替换会让批次 2 与批次 3 耦合。并行期两者都喂 accum，靠 log-odds 去重
+    // **为什么与 OBB 并行而不是替换**：框层稍后才删（那时 OBB 话题一并退役）；
+    // 现在替换会让两批改动耦合。并行期两者都喂 accum，靠 log-odds 去重
     // （同一格被两路观测到只是多一次 hit，不会产生两倍障碍）。
     footprint_topic_ = declare_parameter<std::string>(
       "footprint_topic", "/agc/obstacle_footprints");
@@ -387,7 +387,7 @@ private:
     if (r["origin_y"]) {oy_ = r["origin_y"].as<double>();}
   }
 
-  // ---- 足迹点消费（2026-11-08 用户裁定 Q7/Q28）----
+  // ---- 足迹点消费（用户裁定）----
   //
   // 与 `onObstacles` 的**关键差异**：这里不做"连通域 → 框 → 栅格化"，
   // 而是**逐点落到格**——表示误差归零（不再有 AABB 包大、不再有框边界跳变）。
@@ -398,8 +398,8 @@ private:
   {
     have_source_ = true;
     last_source_s_ = now().seconds();
-    // 实测帧率（指数滑动平均）：供"空窗 3 秒"换算成帧数用。
-    // 不写死帧数 —— 帧率随分辨率/负载在 8.9–10.3 Hz 之间变（实测）。
+    // 帧率（指数滑动平均）：供"空窗 3 秒"换算成帧数用。
+    // 不写死帧数 —— 帧率随分辨率/负载在 8.9–10.3 Hz 之间变。
     if (last_fp_arrival_s_ > 0.0) {
       const double dt = last_source_s_ - last_fp_arrival_s_;
       if (dt > 1e-3 && dt < 1.0) {
@@ -410,13 +410,13 @@ private:
     last_fp_arrival_s_ = last_source_s_;
     ensureAccum();
     if (accum_.empty() || res_ <= 0.0) {return;}
-    // **帧号先推进，再记账**（2026-11-09）：hit / carve / 空窗衰减必须落在**同一个**帧号上，
+    // **帧号先推进，再记账**：hit / carve / 空窗衰减必须落在**同一个**帧号上，
     // 否则"每格每帧一次"的去重槽位会跨帧错位（hit 记在上一帧、负证据记在本帧，
     // 同帧互斥就失效了）。`markStale` 仍在本帧末尾调用 —— 它用同一个 frame_idx。
     accum_.beginFrame(++frame_idx_);
 
     // **证据层尺寸**（ADR-0040）：hit/carve/衰减全部在证据分辨率上记账，
-    // 规划层的尺寸只在 `rebuild()` 里出现。
+    // 规划层的尺寸只在 `rebuild` 里出现。
     if (!perceptionGeometry()) {return;}
     const int width = perception_geo_.fine_width;
     const int height = perception_geo_.fine_height;
@@ -444,10 +444,10 @@ private:
       }
     }
 
-    // ---- 可信测量半径：hit 与 carve **同一道闸**（2026-11-09 修正）----
+    // ---- 可信测量半径：hit 与 carve **同一道闸**（修正）----
     //
     // **上一轮的缺陷**：只给 carve（负证据）加了可信半径，忘了 hit（正证据）。
-    // 后果实测：1502 个真值格被标成 occupied 却**从未进入过任何一帧画幅**；
+    // 后果1502 个真值格被标成 occupied 却**从未进入过任何一帧画幅**；
     // 过渡段大前倾时画幅算出 123.9×188.2 m（甚至 0.0×0.0），而 occupied 反而
     // 单帧涨 719 格 —— hit 只做越界检查，对"这点是否测得到"完全不设防。
     //
@@ -513,11 +513,11 @@ private:
     // 逐点 → 格索引（点落在哪个格就 hit 哪个格）。
     // 越界点直接丢弃（视野边缘/数值噪声），不裁剪到边界——裁剪会在边界堆出一圈假障碍。
     //
-    // **2026-11-09 用户裁定：footprint 点先映射到格并去重，每格每帧最多一次 hit。**
+    // ** 用户裁定：footprint 点先映射到格并去重，每格每帧最多一次 hit。**
     // 改造前对每个 footprint 点直接 `observeHit(idx)`：一个 0.5 m 格通常覆盖大量像素，
     // 同一格一帧内被 hit 几十次 ⇒ 证据强度取决于**像素采样密度**而不是时序观测，
     // 栅格中心一帧打满、边缘只命中一两次，边缘格于是在 100 与中间值之间反复翻转。
-    // 实测 |Δoccupied| p99 = 140 格（判据 ≤50）正是这么来的。
+    //  |Δoccupied| p99 = 140 格（判据 ≤50）正是这么来的。
     //
     // 去重不改变"落格"几何：`hit_cells_` 是唯一格索引集合，hit 只对它做一次。
     long hit_raw = 0;          // 原始 footprint 点数（可信半径 + 越界过滤之后）
@@ -525,7 +525,7 @@ private:
     long hit_rejected = 0;     // 被可信半径拒掉的点数
     long hit_weak = 0;         // 被空间支持门槛拒掉的**格**数
     long sigma_rejected_cells = 0;   // 其中被逐点 σ 门控拒掉的（ADR-0042）
-    // **2026-11-10（ADR-0039）：先攒本帧的空间支持，再判是否进 hit 证据。**
+    // **（ADR-0039）：先攒本帧的空间支持，再判是否进 hit 证据。**
     //
     // 旧实现"点落格即 hit"，于是 dense_map 的小障碍（0.6–1.2 m，0.5 m 格下只有
     // 1–3 格宽）只要有一个错误投影点落进某格，跨两帧就成了 occupied。而大建筑
@@ -641,7 +641,7 @@ private:
     hit_weak_cells_ = hit_weak;
     sigma_rejected_cells_ = sigma_rejected_cells;
 
-    // ---- 负证据（2026-11-09 用户裁定 Q7-Q17）：按角度分箱 + 射到画幅边界 ----
+    // ---- 负证据（用户裁定 -）：按角度分箱 + 射到画幅边界 ----
     //
     // **可见性掩码每帧必须清空**（ADR-0042）：它是**本帧**的"看得见"集合，
     // 不是累积集合。忘了清会让"曾经看过"永远为真，`fully_visible` 退化成常量 1，
@@ -653,7 +653,7 @@ private:
       carveNegativeEvidence(msg.points, pose);
     }
     accum_.markStale(frame_idx_, stale_after_frames());
-    // **视野外不衰减**（2026-11-09 用户裁定）：只有本帧画幅覆盖的格才允许"时间流逝"
+    // **视野外不衰减**（用户裁定）：只有本帧画幅覆盖的格才允许"时间流逝"
     // 作为弱负证据。画幅外的格，"本帧没看到"是必然的、不携带信息。
     // 画幅无效（内参未到 / 姿态异常）时退回全图衰减 —— 那是旧口径，比"完全不衰减"
     // 更保守（至少还能让陈旧证据变弱）。
@@ -667,7 +667,7 @@ private:
           deco.z, cam_intrinsics_.fx, cam_w_);
         // 画幅包围盒（格坐标）：只在这个盒子里判内外，与整图面积无关。
         //
-        // **2026-11-09 性能修复（用户裁定）**：改造前每帧 `std::vector<char> inside(w*h)`
+        // ** 性能修复（用户裁定）**：改造前每帧 `std::vector<char> inside(w*h)`
         // 分配并清零整图、逐格算 `hypot`、再把整张掩码交给 `decayMissMasked`（那里又扫全图）。
         // 成本 = O(画幅包围盒) + O(整图面积) × 2，而真正该衰减的格只在画幅内。
         // 现在：包围盒剪枝 + 内联判定 + 只遍历**有证据格索引**，零分配。
@@ -687,7 +687,7 @@ private:
           [&](size_t, int i, int j) {
             const double wx = ox_ + (i + 0.5) * fres;
             const double wy = oy_ + (j + 0.5) * fres;
-            // **同时受可信半径约束**（2026-11-09）：几何画幅之外还有"测不准"的环带。
+            // **同时受可信半径约束**：几何画幅之外还有"测不准"的环带。
             // 只按多边形判会把这个环带也算作"看过"，于是那里的陈旧证据照样被衰减。
             if (!agc_perception::footprintContains(fp, wx, wy)) {return false;}
             if (trusted_r > 0.0 &&
@@ -705,13 +705,13 @@ private:
     } else {
       ++decay_skipped_frames_;
     }
-    // **证据更新与地图发布解耦**（2026-11-09 用户裁定）：感知帧 10 Hz 只更新内部
-    // 累积层；`/agc/map` 由 `tick()` 按 `rate_hz`（2 Hz）生成快照并发布。
-    // 改造前这里 `if (rebuild()) publishMap();`，地图实际按感知帧率重建与发布，
+    // **证据更新与地图发布解耦**（用户裁定）：感知帧 10 Hz 只更新内部
+    // 累积层；`/agc/map` 由 `tick` 按 `rate_hz`（2 Hz）生成快照并发布。
+    // 改造前这里 `if (rebuild) publishMap;`，地图实际按感知帧率重建与发布，
     // `rate_hz` 只控制 timer tick —— 配置与实际行为不一致，稳定性指标因此虚高。
     //
-    // **2026-11-09 追加（用户裁定：迟滞状态的推进时机必须显式）**：这里**不再**
-    // 调用 `rebuild()`。`rebuild()` 内含 `snapshot()`，而 `snapshot()` 会推进
+    // ** 追加（用户裁定：迟滞状态的推进时机必须显式）**：这里**不再**
+    // 调用 `rebuild`。`rebuild` 内含 `snapshot`，而 `snapshot` 会推进
     // `occupied_now_`（迟滞记忆）—— 于是"对外地图 2 Hz、内部迟滞 10 Hz"，
     // 两次发布之间的 occupied→non→occupied 翻转被内部吃掉、对外只留一个状态。
     // 现在迟滞状态**按地图帧（发布拍）推进**，与 `perception_quality.py`
@@ -730,7 +730,7 @@ private:
   void updateInstances(const agc_msgs::msg::ObstacleFootprintArray & msg)
   {
     // 本拍时刻注入（ADR-0042）：`InstanceTracker` 是纯逻辑类、不持时钟，
-    // 轨迹历史的时间戳由调用方给。用**消息时间戳**而不是 `now()` ——
+    // 轨迹历史的时间戳由调用方给。用**消息时间戳**而不是 `now` ——
     // 历史跨度必须是"观测间隔"，不是"处理间隔"（两者在丢帧时差很多）。
     instances_.setClock(rclcpp::Time(msg.header.stamp).seconds());
     instances_.beginFrame();
@@ -801,9 +801,9 @@ private:
 
   // 已确认实例 → 证据层格集合（规划占据的并集项之一）。
   //
-  // **用椭圆（按实例朝向与半长）而不是外接圆**。这是实测修正，不是口味：
+  // **用椭圆（按实例朝向与半长）而不是外接圆**。这是修正，不是口味：
   // 外接圆对长条 box 的膨胀是 2–3.3 倍（0.6×0.15 m 的 box：圆 1.202 m² vs 矩形 0.360 m²
-  // = 3.34×），实测让整图 occupied 从 2230 涨到 4622（2.07×）—— 那已经不是
+  // = 3.34×），让整图 occupied 从 2230 涨到 4622（2.07×）—— 那已经不是
   // "稳定小障碍"，而是**凭空造障碍**，直接推高误覆盖率。
   //
   // 椭圆 `((u/hx)² + (v/hy)² ≤ 1)` 保留朝向、面积等于 `π·hx·hy`，与矩形同量级
@@ -865,7 +865,7 @@ private:
   }
 
   // 空窗帧数：由 `stale_after_s` 按实际帧率换算。
-  // 用**实测帧率**而不是写死帧数 —— 帧率会随分辨率/负载变（实测 8.9–10.3 Hz），
+  // 用**帧率**而不是写死帧数 —— 帧率会随分辨率/负载变（ 8.9–10.3 Hz），
   // 写死帧数会让"3 秒"这个语义随帧率漂移。
   long stale_after_frames() const
   {
@@ -875,8 +875,8 @@ private:
 
   // occupied 生命周期（秒 → 帧）：与 `stale_after_frames` 同一换算口径。
   //
-  // **为什么也按实测帧率换算**：`occupied_expire_s` 的语义是"多久没再看到它"，
-  // 那是**时间**。写死帧数会让"3 秒"随帧率漂移（dense_map 实测帧率在 6–10 Hz
+  // **为什么也按帧率换算**：`occupied_expire_s` 的语义是"多久没再看到它"，
+  // 那是**时间**。写死帧数会让"3 秒"随帧率漂移（dense_map 帧率在 6–10 Hz
   // 之间变，同一份配置下有效期差 40%）。
   long expire_frames() const
   {
@@ -884,24 +884,24 @@ private:
     return static_cast<long>(std::lround(occupied_expire_s_ * hz));
   }
 
-  // 负证据（free-space carving）：2026-11-09 用户裁定 Q7-Q17 的**根因修复**。
+  // 负证据（free-space carving）： 用户裁定 - 的**根因修复**。
   //
-  // **原实现的两个缺陷**（都是用户实测指出的）：
+  // **原实现的两个缺陷**（都是用户指出的）：
   //   ① `observeMiss` 只在射线打到障碍时调用 ⇒ **没有障碍的方向零负证据**，
-  //      那片区域永远 unknown（灰色）。而 yard 障碍只占作业区 11.5%，绝大多数方向没障碍。
+  // 那片区域永远 unknown（灰色）。而 yard 障碍只占作业区 11.5%，绝大多数方向没障碍。
   //   ② 对**每个足迹点**各射一条（一帧 2 万条），既有冗余，又在"同角度近处有障碍"时
-  //      还去射远处的（物理上被挡住，不该再射）。
+  // 还去射远处的（物理上被挡住，不该再射）。
   //
   // **现在的做法**（一次遍历完成"有障碍"与"无障碍"两种情况）：
   //   1. 按角度分箱（箱数 = 画幅周长/格宽，当前约 512），每箱记**最近**的障碍点及其 z；
   //   2. 对每个箱：有障碍 → 射到该点（终点不打 miss，那是占据证据本身）；
-  //              无障碍 → 射到**画幅边界**（终点即边界，沿途全是"看到是空的"）；
+  // 无障碍 → 射到**画幅边界**（终点即边界，沿途全是"看到是空的"）；
   //   3. 阴影远边 `d_o·H/(H−h)` 之后的区域**仍要打 miss**（视线从楼顶掠过，又可见了），
-  //      阴影**区间内**不打 miss（那是真看不见，保持 unknown）。
-  //      这就是用户否掉的"一刀切截断"的替代：矮障碍后面立刻安全，高楼后面精确留阴影。
+  // 阴影**区间内**不打 miss（那是真看不见，保持 unknown）。
+  // 这就是用户否掉的"一刀切截断"的替代：矮障碍后面立刻安全，高楼后面精确留阴影。
   //   4. 画幅边缘 10%（GSD 恶化 1/cos²）用**弱**负证据（p_decay），中心用强（p_miss）。
   //
-  // **阴影区为什么标 unknown 而不是 free**（Q14）：unknown 在 `planning_policy.hpp` 里
+  // **阴影区为什么标 unknown 而不是 free**：unknown 在 `planning_policy.hpp` 里
   // **不是障碍**（规划器可以走，直连兜底就是为此设的），只是不享受"已确认安全"的待遇。
   // 标成 free 等于对规划器承诺"这条路我确认过"，那是过度承诺。
   void carveNegativeEvidence(
@@ -910,7 +910,7 @@ private:
     // 画幅必须有效才能算边界；内参未到时**只做障碍方向的射线**（退化为旧行为，
     // 不会误标自由）—— 宁可少标安全，也不要在不知道看多远时乱标。
     //
-    // **2026-11-09 修正**：画幅与射线起点都来自**完整相机位姿**（与投影端同一套
+    // ** 修正**：画幅与射线起点都来自**完整相机位姿**（与投影端同一套
     // `camera_geometry.hpp`）。此前把画幅当成"以相机地面投影为中心的轴对齐矩形"，
     // 相机一转向就整束射线偏转 —— 那是误覆盖随姿态周期变化的主要来源。
     // 相机世界原点与光轴落点：射线从**光轴落点**出发（不是机体位置、也不是安装点）。
@@ -919,7 +919,7 @@ private:
     last_cam_h_ = cam_h;
 
     const auto fp = agc_perception::footprintFromCamera(pose, cam_intrinsics_, cam_w_, cam_h_);
-    // **画幅合理性**（2026-11-09）：大前倾时四角投影会发散（实测算出过 123.9x188.2 m），
+    // **画幅合理性**：大前倾时四角投影会发散（算出过 123.9x188.2 m），
     // 或退化成 0.0x0.0。此时几何已不可信，**不**拿它去圈定负证据/边缘区 ——
     // 否则射线会射到根本不存在的"边界"上。`have_fp=false` 时只做障碍方向射线。
     const bool have_fp = fp.valid && agc_perception::footprintPlausible(
@@ -938,11 +938,11 @@ private:
     }
     const double cam_gx = origin.x, cam_gy = origin.y;
 
-    // ---- 距离上限：**可信测量半径**，不是几何视场边界（2026-11-09 修正）----
+    // ---- 距离上限：**可信测量半径**，不是几何视场边界（修正）----
     //
     // 画幅给出的是**几何**视场（四角投影的四边形）。它随姿态变化：悬停时约 1–2°
     // 倾斜就能把 bbox 半宽从 30.0 拉到 32.5 m、四角最远 46 m。若 carve 射到那个边界，
-    // 射线会穿过"几何上在视场内、但实际测不准"的区域 —— 实测把 911 个真值障碍格
+    // 射线会穿过"几何上在视场内、但实际测不准"的区域 —— 把 911 个真值障碍格
     // 打成 free，其中 86% 从未进入过任何一帧画幅（距相机 40–50 m）。
     //
     // 因此上限取**正下视 GSD 恒等式**给出的可信半径（与姿态无关），
@@ -960,7 +960,7 @@ private:
     const int cy = agc_perception::worldToGrid(cam_gy, oy_, fres);
 
     // ---- 1. 角度分箱：每箱取最近障碍点 ----
-    // 箱数按画幅周长/格宽自适应（Q8）：每条射线在边界处前进约 1 格，无空隙也不冗余。
+    // 箱数按画幅周长/格宽自适应：每条射线在边界处前进约 1 格，无空隙也不冗余。
     // 无画幅时退回固定 360（只用于"有障碍"方向，不会产生边界射线）。
     int n_bins = 360;
     if (have_fp) {
@@ -1018,7 +1018,7 @@ private:
       // 阴影远边：只在**有障碍**时存在
       double shadow_end = 0.0;
       if (has_obs) {
-        // **稳健高度**（2026-11-09）：用该箱 z 样本的中位数，而不是单个最近点的 z。
+        // **稳健高度**：用该箱 z 样本的中位数，而不是单个最近点的 z。
         // 最近点可能落在女儿墙 / 屋顶设备 / 深度噪声上，高度差 1 m 就能让阴影远边
         // 变化数米 —— 那是"周期性 unknown/free/occupied 切换"的直接来源。
         const double obs_h = bin_robust_z(bin_z[bi], best_z[bi]);
@@ -1048,9 +1048,9 @@ private:
       //   * 无障碍 → 画幅边界（沿途全是"看到是空的"）；
       //   * 有障碍 → **max(障碍距离, 阴影远边)**，但要被画幅边界封顶：
       //     - 矮障碍（阴影远边 < 边界）⇒ 射线穿过阴影区射到边界，阴影区间内不打 miss，
-      //       之后重新打 miss —— 这正是用户要的"矮障碍后面标安全"；
+      // 之后重新打 miss —— 这正是用户要的"矮障碍后面标安全"；
       //     - 高楼（阴影远边 > 边界）⇒ 封顶到边界，整段都在阴影里 ⇒ 一格都不打 miss，
-      //       后面保持 unknown（不是 free，也不是障碍）。
+      // 后面保持 unknown（不是 free，也不是障碍）。
       double end_dist = dist;
       if (has_obs) {
         end_dist = std::max(dist, shadow_end);
@@ -1067,7 +1067,7 @@ private:
       const int ix = agc_perception::worldToGrid(ex, ox_, fres);
       const int iy = agc_perception::worldToGrid(ey, oy_, fres);
 
-      // 边缘区用弱负证据（Q17）。判据用射线**终点**是否落在画幅边缘带，
+      // 边缘区用弱负证据。判据用射线**终点**是否落在画幅边缘带，
       // 不是"走了多远" —— 倾斜时画幅是梯形，同一距离在近边已到边界、在远边还早。
       const bool weak = have_fp && agc_perception::isFootprintEdgeAt(fp, ex, ey);
       const double shadow_cells = shadow_end / std::max(fres, 1e-6);
@@ -1195,11 +1195,11 @@ private:
 
   // 旧 OBB 通道（/agc/obstacles）：**只刷新源时效，不再产生任何地图内容**。
   //
-  // **2026-11-08 用户裁定 Q7（批次 3）**：障碍表示已由"连通域 → 外接框"改为"足迹点"。
+  // 用户裁定：障碍表示已由"连通域 → 外接框"改为"足迹点"。
   // 保留本订阅的唯一理由是**兼容性诊断**：`/agc/map/valid` 的时效判据仍看
   // "感知源是否活着"，而两条通道来自同一节点、同频发布，任一条到达即证明链路新鲜。
   //
-  // 为什么不再用 OBB 栅格化：框对 L 形/多栋/斜置实体必然包大（实测 1.65×，
+  // 为什么不再用 OBB 栅格化：框对 L 形/多栋/斜置实体必然包大（ 1.65×，
   // 最差 14×35.5 m、fill=0.30），且框边界随"连通域恰好切在哪"跳变。
   // 保留它同时栅格化等于**用更差的表示覆盖更好的表示**。
   void onObstacles(const agc_msgs::msg::ObstacleTrackArray & msg)
@@ -1217,16 +1217,16 @@ private:
     return have_source_ && (now().seconds() - last_source_s_) <= source_max_age_s_;
   }
 
-  // ---- 证据更新 → 状态快照 → 发布快照（2026-11-09 用户裁定：职责分离）----
+  // ---- 证据更新 → 状态快照 → 发布快照（用户裁定：职责分离）----
   //
-  // 改造前 `rebuild()` 同时承担五件事：生成 snapshot、推进 occupied 迟滞、
+  // 改造前 `rebuild` 同时承担五件事：生成 snapshot、推进 occupied 迟滞、
   // 比较发布数据、更新 hash、更新 update_seq —— 而它在**感知回调（10 Hz）**里也被调用，
   // 于是迟滞状态按 10 Hz 推进、对外地图按 2 Hz 发布：两次发布之间的
   // occupied→non→occupied 翻转被内部吃掉，对外只留一个状态。
   //
   // 现在明确成两拍：
   //   * 证据更新拍（感知回调）：只改累积层与诊断计数，**不生成快照、不推进迟滞**；
-  //   * 地图拍（timer，`rate_hz`）：`rebuild()` 生成快照 → 比较 → 必要时发布。
+  //   * 地图拍（timer，`rate_hz`）：`rebuild` 生成快照 → 比较 → 必要时发布。
   // 迟滞状态**按地图帧推进**，与 `perception_quality.py` 按 `/agc/map` 帧统计稳定性的口径一致。
   bool rebuild()
   {
@@ -1247,14 +1247,14 @@ private:
     std::vector<int8_t> data;
     if (!accum_.empty() && perception_geo_.valid()) {
       // **地图帧推进**（ADR-0039 补正）：`min_hits_for_occupied` 的计数单位是地图帧，
-      // 不是感知帧。这里（`rebuild()` = 发布拍）与 `occupied_now_` 是同一个时钟，
+      // 不是感知帧。这里（`rebuild` = 发布拍）与 `occupied_now_` 是同一个时钟，
       // 确认门槛的语义因此与对外 `/agc/map` 一致（2 Hz 下的"K 帧"真的是 K 次发布）。
       accum_.beginMapFrame(++map_frame_idx_);
       // **复用缓冲的快照**：发布热路径不再每拍新建整张栅格（零分配）。
       // 这里是**证据层**快照（0.25 m），不是对外地图。
       const std::vector<int8_t> & snap = accum_.snapshotIntoBuffer();
       std::vector<int8_t> fine(snap.begin(), snap.end());
-      // **发布值量化（deadband）**（2026-11-09 用户裁定）：中间概率按 `publish_deadband`
+      // **发布值量化（deadband）**（用户裁定）：中间概率按 `publish_deadband`
       // 的步长量化后再比较/发布。否则任一格从 48 变 47 就让整图"变化"并重新发布。
       // 两端语义不受影响：0 / 100 / -1 原样保留（量化只作用于 1–99）。
       //
@@ -1351,13 +1351,13 @@ private:
     grid_.valid = true;
     built_ = true;
     ++update_seq_;   // 实质重建 -> 单调更新序号 +1（ADR-0007）
-    // **2026-11-09 诊断（用户裁定 Q4/Q5）**：把"负证据的量"与"翻转的量"直接报出来。
+    // ** 诊断（用户裁定）**：把"负证据的量"与"翻转的量"直接报出来。
     // 归因用途（不再靠猜）：
     //   * `carve/unique_hit` 比值接近或超过 1 → carving 在啃障碍自身（误覆盖的候选根因 b）；
     //   * `up/down` 都大 → log-odds 门限附近的格在 100 与 1–99 间翻转（跳变根因 b）；
     //   * `up` 大而 `down` 小 → 新进入画幅的障碍（跳变根因 a，**合法增长**，不是缺陷）。
     //
-    // **口径修正（2026-11-09 用户裁定）**：`hit` 的分母必须是**唯一栅格数**
+    // **口径修正（用户裁定）**：`hit` 的分母必须是**唯一栅格数**
     // （`unique_hit`），不是原始 footprint 点数 —— 后者随像素采样密度放大，
     // 会把 `carve/hit` 系统性低估。三量分开报：原始点数 / 唯一格数 / 重复点数。
     const long occ_now = static_cast<long>(grid_.occupied);
@@ -1547,7 +1547,7 @@ private:
         const double conf_inst = (idx < instance_cell_confidence_.size())
           ? static_cast<double>(instance_cell_confidence_[idx]) : 0.0;
         msg.confidence[idx] = static_cast<float>(std::max(conf_lodds, conf_inst));
-        // ---- 最近观测（帧号 → 秒，用实测帧率换算）----
+        // ---- 最近观测（帧号 → 秒，用帧率换算）----
         const long lf = accum_.lastSeenFrameAt(idx);
         if (lf >= 0 && observed_frame_hz_ > 0.0) {
           const double age_frames = static_cast<double>(accum_.currentFrame() - lf);
@@ -1576,19 +1576,19 @@ private:
 
   // 每拍：重建 + 发布。
   //
-  // **2026-11-08（批次 3）**：这里原本先调 `expireDynamic()`（动态轨过期→覆盖格置 unknown）。
+  // 这里原本先调 `expireDynamic`（动态轨过期→覆盖格置 unknown）。
   // 那条语义在改成 log-odds 累积后**已无任何作用**（rebuild 不再读 live_/unknown_idx_），
-  // 属"看着有时效保证、实际没有"的死逻辑，随批次 3 一并删除。
+  // 属"看着有时效保证、实际没有"的死逻辑，已与框层一并删除。
   // 现在的地图时效由两件事表达：`log_odds_p_decay`（证据随时间变弱）与
   // `/agc/map/valid`（感知源是否新鲜）—— 两者都是真的在起作用。
   void tick()
   {
-    // **地图拍**（2026-11-09 用户裁定）：证据更新在感知回调里做，快照生成与发布只在这里做。
-    // 改造前感知回调里 `if (rebuild()) publishMap();` 让地图实际按感知帧率（10 Hz）
+    // **地图拍**（用户裁定）：证据更新在感知回调里做，快照生成与发布只在这里做。
+    // 改造前感知回调里 `if (rebuild) publishMap;` 让地图实际按感知帧率（10 Hz）
     // 重建与发布，而 `rate_hz=2.0` 只控制 timer —— 配置与实际行为不一致，
     // 消费者看到的地图更新频率是设计值的 5 倍。
     //
-    // `rebuild()` 内含 `snapshot()`，而 `snapshot()` 推进 `occupied_now_`（迟滞记忆）。
+    // `rebuild` 内含 `snapshot`，而 `snapshot` 推进 `occupied_now_`（迟滞记忆）。
     // 因此**迟滞状态按地图帧推进**：与 `perception_quality.py` 按 `/agc/map` 帧
     // 统计稳定性的口径一致，不会出现"内部 10 Hz 翻转、对外 2 Hz 只留一个状态"。
     const bool changed = rebuild();
@@ -1623,7 +1623,7 @@ private:
   long implausible_fp_frames_{0};           // 画幅不合理（大前倾/退化）的帧数（诊断）
   long hit_rejected_{0};                    // 被可信半径拒掉的足迹点数（诊断）
   long published_changes_{0};               // 实际发布次数（诊断）
-  // free-space carving（2026-11-08 Q3）：相机地面投影 + 射程上限 + 诊断计数
+  // free-space carving：相机地面投影 + 射程上限 + 诊断计数
   bool carve_enabled_{true};
   std::string odom_topic_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
@@ -1642,13 +1642,13 @@ private:
   int cam_w_{0}, cam_h_{0};
   bool have_cam_info_{false};
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr sub_cam_info_;
-  // 诊断（2026-11-09）：负证据射线统计，用于查"误覆盖"与"跳变"的归因
+  // 诊断：负证据射线统计，用于查"误覆盖"与"跳变"的归因
   long carve_calls_{0};
   long last_rays_hit_{0};
   long last_rays_edge_{0};
   long last_shadow_skipped_{0};
   long last_logged_occupied_{-1};   // 上一次日志时的 occupied（算 up/down）
-  // 观测空窗衰减（Q19）
+  // 观测空窗衰减
   double stale_after_s_{3.0};
   // occupied 生命周期（ADR-0039）：超过该时长没有正向 hit ⇒ 削弱并退出 occupied
   double occupied_expire_s_{3.0};
@@ -1679,7 +1679,7 @@ private:
   long carve_cells_{0};             // 累计 carve 格数（诊断）
   std::string footprint_topic_;
   rclcpp::Subscription<agc_msgs::msg::ObstacleFootprintArray>::SharedPtr sub_footprints_;
-  // 三项诊断口径**必须分开**（2026-11-09 用户裁定）：合并成一个数会让
+  // 三项诊断口径**必须分开**（用户裁定）：合并成一个数会让
   // carve/hit 的分母随像素采样密度放大，把负证据强度系统性低估。
   long footprint_hits_{0};          // 累计**唯一格**命中数（carve/hit 的分母）
   long footprint_points_{0};        // 累计原始足迹点数（可信半径/越界过滤之后）
@@ -1693,7 +1693,7 @@ private:
   // `info.resolution`，契约不变）。`perception_resolution_` 是**证据层**分辨率，
   // 累积与 carving 全部在它上面做；规划层由它派生。
   double perception_resolution_{0.25};
-  // 证据层 → 规划层的整数倍关系（必须整除；见 `perceptionGeometry()`）。
+  // 证据层 → 规划层的整数倍关系（必须整除；见 `perceptionGeometry`）。
   int res_factor_{2};
   double inflation_robot_radius_m_{0.6};
   double inflation_radius_m_{1.0};
@@ -1729,7 +1729,7 @@ private:
   double last_source_s_{0.0};                      // 最近一次收到感知源的时刻
   uint64_t update_seq_{0};                         // 单调更新序号（实质重建 +1；ADR-0007）
   Grid grid_;
-  // 证据层快照（ADR-0042）：`rebuild()` 里由 `fine` 拷贝而来，供 `/agc/map/evidence`
+  // 证据层快照（ADR-0042）：`rebuild` 里由 `fine` 拷贝而来，供 `/agc/map/evidence`
   // 发布。**不 move**：派生规划层还要读 `fine`。
   std::vector<int8_t> evidence_snapshot_;
   // 本帧"完整可见"掩码（ADR-0042）：证据层尺寸，1 = 看得见。
@@ -1741,11 +1741,11 @@ private:
   //
   // **为什么需要它**：实例层直接往 `fine` 写 100，绕过了 `LogOddsGrid::observeHit`，
   // 于是那些格的 `hit_count_` 恒为 0 ⇒ `confidenceAt` 报 0。
-  // 实测症状：`occupancy_ratio` 有 11040 个非零格，而 `confidence` 只有 220 个 ——
+  // 症状：`occupancy_ratio` 有 11040 个非零格，而 `confidence` 只有 220 个 ——
   // 占据率说"这里有障碍"、置信度说"我什么都不知道"，两者自相矛盾。
   // 实例格的可信度应当来自**实例自身**（它已过 confirm_hits 门槛）。
   std::vector<float> instance_cell_confidence_;
-  // 每格最近一次观测的**帧号**（发布时按实测帧率换算成秒）。
+  // 每格最近一次观测的**帧号**（发布时按帧率换算成秒）。
   std::vector<long> last_seen_frame_;
   std::string last_hash_;
 

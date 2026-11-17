@@ -6,7 +6,7 @@
 //
 // 与 Nav2 collision_monitor 的两处关键差别（ADR-0045 的 #why）：
 // ① **启动即发零速**：本节点用定时器**无条件**周期发布，从未收到任何输入时也发零速；
-//    旧实现只在 cmd_vel 回调里跑判定，命令源缺失时一条消息都不发。
+// 旧实现只在 cmd_vel 回调里跑判定，命令源缺失时一条消息都不发。
 // ② **输入自身带时效**：命令 / 车体 / 地图 / 任务许可各自独立超时，超时即零速。
 //
 // 障碍输入**只有** `/agc/map`（任务1 的规划层地图）：不订阅 scan / 点云 / costmap，
@@ -238,7 +238,7 @@ private:
       in.map.origin_y = map_.info.origin.position.y;
       in.map.frame_ok = map_frame_ok_;
       in.map.stamp_s = map_stamp_s_;
-      // 尺寸自洽：`data.size()` 必须等于 `width*height`，否则逐格读取会越界。
+      // 尺寸自洽：`data.size` 必须等于 `width*height`，否则逐格读取会越界。
       const size_t expect = static_cast<size_t>(in.map.width) *
         static_cast<size_t>(in.map.height);
       if (in.map.data == nullptr || map_.data.size() != expect ||

@@ -167,7 +167,7 @@ def _obstacle_model_sdf(ob):
 
 # 地表装饰模型名（`agc_world.sdf` 里的**地面分层**：沥青环路 / 场坪 / 路缘石 / 车位线 /
 # 排水沟 / 碎石带 / 绿化带）。它们是**世界级视觉层**，不在任何地图 yaml 里，四张地图共用。
-# 2026-11-10 用户裁定「地板怎么是s18的，不需要，换成纯色就行」→ 地图可在自己 yaml 里
+# 用户裁定「地板怎么是s18的，不需要，换成纯色就行」→ 地图可在自己 yaml 里
 # 声明 `ground_style: plain`，运行期把这一族**从生成世界剥离**，只留基层 `ground_plane`。
 # 判据用**前缀**而不是逐个名字：新增地表件时无需再改这里（前缀族是既有分类，见技能
 # map-design 的 SCHEMA-AND-DERIVATION `#visual-vs-obstacle`）。
@@ -319,10 +319,10 @@ def generate_launch_description():
     tgt_m = target['model']
     tgt_s = target['spawn']
 
-    # F1（2026-10-31）：spawn 位可被上层（`main.launch.py` 由出生布局配置文件派生）显式覆盖；
+    # F1：spawn 位可被上层（`main.launch.py` 由出生布局配置文件派生）显式覆盖；
     # 缺省 **'auto'** = 用本文件读到的 car.yaml / target.yaml 值 → standalone 行为逐字不变。
     # 为什么需要这个口：世界 spawn 与 `/agc/scenario/reset` 的复位位置必须**同一组坐标**，
-    # 否则复位会把实体从出生点"挪走"（实测口径见 composition.apply_spawn_layout）。
+    # 否则复位会把实体从出生点"挪走"（口径见 composition.apply_spawn_layout）。
     def _spawn_arg(name, default):
         return DeclareLaunchArgument(
             name, default_value=str(default),
@@ -426,12 +426,12 @@ def generate_launch_description():
         # **实体存在性校验窗口**（秒）。与上面的"世界就绪上界"是**两个**判据：
         # 前者等 create 服务/时钟，后者等"实体真的出现在 scene/info 里"。
         #
-        # **为什么必须可配**：该值原先写死在 `scene_spawn_gate.py` 里（30 s）。实测
-        # `dense_map`（数百个障碍；下述实测取自 620 个的版本）加载时，`agc_car` 从 create 请求到出现在 `scene/info`
+        # **为什么必须可配**：该值原先写死在 `scene_spawn_gate.py` 里（30 s）。
+        # `dense_map`（数百个障碍；下述取自 620 个的版本）加载时，`agc_car` 从 create 请求到出现在 `scene/info`
         # 用了 **30.13 s** —— 紧贴 30 s 上限，差 0.13 s 就判失败。而 `agc_car` 其实已由
         # `world_bringup` 预创建（日志里 "already exists"），gate 只是在等确认。
         # 场景越密这个窗口越紧，写死等于让"世界大一点"变成"随机启动失败"。
-        # 默认 60 s（原写死 30 s 的两倍）：实测 `dense_map` 已用到 30.13 s，
+        # 默认 60 s（原写死 30 s 的两倍）： `dense_map` 已用到 30.13 s，
         # 30 s 没有余量。这是**上界**不是延时——实体一出现就立刻继续，不会空等。
         DeclareLaunchArgument(
             'spawn_verify_timeout_s', default_value='60.0',
@@ -505,7 +505,7 @@ def generate_launch_description():
                  '--verify-timeout-s', LaunchConfiguration('spawn_verify_timeout_s'),
                  # 车先、目标后：创建顺序即依赖顺序（目标 attach 依赖其存在）。
                  # 实体参数用 `=` 形式：位姿 x/y 常为负数，`--pose -15.0,…` 会被 argparse
-                 # 当成选项名而报 unrecognized arguments（实测）。
+                 # 当成选项名而报 unrecognized arguments。
                  '--entity=agc_car',
                  '--pose=%s,%s,%s,0,0,%s' % (kw['car_x'], kw['car_y'], kw['car_z'],
                                              kw['car_yaw']),

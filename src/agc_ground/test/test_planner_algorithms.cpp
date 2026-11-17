@@ -196,7 +196,7 @@ TEST(PlannerCells, FootprintBlocksUnknownInscribedAndLethalButNotCost)
 TEST(PlannerCells, CorridorBlocksOnlyLethal)
 {
   // 走廊只挡真实障碍。`99` 是膨胀环：在 dense_map 上相邻障碍的 99 环几乎相接，
-  // 把它算进走廊会让走廊阈值 >=1.5 m 时无解（实测）。
+  // 把它算进走廊会让走廊阈值 >=1.5 m 时无解。
   EXPECT_TRUE(corridorBlocks(CellBand::kLethal));
   EXPECT_FALSE(corridorBlocks(CellBand::kInscribed));
   EXPECT_FALSE(corridorBlocks(CellBand::kCost));
@@ -277,8 +277,8 @@ TEST(PlannerFootprint, RotationSweepsCornerIntoObstacle)
   std::vector<int8_t> cells(static_cast<size_t>(kN) * kN, 0);
   // 障碍占 x∈[0.7,0.8)、y∈[0.7,0.8) —— 距车心 ~0.99 m 的对角点。
   // 用单格 (0.75, 0.75) 会同时被两个航向覆盖；改放 y∈[0.7,0.8) 且 x∈[-0.1,0.0)：
-  //   朝 +x：局部 (u,v) = (-0.05, 0.75) ⇒ |v|=0.75 > 0.639 ⇒ 不碰
-  //   朝 +y：局部 (u,v) = (0.75, 0.05)  ⇒ |u|=0.75 <= 0.857 ⇒ 碰
+  // 朝 +x：局部 (u,v) = (-0.05, 0.75) ⇒ |v|=0.75 > 0.639 ⇒ 不碰
+  // 朝 +y：局部 (u,v) = (0.75, 0.05)  ⇒ |u|=0.75 <= 0.857 ⇒ 碰
   {
     const int ix = static_cast<int>(std::floor((-0.05 - kO) / kR));
     const int iy = static_cast<int>(std::floor((0.75 - kO) / kR));
@@ -868,8 +868,8 @@ TEST(PlannerDynamics, UniformAccelUsesVelocitySquaredDifference)
   //
   // 早先写成 `(v−v0)²/(2s)`：量纲对、数值系统性错误。
   // 手算可验：
-  //   v0=1.4, v=1.5, s=0.25  =>  正确 (1.5²−1.4²)/0.5 = 0.58
-  //                              旧式 (1.5−1.4)²/0.5 = 0.02（低估 29 倍）
+  //   v0=1.4, v=1.5, s=0.25  => 正确 (1.5²−1.4²)/0.5 = 0.58
+  // 旧式 (1.5−1.4)²/0.5 = 0.02（低估 29 倍）
   EXPECT_NEAR(uniformAccel(1.4, 1.5, 0.25), 0.58, 1e-9)
     << "旧式 (v−v0)²/(2s) 会给出 0.02";
   // 从静止起步：正确 4.5，旧式也 4.5（此点两者相同，不能作判据）
@@ -903,7 +903,7 @@ TEST(PlannerDynamics, AngularAccelLimitForcesSpeedReduction)
   // 为了留出判别余量，取 12 步（3.0 m）⇒ `dκ/ds ≈ 0.333`，
   // 于是 `sqrt(0.5/0.333) = 1.22 < v_cap = 1.5` —— **限速必然生效**。
   //
-  // 实测教训：早先取 60 步（15 m），`dκ/ds ≈ 0.058`、`v_wa = 2.93 > v_cap`，
+  // 教训：早先取 60 步（15 m），`dκ/ds ≈ 0.058`、`v_wa = 2.93 > v_cap`，
   // 限速根本不触发；把实现改成 `v_wa = 1e9` 测试仍全绿 —— **闸门是假的**。
   std::vector<Pose2D> poses;
   Pose2D cur;
@@ -929,7 +929,7 @@ TEST(PlannerDynamics, AngularAccelLimitForcesSpeedReduction)
   // 起点速度给 1.5（全速进入），这样剖面里**任何**低速都只能来自限速，
   // 而不是「从静止起步」。
   //
-  // 实测教训：早先传 `start_speed = 0`，于是 `vmin` 恒为 0（首点），
+  // 教训：早先传 `start_speed = 0`，于是 `vmin` 恒为 0（首点），
   // `vmin < v_cap - 0.1` 永远成立 —— 断言与实现无关，把限速删掉也不会红。
   const TimeParamResult tp = parameterizeTime(poses, p, p.v_cap);
   double vmin = 1e9;
@@ -1021,7 +1021,7 @@ TEST(PlannerSeam, FirstPointTurnIsNotADefect)
 {
   // 首点的航向是「车当前朝向」，第一段方向是「要走的方向」——
   // 两者不等是「先转向再前进」本身，不是缺陷。
-  // 实测：起点朝 +x、目标在 45° 方向时首点跳 0.3927 rad。
+  // 起点朝 +x、目标在 45° 方向时首点跳 0.3927 rad。
   std::vector<Pose2D> poses;
   Pose2D a;
   a.x = 0.0; a.y = 0.0; a.yaw = 0.0;
@@ -1060,7 +1060,7 @@ TEST(PlannerSeam, RotationAndPostRotationAreNotDefects)
 TEST(PlannerSeam, ResamplingPreservesRotationSegments)
 {
   // 重采样**不得**抽稀旋转段：旋转的弧长≈0，朴素弧长重采样会整个跨过它。
-  // 实测教训：一次 0.666 rad 的旋转在重采样后只剩 1 个点，
+  // 教训：一次 0.666 rad 的旋转在重采样后只剩 1 个点，
   // 航向跳变全部挤到接缝，被误判成"接缝不连续 0.44 rad"。
   std::vector<Pose2D> in;
   Pose2D a;
@@ -1127,7 +1127,7 @@ TEST(PlannerDubins, GeometricVerificationRejectsWrongCandidates)
   // **守护 Dubins 的几何复核**（而不是解析式本身）。
   //
   // 设计上，解析式写错时复核会丢弃该候选，正确的候选仍能通过 —— 所以
-  // 「只测最终路径」抓不住解析式的错误（实测变异：把法向符号取反，测试仍绿）。
+  // 「只测最终路径」抓不住解析式的错误（变异：把法向符号取反，测试仍绿）。
   //
   // 真正要锁住的是：**复核必须真的在过滤**。做法是断言「对所有测试用例，
   // 接受的那条候选都通过了 末端位置 / 末端航向 / 接缝 三项」——
@@ -1177,7 +1177,7 @@ TEST(PlannerDubins, GeometricVerificationRejectsWrongCandidates)
 TEST(PlannerDubins, CheckCatchesBadEndAndBadSeam)
 {
   // **直接测复核函数**，不经候选筛选 —— 否则"第一个候选恰好合法"会掩盖复核失效
-  // （实测变异：把复核改成"接受一切"，端到端测试仍然全绿）。
+  // （变异：把复核改成"接受一切"，端到端测试仍然全绿）。
   Pose2D to;
   to.x = 5.0;
   to.y = 0.0;
@@ -1226,7 +1226,7 @@ TEST(PlannerDubins, CheckCatchesBadEndAndBadSeam)
 TEST(PlannerParams, InconsistentTurnRadiusIsRejected)
 {
   // 转弯半径 < 1/kappa_max 时 Dubins 弧必然超曲率 —— 必须在参数层就拒绝，
-  // 而不是让现象伪装成"接缝不连续"（实测教训）。
+  // 而不是让现象伪装成"接缝不连续"（教训）。
   PlannerParams p;
   EXPECT_TRUE(validateParams(p).empty()) << validateParams(p);
   p.analytic_min_turn_radius_m = 0.3;   // 0.3 < 1/1.0
@@ -1535,7 +1535,7 @@ TEST(PlannerCorridor, LethalInBandIsMeasuredFromFootprintEdge)
 
 TEST(PlannerCorridor, InscribedBandDoesNotCountAsCorridorBlocker)
 {
-  // 这是本设计最反直觉、但实测决定成败的一条：`99` 不算走廊阻挡。
+  // 这是本设计最反直觉、但决定成败的一条：`99` 不算走廊阻挡。
   Grid grid;
   grid.setWorld(2.0, 0.0, 99);
   const GridView g = grid.view();

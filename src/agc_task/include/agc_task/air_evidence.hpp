@@ -1,9 +1,9 @@
 // air_evidence.hpp —— 空中跟踪误差 / hold / 观测延迟取证（**独立单元**）
 //
 // 从 `run_logger.cpp` 拆出（原文件 1,664 行，本单元约 250 行）。
-// 拆分纪律（plan 的已知坑）：`trackingErrorJson()` 与 `finalize()` 曾共享 16 个成员，
+// 拆分纪律：`trackingErrorJson` 与 `finalize` 共享成员会让状态出现第二份，
 // 故这里把**成员一起搬进本类**，`RunLogger` 只持有一个 `AirEvidence` 实例并通过
-// `air_.onOdom()` / `air_.json()` 调用——**不复制状态**（复制会造出第二份，两处必然漂移）。
+// `air_.onOdom` / `air_.json` 调用——**不复制状态**（复制会造出第二份，两处必然漂移）。
 //
 // 判据 / 口径见 `ADR-0006 的 #top`
 // 与 `ADR-0016 的 #top`；本文件只实现，
@@ -37,7 +37,7 @@ namespace agc_task
 ///
 /// * `onOdom` / `onRef` 累积并做仿真时间戳最近邻配对（容差 `pair_max_dt_s`）；
 /// * `onStatus` 取 `tracking_status` JSON 的 `frozen` 字段做**边沿**计数；
-/// * `json()` 产出 `summary.json` 的 `tracking_error_metrics` 块。
+/// * `json` 产出 `summary.json` 的 `tracking_error_metrics` 块。
 ///
 /// 全部是**派生诊断**，不参与任何终态 / 安全判定。
 class AirEvidence
