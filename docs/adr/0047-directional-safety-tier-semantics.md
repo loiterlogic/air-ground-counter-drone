@@ -222,7 +222,6 @@ ADR-0044 早已如实登记过征兆（"把 gap 加到 3.6 m，车中心沿直�
   [ADR-0046](0046-lateral-escape-capability-narrowing.md#top)（能力主张收窄、`slow_min_ratio = 1.0`）
 - 规划口径：[ADR-0013](0013-ground-planning-path-contract.md#top)（路径契约与质量门，占位器形态）、
   [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) (g)（未知空间策略与直连兜底）、
-  [ADR-0032](0032-pending-directions.md#top)（"小车地图全局规划"方向）
 - 地图与出生位：[ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top)（按地图派生出生位）、
   [ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top)（0.25 / 0.5 m 分层）、
   [ADR-0044](0044-dense-map-second-gap-widening.md#top)（间距 2.645 m、486 实体）
