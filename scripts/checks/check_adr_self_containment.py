@@ -89,9 +89,9 @@ def check_one(path):
             if not first.startswith(ALLOWED_STATUS):
                 problems.append('Status 取值非法：%r' % first[:40])
 
-    # 3) 结论行（新格式；存量篇目作为告警列出，不判失败）
+    # 3) 结论行（索引读这一行，缺即失败；ADR-0050 (a)）
     if not re.search(r'^>\s*\*\*结论\*\*', text, re.M):
-        warnings.append('缺「> **结论**」行')
+        problems.append('缺「> **结论**」行')
 
     # 4) 禁内容（跳过围栏代码块）
     stripped = re.sub(r'^```.*?^```', '', text, flags=re.S | re.M)
@@ -123,18 +123,12 @@ def main(argv=None):
         return 2
 
     bad = []
-    no_conclusion = []
     for f in files:
-        problems, warnings = check_one(os.path.join(args.adr_dir, f))
+        problems, _warnings = check_one(os.path.join(args.adr_dir, f))
         if problems:
             bad.append((f, problems))
-        if warnings:
-            no_conclusion.append(f)
 
-    print('核查 %d 篇（Status 单行 / 必备小节 / 禁内容）' % len(files))
-    if no_conclusion:
-        print('  告警：%d 篇尚未使用「> **结论**」行（索引暂取决策首段，见 ADR-0050）'
-              % len(no_conclusion))
+    print('核查 %d 篇（Status 单行 / 必备小节 / 结论行 / 禁内容）' % len(files))
     if bad:
         for f, problems in bad:
             for p in problems:

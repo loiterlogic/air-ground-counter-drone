@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 多 worker 隔离与扩容准入
 
+> **结论**：隔离单元是每 worker 一个 rootless user+net namespace、而非 ROS 域；清场只回收本 worker 的进程；准入口径改用 active 窗口，并行扩容仍 deferred。
+
 ## Status
 
 accepted（2026-11-02）

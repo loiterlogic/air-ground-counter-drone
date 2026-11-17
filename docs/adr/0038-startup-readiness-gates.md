@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 启动就绪门：以可观测判据替代固定秒数
 
+> **结论**：启动依赖只允许由可观测事实承载，固定秒数只作上界或可选下限；实体创建是事务、PX4 由事件链启动、复位失败有界重试。
+
 ## Status
 
 accepted（2026-11-10）
@@ -215,6 +217,5 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
   来**提前**报出"卡在哪一段"，但那是呈现层改造，不在本次范围。
 
 - **已实施的监督层收口**：`run_demo` 将启动阶段写成统一的 `[boot stage=… state=… elapsed_s=… retries=… reason=…]` 事件；监督器在 `ros2 launch` leader 提前退出时立即结束就绪等待，记录原始退出码、未就绪项与最近 launch 日志，避免把 world/spawn/PX4 的真实失败掩盖成整链超时。该监督层仍只消费既有服务、话题与启动进程状态，不改变任务入口或终态语义。
-
 
 - 外部对照：成熟 ROS 2 栈（Nav2 `nav2_lifecycle_manager`、`crazyswarm2`）都用 `wait_for_service` + 状态查询承载「是否就绪」，而不是固定 sleep；本仓 `lifecycle_manager_air` 沿用该范式，本篇补上的是**它之前**那一段。

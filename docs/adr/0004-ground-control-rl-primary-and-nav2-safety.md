@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 地面控制栈：RL 主控、Nav2 安全层与共享控制库
 
+> **结论**：地面由 RL 直接出速度、经既有安全层收敛到唯一执行口；跨域跟踪能力只在共享控制库实现一次；动作左右方向与净空量纲由本篇定死。
+
 ## Status
 
 accepted（2026-11-02）；部分 superseded by [ADR-0045](0045-ground-safety-layer-self-owned.md#top)、[ADR-0046](0046-lateral-escape-capability-narrowing.md#top)

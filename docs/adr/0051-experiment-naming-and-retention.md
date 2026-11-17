@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 实验命名与收录标准
 
+> **结论**：campaign 名 = 研究问题而非阶段；五条收录标准全满足才留；每个保留 campaign 必须有 README，索引与目录一致由门禁核对。
+
 ## Status
 
 accepted（2026-11-17）
