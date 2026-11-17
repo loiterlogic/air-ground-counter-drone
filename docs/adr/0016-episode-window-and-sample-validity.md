@@ -7,11 +7,9 @@ accepted（2026-11-02）
 
 ## 背景
 
-这些决定处理同一件事的三个断面：**一个 episode 的边界在哪**（窗口从哪开到哪关）、**窗口里的每个样本算不算数**
-（陈旧 / 缺数据不能冒充有效）、以及**跨 episode 的污染怎么挡住**（旧回合的命中、旧目标的近距观测、旧车位置不得
-拼进本回合）。病根一致：进程全过程被当统计窗口、`terminal_state` 被后到的任意状态覆写、陈旧 `scan` 按新 `odom`
-重复计数、**缺数据反而使指标更好**；捕获裁决无任务门、输入无寿命、`fired_` 不复位、消费侧不隔离。任何一条都会
-让「SUCCESS」与「0 失败率」失去意义。
+同一件事的三个断面：**一个 episode 的边界在哪**（窗口从哪开到哪关）、**窗口里每个样本算不算数**（陈旧 / 缺数据不能冒充有效）、**跨 episode 的污染怎么挡**（旧回合的命中、旧目标的近距观测、旧车位置不得拼进本回合）。
+
+病根一致：进程全过程被当统计窗口、终态被后到的任意状态覆写、陈旧扫描按新里程计重复计数、**缺数据反而使指标更好**；捕获裁决无任务门、输入无寿命、一次性标志不复位、消费侧不隔离。任何一条都会让「成功」与「零失败率」失去意义。
 
 ## 决策
 
@@ -27,37 +25,17 @@ accepted（2026-11-02）
 
 窗口分段使**预热 / 关闭时长不改变**窗口统计。
 
-### (b) 有效样本掩码（现行口径：`scan_frame_fresh_v2` + `window_valid_v2`）
+### (b) 有效样本掩码
 
-每拍（`odom` 回调）以该拍时刻 `t_now = now.seconds` 计算三个布尔量，计数关系
-`ticks_valid + ticks_invalid_scan + ticks_invalid_action == ticks_total` **不变**：
+每拍（里程计回调）以该拍时刻计算两个布尔量，计数关系 `有效 + 扫描无效 + 动作无效 == 总数` **不变**：
 
-- **`scan_fresh`** = **收到过 scan 帧**（`have_scan_frame_`）且 `t_now − scan_rx_s_ ≤ scan_max_age_s_`。
-  **不再**要求前向锥有有限回波 —— 「前向锥无回波」是**有效读数**（范围内无遮挡），不是缺数据。
-  旧口径（要求前向锥有有限回波）**已作废**：无障碍场景下它把整窗判为无效（实测 `s01` / `s08` 为
-  `ticks_invalid_scan = 396/396`）。
-- **`action_fresh`** = 「**状态已知**」（窗口内曾收到过 `collision_monitor_state`，其值即**当前**动作）**且安全层存活**
-  （唯一执行口 `/agc/ground/cmd_vel` = `collision_monitor` 的 `cmd_vel_out` 仍在新鲜窗口内）；
-  `action_max_age_s_` 的语义因此是**约束安全层存活证据的年龄**，**不再**约束 state 话题逐拍新鲜度。
-  旧口径（要求 `collision_monitor_state` 逐拍新鲜）**已作废**：Nav2 的 `state_topic` 是**边沿（动作变化）发布**、
-  非心跳，动作长期不变（如整场 `DO_NOTHING`）时一条都不发，逐拍门会把「状态一直是 X」误判为缺数据
-  （实测 full 无障碍场景 `ticks_invalid_action = ticks_total`）。
-- **`tick_valid = scan_fresh && action_fresh`**；计数规则：`!scan_fresh` → `ticks_invalid_scan`；否则
-  `!action_fresh` → `ticks_invalid_action`；否则 `ticks_valid`（其中 `triggered` 计 `triggered_ticks`，
-  `contact || ttc < ttc_min_s_` 计 `infeasible_ticks`）。`ticks_invalid_action` **保留**（语义 = 该拍
-  「安全层不存活 / 状态未知」）。
-- **净空**：有限回波取最小值；**无回波拍**记入 `clearance_no_return_ticks`（范围内无遮挡）。
-  `not_applicable.clearance` 改判「是否有新鲜 scan 帧」—— 全窗无回波时 `clearance_min_m` 仍为 `null`，
-  但 `clearance` **不再**标 not_applicable（已知 = ∞）。
-- **可标定参数**：`scan_max_age_s` / `action_max_age_s`（默认 `0.5 s`），由 launch **单一注入**
-  （契约 [#params](0020-package-boundaries-and-runtime-topology.md#params)），节点不得覆写。
-- **`proxy_v1` 计算逻辑保持不变**（触发判定仍用 `cm_action_ == 1 || == 2`），历史字段在有回波场景**逐值不变**。
-- **口径版本**：`definition_version` 记 `scan_valid_mask: "scan_frame_fresh_v2"`、
-  `shield_infeasible_rate_window: "window_valid_v2"`、`terminal_state: "first_terminal_latch_v1"`；
-  `command_attribution.definition_version = "raw_effective_v2"`（新增 `clearance_ticks` /
-  `clearance_no_return_ticks` / `clearance_at_intervention_ticks` / `clearance_at_intervention_no_return_ticks`）；
-  `metrics_comparability` 显式标注：无障碍场景的 `ticks_invalid_scan` / 动作长期不变场景的
-  `ticks_invalid_action` 由 100% 降为 ~0，**与旧口径不可逐值对照**。
+- **扫描新鲜** = **收到过扫描帧**且年龄 ≤ 门限。**不再**要求前向锥有有限回波——「前向锥无回波」是**有效读数**（范围内无遮挡），不是缺数据。旧口径把无障碍场景整窗判为无效。
+- **动作新鲜** = 「**状态已知**」（窗口内曾收到过安全层状态）**且安全层存活**（唯一执行口在新鲜窗口内）。因此该门限约束的是**安全层存活证据的年龄**，**不再**约束状态话题逐拍新鲜度。旧口径要求逐拍新鲜已作废：该状态话题是**边沿发布**、非心跳，动作长期不变时一条都不发，逐拍门会把「状态一直是 X」误判为缺数据。
+- **本拍有效 = 扫描新鲜 ∧ 动作新鲜**；计数规则：先判扫描、再判动作，否则计有效（其中触发拍与不可行拍分别计数）。「动作无效」计数**保留**（语义 = 该拍安全层不存活 / 状态未知）。
+- **净空**：有限回波取最小值；**无回波拍**单独计数（范围内无遮挡）。「不可用」判定改为「是否有新鲜扫描帧」——全窗无回波时最小净空仍为 `null`，但净空本身**不再**标不可用（已知 = ∞）。
+- **可标定参数**：两个年龄门限（默认 0.5 s），由 launch **单一注入**，节点不得覆写。
+- **代理口径的计算逻辑保持不变**，历史字段在有回波场景**逐值不变**。
+- **口径版本**：产物 `definition_version` 记三项（扫描掩码 / 窗口可行性率 / 终态锁存）与命令归因版本；`metrics_comparability` 显式标注：无障碍场景的扫描无效计数与动作长期不变场景的动作无效计数由 100% 降为近零，**与旧口径不可逐值对照**。
 
 ### (c) 终态锁存（首个终态）
 
@@ -86,66 +64,37 @@ accepted（2026-11-02）
 
 ### (f) 捕获事件的 episode 身份：单一来源 `/agc/task/episode`
 
-- **任务窗口门控**：`capture_adjudicator` 订 `/agc/task/state`，**仅当** `state == GROUND_APPROACH`（有效任务窗口）
-  **且**输入新鲜**且**身份匹配时才允许产出捕获命中。
-- **输入寿命与身份**：`car_max_age_s`（默认 `0.5`）、`target_max_age_s`（默认 `0.5`）、`confidence_min`（默认 `0.5`）、
-  `required_target_id`（默认 `""` = 不校验身份）。源停 / 超龄 / `confidence < confidence_min` → 判失效**不产出**
-  （含不发布作用包络）；`required_target_id` 非空时 `target_id` 不匹配 → **不产出**。
-- **episode 一次性复位**：`fired_` 与标注消费态（`last_skip_label_`）随 episode 变化复位，使连续回合可**独立命中**。
+- **任务窗口门控**：裁决器订阅任务状态，**仅当**处于接近态（有效任务窗口）**且**输入新鲜**且**身份匹配时才允许产出捕获命中。
+- **输入寿命与身份**：车 / 目标年龄门限、最低置信度、可选的目标身份校验。源停 / 超龄 / 低置信 → 判失效**不产出**（含不发布作用包络）；身份校验开启时不匹配即**不产出**。
+- **episode 一次性复位**：一次性标志与标注消费态随 episode 变化复位，使连续回合可**独立命中**。
 - **配套事件（不改冻结 9 消息 ABI）**：`/agc/task/capture_event`（`std_msgs/String`，`transient_local`，**非**命令者），
   值 `CAPTURE_NET ep=<epoch> t=<ros_sec> target=<id>`（可解析）；`/agc/task/capture_hit` **仍恰为** `CAPTURE_NET`；
   `capture_evidence` 保留。参数 `capture_event_topic`（默认 `/agc/task/capture_event`）。
-- **身份单一来源**：`ep` 取 `task_manager` 发布的 `/agc/task/episode`（`std_msgs/Int32`，`transient_local`），
-  同时作为 `shot_id` 的 epoch 前缀与新 episode 的火控复位触发（`onEpisodeId`）；参数 `episode_topic`
-  （缺省 `/agc/task/episode`，单一注入）；**`have_episode` 之前不允许开火**（杜绝无身份事件）。
-  旧口径（`ep` = 物理 `/agc/scenario/reset_epoch`）**已作废**：启动期「initial gated reset」与 `task_manager`
-  自身 reset 双复位竞态会让物理 epoch 再 +1，消费侧按 `ep != episode_epoch_` 静默拒收命中 —— 实测
-  `w7-rl-b/20261021-w7-rl-b-104120-1456`（40 episodes）中 4 个回合共 **41 次命中事件被丢弃**，7 个「initial 在最后」
-  的回合**全部 TIMEOUT、0 成功**。修复后 `w7-rl-b/20261021-w7-rl-b-132023-5915` 三个原错位序回合全部转
-  `INTERCEPT_CONFIRMED`（`shot=1-*`，物理 reset epoch 为 2）。
-- **拒收不再静默**：`task_manager` 对 `ep != episode_epoch_` 的配套事件加**限频告警**（2 s）。
+- **身份单一来源**：episode 标识取任务层发布的 episode 话题（transient_local），同时作为射击 id 的 epoch 前缀与新 episode 的火控复位触发；参数单一注入；**在获得 episode 之前不允许开火**（杜绝无身份事件）。
+- 旧口径（用**物理复位 epoch** 作身份）**已作废**：启动期「初始门控复位」与任务层自身复位存在双复位竞态，会让物理 epoch 再多 +1，消费侧按不匹配静默拒收命中——实测整批里有多个回合的命中事件被丢弃，其中「initial 在最后」的回合**全部超时、零成功**；改用任务层身份后这些回合全部转为拦截成功。
+- **拒收不再静默**：对身份不匹配的配套事件加**限频告警**。
 - **消费侧隔离**：`task_manager` 订阅 `capture_event`（`transient_local`）结算 capture（**不再消费裸 `capture_hit`**），
   解析 `ep`，**仅当 `ep == episode_epoch_`** 才接受，不匹配 → 拒收。jam 仍订 `/agc/task/jam_confirm`
   （**保持** `JAM_*` 值，**不**追加 factor）；因不含 `ep`，以「已存在本 episode（`start` 后到达）**且**非 start 前」
   为门槛：`episode_epoch_ < 0` 的 jam 一律忽略；`start` 成功**清空** `capture_reason_` / `jam_reason_` 并记录本 episode
   `episode_epoch_`。
-- **先命中者胜按事件时刻**：分别记录最近一次**有效** capture / jam 事件的到达时刻（`capture_rx_` / `jam_rx_`），
-  两者并存时取**更早**者结算，**不再固定 capture 优先**（`JAM_*` 亦可先胜）。
+- **先命中者胜按事件时刻**：分别记录最近一次**有效**捕获 / 干扰事件的到达时刻，两者并存时取**更早**者结算，**不再固定捕获优先**（干扰亦可先胜）。
 
 ### (g) 连续跟踪 dwell：逐拍判据、分类中断、分段有效时长
 
-`GROUND_APPROACH` 分支内（capture / jam 结算之后）改为**逐拍显式判据**：
+在接近态分支内（捕获 / 干扰结算之后）改为**逐拍显式判据**：
 
-- **本拍合法性**：`car_age`（由 `last_car_odom_rx_` 到达时刻算）→ `car_ok`（`have_car_ && 0 ≤ age ≤
-  car_odom_max_age_s_`）；`range_ok = have_target_ && car_ok && 水平距 ≤ d_track_`。
-- **已有活跃 dwell 逐拍连续性检查**：任一条不满足即**中断清零** —— `epoch` 变化（`EPOCH_CHANGED`）/
-  `have_target_ == false`（**含空数组**，`TARGET_LOST`）/ 目标失效（`TARGET_STALE` / `TARGET_LOW_CONF`）/
-  车 odom 失效超龄（`CAR_ODOM_STALE` / `CAR_ODOM_MISSING`）/ 换 `target_id`（`TARGET_ID_CHANGED`）/
-  包络外（`RANGE_EXCEEDED`）/ 任务暂停（`TASK_PAUSED`，`onAbort` 内先中断活跃 dwell）。
-- **无活跃 dwell 且本拍合法** → 起新 dwell（换 id / epoch 变化后**从 0 重算**，杜绝跨段累计）。
-- **分段有效时长记录**：`dwell_segment_start_`（当前有效段起点，与 `dwell_start_` 同步）、
-  `last_dwell_segment_s_`（刚被中断那段时长）、`dwell_valid_total_s_`（本 episode 累计有效时长）；
-  `interruptDwell(t, reason)` 结算 `seg = (t − dwell_segment_start_).seconds`，并入累计后发布中断事件再清零。
-- **成功语义不降级**：成功仍为「**连续** `t_dwell` 有效」（`dwell_start_` 未被中断即
-  `(t − dwell_start_) ≥ t_dwell_s`）→ `tracking_milestone_met_ = true` + `enterTerminal(TRACKING_SUCCESS,
-  "tracking_milestone")`。**不**改为累计接近时长，**不**降低阈值。
-- **参数与事件**：`car_odom_max_age_s`（默认 `1.0`，车地面 odom 寿命门）、`dwell_event_topic`
-  （默认 `/agc/task/dwell_event`），经 `config/base.yaml` 单一注入；话题 `std_msgs/String`、depth 10、**非**命令者，
-  事件串：起始 `DWELL_START ep=<int> target=<id>`、中断
-  `DWELL_INTERRUPT ep=<int> reason=<REASON> seg=<%.3f> total=<%.3f>`。
-- **实测**：空数组跨段 → `TARGET_LOST seg=1.000 total=1.000` 且重获后 1.0 s **仍非** `TRACKING_SUCCESS`
-  （`no_early_success`），再续 1.5 s 才成功；换 id → `TARGET_ID_CHANGED seg=1.000`；停发 odom →
-  `CAR_ODOM_STALE seg=1.450`；`epoch += 7` → `EPOCH_CHANGED seg=1.000`；有效段 1.2 s 后置空 →
-  `DWELL_INTERRUPT seg=1.200 total=1.200`。证据
-  `experiments/mission-eval/20261016-w6-r023-0/metrics/r023.json`（6/6）与
-  `experiments/mission-eval/20261016-w6-r021-0/metrics/r021.json`。
+- **本拍合法性**：车里程计年龄在门限内；目标存在且车有效且水平距 ≤ 跟踪距离。
+- **已有活跃驻留逐拍连续性检查**：任一条不满足即**中断清零**——epoch 变化、目标缺失（**含空数组**）、目标失效（过期 / 低置信）、车里程计失效超龄、换目标身份、包络外、任务暂停（中止时先中断活跃驻留）。
+- **无活跃驻留且本拍合法** → 起新驻留（换身份 / epoch 变化后**从 0 重算**，杜绝跨段累计）。
+- **分段有效时长记录**：当前有效段起点（与驻留起点同步）、刚被中断那段的时长、本 episode 累计有效时长；中断时结算该段时长、并入累计后发布中断事件再清零。
+- **成功语义不降级**：成功仍为「**连续**驻留时长 ≥ 阈值」（起点未被中断）→ 置里程碑标志 + 进成功终态。**不**改为累计接近时长，**不**降低阈值。
+- **参数与事件**：车里程计寿命门限与驻留事件话题经配置单一注入；事件话题为字符串、**非**命令者，事件串含起始与中断两类（中断带原因、该段时长与累计时长）。
+- **验证**：空数组跨段、换目标身份、停发里程计、epoch 变化、有效段后置空五类用例均按预期中断并给出正确分段时长；重获目标后**不会**过早成功。
 
 ### (h) ABI / 命令者边界
 
-新增话题均为 `std_msgs` 状态 / 事件（**非**命令者）；**未改**契约**冻结 9 消息** / 服务字段与顺序；
-`/agc/task/capture_hit` 取值仍恰为 `CAPTURE_NET`；**未新增第二 ROS 命令者**，**未改**唯一执行口语义；
-**不引入** `bt_navigator`（`task_manager` 仍是自研确定性 C++ 状态机）。物理 reset epoch 仍用于 dwell 连续性
-（`current_epoch_`）与感知 / 复位簿记，**不**被 episode 身份改动替代。
+新增话题均为标准消息型的**状态 / 事件**（**非**命令者）；**未改**契约冻结 9 消息 / 服务的字段与顺序；命中话题取值仍恰为单一标签；**未新增第二 ROS 命令者**，**未改**唯一执行口语义；**不引入**行为树（任务层仍是自研确定性 C++ 状态机）。物理复位 epoch 仍用于驻留连续性与感知 / 复位簿记，**不**被 episode 身份改动替代。
 
 ## 不做什么（边界）
 
@@ -157,9 +106,9 @@ accepted（2026-11-02）
   （`capture_hit` 必须**恰为** `CAPTURE_NET`）。
 - **不**为 jam 统一新增带 `ep` 的配套事件（会改变 `JAM_*` 口径、破坏已验收的 jam 侧）；jam 侧只能以「start 后到达」
   为门槛（**如实限制**），若后续 jammer 能带 `ep` 可升级为强匹配（另项）。
-- **不**取消 `ep` 校验（会破坏 episode 隔离，旧事件可结算新 episode）。
+- **不**取消 episode 身份校验（会破坏 episode 隔离，旧事件可结算新 episode）。
 
-## Considered Options
+**被否方案**：
 
 - **继续用进程全时长口径** —— 被否：预热 / 关闭使统计漂移、缺数据使指标虚高。
 - **不设掩码、陈旧 scan 按新 odom 重复计数** —— 被否：重复计数虚增不可行率。
@@ -176,13 +125,21 @@ accepted（2026-11-02）
   无障碍 / 动作长期不变场景由「整窗无效」转为**有效**（`shield_infeasible_rate_window` 分母首次可用）；
   终态锁存为**首个**终态；无任务 / 无 scan **拒绝**生成可用评价；捕获事件的产生方与消费方共享同一身份来源，
   启动复位顺序不再影响结算且身份错位有显式告警；dwell **不**跨段 / 跨目标 / 跨 episode 累计。
-- **代价 / 限制**：窗口计数依赖 **`odom` 拍驱动**（无 `odom` 则无拍）；合成 harness 的 `/clock` 为 20 ms 拍步进，与墙钟 / GZ 物理步长存在差异；`capture_event` 的 `ep` 语义由「物理 reset epoch」变为「task episode id」，历史 run 的事件 ep 与新语义**不可逐值对照**；jam 侧无 `ep` 只能以「start 后到达」为门槛。
+- **代价 / 限制**：窗口计数依赖**里程计拍驱动**（无里程计则无拍）；合成台架的时钟步进与物理步长存在差异；事件的 episode 语义由「物理复位 epoch」变为「任务 episode」，历史 run 的 ep 与新语义**不可逐值对照**；干扰事件不带 episode 标识，只能以「start 后到达」为门槛（如实限制）。
 - **未决 / 后续**：剩余超时（观测饥饿 / hold 正反馈、火控解算偏差、包络不满足）另行诊断；
   判据分支的确定性由契约证据保证（风险置信度：高），真实火控 / 弹道整链对拍留待后续。
 
+## 代码位置
+
+- 窗口与掩码：`src/agc_task/src/run_logger.cpp`
+- 捕获身份与消费隔离：`src/agc_task/src/task_manager.cpp`、`src/agc_task/src/capture_adjudicator.cpp`
+- 驻留判据：`src/agc_task/src/task_manager.cpp`（`interruptDwell`）
+- 参数与事件话题：`src/agc_task/config/base.yaml`、`/agc/task/dwell_event`、`/agc/task/capture_event`、`/agc/task/episode`
+- 核查：`scripts/checks/check_episode_window_samples.py`
+
 ## 参考
 
-- 评审风险：**捕获跨回合污染**、**连续跟踪判据**、**统计窗口与异步快照**（评审快照已于 2026-11-06 退役，见 [ADR-0033](0033-review-snapshot-retirement.md#top)）
+- 评审快照退役：[ADR-0033](0033-review-snapshot-retirement.md#top)
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)、
   [#params](0020-package-boundaries-and-runtime-topology.md#params)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、
   [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
@@ -191,4 +148,4 @@ accepted（2026-11-02）
   [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（`proxy_v1` / `gz_contact_v1` 口径）、
   [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定）
-- 实现：`run_logger.cpp` / `task_manager.cpp` / `capture_adjudicator.cpp` / `check_episode_window_samples.py`
+
