@@ -40,18 +40,17 @@ accepted（2026-11-02）
 PX4 而不设变量时用其文档化兜底。上述范围澄清**不**要求改 standalone 代码。
 
 <a id="evidence"></a>
-### (b) 证据与版本边界（先分类，再下结论）
-历史实现声明（「PX4 目标可构建」「launch 语法通过、mixer 稳定且实例 / 主种子可区分」）在 2026-10-26
-审查时**找不到可定位的执行记录**，标为**未核验**—— 不因此断言当时没跑过，也不得把新证据回填成当时
-已验证。版本归属四档，缺材料不得强标：`verified_pre_seed_protocol`（有源码 / 二进制快照能证明旧实现）、
-`seed_protocol_not_attested`（只有历史叙述）、`seed_protocol_candidate_unvalidated`（当前工作区）、
-`seed_protocol_v1_attested`（满足下列全部保存与日志条件后）。
+### (b) 证据版本归属：有材料才升档
 
-升到 `seed_protocol_v1_attested` 须同时保存：主仓 HEAD + tracked diff + 相关 untracked 内容 / 哈希、
-配置与安装后实际执行文件指纹、PX4 上游 HEAD / 子模块 / 完整 dirty 清单、补丁、源码及二进制哈希，
-且运行 manifest 与 own/intruder 的 GPS seed 日志一致。历史科研确证 / pilot / 测量 P1/P2 **保留原件、
-原 gate 与原 verdict**，审计表只加版本归属、不回写历史 manifest。**种子噪声流可追溯 ≠ 整链确定性**：
-seed 内调度 / 执行重复仍是实验设计的一部分，不能删除重复后称为完全复现。
+种子协议的版本状态分四档，**缺材料不得强标**：`verified_pre_seed_protocol`（有源码 / 二进制快照能证明旧实现）、
+`seed_protocol_not_attested`（只有历史叙述）、`seed_protocol_candidate_unvalidated`（当前工作区）、
+`seed_protocol_v1_attested`（下列材料齐备且实测核对通过）。
+
+升到 `seed_protocol_v1_attested` 须同时保存：主仓 HEAD + tracked diff + 相关 untracked 内容 / 哈希、配置与
+安装后实际执行文件指纹、PX4 上游 HEAD / 子模块 / 完整 dirty 清单、补丁、源码及二进制哈希，且运行 manifest
+与 own / intruder 的 GPS seed 日志一致。历史结论**保留原件、原 gate 与原 verdict**，只加版本归属、不回写历史
+manifest。**种子噪声流可追溯 ≠ 整链确定性**：seed 内调度 / 执行重复仍是实验设计的一部分，不能删除重复后
+称为完全复现。
 
 ### (c) 运行前清场（环境残留）
 `episode_runner` 在 `Popen` **之前**调用 `sweep_stale_processes`（本 run 进程尚未创建 ⇒ 命中者必为
@@ -61,28 +60,20 @@ seed 内调度 / 执行重复仍是实验设计的一部分，不能删除重复
 `stale_swept_cmds` + 该次 run 日志追加「清场」行。诱饵 / 负例测试：`install/agc_*` 诱饵与「桥 +
 `agc_world`」诱饵**被清**；无 `agc` 守卫的桥、非 AGC 进程、仅命令行提及字符串的 shell **存活**。
 
-**2026-11-10 续：`run_demo.sh stop` 也做孤儿回收。** 原 `stop` 只按 `current.json` 登记的
-PGID 回收，而**外部终止**（工具宿主只杀 leader / 终端被关 / Ctrl-C 落在 supervisor 而非进程组）
-会让子进程逃出该组、并可能把 supervisor 卡在收尾（实测 39288 卡了 1 分 55 秒）。此时 `stop`
-幂等返回"上一次演示已结束，无进程组成员"，而 preflight 同时报"有 34 个残留进程"——两条信息
-互相打架，使用者只能手动 `kill` 一串 PID。
+`run_demo.sh stop` 在按 `current.json` 登记的 PGID 回收**之后**追加一轮孤儿回收。外部终止（宿主只杀
+leader / 终端被关 / Ctrl-C 落在 supervisor）会让子进程逃出该组，此时只按 PGID 回收会报「已结束」而
+preflight 同时报残留，两条信息互相打架。实现约束：
 
-修复：`stop` 在按 PGID 回收**之后**追加一轮 `common.reap_orphan_processes()`：
+- 判定复用 `project_processes()` 的**同一套** 7 类特征规则（不另写第二份匹配表，否则 preflight 报 N 个、
+  stop 只收 M 个）；
+- **显式排除** `current.json` 登记 PGID 的成员——运行中的实例绝不被误杀；
+- 两段式信号：SIGTERM（给 run_logger / PX4 落盘机会）→ 等待 → SIGKILL；
+- **僵尸算已清理**（已回收、不再执行代码），否则每次正常退出都报残留，使用者会学会忽略这条警告；
+- **跳过判据是「实例实际已死」（无进程组成员 + supervisor 已退出），不是 `state` 字段**——外部终止会留下
+  `state=running` 但组已空的陈旧记录，那恰恰是要清理的场景。
 
-* 判定复用 `project_processes()` 的**同一套** 7 类特征规则（不另写第二份匹配表，
-  否则 preflight 报 N 个、stop 只收 M 个，没人知道差在哪）；
-* **显式排除** `current.json` 登记 PGID 的成员——正在运行的实例绝不被误杀；
-* 两段式信号：SIGTERM（给 run_logger / PX4 落盘机会）→ 等待 → SIGKILL；
-* 僵尸算已清理（已被回收、不再执行代码）——否则每次正常退出都报"仍有 N 个未退出"，
-  使用者会学会忽略这条警告，比不报更糟。
-
-**跳过判据是"实例实际已死"（无进程组成员 + supervisor 已退出），不是 `state` 字段**：
-外部终止会留下 `state=running` 但组已空的**陈旧记录**，那恰恰是要清理的场景；只看状态字段
-会在该场景静默跳过（实测踩到）。
-
-`/dev/shm/fastrtps_*` **不**由 runner 自动清（清场只保证本项目进程已退出，无法保证机器上无其它 DDS
-系统 ⇒ 自动删段有误伤风险），仍为**人工 ops 前置**。实测段数随 run 数大致线性增长（单 run 约余 100
-段，累积数百段曾致 SHM 端口初始化失败），7 个 run 从 221 → 363 无初始化失败。
+`/dev/shm/fastrtps_*` **不**由 runner 自动清（无法保证机器上无其它 DDS 系统，自动删段有误伤风险），仍为
+**人工 ops 前置**。段数随 run 数大致线性增长（单 run 约余 100 段，累积数百段曾致 SHM 端口初始化失败）。
 
 ### (d) PX4 错峰（主修复）
 own PX4 默认延时 **12 s → 25 s**，intruder **25 s → 35 s**：25 s 避开启动发现风暴，own 作为该 agent
@@ -90,15 +81,10 @@ own PX4 默认延时 **12 s → 25 s**，intruder **25 s → 35 s**：25 s 避�
 创建 participant（25/25 同时启动实测 own+intruder 双双 `create entities failed`）。launch 参数
 `own_px4_delay_s` / `intruder_px4_delay_s` 保留，供 A/B 与回退。
 
-> **2026-11-10 续（[ADR-0038](0038-startup-readiness-gates.md#top)）**：本条要规避的**约束不变**
-> （两个 uXRCE 参与者不得并发创建），但**实现手段**从「错开 10 秒」改为「等前者真的开始发数据」：
-> 己方 PX4 等 `/agc/sim/entities_ready`（实体已确认存在），入侵者 PX4 等己方 `/agc/air/odom` 新鲜
-> （= own 的 participant 已建立、EKF 在发数据）。因果链比时间差更准确——它保证的是**先后**，
-> 而不是"大概错开了"。两个延时参数默认值改为 **0**，降级为可选下限。
-
-> **2026-11-10 续**：本节结论（warmup 无额外收益、默认关闭）不变；[ADR-0038](0038-startup-readiness-gates.md#top)
-> 进一步把它与 lifecycle 的启动解耦——`air_lifecycle_prewarm` 同样降级为可选优化，不再是
-> `lifecycle_manager` 的启动前提。
+> **现行手段是就绪门，不是固定错峰**（[ADR-0038](0038-startup-readiness-gates.md#top)）：约束不变（两个 uXRCE
+> 参与者不得并发创建），但「等前者真的开始发数据」比「错开 10 秒」准确——己方 PX4 等 `/agc/sim/entities_ready`，
+> 入侵者 PX4 等己方 `/agc/air/odom` 新鲜。两个延时参数默认值改为 **0**，降级为可选下限；`air_lifecycle_prewarm`
+> 同样降级为可选优化，不再是 `lifecycle_manager` 的启动前提。
 
 ### (e) 可选 sacrificial SIH warmup（默认关闭）
 `main.launch.py` 保留一个**不参与任务**的 SIH PX4 warmup（`-i 3`、`PX4_SIMULATOR=sihsim`、
@@ -146,39 +132,19 @@ Box-Muller 流，**不用** libc 的进程全局 `rand`：变量未设 = 确定�
   且与 `now` 偏差 ≤ `stamp_max_skew_s`（单一真源 `src/agc_air/config/air.yaml`，默认 **5.0 s**）；
   超界即**拒发该帧 + 一次性如实告警 + 重锚**，**不静默替换时间戳**。EKF `reset_counter` 变化同样触发
   重锚（局部原点 / 姿态跳变时世界坐标须重新标定）。
-- **消费端不替代生产者**：`air_perception.cpp` 对入站 `Header.stamp` 加 `sec < 0` **前置守卫**
-  （拒收 + 一次告警），只防崩溃、**不是根因修复**—— 时间戳的正确性责任仍在生产者侧。
+- **消费端不替代生产者**：消费侧对入站 `Header.stamp` 可加守卫（拒收 + 一次告警），只防崩溃、**不是根因
+  修复**——时间戳正确性的责任仍在生产者侧。
 
-**证据**：修后 `negative time point` 崩溃 0、`px4_adapter` 映射告警 0；EKF 复位计数逐次重锚记录。
-**未决（如实登记）**：修后**观测链仍间歇**（`standoff_follower` 目标过期冻结），疑为机体固连前视
-偏航丢目标—— 该现象**本轮不修**，属研究问题，交接给 [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)。
-PX4 四元数字段序 `[w,x,y,z]` 的处置见 [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)，本篇不重复。
+**未决（如实登记）**：观测链仍间歇（`standoff_follower` 目标过期冻结），疑为机体固连前视偏航丢目标；该现象
+属研究问题，见 [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)。PX4 四元数字段序 `[w,x,y,z]`
+见 [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)，本篇不重复。
 
 ### (j) 保存与提交边界
 主仓保存**小补丁**、`toolchain/README.md` 保存**唯一 pin 清单**、外部 PX4 工作树继续忽略。补丁必须
 能从清单基准还原（不能只保存本机绝对路径）；校验须覆盖补丁 sha256、应用后源内容、全部意外
 dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（`toolchain_pin_check.py` 的
-`local_patches` 项）。P3 基于显式 dirty 基线执行、无须先提交；**不自动** commit / push / merge /
-切分已有补丁，同一文件跨组改动需人工审阅后选择性提交。
-
-<a id="p3"></a>
-### (k) P3 执行顺序与门
-1. **先补前置验证**：校验保存的补丁，补齐 seed 派生与 launch 注入、实际 GPS RNG 的同 seed 重启 /
-   异 seed / 私有状态 / 非法值 / 零值验证；扩展 checker 并验证正常 / 篡改 / 额外 dirty 负例；对含补丁
-   的 GPS 模块作**有可定位编译步骤**的构建（禁止零编译 no-op 或旧二进制替代）；保存输入 / 产物对应
-   关系后显式更新 README 二进制 pin，再重跑校验。
-2. **再实现并验证记录器**：先研究同版本 run_logger 回调、`task_manager` 状态发布时间与既有 gtest
-   结构；新指标独立字段、逐区间账本与完整性审计；ABI 与旧统计字段原语义保留；端到端验证必须覆盖
-   正常 ROS 回调链，不能只测孤立数学函数。
-3. **最后两次 GUI 工程验证**：前两项通过且无额外异常后，串行 full / d3d12，P1
-   `s15/p1_coop/seed5` 一次、P2 `s08/p2_rl_high/seed0` 一次，总预算 2 attempts、infra 重试 0。这是
-   **工程验证**，不是模式 pilot / 等价或科研样本；失败尝试不以补跑替代。第一场同时完成 seed 运行证据
-   核对，缺失或不符则第二场不启动；无 GUI 或渲染后端不符则回报，**不改用 headless**。
-4. **交回新设计草案**：覆盖 [ADR-0021](0021-gui-headless-equivalence.md#top) 的全部待办；草案标
-   `draft_pending_codex_review`，**不得自动冻结**执行计划。缺测处理先采用保守门：任何 mission 的新
-   FCO 存在未知区间或拒算，正式门**不得**宣布等价；保留该任务及识别界，不做 available-case 删除。
-   前置失败须阻塞后续；需要改 PX4 RNG / seed 协议或控制行为则交回裁定，不在本单试改。Gate 仍为
-   `not_evaluable_as_specified`；正式等价、新 pilot、headless 规模统计与扩容均须后续独立派工。
+`local_patches` 项）。补丁基于显式 dirty 基线执行、无须先提交；**不自动** commit / push / merge / 切分已有补丁，同一文件跨组
+改动需人工审阅后选择性提交。
 
 ## 不做什么（边界）
 - **不**改 PX4 源码 / 子模块 SHA / agent 版本（放宽 1 s 预算命中 pin 红线；若要做须另立 ADR +
@@ -188,10 +154,10 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
 - **不**用 watchdog 重启 own PX4（被 SIGKILL 后 gz 模型失去控制会失稳 / 坠落，重挂很可能接上已失稳
   模型并牵连 arm / 起飞时序）。
 - **不**重试至成功、**不**把 infra 记为成功（改写终态语义，违反与 infra 单列原则）。
-- **不**由 runner 自动清 `/dev/shm`；**不**以清场替代多 worker 隔离；**不**宣称「种子流可追溯」
-  等于整链确定性。
+- **不**由 runner 自动清 `/dev/shm`；**不**以清场替代多 worker 隔离；**不**宣称「种子流可追溯」等于整链确定性。
 
-## Considered Options
+**被否方案**：
+
 - **只放宽 PX4 1 s 预算** —— 根治且近 100% 成功，但命中 pin 红线，需独立 ADR / patch / 构建 / pin 更新。
 - **只依赖 runner 重试** —— 被否：持续偏高时 4/4 全失败（own 1.47 / 1.79 / 2.14 / 2.53 s），重试解决
   的是**间歇**尖峰而非持续污染。
@@ -201,19 +167,14 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
 - **清场扫整条命令行子串** —— 被否：会误杀仅提及这些字符串的 shell。
 
 ## Consequences
-- **正面**：整链在连续冷启动下可复现地进入 1 s 内（A4 no-warmup 5/5：own 694.0–703.5 ms、
-  intruder 742.1–750.4 ms；A7 最终默认配置 own 701.3 / 701.2 ms、intruder 737.2 / 751.0 ms，均
-  `INTERCEPT_CONFIRMED`、`create entities failed` 0、infra 0）；间歇 infra 由「整轮作废 / 人工重跑」
-  降级为自动恢复且逐次可审计；无需改 PX4 pin。
+- **正面**：整链在连续冷启动下可复现地进入 1 s 内（own 694–704 ms、intruder 737–751 ms，`create entities
+  failed` 0、infra 0）；间歇 infra 由「整轮作废 / 人工重跑」降级为自动恢复且逐次可审计；无需改 PX4 pin。
 - **代价 / 限制**：启动墙钟增加约 13 s（own 12→25）/ 10 s（intruder 25→35），单 episode 约 110–130 s，
   `w7b_arms_runner --timeout` 默认提高到 240 s；单 episode 最坏墙钟 ×(K+1)（K=3），报出的成功率含
   「重试后成功」⇒ **infra 率与重试分布必须随报告一并报出**；本篇**不**消除根因。若显式开启 warmup，
   每回合多一个 SIH 进程（约 6.5 s）并短暂产生 `/px4_3/fmu/out/*` 话题。
-- **证据**：诊断报告 `experiments/rl-training/20261024-w7-rl-b-uxrce-diagnosis/metrics/uxrce_diagnosis.md`；
-  R1 静态 / 构建验证日志 `experiments/gui-headless-parity/20261026-w8-measurement-p3/log/pytest_r1.log`、
-  `.../log/px4_build.log`、`.../metrics/pin_check_after.json`（41 PASS / 0 FAIL / 0 SKIP）；种子协议
-  13 项测试通过（同 seed 重启一致、异 seed 区分、实例 0/1/3 私有、seed=0 映射 `0x6D2B79F5`、
-  unset=1、非法值拒绝、uint32 边界接受）。
+- **验证**：种子协议的离线单测覆盖同 seed 重启一致、异 seed 区分、实例 0/1/3 私有、`seed=0` 映射
+  `0x6D2B79F5`、unset=1、非法值拒绝、uint32 边界接受；pin 校验覆盖补丁 sha256 与子模块状态。
 - **未决**：① 多 worker（[ADR-0024](0024-multi-worker-isolation.md#top)）下 warmup / 错峰是否仍成立（每 worker 独立 agent / netns 后应成立，需
   验证）；② 若必须恢复 12/25 启动时序，须另立 ADR 并给出新的 1 s 预算方案；③ **清场与并行 worker
   冲突**——`sweep_stale_processes` 按本项目特征 SIGKILL、**不区分进程属于哪个 worker**，同机并行时
@@ -222,6 +183,14 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   → 时延恶化 → infra」与「清场 → 恢复」，但未能区分外部终止与其它异常退出路径），当前由运行前清场
   兜底；⑤ 运行生效核验（manifest `seed_protocol`、own/intruder GPS seed 日志）须在环境恢复后补验，
   在此之前种子协议仍是 `seed_protocol_candidate_unvalidated`。
+## 代码位置
+
+- 清场：`scripts/tools/episode_runner.py` 的 `sweep_stale_processes`；`run_demo.sh stop` → `scripts/demo/common.py` 的 `reap_orphan_processes`
+- 错峰 / warmup / 就绪门：`src/agc_task/launch/main.launch.py`（`own_px4_delay_s` / `intruder_px4_delay_s` / `px4_warmup`）
+- 种子协议：`src/agc_task/launch/composition.py`（`agc-px4-sim-seed-v1`）
+- 时间源：`src/agc_task/config/px4_failsafe_lock.yaml`、`scripts/tools/lock_px4_failsafe_params.sh`、`src/agc_air/src/px4_adapter.cpp`（`Px4TimeMapper`）
+- 补丁 pin：`toolchain/README.md`、`scripts/tools/toolchain_pin_check.py`
+
 ## 参考
 - [ADR-0005](0005-px4-toolchain-and-link.md#top)（PX4 工具链与 uXRCE-DDS 链路）
 - [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）

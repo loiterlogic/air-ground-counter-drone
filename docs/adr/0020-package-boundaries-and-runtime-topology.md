@@ -7,18 +7,13 @@ accepted（2026-11-02）
 
 ## 背景
 
-三件事曾被当成同一条规则，导致「边界」既说不清也守不住：
+边界曾经说不清，是因为三件事被当成同一条规则：
 
-1. **语言划分沿袭自旧树**——《目录与命名规范》隐含「节点包用 `ament_cmake`（C++）、RL / 工具用
-   `ament_python`」，但**未经显式论证**。
-2. **依赖类别混成一条规则**—— 早期 [包边界](../conventions/包边界.md) 的规则 1「`agc_msgs` 是唯一公共
-   依赖」与规则 2「其余包之间不得互相依赖对方的库」照字面会**禁止必要的运行依赖**（如 `agc_task` 在
-   launch 中起 `agc_air` / `agc_ground` / `agc_perception`），或促使这些真实运行依赖被隐藏、未在
-   manifest 声明；依赖方向图也解释不了现状。
-3. **多入口重复组装**——`m0_skeleton` / `w6_task_eval` / `w6_full` 各自内联一份**完全相同**的场景配置
-   解析（base / registry / carriers 加载、carrier 校验、参数合并、轴断言、manifest 生成），参数路径
-   分叉（`full` 另用 `air.yaml`），`backend` 未贯穿 summary，launch 身份字段与**入口名**分离，关键段
-   启动依赖由**绝对时间 `TimerAction`**（12 / 25 / 35 s）承载 ⇒ 配置漂移不易发现，拓扑不是可审查实体。
+1. **语言划分没有论证依据**——「节点包用 C++、RL / 工具用 Python」若只是沿袭旧树，就无法回答某域能不能换语言。
+2. **依赖类别混成一条规则**——「`agc_msgs` 是唯一公共依赖、其余包不得互相依赖对方的库」照字面会**禁止必要的运行依赖**（如 `agc_task` 在 launch 里起各域包），或促使真实运行依赖被隐藏、未在 manifest 声明。
+3. **多入口重复组装**——多个 launch 各自内联同一份场景配置解析，参数路径分叉、`backend` 未贯穿报告，启动依赖由绝对时间 `TimerAction` 承载 ⇒ 拓扑不是可审查实体。
+
+三条的后果都是「边界守不住」：说不清，就拦不住。
 
 ## 决策
 
@@ -70,12 +65,10 @@ include directory … which doesn't exist" 警告），而全仓**无** `find_pa
 `assertions` / `build_manifest` / `write_temp_params` / `write_manifest`），入口**不复述**解析逻辑；
 约束类信息只引用不复述。
 
-**2026-11-06 收口**：`_compose` 曾内联 533 行（含 `yaml.safe_load` 读 `air.yaml`、空中参数合并、
-PX4 可写运行根播种、命令拼装），与本条"入口不复述解析逻辑"**不符**。已把参数拼装全部交回本模块
-（`merge_air_params` / `write_air_params` / `px4_paths` / `require_toolchain` / `px4_cmd` /
-`seed_px4_run_root` / `spawn_args`），入口只剩 `_resolve` → `_compose_lightweight` / `_compose_full`
-→ `_air_and_task_actions` 的**编排**（`_compose` 6 行，最大函数 144 行）。这是**对齐既有决策**，
-不是新决策；两个 backend 的起法行为不变（实测同达 `TRACKING_SUCCESS`、manifest 字段集合同为 14 键）。
+参数拼装**全部**归 `composition.py`（`merge_air_params` / `write_air_params` / `px4_paths` /
+`require_toolchain` / `px4_cmd` / `seed_px4_run_root` / `spawn_args`），入口只做编排
+（`_resolve` → `_compose_lightweight` / `_compose_full` → `_air_and_task_actions`）。两个 backend 的起法
+与其报告字段集一致。
 
 `BACKENDS` 能力表为每 backend 声明 `air_link` / `px4` / `target_source` / `required_nodes`（完整展开
 节点）/ `supported_axes`；`not_carried` 状态由能力表**派生**（`entry.requires_air_link and not
@@ -86,12 +79,9 @@ BACKENDS[backend].air_link`），**不再**逐文件硬编码「轻量栈无空�
 | `lightweight` | `false` / `false` | `gt_adapter` | 仅 `obstacle` / `outcome` |
 | `full` | `true` / `true` | `gt_adapter` ⚠ | 全部 4 轴（含空中链路 4 节点与 `intruder_driver`） |
 
-> ⚠ **2026-11-04 修正**：原表 `full` 行的 `target_source` 写作 `air_fusion`，该节点已退役
-> （[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top) (b)），两 backend 现均为 `gt_adapter`。
-> 同时 `air_perception` 的 `/agc/air/obs` **无订阅者**，故 `perception` 轴在运行期**不再有区分力**。
-> **2026-11-06 续**：该节点连同 `perception` 场景轴、传感器通道文件与 `s17`（`no_target` 负例）
-> 已整体删除（台账见 [路线分支治理](../../docs/conventions/路线分支治理.md#rule)）；
-> 本条保留为"该轴为何没有区分力"的记录（见 [ADR-0018](0018-acceptance-and-coverage-matrix.md#top) (g)）。
+> **`target_source` 恒为 `gt_adapter`**（`air_fusion` 已退役，[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。
+> `perception` 场景轴连同其节点、传感器通道文件与负例场景已整体删除，因此该轴在运行期**没有区分力**
+> （台账见 [路线分支治理](../../docs/conventions/路线分支治理.md#rule)，覆盖矩阵见 [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)）。
 
 ### (e) 入口名 == 报告身份
 manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展开节点名）+ 生效参数（`scene` /
@@ -104,12 +94,9 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 `intruder_driver` 由 **`OnProcessStart(target_action=<入侵者 PX4 ExecuteProcess>)`** 事件驱动（其自身
 已有就绪门控：无 odom 先 no-op），**移除** 35 s `TimerAction`。
 
-> **2026-11-10 续（[ADR-0038](0038-startup-readiness-gates.md#top)）**：本条原先保留的「己方 / 入侵者
-> PX4 用 `TimerAction` 计时、本层无可达就绪信号」**已不成立**——当时认为不可达的就绪信号，实际上
-> 由 gz `create` 服务发现、`scene/info` 实体存在、世界时钟推进、`/agc/air/odom` 新鲜这几类
-> **可查询事实**给出。车/目标的 15 s spawn 定时器、PX4 的 25/35 s、`air_bringup` 的 12 s 与
-> `scenario_reset` 的 4 s 初始复位**全部**改为就绪门驱动；固定秒数此后只作**上界**（超时即显式失败）
-> 与**可选下限**（默认 0）。判据与实现见 ADR-0038。
+> **所有启动依赖一律就绪门驱动**（[ADR-0038](0038-startup-readiness-gates.md#top)）：gz `create` 服务发现、
+> `scene/info` 实体存在、世界时钟推进、`/agc/air/odom` 新鲜都是**可查询事实**，不再用固定秒数承载。
+> 固定秒数此后只作**上界**（超时即显式失败）与**可选下限**（默认 0）。
 
 ### (g) 命名空间与坐标系
 
@@ -141,10 +128,9 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 `/agc/target/source`、`/agc/obstacles/source`、`/agc/air/takeoff_altitude_m`、`/agc/air/follow/*`、
 `/agc/scenario/dynamic_obstacles`、`/agc/world_file`、`/agc/log/seed`
 
-> `/agc/perception/sensors_file` 已于 **2026-11-06** 随 `perception` 场景轴与 `air_perception`
-> 节点退役（用户裁定）：该参数原指向的 4 个 `perception_sensors*.yaml` 通道变体无消费者、
-> 运行期行为完全相同，已整体删除。不再保留该参数入口；量程 R=30.0 的推导登记处
-> 改为 `air.yaml` 的 `standoff_follower` 注释与[飞行高度规范 K1](../conventions/飞行高度分层与按地图定高.md#where)。
+> `/agc/perception/sensors_file` **不再存在**：`perception` 场景轴退役后其 4 个通道变体无消费者，已整体删除
+> （[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。量程 R=30.0 的推导登记在 `air.yaml`
+> 的 `standoff_follower` 注释与[飞行高度规范 K1](../conventions/飞行高度分层与按地图定高.md#where)。
 
 目标源选择（`/agc/target/source`）：`/agc/targets` 的**唯一发布者**恒为 `gt_adapter`，详见
 [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)。
@@ -158,8 +144,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 `AgcTaskState`、`AirObservationArray`、`ObstacleObservation`、`ObstacleTrack`、`ObstacleTrackArray`、
 `SensorObservation`、`TargetObservation`、`TargetTrack`、`TargetTrackArray`
 
-> 其余包的消息/服务清单见 [归档的 ROS1 基线盘点](../archive/ros1-baseline.md#appendix-a-archived)（A.4）。
-> 迁移后**接口语义不得变更**。
+> 迁移后**接口语义不得变更**；其余包的消息 / 服务清单以各包 `msg/` `srv/` 目录为准。
 
 <a id="empty-array-semantics"></a>
 
@@ -193,17 +178,15 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 <a id="hc-10"></a>
 10. **无人机对目标的跟踪常开**（非可选；原"跟随默认关闭"作废）：保持**安全间距**（不紧贴），目的为**不丢失目标**；跟踪要求目标新鲜（`ref_max_age_s=0.5`）且 `confidence≥0.5`，过期即冻结。无人机同时负责**自身飞行安全**（自避障）。
 
-> **回归挂载**：每条约束挂到"首次使其可验证"的 workstream，映射表见归档 Runbook 的
-> [硬约束挂载表](../archive/ROS2迁移步骤.md#hard-constraint-mounting)（历史编排记录，非约束）。
+> **回归挂载**：每条约束挂到"首次使其可验证"的能力项，而不是每个阶段一律重跑。
+> 覆盖与判据归 [ADR-0018](0018-acceptance-and-coverage-matrix.md#top) 与 `scripts/checks/`。
 
-### (l) 不可回退教训
+### (l) 不可回退的两条门控
 
 <a id="lessons"></a>
 
-- **已知竞态（必须在 ROS2 版修复）**：`/agc/task/start` 门禁先校验 odom 再调 `/agc/scenario/reset`，
-  导致 `odom_valid` 被无条件置 false、`evaluate()` 读到 `ODOM_INVALID`。**必须改为 reset 后再校验。**
-- **已修复教训（必须保留门控）**：非运行期写车体位姿会覆盖 `car_start`，必须用 `/agc/task/state`
-  运行期门控。
+- **起始事务先 reset 后校验**：`/agc/task/start` 必须先调 `/agc/scenario/reset` 再校验 odom，否则 `odom_valid` 被无条件置 false、`evaluate()` 读到 `ODOM_INVALID`。
+- **写位姿必须运行期门控**：非运行期写车体位姿会覆盖 `car_start`，必须用 `/agc/task/state` 门控。
 
 ## 不做什么（边界）
 - **不**允许任意包互依赖（无类别区分即退化为无架构）。
@@ -213,7 +196,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
   阻塞会卡住整个事件循环）。**就绪判定一律在独立子进程里做**，结论经**退出码 / 事件**回传
   （见 [ADR-0038](0038-startup-readiness-gates.md#top)）——这不违反本条，反而正是它的落点。
 - **不**把 `backend` 只作顶层变量而不落能力表（否则覆盖状态退回逐文件硬编码）。
-- **不**改冻结 9 消息 / 服务 ABI、唯一执行口语义、硬约束–。
+- **不**改冻结 9 消息 / 服务 ABI、唯一执行口语义、[硬约束](#hard-constraints)。
 
 ## Considered Options
 - **全域 Python / 全域 C++** —— 被否：前者点云处理与安全层实时性 / 吞吐不足，后者 RL 生态在 Python、
@@ -229,12 +212,10 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 - **正面**：语言选型有据可依；依赖方向图区分「链接」与「运行组合」，真实运行依赖不再被隐藏；
   导出承诺与安装产物一致；拓扑成为单一可审查实体，`backend` 贯穿身份与报告，`intruder_driver`
   随实际就绪启动（不早于入侵者 PX4 ≈25 s，与旧 35 s 相比**不晚**）。
-- **代价 / 限制**：`lightweight` / `full` 除入口名 / 身份 / 就绪改动外**等价**；gz 引擎 spawn 段
-  已于 2026-11-10 改由就绪门承载（[ADR-0038](0038-startup-readiness-gates.md#top)），不再是计时；引用旧入口名的脚本与核查器（`scripts/run_w6_*.sh` /
-  `episode_runner.py` / `w6_r0*_check.py` / `w6_r025_full_probe.py` / `check_full_chain_dual_px4.py`）与 config
-  注释须同步更新。
-- **未决**：① `intruder_driver` / `jammer` 是否应归入独立「设备域」—— 本轮**不**迁移，后续若迁按
-  ③关系调整 `exec_depend`、**不**引入库链接；② gz 引擎 spawn 段**已**回归就绪依赖（ADR-0038）；③ `intruder_driver` 事件驱动的实跑时序以整链实跑证据复核。
+- **代价 / 限制**：`lightweight` / `full` 除入口身份与就绪改动外**等价**；gz 引擎 spawn 段由就绪门承载
+  （[ADR-0038](0038-startup-readiness-gates.md#top)），不再计时。
+- **未决**：`intruder_driver` / `jammer` 是否应归入独立「设备域」——若迁，按类别 ③ 调整 `exec_depend`、
+  **不**引入库链接。
 
 ## 参考
 - [ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 范式吸收：模式全覆盖、按命令源裁剪）

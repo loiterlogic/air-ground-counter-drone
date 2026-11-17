@@ -7,10 +7,7 @@ accepted（2026-11-10）
 
 ## 背景
 
-用户报告："地图加载一会儿后车和目标才出现；之后又过一段时间我方无人机才出现。"
-
-静态审查与本次实测确认根因不是"某个秒数不合理"，而是**启动编排整体用固定秒数
-代替就绪判据**：
+症状是「地图加载一会儿后车和目标才出现，之后又过一段时间我方无人机才出现」。根因不是「某个秒数不合理」，而是**启动编排整体用固定秒数代替就绪判据**：
 
 | 位置 | 旧行为 | 后果 |
 |---|---|---|
@@ -24,9 +21,7 @@ accepted（2026-11-10）
 写在 `ExecuteProcess(agent)` 之前，表达的只是"先注册这两个动作"，不是"世界就绪后才起 agent"。
 当时的实际依赖全压在三串秒数、预热脚本退出、以及各节点内部自行等待上。
 
-更根本的是：**这些秒数在语义上互相污染**。`own_px4_delay_s=25` 同时承担了三件事——
-等 gz 世界起来、等 uXRCE 发现图稳定、与入侵者错峰；改小任一项都会破坏另外两项，
-于是没人敢动，而机器一换（更慢 / 更快 / 更多 DDS 段）行为就变。
+更根本的是：**这些秒数在语义上互相污染**。`own_px4_delay_s=25` 同时承担了三件事——等 gz 世界起来、等 uXRCE 发现图稳定、与入侵者错峰；改小任一项都会破坏另外两项，于是没人敢动，而机器一换（更慢 / 更快 / 更多 DDS 段）行为就变。
 
 ## 决策
 
@@ -78,71 +73,39 @@ create 服务被发现
   → 启动入侵者 PX4（attach 已存在的 intruder_uav）
 ```
 
-ADR-0027 用 25/35 s 错峰规避的**真实约束**（两个参与者并发创建会让 agent 侧创建落入长尾，
-PX4 侧 1 s 硬预算超时 → `create entities failed: participant: 255`）**不变**，只是表达方式
-从"错开 10 秒"变成"等前者真的开始发数据"。这条因果链比时间差更准确：它保证的是
-**先后**，而不是"大概错开了"。
+[ADR-0027](0027-uxrce-startup-reproducibility.md#top) 用错峰规避的**真实约束**不变（两个参与者并发创建会让 agent 侧创建落入长尾，PX4 侧 1 s 硬预算超时），只是表达方式从「错开 10 秒」变成「等前者真的开始发数据」。这条因果链保证的是**先后**，而不是「大概错开了」。
 
 <a id="graph-stable"></a>
-#### (c-1) 实测更正：`own_px4_delay_s=25` 还藏着**第二个**约束
+#### (c-1) 第二类必要判据：发现图必须已平息
 
-首轮改造把己方 PX4 的就绪门写成"实体存在 + create 服务可用"后，实测（2026-11-10）立刻
-复现了旧故障：
+**实体就绪 ≠ 可以起 PX4。** 整链启动时十几个节点 + 两个 uXRCE Agent 同时上线，DDS 发现图在头几十秒持续变动；此时创建 participant 会撞上发现风暴，agent 侧 `establish_session` 落入长尾，PX4 侧 1 s 硬预算超时 → `create entities failed: participant: 255`。旧代码的 25 s 恰好躲开了这个窗口——**它保护的不是「gz 是否起来」，而是「发现图是否已平息」**。
 
-```
-[startup_gate +12.91s] px4_own_gate：就绪      ← 实体就绪后立刻放行
-[px4] INFO  [uxrce_dds_client] init UDP agent IP:127.0.0.1, port:8888
-[px4] ERROR [uxrce_dds_client] create entities failed: participant: 255
-```
-
-**实体就绪 ≠ 可以起 PX4。** 整链启动时十几个节点 + 两个 uXRCE Agent 同时上线，DDS 发现图在
-头几十秒持续变动；此时创建 participant 会撞上发现风暴，agent 侧 `establish_session` 落入长尾，
-PX4 侧 1 s 硬预算超时。旧代码的 25 s 恰好把这个窗口躲开了——**它保护的不是"gz 是否起来"，
-而是"发现图是否已平息"**。
-
-因此新增第 5 类判据 `graph-stable:<hold_s>:<min_nodes>`：节点数 ≥ `min_nodes` 且连续
-`hold_s` 秒**不再变化**才算就绪。实测该门在 `+41.6s` 通过（此前图在 26↔27 节点间抖动），
-之后 PX4 一次成功（`successfully created rt/fmu/out/vehicle_odometry data writer`），
-两个实例都 `Armed by external command`，空中 lifecycle 四个节点全部 configure 成功。
-
-这条判据取代的是"25 秒"这个**数字**，不是它所保护的**事实**——事实现在可观测了。
+因此第 5 类判据是 `graph-stable:<hold_s>:<min_nodes>`：节点数 ≥ `min_nodes` 且连续 `hold_s` 秒**不再变化**才算就绪。它取代的是「25 秒」这个**数字**，不是它所保护的**事实**——事实现在可观测了。
 
 <a id="deadlock"></a>
-#### (c-2) 实测更正二：就绪门**不得等它自己所门控的链**
+#### (c-2) 就绪门不得等它自己所门控的链
 
-首轮改造后实跑暴露一个**循环等待**，代价是每次启动白等 150 s、任务必然 `air_hover_timeout`：
+门控链若形成循环，代价是每次启动白等一整个上界然后必然失败。典型错法是：
 
 ```
 air_lifecycle_gate  等 /agc/air/odom 新鲜
   ↳ 但 /agc/air/odom 由 px4_adapter 在 on_activate 之后才发布
     ↳ 而 activate 由 lifecycle_manager 执行
-      ↳ 而 manager 排在该门之后启动   ⇒ 循环，必然超时
+      ↳ 而 manager 排在该门之后启动   ⇒ 循环
 ```
 
-`px4_intruder_gate` 犯同一个错（等 `/agc/air/odom`，而它控制的正是"入侵者 PX4 何时起"）。
-
-**规则**：门的判据必须来自**该门上游**——不能是本门所门控的那条链的产出。
-两条门都改用 `/fmu/out/vehicle_odometry`：那是 PX4 经 uXRCE **直发**的话题，不经过任何
-lifecycle 节点，因此是"own 参与者已建立且 EKF 在发数据"的**最短可达**证据。
-lifecycle 服务本身**不**在门里等——manager 自己会 `wait_for_service`（Nav2 范式），
-等不到就是它该报的错，不该由门代为判定。
+**规则**：门的判据必须来自**该门上游**，不能是本门所门控的那条链的产出。空中链路门统一改用 `/fmu/out/vehicle_odometry`——那是 PX4 经 uXRCE **直发**的话题，不经过任何 lifecycle 节点，是「own 参与者已建立且 EKF 在发数据」的**最短可达**证据。lifecycle 服务本身**不**在门里等：manager 自己会 `wait_for_service`（Nav2 范式），等不到就是它该报的错。
 
 <a id="qos"></a>
-#### (c-3) 实测更正三：探针 QoS 必须取**最弱**
+#### (c-3) 探针 QoS 必须取最弱
 
-改用 `/fmu/out/vehicle_odometry` 后仍然等不到。原因不是话题不存在（`ros2 topic list` 有、
-`Publisher count: 1`），而是 **QoS 不兼容**：
+话题存在、`Publisher count: 1`，探针仍可能**静默收不到**：
 
-| 发布者 | 订阅者（探针默认） | 结果 |
+| 发布者 | 订阅者（默认） | 结果 |
 |---|---|---|
 | BEST_EFFORT + TRANSIENT_LOCAL（PX4 uXRCE） | RELIABLE + VOLATILE | **静默收不到** |
 
-ROS 2 的兼容规则是「订阅者不得比发布者**更强**」。`create_subscription` 照样成功、不报错、
-不告警——这正是本仓在 `intruder_driver` 上踩过的同一个坑（当时是 durability 漏了
-`TRANSIENT_LOCAL`）。探针只需要"有没有消息"，故取**最弱**组合 BEST_EFFORT + VOLATILE，
-同时兼容 PX4 与普通节点两类发布者。
-
-修复后实测：`/agc/air/odom` 以 **99.9 Hz** 发布，四个空中节点全部 Activate，两架 PX4 均 Armed。
+ROS 2 的兼容规则是「订阅者不得比发布者**更强**」。`create_subscription` 照样成功、不报错、不告警。探针只需回答「有没有消息」，故取**最弱**组合 BEST_EFFORT + VOLATILE，同时兼容 PX4 与普通节点两类发布者。
 
 `own_px4_delay_s` / `intruder_px4_delay_s` 保留为**可选下限**（默认 **0**），仅供极端负载下人工加保险。
 
@@ -201,6 +164,14 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 
 两者都**成功与失败都发布**（只发 true 会让下游永远等不到结论）。
 
+## 代码位置
+
+- 就绪门脚本：`src/agc_sim/launch/startup_gate.py`（判据 `entity:` / `gzservice:` / `graph-stable:` / ...）
+- 实体事务：`src/agc_sim/launch/scene_spawn_gate.py`
+- 两个入口：`src/agc_task/launch/main.launch.py`、`src/agc_air/launch/air_bringup.launch.py`
+- 复位门控：`src/agc_task/src/scenario_reset.cpp`、`src/agc_task/src/task_manager.cpp`
+- 状态话题：`/agc/sim/entities_ready`、`/agc/scenario/ready`（`std_msgs/Bool`，latched）
+
 ## 不做什么
 
 - **不**新增路线分支：不加 `xxx_source` / `xxx_mode` 开关，不提供"计时派 / 就绪派"二选一。
@@ -216,10 +187,8 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 
 **正面**
 
-- 快机器上不再白等：实测车/目标在 **+4.8 s** 就被创建（原实现固定等满 15 s），
-  整段事务（含存在校验）在 **+22 s** 内完成。
-- 己方 PX4 在 **+41.6 s** 放行（图稳定后立刻起），且**不再**出现
-  `create entities failed: participant: 255` —— 旧 25 s 所保护的事实被显式判据接管。
+- 快机器上不再白等：车 / 目标在实体就绪后**立即**创建，不再固定等满 15 s；整段事务（含存在校验）在数十秒内完成。
+- 己方 PX4 在图稳定后**立即**放行，且**不再**出现 `create entities failed: participant: 255`——旧 25 s 所保护的事实被显式判据接管。
 - 慢机器上不再静默失败：spawn / 复位失败会**大声报**并给出未就绪项，而不是让任务层对着空气跑。
 - 两个入口行为一致，"同一 PX4 在 `air_bringup` 里 12 s、在 `main` 里 25 s"的矛盾消失。
 - 每段等待都有名字（`px4_own_gate` / `px4_intruder_gate` / `air_lifecycle_gate` / `scene_spawn_gate`），
@@ -248,8 +217,4 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 - **已实施的监督层收口**：`run_demo` 将启动阶段写成统一的 `[boot stage=… state=… elapsed_s=… retries=… reason=…]` 事件；监督器在 `ros2 launch` leader 提前退出时立即结束就绪等待，记录原始退出码、未就绪项与最近 launch 日志，避免把 world/spawn/PX4 的真实失败掩盖成整链超时。该监督层仍只消费既有服务、话题与启动进程状态，不改变任务入口或终态语义。
 
 
-- 同版本可运行实现的边界对照：`refs/ego-planner-swarm-ros2` 的 `run_in_sim.launch.py`
-  （launch 只组装组件，连接由 topic / service 建立）、`refs/crazyswarm2` 的 `launch.py`
-  （配置解析与动作构造分离、条件用显式 `IfCondition`）——**都不是**用经验秒数模拟依赖。
-- Nav2 `nav2_lifecycle_manager`：以 `wait_for_service` + 状态查询承载"被管节点是否就绪"，
-  而非固定 sleep（本仓 `lifecycle_manager_air` 沿用该范式，本次只是补上**它之前**那一段）。
+- 外部对照：成熟 ROS 2 栈（Nav2 `nav2_lifecycle_manager`、`crazyswarm2`）都用 `wait_for_service` + 状态查询承载「是否就绪」，而不是固定 sleep；本仓 `lifecycle_manager_air` 沿用该范式，本篇补上的是**它之前**那一段。
