@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 场景几何单一真源、布局范式与物理驱动
 
+> **结论**：几何与飞行高度只有一份真源（地图 yaml），各域按派生链取得并受断言保护；出生位随地图派生、三图同坐标保证可比。
+
 ## Status
 
 accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)

@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 生命周期可重建与启动健壮性
 
+> **结论**：生命周期可重建：参数声明幂等、cleanup 释放资源、shutdown / error 走完整清理；bond 失联双向可判，控制权在悬停后才移交。
+
 ## Status
 
 accepted（2026-11-02）

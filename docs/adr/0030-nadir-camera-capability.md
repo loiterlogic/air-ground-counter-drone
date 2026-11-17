@@ -1,6 +1,8 @@
 <a id="top"></a>
 # 机载正下视（nadir）相机能力
 
+> **结论**：机载正下视相机是 opt-in 能力（复用机型参数、工具链零改动），姿态字段值为 +1.5708、挂载用独立 link，且**不接任务链**。
+
 ## Status
 
 accepted（2026-11-04）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
