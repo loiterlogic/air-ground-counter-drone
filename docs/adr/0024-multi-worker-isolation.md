@@ -7,7 +7,7 @@ accepted（2026-11-02）
 
 ## 背景
 
-的目标是把/b 的**单 worker 串行**评估扩为**同机多 worker 并行**。实测约束（不是推测）决定了可行做法：
+目标是把单 worker 串行评估扩为**同机多 worker 并行**。五条约束（均为实测）决定了可行做法：
 
 1. **同机两个整链实例会互相污染**：`/dev/shm/fastrtps_*` 段、DDS 发现域、PX4 实例命名空间、uXRCE agent 端口、gz 世界名、产物目录全部共享。
 2. **`/dev/shm` 段会累积**（单 run 约余 100 段），累积数百段即出现 SHM 端口初始化失败。
@@ -15,8 +15,7 @@ accepted（2026-11-02）
 4. **本机 `ROS_DOMAIN_ID` 非 0 时 lifecycle 服务数据面不通**（实测 77/81：`ChangeState` 一律超时，话题仍正常）⇒ **不能**用"每 worker 一个 domain id"隔离。
 5. **清场脚本不区分 worker 归属**，并行时后启动者会杀掉先启动者的进程。
 
-另一个背景问题是**准入口径本身错配**：P1 / P2 的比较用的是 `window_fixed_v1`（含终态后停泊）的率，与 active 窗口的
-primary DV 不可比，导致的结论被错误归因为并行负载。
+第五条之外还有一条方法问题：**准入口径错配**——早期比较用 `window_fixed_v1`（含终态后停泊）的率，与 active 窗口的 primary DV 不可比，会把口径差异误归因为并行负载。
 
 ## 决策
 
@@ -69,9 +68,9 @@ gz 世界：每 worker **独立 gz 进程**（世界名可同名），**不建�
   用于准入判定。
 
 依据：串行 active FCO 自身散布 0.0053–0.2158（约 40 倍），而 active 可见率稳定在 0.981–0.992，差异几乎全部来自
-`env_occ|visible`（包络内停留 / 捕获时机）。里 legacy 口径的 worker 0 `vis_rate=0.2292` 低于下界 `0.5208`，但
-active 口径下两 worker 可见率（0.9919 / 0.9843）都在串行范围内、active FCO（0.0516 / 0.0052）也都在范围内 ⇒ **的
-旧数值不能归因于并行负载**。的历史记录保留、**不回溯改判**，下一轮准入改用 active 指标。
+`env_occ|visible`（包络内停留 / 捕获时机）。同一批并行 run 在 legacy 口径下曾低于下界，但 active 口径下两 worker 的
+可见率（0.9919 / 0.9843）与 active FCO（0.0516 / 0.0052）都落在串行范围内 ⇒ **legacy 数值不能归因于并行负载**。
+历史记录保留、**不回溯改判**，准入一律用 active 指标。
 
 ### (f) 预声明的准入判据与分析计划
 
@@ -96,42 +95,24 @@ run 后不修改、偏离单独登记。条件：A 普通单 worker ×3；B 隔�
 > **deferred**：本篇的**并行扩容本身**至今仍处于 deferred—— 原因是 A/B 门未通过（1 次 `INFRA_FAILURE`），不是隔离方案
 > 不可行。若未来重试，须先满足本条全部门、并重新预声明容差。
 
-## 结果
+## 证据摘要
 
-### A/B 隔离对照（2026-10-25）
-
-`20261025-w7-rl-b-repeat-ab`：A 3/3 `INTERCEPT_CONFIRMED`（active FCO 0.1606 / 0.0435 / 0.0318，active 可见率 0.9869 /
-0.9896 / 0.9825，窗口 enter 30.37 / 32.16 / 29.41 s）；B1/B2 `INTERCEPT_CONFIRMED`（active FCO 0.0137 / 0.0370，可见率
-0.9863 / 0.9792），**B3 `INFRA_FAILURE`（`cmd_vel_loopback_missing`，ground lifecycle 未 activate，wall 240 s，0 shot）**。
-
-- **隔离通过**：B 3/3 `writes_detected.any=false`（共享 build 的 `dataman` / `parameters*.bson` / `px4-rc.params` 与
-  `log/` 前后不变）；私有 `instance_0/1` 各有 `dataman` / `parameters*.bson` / `.ulg`；A/B 参数初态 sha256 一致。
-- **A/B 门不通过**：B3 使 `hard_invariants` 失败且 `infra` 1 > 0；B1/B2 的窗口 / 可见率在 A 范围内。
-- **决策**：按预声明计划**不启动 P 两 worker 重试**，**显式保留单 worker**；B3 按协议保留、不用后续成功替代、不据此改写
-  记录。隔离本身（PX4 可写文件）通过；n=3 不足以区分隔离栈与主机噪声，但按预声明门仍不通过。
-
-### 同 seed 散布的时间线解释
-
-- 历史3 次 active FCO 0.0053–0.2158 由 `env_occ|visible` 0.0054–0.2199 解释（active 可见率稳定 0.981–0.992），归因
-  **physical_scatter**（同 seed 下进入 1 m 火控包络的时机 / 停留拍数不同）。
-- [硬约束 hc-4](0020-package-boundaries-and-runtime-topology.md#hc-4) 的 worker 0 active 窗口晚至 56.24 s 归因 **startup_state**：release / start 墙钟晚约 30.7 s，start OK 仿真时刻仅差
-  0.97 s，窗口相对 start OK 晚 25.77 s；同期 own PX4 有 44 次 `invalid setpoints / Failsafe: blind land`。该证据只说明时间
-  线因果链，**不证明**并行负载因果。
-- A/B 的 6 个 case 中 B3 无窗口，其余归因见报告，`unexplained=[]`。
-
-### 两 worker 试验
-
-`20261025-w7-rl-b-c4-trial3`：两 worker 终态均 `INTERCEPT_CONFIRMED`、各 1 发命中、infra 0，run_id 各自唯一（修复前同秒
-碰撞）、私有 `/tmp` 使 `/tmp/px4_lock-0` 不再冲突、`GZ_PARTITION` 独立、node list 无对方节点。**但 DV 未通过**（worker 0
-legacy `vis_rate=0.2292` < 串行包络下界）—— 按 (f) 回退保留单 worker。事后勘误（上述 (e)）说明该数值是口径错配，**不回溯
-改判**。
-
-### 输入
-
-单 worker 吞吐：整链 headless 单 run 墙钟约 100–130 s。GUI / headless 数值等价的初核结论是"未建立 / 证据不足"
-（P1 GUI 首跑 `MISSION_FAILED(TIMEOUT)`、重跑 active FCO 0.0004 vs headless 0.0682；P2 seed0 GUI 0.0311 vs headless
-0.0625）；两组成功不构成等价证据，后续由 [ADR-0021](0021-gui-headless-equivalence.md#top) 承接。B3 的
-`cmd_vel_loopback_missing` 在中作为**独立 infra 项**登记，不归因于 GUI / headless 或隔离栈。
+- **A/B 隔离对照**（`experiments/rl-training/` 下 `20261025-w7-rl-b-repeat-ab`）：A 3/3 `INTERCEPT_CONFIRMED`
+  （active FCO 0.1606 / 0.0435 / 0.0318，可见率 0.9869 / 0.9896 / 0.9825，窗口 enter 30.37 / 32.16 / 29.41 s）；
+  B1/B2 `INTERCEPT_CONFIRMED`，**B3 `INFRA_FAILURE`（`cmd_vel_loopback_missing`）**。
+  - **隔离通过**：B 3/3 共享 build 的 `dataman` / `parameters*.bson` / `px4-rc.params` 与 `log/` 前后不变；私有
+    `instance_0/1` 各有 `dataman` / `parameters*.bson` / `.ulg`；A/B 参数初态 sha256 一致。
+  - **A/B 门不通过**：B3 使硬不变量失败且 infra 1 > 0。按预声明计划**不启动 P 两 worker 重试**，**显式保留单 worker**；
+    B3 按协议保留、不用后续成功替代。隔离本身（PX4 可写文件）通过；n=3 不足以区分隔离栈与主机噪声。
+- **同 seed 散布的时间线解释**：历史 3 次 active FCO 0.0053–0.2158 由 `env_occ|visible` 0.0054–0.2199 解释
+  （active 可见率稳定 0.981–0.992），归因 **physical_scatter**。[硬约束 hc-4](0020-package-boundaries-and-runtime-topology.md#hc-4)
+  的 worker 0 active 窗口晚至 56.24 s 归因 **startup_state**：release / start 墙钟晚约 30.7 s，start OK 仿真时刻仅差
+  0.97 s；同期 own PX4 有 44 次 `invalid setpoints / Failsafe: blind land`。该证据只说明时间线因果链，**不证明**并行负载因果。
+- **两 worker 试验**（`20261025-w7-rl-b-c4-trial3`）：两 worker 终态均 `INTERCEPT_CONFIRMED`、各 1 发命中、infra 0，
+  run_id 各自唯一、私有 `/tmp` 使 `/tmp/px4_lock-0` 不再冲突、`GZ_PARTITION` 独立、node list 无对方节点。**但 DV 未通过**
+  （worker 0 legacy 口径低于串行包络下界）——按 (f) 回退保留单 worker；口径勘误见 (e)，不回溯改判。
+- **输入吞吐**：整链 headless 单 run 墙钟约 100–130 s。GUI / headless 数值等价由 [ADR-0021](0021-gui-headless-equivalence.md#top)
+  承接；`cmd_vel_loopback_missing` 作为**独立 infra 项**登记，不归因于 GUI / headless 或隔离栈。
 
 ## 不做什么（边界）
 
@@ -142,7 +123,7 @@ legacy `vis_rate=0.2292` < 串行包络下界）—— 按 (f) 回退保留单 w
 - **不**在内改判定阈值 / 样本量（预注册纪律不变）；worker **不得**自动删 `/dev/shm/fastrtps_*`。
 - 不改冻结 ABI、唯一执行口语义、规划器 / 控制律 / 安全层 / 终态语义；不新增第二 ROS 命令者。
 
-## Considered Options
+**被否方案**：
 
 - **每 worker 一个 `ROS_DOMAIN_ID`** —— 被否：本机实测非 0 域 lifecycle 服务面不通；修好该缺陷后可复活。
 - **共享一个 gz 世界 + 多套感知 / 节点** —— 被否：破坏 episode 隔离与复位语义。
@@ -159,6 +140,13 @@ legacy `vis_rate=0.2292` < 串行包络下界）—— 按 (f) 回退保留单 w
   与 PX4 运行目录；A/B 需 6 次整链 run + 1 次 smoke；n=3 只能做粗移检测，**不能**宣称数值等价；本机并行可行性未被证明。
 - **未决**：若未来在独占主机或单 worker DV 稳定后重试，须**新决策 + 重新预声明容差**；两 worker 曾共用 PX4
   `build/px4_sitl_default` 工作目录的问题已由 (d) 处理。
+
+## 代码位置
+
+- 准入预声明：`src/agc_rl/config/multi_worker_admission.yaml`
+- worker 环境与清场：`scripts/demo/`（`AGC_WORKER_ID` 注入、`sweep_stale_processes(worker_id)`）、`scripts/tools/episode_runner.py`
+- PX4 可写目录隔离：`src/agc_task/launch/main.launch.py` 的 `px4_run_root`；`scripts/tools/lock_px4_failsafe_params.sh`
+- 指标口径：`episode_window_metrics.ticks_fire_control_opportunity` / `vis_ticks_total`（见 [ADR-0016](0016-episode-window-and-sample-validity.md#top)）
 
 ## 参考
 
