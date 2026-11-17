@@ -1,6 +1,6 @@
 # ADR 写法（本仓库）
 
-ADR 放 `docs/adr/`，编号四位连续；索引由 `scripts/adr_index.py` 从标题与 `Status` 生成，改完必须重跑 `--check`。规则本体见 [ADR-0050](../../../docs/adr/0050-adr-self-contained-and-proposal-rights.md#top)（ADR 怎么写）与 [ADR-0002](../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)（信息住哪、引用纪律）。
+ADR 放 `docs/adr/`，编号四位连续；索引由 `scripts/tools/adr_index.py` 从标题与 `Status` 生成，改完必须重跑 `--check`。规则本体见 [ADR-0050](../../../docs/adr/0050-adr-self-contained-and-proposal-rights.md#top)（ADR 怎么写）与 [ADR-0002](../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)（信息住哪、引用纪律）。
 
 ## 一篇自足
 
@@ -92,8 +92,8 @@ accepted（YYYY-MM-DD，来源：用户裁定——"{原话}"）
 取 `docs/adr/` 现有最大编号 + 1，四位补零；新增或改动后必须：
 
 ```bash
-python3 scripts/adr_index.py        # 重新生成索引
-python3 scripts/adr_index.py --check # 非 0 = 索引漂移
+python3 scripts/tools/adr_index.py        # 重新生成索引
+python3 scripts/tools/adr_index.py --check # 非 0 = 索引漂移
 ```
 
 `--check` 是门禁：手改索引、忘改索引、改标题都会被抓到。

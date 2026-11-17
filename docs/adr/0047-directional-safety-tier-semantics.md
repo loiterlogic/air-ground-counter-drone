@@ -158,7 +158,7 @@ ADR-0044 早已如实登记过征兆（"把 gap 加到 3.6 m，车中心沿直�
 
 ### 实测证据（2026-11-13）
 
-**离线核查**（`tests/check_safety_directional_corridor.py`，真实 `dense_map` 几何 →
+**离线核查**（`check_safety_directional_corridor.py`，真实 `dense_map` 几何 →
 规划层 0.5 m → 喂**生产判定类**）：5/5 通过。
 
 | 用例 | 状态 | `d_corridor` |

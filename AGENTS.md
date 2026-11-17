@@ -24,3 +24,4 @@ AGC（空地协同反无人机仿真）：同一世界、同一时钟下，无�
 
 - [ADR 索引](docs/adr/README.md#adr-index) — 全部现行决策的编号 / 标题 / Status / 结论，先扫表再点开 1–2 篇；开工前必读。
 - [conventions/](docs/conventions/) — 已裁定的项目规范与规则（目录、命名、接口、测试、实验、路线分支等）；按任务自行查阅。
+- **定位代码先查 CodeGraph**：本仓已索引（`.codegraph/`），理解/定位实现时先调 `mcp__codegraph__codegraph_explore`，再考虑 grep / 读文件；用法见 [codegraph 技能](.agents/skills/codegraph/SKILL.md)。

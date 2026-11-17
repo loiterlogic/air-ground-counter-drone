@@ -50,7 +50,7 @@ accepted（2026-11-10）
 - **尺度**：box 0.6–1.2 m / cylinder r 0.25–0.40 m；高度 0.6–3.0 m（**上限 3 m**，用户裁定）；
   单图元、**无 `parts`**、材质只 2 档（concrete / paint）、无窗带勒脚等细部。
 - **属性变化是确定性的**（对 (行,列) 取模），**不是随机撒点** —— ADR-0007 已否决"随机撒点做多样性"。
-  生成器 `scripts/gen_dense_map_map.py` 只是**作者工具**；生成后 **yaml 即真源**，
+  生成器 `gen_dense_map_map.py` 只是**作者工具**；生成后 **yaml 即真源**，
   核验器只读 yaml。
 
 ### (b) 出生位升格为**地图属性**（`spawn_layout.per_map`）
@@ -61,7 +61,7 @@ accepted（2026-11-10）
 - 解析口径单一实现：`agc_task/launch/scene_spawn.py` 的 `load_spawn_layout(world_map=…)`；
 - `per_map` 的**结构无条件校验**（拼错实体段一律拒绝运行，不必等到选中那张图）；
 - 未在 `per_map` 登记的地图 → 回落顶层缺省 ⇒ `minimal` / `yard` / `open_field` **逐值不变**；
-- `main.launch.py` 与 `tests/check_scene_geometry.py` (g) 都走这一条路径（核查不再拿
+- `main.launch.py` 与 `scripts/checks/check_scene_geometry.py` (g) 都走这一条路径（核查不再拿
   `yard` 的出生位去验别的图）。
 
 本图坐标：车 **(−34,−6)**、目标 **(0,0)**、己方机 **(−34,−2)**；
@@ -129,7 +129,7 @@ accepted（2026-11-10）
 - 出生位与高度**同属地图属性**，换图不再需要动代码或复制整份布局；
 - 环带判据第一次与 `safety_shield.cpp` 的实现同口径；
 - "高密度"第一次可判定，被改稀了会被 (r) 抓住；
-- 设计期核验器 `tests/check_dense_map_layout.py` **入库**（含正式核查没有的
+- 设计期核验器 `scripts/checks/check_dense_map_layout.py` **入库**（含正式核查没有的
   "实体互不重叠 SAT"与"8 字净空"两条，见技能 `map-design` GATES.md）。
 
 **代价 / 限制（如实登记）**：
@@ -152,12 +152,12 @@ accepted（2026-11-10）
 
 | 项 | 结果 |
 |---|---|
-| `python3 tests/check_scene_geometry.py` | **PASS（maps=minimal,yard,open_field,dense_map）** |
+| `python3 scripts/checks/check_scene_geometry.py` | **PASS（maps=minimal,yard,open_field,dense_map）** |
 | `pytest src/agc_task/test/test_scene_config_invariants.py` | **44 passed**（含 4 条新增 per_map / 消费者守护） |
-| `python3 tests/check_dense_map_layout.py` | **PASS**（A schema / B 互不重叠 SAT / C 出生净空 / D 激光可见 / E 环带双口径 / J 高度上限） |
-| `python3 tests/check_entry_syntax.py` | PASS（208 py + 52 sh 全部可解析） |
-| `python3 tests/check_config_orphans.py` | PASS（30 配置，孤儿 0） |
-| `python3 tests/check_refs_isolation.py` | **FAIL（既有，非本轮引入）**：`docs/paper/项目改造.md:88` 含 `refs/`，该文件本轮未修改 |
+| `python3 scripts/checks/check_dense_map_layout.py` | **PASS**（A schema / B 互不重叠 SAT / C 出生净空 / D 激光可见 / E 环带双口径 / J 高度上限） |
+| `python3 scripts/checks/check_entry_syntax.py` | PASS（208 py + 52 sh 全部可解析） |
+| `python3 scripts/checks/check_config_orphans.py` | PASS（30 配置，孤儿 0） |
+| `python3 check_refs_isolation.py` | **FAIL（既有，非本轮引入）**：`docs/paper/项目改造.md:88` 含 `refs/`，该文件本轮未修改 |
 
 关键实测值（跑核查读 JSON，本文只记本轮快照）：
 

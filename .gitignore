@@ -21,6 +21,9 @@
 !/experiments/*/README.md
 /experiments/_archive/
 
+# ===== 临时脚本（ADR-0052）：用完即删，不入库 =====
+/scripts/temp/
+
 # ===== Python 缓存 =====
 __pycache__/
 *.py[cod]
@@ -46,3 +49,6 @@ __pycache__/
 /.coordination/drafts/
 /.coordination/locks/*.lock
 /.coordination/STOP-*.md
+
+# ===== CodeGraph 本地索引（codegraph init 生成，非版本内容）=====
+/.codegraph/

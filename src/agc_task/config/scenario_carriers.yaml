@@ -13,7 +13,7 @@
 # * `world_obstacles` 传给 world_bringup：`static` 用含 pole_* 的世界，`none` 用去除 pole_* 的世界。
 # * `perception` 轴已于 2026-11-06 退役（用户裁定「彻底删」）：`sensors_file` 通道变体在
 # `air_fusion` 退役后无消费者，四档运行期行为完全相同。场景定义不得再声明该轴；
-# 防复活闸门见 scripts/tests/test_retirement_ledger.py。
+# 防复活闸门见 scripts/checks/self/test_retirement_ledger.py。
 axes:
   target_motion:
     static:

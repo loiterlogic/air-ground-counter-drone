@@ -141,7 +141,7 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 | [`src/agc_rl`](src/agc_rl) | RL 接口（obs / action）+ 策略加载与推理节点 |
 | [`run_demo.sh`](run_demo.sh) | 一键入口：`doctor` / 演示 / `stop` / `status` / `test` / `compare` |
 | [`scripts/`](scripts/README.md#top-tools) | 长期工程工具（批量实验、证据归档、索引核对） |
-| [`tests/`](tests/README.md) | 验收核查（按风险项编号，多数需整链环境） |
+| [`tests/`](scripts/README.md) | 验收核查（按风险项编号，多数需整链环境） |
 | [`docs/plan/`](docs/plan/README.md#plan-index) | **任务计划规则**：临时工作区，写完就删；结论归宿表见该文件 |
 | [`docs/adr/`](docs/adr/README.md#adr-index) | 决策记录（编号 / 标题 / 结论索引） |
 | [`docs/conventions/`](docs/conventions/包边界.md) | 工程规范：包边界、目录命名、排障速查 |
@@ -155,14 +155,12 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 ```
 
 9 组：入口可解析 / 几何派生链（地图配置 → 世界 SDF）/ **配置孤儿**（每个 YAML 都被引用）/
-9 消息 ABI 字段序 / 文档断链与锚点 / 索引一致（ADR + 脚本）/ `scripts/tests` 全部离线单测 /
+9 消息 ABI 字段序 / 文档断链与锚点 / 索引一致（ADR + 脚本）/ `scripts/checks/self` 全部离线单测 /
 DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 
-> **它才是回归防线**：`tests/` 下另有 70 个 `check_*.py`，但其中 **约 81% 在新 clone 上跑不动**
-> （22 个要 `experiments/` 历史证据、35 个要活仿真，只有 13 个纯静态）。
-> 它们是一次性取证档案，不是"每次提交都跑"的测试套件——把两者混为一谈会得出
-> "新 clone 跑不动测试 ⇒ 代码坏了"的错误结论。比例与依据见
-> [tests/README](tests/README.md#categories)，由 `tests/check_doc_counts.py` 判据 f 对账。
+> **它才是回归防线**：`scripts/checks/` 下另有 12 个带退出码的判据，其中 8 个纯静态（新 clone 可跑）、
+> 4 个要活仿真。比例与依据见 [scripts/README](scripts/README.md#categories)，由
+> `scripts/checks/check_doc_counts.py` 判据 e / f 对账。
 
 ## 常见问题
 
@@ -342,7 +340,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    - **局部横向逃逸属 RL / 策略能力，不是安全层承诺**：安全层只承诺
      "在 `/agc/map` 覆盖范围内能在进入障碍之前停住"。
    - 三档整链证据的形式：独立场景 `s19_static_static_safety_tiers`（`PASS → SLOW → STOP_COLLISION`
-     取自安全层自己的 `state`），且必须先过**几何可行性闸门**（`tests/check_safety_scene_geometry.py`）。
+     取自安全层自己的 `state`），且必须先过**几何可行性闸门**（`check_safety_scene_geometry.py`）。
      `STOP_EMERGENCY` 属故障注入（活节点核查覆盖），**不要求**在逐渐逼近中自然触发。
 
 ## 文档

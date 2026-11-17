@@ -1,8 +1,8 @@
 # AGC 场景配置文件 · 地图 `dense_map`（小障碍高密度能力图）
 #
 # 本文件受 `world_geometry.yaml` 头部 schema 与纪律约束；此处只记**本图专属**意图与边界。
-# **本文件由 `scripts/gen_dense_map.py` 一次性生成**；生成后**本文件即唯一来源**，
-# 核验器 `tests/check_dense_map_layout.py` 只读本文件。人工改过之后不要再跑生成器（会覆盖）。
+# **本文件由 `scripts/tools/gen_dense_map.py` 一次性生成**；生成后**本文件即唯一来源**，
+# 核验器 `scripts/checks/check_dense_map_layout.py` 只读本文件。人工改过之后不要再跑生成器（会覆盖）。
 #
 # ---- 用途（用户 2026-11-10 裁定）----
 # **感知与地面规划**的能力/实验图，**不是**演示主地图（演示主地图仍是 `yard`）。

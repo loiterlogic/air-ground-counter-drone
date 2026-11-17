@@ -35,7 +35,7 @@
 [ADR-0024](../adr/0024-multi-worker-isolation.md#top)）。改写它就等于让复核对象消失，
 而过程编号在**历史证据**里是合法的（[ADR-0002](../adr/0002-docs-source-of-truth-and-reference-discipline.md#top)：历史不改写）。
 
-**守护**：[`scripts/tests/test_frozen_prereg_snapshots.py`](../../scripts/tests/test_frozen_prereg_snapshots.py)
+**守护**：[`scripts/tests/test_frozen_prereg_snapshots.py`](../../scripts/checks/self/test_frozen_prereg_snapshots.py)
 把 6 份的 sha256 **钉死**，并断言它们能由登记的冻结提交逐字节复现、且与 ADR 正文记录的短哈希一致。
 改一个字节即失败。
 

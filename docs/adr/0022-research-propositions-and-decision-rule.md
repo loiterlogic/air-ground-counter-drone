@@ -59,7 +59,7 @@ accepted（2026-11-02）
 ### (e) 预注册与门禁
 
 - 预注册（`research_prereg.yaml`）在**确证 run 之前**写定：预注册文件提交时间**早于** run 目录；承重实验**不得**事后改阈值。
-- 判定由 `scripts/research/w7b_p1_adjudicate.py` / `w7b_p2_adjudicate.py` 按 `decision.<命题>` / `statistics.<命题>` 执行，脚本**不硬编码阈值**。
+- 判定由 `w7b_p1_adjudicate.py` / `w7b_p2_adjudicate.py` 按 `decision.<命题>` / `statistics.<命题>` 执行，脚本**不硬编码阈值**。
 - 若需改以任务成功率 / 捕获时长 / 首次火控机会时间为决策终点，须**新预注册版本**（版本号顺延，不得复用已用版本）并重新匹配样本量与 MME；**禁止**事后改 primary。
 - **门禁**：出口一的对照与冻结 **SHALL NOT** 在 P1 现行口径结果落盘前冻结 P1 结论；fixed / active 双口径数值、现行判定与证据 `run_id` 必须一并进入对照报告（[ADR-0021](0021-gui-headless-equivalence.md)）。
 
@@ -183,5 +183,5 @@ n ≈ ((z_{1−α/2} + z_{1−power}) · σ / (Δ_true − MME))² （双侧 CI 
 -冻结与对照：[ADR-0021](0021-gui-headless-equivalence.md)
 - 裁定记录与出口闭合：[ADR-0023](0023-adjudication-record-and-exit.md)
 - 种子协议：[ADR-0027](0027-uxrce-startup-reproducibility.md)
-- 预注册真源：`src/agc_rl/config/research_prereg.yaml`；判定脚本 `scripts/research/w7b_p1_adjudicate.py` / `w7b_p2_adjudicate.py`
+- 预注册真源：`src/agc_rl/config/research_prereg.yaml`；判定脚本 `w7b_p1_adjudicate.py` / `w7b_p2_adjudicate.py`
 - 契约：[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[终态语义](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)、[参数入口](0020-package-boundaries-and-runtime-topology.md#params)

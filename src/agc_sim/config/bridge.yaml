@@ -108,7 +108,7 @@
 #     /agc/air/nadir/depth_image  （深度，R_FLOAT32，**轴向深度**不是欧氏距离）
 #     /agc/air/nadir/points       （点云，不桥：本链不需要，少一条带宽）
 #     /agc/air/nadir/camera_info  （内参，由 <topic>/camera_info 派生）
-# 四者必须与 SDF 逐字一致；`scripts/tests/test_nadir_camera_contract.py` 静态守护这一点。
+# 四者必须与 SDF 逐字一致；`scripts/checks/self/test_nadir_camera_contract.py` 静态守护这一点。
 #
 # ⚠ **话题存在 ≠ 有帧**（实测，见 experiments/camera-ownership/evidence/camera-ownership-finding.md）：
 # `gz topic -l` 会列出**只有订阅者**的话题，而本文件正是以订阅方式桥接——换回无相机机型

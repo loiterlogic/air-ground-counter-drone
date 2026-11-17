@@ -49,18 +49,18 @@ accepted（2026-11-06）
 | `docs/conventions/目录与命名规范.md` | 删掉产物分类表的「评审快照」行与目录树里的 `reviews/`，在退役说明里指向本篇 |
 | `docs/conventions/引用与注释纪律.md` | 历史证据清单去掉 `docs/reviews/`，补一句退役事实 |
 | `docs/conventions/路线分支治理.md` | 5.3 保留项表格里 `docs/reviews/` 从"仍提及"清单移除 |
-| `scripts/research/w7b_p1_adjudicate.py`、`w7b_p2_adjudicate.py` | 评审链接 `[...](../../docs/reviews/...md#f-13)` 改为纯文本 `统计冻结`（**只改链接与表述，不改判定逻辑与文本含义**） |
-| `tests/docs_link_check.py` | `ACTIVE_GLOBS` 去掉 `docs/reviews/**/*.md`，`HISTORICAL_PREFIXES` 去掉 `docs/reviews/` |
-| `scripts/tests/test_reference_discipline.py` | `EXCLUDED_MARKERS` 去掉 `/reviews/`，`FORBIDDEN` 去掉 `docs/reviews/` 规则 |
+| `w7b_p1_adjudicate.py`、`w7b_p2_adjudicate.py` | 评审链接 `[...](../../docs/reviews/...md#f-13)` 改为纯文本 `统计冻结`（**只改链接与表述，不改判定逻辑与文本含义**） |
+| `scripts/checks/docs/docs_link_check.py` | `ACTIVE_GLOBS` 去掉 `docs/reviews/**/*.md`，`HISTORICAL_PREFIXES` 去掉 `docs/reviews/` |
+| `scripts/checks/self/test_reference_discipline.py` | `EXCLUDED_MARKERS` 去掉 `/reviews/`，`FORBIDDEN` 去掉 `docs/reviews/` 规则 |
 
 ### (c) 防复活闸门
 
 - [路线分支治理](../conventions/路线分支治理.md#current) 新增 **5.2.3 批次**，登记
   `docs/reviews/` 为已退役路径（处置：删除；依据：本篇）。
-- `scripts/tests/test_retirement_ledger.py` 的 `DELETED_PATHS` 增 `docs/reviews`，
+- `scripts/checks/self/test_retirement_ledger.py` 的 `DELETED_PATHS` 增 `docs/reviews`，
   并加一条断言：**规范与测试工具里不得再出现 `docs/reviews/` 的路径规则**
   （防止有人用"加白名单"的方式把它复活）。
-- 该闸门进 `tests/run_smoke.py` 的 `offline` 组（已有），删除后**必须仍然绿**——
+- 该闸门进 `scripts/run/run_smoke.py` 的 `offline` 组（已有），删除后**必须仍然绿**——
   这是"删目录不产生断链"的机器判据。
 
 ### (d) ADR「参考」节的评审项：**编号已删，改为标题**

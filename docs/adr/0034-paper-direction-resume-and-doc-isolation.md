@@ -68,4 +68,4 @@ accepted（2026-11-07）
 - 正面：方向状态有合法身份；隔离是显式硬红线且可判定（删目录 + 零命中检索）；入库痕迹压到最小。
 - 负面：私人材料不入库 ⇒ 换机器丢失、无法 review / 回溯。这是用户明确选择，本 ADR 不再展开代价、不提供「日后改入库」的迁移方案（避免暴露框架）。
 - 中性：`AGENTS.md` 方向句由「暂停」改为「已解禁 + 指向本 ADR」，历史裁定仍可读；
-  `docs/adr/README.md` 索引由 `scripts/adr_index.py` 重新生成。
+  `docs/adr/README.md` 索引由 `scripts/tools/adr_index.py` 重新生成。

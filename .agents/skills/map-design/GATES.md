@@ -4,20 +4,20 @@
 阈值属于**验收口径**：要改就交回 Leader 裁定，别在核验器里偷偷放宽。
 
 > 本文只给**公式与判据**，不给"当前值"。当前值跑：
-> `python3 tests/check_scene_geometry.py --out /tmp/geom.json`（约 15 s，只读，退出码 0 = PASS）。
+> `python3 scripts/checks/check_scene_geometry.py --out /tmp/geom.json`（约 15 s，只读，退出码 0 = PASS）。
 
 ## 0. 先复刻，再设计
 
 **做法**：写一个**只读**脚本，对候选布局算下面全部闸门，迭代到全绿才写真源。
 要求：
 
-- 口径必须与 [`tests/check_scene_geometry.py`](../../../tests/check_scene_geometry.py) **逐项一致**，
+- 口径必须与 [`scripts/checks/check_scene_geometry.py`](../../../scripts/checks/check_scene_geometry.py) **逐项一致**，
   否则你在"假绿"上做设计；
 - 沙箱路径独占（`/tmp/<本单前缀>-*`），脚本**入库**到 `tests/` 或 `scripts/`
   （历史版丢在 `/tmp` 被清理，最危险的判据因此整轮无法复现）；
 - 核验器写完先**自测**：喂一个故意违规的用例，确认它会报 FAIL。
 
-**已有可复用实例**：[`tests/check_dense_map_layout.py`](../../../tests/check_dense_map_layout.py)
+**已有可复用实例**：[`scripts/checks/check_dense_map_layout.py`](../../../scripts/checks/check_dense_map_layout.py)
 （`dense_map` 高密度图的设计期核验器）。它**直接 import** 正式核查的实现来复刻口径
 （不复制公式，避免漂移），并额外算两条正式核查**没有**的闸门：**逐图元 SAT 互不重叠**
 与 **8 字净空**；环带同时给门控 / 二维两个口径。改地图时优先复用它，而不是从零写。

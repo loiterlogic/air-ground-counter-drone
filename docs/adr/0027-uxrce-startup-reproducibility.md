@@ -138,7 +138,7 @@ Box-Muller 流，**不用** libc 的进程全局 `rand`：变量未设 = 确定�
 三层处置（**生产者修复为主，消费端只做纵深防御**）：
 
 - **仿真唯一时间源**：`UXRCE_DDS_SYNCT: 0` 纳入 `src/agc_task/config/px4_failsafe_lock.yaml` **单一
-  真源**，由 `scripts/lock_px4_failsafe_params.sh` 注入 SITL 启动参数文件
+  真源**，由 `scripts/tools/lock_px4_failsafe_params.sh` 注入 SITL 启动参数文件
   （`param set UXRCE_DDS_SYNCT 0`）；各 ROS 节点一律 `use_sim_time=true` 走 `/clock`。依据 PX4 官方
   文档「桥时间同步在仿真中应禁用」—— 仿真里时钟真源只能是 `/clock`，不能让桥再引入第二个。
 - **生产者侧加固**：`Px4TimeMapper` 新增 `reset`；`observe` 中**偏移跳变 > 0.1 s 即重锚**（不再

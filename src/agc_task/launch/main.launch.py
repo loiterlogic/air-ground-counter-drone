@@ -750,7 +750,7 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
     # 两处同时注册会使 `backend:=full` 把 static_tf / viz_markers / rviz2 **各起两份**
     # （lightweight 因提前 return 只命中顶层一处，故该缺陷只在 full 链显形；实测
     # full+viz 三节点各 2 份、lightweight+viz 各 1 份）。回归见
-    # `scripts/tests/test_viz_registration.py`。
+    # `scripts/checks/self/test_viz_registration.py`。
 
     return actions
 
@@ -842,7 +842,7 @@ def generate_launch_description():
     # （R3）：训练视图——按 seed 随机化出生位；缺省空（不改既有 行为）。
     # 2026-11-04 清退：`spawn_randomize`（训练视图）已删除。
     # 2026-11-04 清退：`shield` 主链开关已删除——**安全层恒定启用**。
-    # 无 shield 消融臂属 研究（ADR-0023 已结档），须在 `scripts/research/` 里自带参数，
+    # 无 shield 消融臂属 研究（ADR-0023 已结档），须在临时脚本里自带参数，
     # 不得在主链开"关安全层"的口子（演示/验收永远不该关）。
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='',

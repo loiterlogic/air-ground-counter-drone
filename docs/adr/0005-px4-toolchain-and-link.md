@@ -38,7 +38,7 @@ accepted（2026-11-02）
 
 README 另含「从空目录恢复（配方）」节（克隆 tag + 初始化 9 子模块 → PX4 SITL 构建 → agent 构建 → 入口包装脚本 → 离线 `.deb` → 运行期环境 `PX4_GZ_STANDALONE` / `PX4_GZ_WORLD=agc_world` / `PX4_SIM_MODEL=gz_x500` / `GZ_SIM_RESOURCE_PATH` → 校验脚本）与「离线包访问方式」节（GitHub 极慢走 Gitee 镜像；pip 走清华源；`localdeps/debs` 为 Ubuntu 24.04 noble amd64 离线包；ROS 侧 DDS 直接来自 `/opt/ros/jazzy`，无需自建）。
 
-### (d) 一致性校验：`scripts/toolchain_pin_check.py`
+### (d) 一致性校验：`scripts/tools/toolchain_pin_check.py`
 
 只读脚本，解析上述 yaml 块并**逐项比对实测**：产物 `sha256`、仓库 `HEAD` / `tag`、子模块 SHA（区分 `missing` / `not_initialized`）、依赖版本（`dpkg-query` + sysroot 头文件宏）、离线包哈希**集合**双向差集。**缺失即 FAIL**（不静默忽略）；`dpkg-query` 不可用记 **SKIP** 而非 PASS；`ok=false` 即退出码 1。任何不一致必须显式报出，不得以「环境差异」放行。实测 25 项全 PASS。
 
@@ -48,7 +48,7 @@ README 另含「从空目录恢复（配方）」节（克隆 tag + 初始化 9 
 - **启动前校验**：两入口校验 `toolchain/bin/MicroXRCEAgent` 与 `toolchain/PX4-Autopilot/build/px4_sitl_default/bin/px4` 存在，任一缺失即 `raise RuntimeError`（含缺失路径与 `agc_root:=<path>` 提示），不静默。
 - **ROS 资产仍经 ament index**：世界 / 邻包配置仍用 `get_package_share_directory`，不改为全仓相对化。
 - **固定根约束维持**：不引入任意搬迁假设；如需可搬迁，另提根路径约束挑战与成本。
-- `scripts/toolchain_root_check.py`（只读、退出码语义）：静态断言两入口无 `parents[` 式上溯且均声明 `agc_root`，功能断言两工具链二进制存在；`ok=false` 退出码 1。实测 6 项全 PASS。
+- `scripts/tools/toolchain_root_check.py`（只读、退出码语义）：静态断言两入口无 `parents[` 式上溯且均声明 `agc_root`，功能断言两工具链二进制存在；`ok=false` 退出码 1。实测 6 项全 PASS。
 
 ### (f) 第三方资产来源、许可与哈希清单
 
@@ -56,7 +56,7 @@ README 另含「从空目录恢复（配方）」节（克隆 tag + 初始化 9 
 - **许可分列、不外推**：自有包（`agc_*`）的 `Proprietary` **仅**适用自有代码，**不得**外推到第三方资产；第三方逐资产独立登记且**不得**标 `Proprietary`；**不**改包版本号。
 - **据实登记、未核实即未决**：许可无法当场核实时登记候选许可 + `license_status: unresolved` + 理由（`license_note`），**禁止**未经验证地断言。现行：候选 `BSD`（上游 Husky ROS 资产族口径），Fuel 资源 id / 下载版本 / 随附 LICENSE 文本未取回 → 未决。
 - **署名随资产入库**：`src/agc_sim/models/agc_car/meshes/NOTICE` 承载来源 / 署名 / 许可状态（含显式未决）；`agc_car.sdf.xacro` 顶部注释**去掉**未验证的 `CC0` 断言，改**引用**清单；**不改** mesh 内容与物理 / 惯性 / 传感器 / 几何参数。
-- `scripts/third_party_asset_check.py`（只读、退出码语义）：清单与实测 `sha256` 一致、无未列出 mesh（双向集合）、第三方未标 `Proprietary`、`unresolved` 须有理由；实测 26 项全 PASS。
+- `scripts/tools/third_party_asset_check.py`（只读、退出码语义）：清单与实测 `sha256` 一致、无未列出 mesh（双向集合）、第三方未标 `Proprietary`、`unresolved` 须有理由；实测 26 项全 PASS。
 
 ### (g) 空目录重建未实测（显式未决）
 
@@ -91,4 +91,4 @@ pin 校验只证明「**现值**与记录一致」，**不**证明「空目录�
 - [ADR-0003](0003-nav2-paradigm-absorption.md#top) Nav2 走 apt + `<depend>` 的对照
 - [ADR-0020](0020-package-boundaries-and-runtime-topology.md#top) 包边界与运行拓扑
 - [ADR-0027](0027-uxrce-startup-reproducibility.md#top) uXRCE 启动可复现性
-- 实现：`toolchain/README.md`、`scripts/toolchain_pin_check.py`、`scripts/toolchain_root_check.py`、`scripts/third_party_asset_check.py`、`docs/conventions/第三方资产与许可.md`、`src/agc_sim/models/agc_car/meshes/NOTICE`
+- 实现：`toolchain/README.md`、`scripts/tools/toolchain_pin_check.py`、`scripts/tools/toolchain_root_check.py`、`scripts/tools/third_party_asset_check.py`、`docs/conventions/第三方资产与许可.md`、`src/agc_sim/models/agc_car/meshes/NOTICE`

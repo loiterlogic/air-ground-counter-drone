@@ -30,7 +30,7 @@
 组播时才选 `SHM`；反过来， worker 那种"必须关 SHM 防跨 worker 互发现"的场景，请用
 显式覆盖把它钉死（见 `episode_runner.py`）。
 
-调用方：`run_demo.sh`（导出主流程环境）、`scripts/episode_runner.py`（launch 环境）、
+调用方：`run_demo.sh`（导出主流程环境）、`scripts/tools/episode_runner.py`（launch 环境）、
 `src/agc_task/test/test_run_logger_mission_fco.py`（发布/订阅两侧一致）。
 """
 

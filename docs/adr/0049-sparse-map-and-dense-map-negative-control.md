@@ -47,7 +47,7 @@ ADR-0041 的 99 环每侧 0.6 m ⇒ 每道缝被吃掉 1.2 m
 
 ### (b) 新增 `sparse_map` 作**可通行正例**
 
-`src/agc_sim/config/maps/sparse_map.yaml`，由 `scripts/maps/gen_sparse_map.py` 一次性生成
+`src/agc_sim/config/maps/sparse_map.yaml`，由 `scripts/tools/maps/gen_sparse_map.py` 一次性生成
 （固定种子 `20261114`，产物 yaml 是唯一来源）。
 
 与 `dense_map` 的**唯一变量是障碍密度**：同 100×100 m 作业区、同目标 `(0,0)`、
@@ -73,7 +73,7 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 
 ### (d) 用**核验器**而非公式拍定实际值
 
-`tests/check_sparse_map_layout.py`，7 项机械判据：
+`scripts/checks/check_sparse_map_layout.py`，7 项机械判据：
 
 | # | 判据 | 实测 |
 |---|---|---|
@@ -165,7 +165,7 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
   **没有任何障碍**，测不到绕障；`s19` 的 goal 在感知覆盖外（39.8 m > 28.28 m）。
 - **放宽「顶层脚本 ≤ 12」的上限来放 `gen_sparse_map.py`** —— 被否：该上限是防平铺护栏，
   每加一个就提一次等于取消护栏。改为归入 `scripts/maps/`。
-- **把生成器放 `scripts/archive/`** —— 被否：它仍是长期作者工具（与 `gen_dense_map.py` 同级），
+- **把生成器当成一次性脚本归档掉** —— 被否：它仍是长期作者工具（与 `gen_dense_map.py` 同级），
   放 archive 等于宣称退役。
 
 ## Consequences
@@ -210,5 +210,5 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
   [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)（规划器与它的走廊判据）
 - 规范：[路线分支治理](../conventions/路线分支治理.md#rule)、
   [测试分层与可测性](../conventions/测试分层与可测性.md#layers)
-- 生成器：`scripts/maps/gen_sparse_map.py`（本图的作者工具）
-- 核验器：`tests/check_sparse_map_layout.py`（7 项机械判据）
+- 生成器：`scripts/tools/maps/gen_sparse_map.py`（本图的作者工具）
+- 核验器：`scripts/checks/check_sparse_map_layout.py`（7 项机械判据）

@@ -1,7 +1,7 @@
 """episode 结束判定**单一来源**。
 
 本模块是 的 episode 终止 / 预算语义**配置文件**：**训练 adapter 与评估 adapter
-（`scripts/episode_runner.py`）共用本模块**，不得各自另立判定（判据：
+（`scripts/tools/episode_runner.py`）共用本模块**，不得各自另立判定（判据：
 "同一 episode 的评估摘要与训练 adapter 的 end / reason 一致"）。
 
 映射（对齐 Gymnasium v0.26+ 语义）：

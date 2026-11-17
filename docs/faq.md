@@ -128,10 +128,10 @@ python3 scripts/demo/gui_capture.py snap --out /tmp/shot.png
 ```
 
 组名：`geometry`（几何派生链）/ `messages`（9 消息 ABI）/ `docs`（文档断链）/
-`index`（ADR + 脚本索引）/ `offline`（`scripts/tests` 离线单测）。
+`index`（ADR + 脚本索引）/ `offline`（`scripts/checks/self` 离线单测）。
 
-> 冒烟门槛**只读、不启仿真**。需要整链环境的 57 个核查是**验收**，语义不同，
-> 见 [tests/README](../tests/README.md)。
+> 冒烟门槛**只读、不启仿真**。需要整链环境的判据是**验收**，语义不同，
+> 见 [scripts/README](../scripts/README.md#categories)。
 
 ## 7. `create entities failed: participant: 255` / `air_odom=0`
 

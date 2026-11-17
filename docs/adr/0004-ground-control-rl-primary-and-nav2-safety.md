@@ -106,4 +106,4 @@ forward_clearance_m = forward_clearance(sectors, ..., half) * lidar_max_range # 
 - [ADR-0013](0013-ground-planning-path-contract.md#top) 地面规划：基线路径、重规划与外部规划器契约
 - [ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 安全阈值与安全屏障
 - [ADR-0020](0020-package-boundaries-and-runtime-topology.md#top) 包边界（`agc_control` 归属）
-- 实现：`src/agc_rl/agc_rl/interface.py`、`src/agc_rl/agc_rl/inference_node.py`、`src/agc_rl/config/rl.yaml`、`src/agc_rl/test/test_interface.py`、`scripts/archive/run_w5_r011.sh`、`tests/check_action_direction_escape.py`
+- 实现：`src/agc_rl/agc_rl/interface.py`、`src/agc_rl/agc_rl/inference_node.py`、`src/agc_rl/config/rl.yaml`、`src/agc_rl/test/test_interface.py`、`run_w5_r011.sh`、`scripts/checks/check_action_direction_escape.py`

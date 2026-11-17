@@ -49,8 +49,8 @@ DDS 发现范围与传输的**唯一决定点**是 `scripts/demo/dds_transport.p
 显式覆盖：`AGC_DDS_TRANSPORT_POLICY=auto|localhost-udp|subnet-shm|subnet-udp`。
 
 已接入：`run_demo.sh`、`scripts/demo/start.py`、`scripts/demo/doctor.py`、
-`scripts/episode_runner.py`、`scripts/research/w7c_worker_run.py`、
-`tests/run_smoke.py`、`tests/check_fire_control_lifecycle.py`、
+`scripts/tools/episode_runner.py`、`w7c_worker_run.py`、
+`scripts/run/run_smoke.py`、`check_fire_control_lifecycle.py`、
 `src/agc_task/test/test_run_logger_mission_fco.py`。
 
 <a id="no-trial"></a>
@@ -58,16 +58,16 @@ DDS 发现范围与传输的**唯一决定点**是 `scripts/demo/dds_transport.p
 
 选择器**禁止**引入 `rclpy` / `socket` / `subprocess` / `publish`：任何"探活试探"
 在多 participant 拓扑下都可能给出假阳性（已实测）。只允许读可核验的内核标志。
-由 `scripts/tests/test_dds_transport.py` 静态断言守护。
+由 `scripts/checks/self/test_dds_transport.py` 静态断言守护。
 
 <a id="guard"></a>
 ### (c) 用会失败的测试防复发，不用文档
 
-新增 `tests/check_dds_contract.py::case_e_no_hardcoded_localhost`：扫描全仓活跃代码
+新增 `scripts/checks/check_dds_contract.py::case_e_no_hardcoded_localhost`：扫描全仓活跃代码
 （`.py/.sh/.bash/.xml/.yaml/.yml`），发现写死即 FAIL；并已加入默认冒烟组 `dds`，
 即 `./run_demo.sh test` 每次都跑。
 
-豁免范围仅：`scripts/archive/`（历史事实不改写）、`experiments/`（运行证据）、
+豁免范围仅：`experiments/`（运行证据）、
 `build/`/`install/`、策略表自身与其契约测试。断言语境与反引号文档引用不误报。
 
 > **理由**：本项目已为同一问题两次付出整轮定位代价，且两次都留下了"文档说明"。

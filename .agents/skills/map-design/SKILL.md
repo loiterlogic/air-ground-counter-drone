@@ -11,7 +11,7 @@ description: "设计或修改 AGC 场景地图（静态障碍几何真源）：�
 [`world_map.py`](../../../src/agc_sim/launch/world_map.py)。
 
 > **数字不许抄。** 本技能**不写**"现在有几个实体 / 覆盖多少 / 净空几米"—— 那些是随时漂移的实测值。
-> 现行值一律跑核查读 JSON：`python3 tests/check_scene_geometry.py --out /tmp/geom.json`。
+> 现行值一律跑核查读 JSON：`python3 scripts/checks/check_scene_geometry.py --out /tmp/geom.json`。
 > 历史快照（2026-10-30 的完整演化与踩坑记录）在
 > [references/MAP_DESIGN_PLAYBOOK.md](./references/MAP_DESIGN_PLAYBOOK.md)，
 > **只在要追溯"为什么现在是这样"时按需加载**，不当规则用。
@@ -39,7 +39,7 @@ description: "设计或修改 AGC 场景地图（静态障碍几何真源）：�
 ① 先学后做 → 先查项目内同版本可运行实现，只迁移"范式"，不抄资产
 ② 先设计后动手 → 写只读核验器，把正式核查的口径逐项复刻，迭代候选布局到全绿
 ③ 再写真源 → 布局定稿后一次性写 yaml（顺序不可交换：③ 会改变 ② 的结论）
-④ 正式核查 → python3 tests/check_scene_geometry.py；FAIL 先修再谈视觉
+④ 正式核查 → python3 scripts/checks/check_scene_geometry.py；FAIL 先修再谈视觉
 ⑤ 真实取证 → 需要渲染/运行证据时，按契约与当次派工选形态；证据必须标注 backend，不得用示意图冒充
 ```
 

@@ -4,7 +4,7 @@
 // 不发布任何话题，因此不构成命令者。
 //
 // 用途：在**真实地图**（`dense_map` / `yard`）的规划层上验证可达性与失败分类，
-// 而不需要启动仿真。`tests/check_planner_real_map.py` 就是驱动它的核查器。
+// 而不需要启动仿真。`scripts/checks/check_planner_real_map.py` 就是驱动它的核查器。
 //
 // 输入格式（纯文本，便于 Python 侧生成，避免引入 yaml/json 依赖）：
 //
