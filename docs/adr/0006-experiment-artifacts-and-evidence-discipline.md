@@ -95,7 +95,7 @@ campaign 汇总报告 `report.{json,md}` 落 campaign run 的 **`metrics/`**（�
   `mismatches` / `archive_sha256` / `verified_at`）；`mismatches` 非空即判失败。
 - **保护现有证据**：对现存 run 生成 manifest + 归档是**新增**产物，**不**改写 run 内既有 `params` / `summary` /
   `log` / `metrics`；已存在 manifest + 归档的 run 默认 **skip**（`--force` 可显式重建）。
-- **工具**：`scripts/evidence_archive.py`（`--campaign` / `--run-id` 过滤、`--force` 重建、`--no-verify` 跳过取回验证、
+- **工具**：`scripts/tools/evidence_archive.py`（`--campaign` / `--run-id` 过滤、`--force` 重建、`--no-verify` 跳过取回验证、
   `--list` 枚举）。
 
 ### (g) 据实登记，不伪造、不冒充复核
@@ -109,8 +109,8 @@ campaign 汇总报告 `report.{json,md}` 落 campaign run 的 **`metrics/`**（�
 ### (h) 产物保留策略与回收（`experiments/` / `log/`）
 
 产物长期只增不减（2026-11-06 实测：`experiments/` 4.2 G / 2 100+ run 目录、`log/` 7.1 G / 430+ 目录），
-必须有一条**可执行**的回收规则；`scripts/evidence_archive.py` 的 `RETENTION` 只是**文本**、零调用方，
-**不是**策略。策略由 `scripts/reclaim_evidence.py` 执行：**默认 dry-run**，`--apply` 才删。
+必须有一条**可执行**的回收规则；`scripts/tools/evidence_archive.py` 的 `RETENTION` 只是**文本**、零调用方，
+**不是**策略。策略由 `scripts/tools/reclaim_evidence.py` 执行：**默认 dry-run**，`--apply` 才删。
 
 **可回收（用户 2026-11-06 明确裁定授权）**：
 
@@ -192,5 +192,5 @@ campaign 汇总报告 `report.{json,md}` 落 campaign run 的 **`metrics/`**（�
   [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与覆盖矩阵）、
   [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期可重建）、
   [ADR-0025](0025-publishing-boundary-and-retirement.md#top)（发布边界与退役清理）
-- 实现：`run_logger.cpp` / `episode_runner.py` / `composition.py` / `scripts/evidence_archive.py` / `.gitignore` /
+- 实现：`run_logger.cpp` / `episode_runner.py` / `composition.py` / `scripts/tools/evidence_archive.py` / `.gitignore` /
   `experiments/README.md`

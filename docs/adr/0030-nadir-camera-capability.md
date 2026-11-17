@@ -31,12 +31,12 @@ accepted（2026-11-04）；部分 superseded by [ADR-0035](0035-perception-map-r
 
 > 为什么复用 `px4_sim_model` 而不是新造 `nadir_camera:=true`：机型/模型文件选择属于**资产选择**，
 > [路线分支治理](../conventions/路线分支治理.md#rule) 明确它不是路线分支；而"同一功能两套实现由开关选择"
-> 才是路线分支。`scripts/tests/test_branch_ledger.py` 的注释也把 `gz_x500_mono_cam` 之类列为
+> 才是路线分支。`scripts/checks/self/test_branch_ledger.py` 的注释也把 `gz_x500_mono_cam` 之类列为
 > "文件/模型选择，不是路线分支"，本条沿用同一判定。
 
 ### 2. 机型解析**不改工具链**（`PX4_SYS_AUTOSTART` 覆盖路线）
 
-`toolchain/PX4-Autopilot/` 是 pin 的外部依赖（`scripts/toolchain_pin_check.py` 校验 HEAD 与文件哈希），
+`toolchain/PX4-Autopilot/` 是 pin 的外部依赖（`scripts/tools/toolchain_pin_check.py` 校验 HEAD 与文件哈希），
 **禁止**在其中新增 airframe。本能力走两条**既有**机制，工具链零改动：
 
 | 环节 | 机制 | 证据（行号为当前 pin） |
@@ -62,7 +62,7 @@ accepted（2026-11-04）；部分 superseded by [ADR-0035](0035-perception-map-r
 > **纠错记录**：立项阶段曾写"加 −90° 俯角"，那是把**下俯量**当成了
 > **字段值**。二者不是同一件事：下俯 90° ⇔ pitch = +1.5708。本 ADR 明确此区分，防止后人照字面改符号。
 >
-> 离线闸门**双断言**钉死这一点（`scripts/tests/test_nadir_camera_contract.py`）：
+> 离线闸门**双断言**钉死这一点（`scripts/checks/self/test_nadir_camera_contract.py`）：
 > ① 数值 `pitch == +1.5708`（容差 1e-3）；② 把 pitch 代进旋转矩阵，断言**有效光轴 z ≈ −1**（容差 1e-2）。
 > 只钉数值挡不住"约定变了"，只钉语义挡不住"符号写反但按反的约定解读"。
 
@@ -153,7 +153,7 @@ sdformat14 的该元素在 **`<camera>` 下**（不是 `<sensor>` 下），写�
 
 - `docs/conventions/系统结构图.md`
 - 立项期的临时草稿（`docs/temp/` 下，按约定不入库、已随之清理）
-- `scripts/tests/test_branch_ledger.py`（注释里作为"非路线分支"的例子）
+- `scripts/checks/self/test_branch_ledger.py`（注释里作为"非路线分支"的例子）
 
 ### 验证（本轮实测，T2）
 

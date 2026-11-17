@@ -22,9 +22,9 @@ accepted（2026-11-04）
 
 | 入口 | 跑什么 | 何时 | 启仿真 | 预算 |
 |---|---|---|---|---|
-| `tests/run_smoke.py` | 离线冒烟 7 组 | 每次提交 | 否 | ~40 s |
-| `tests/run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 | ~240 s |
-| `tests/run_regression_matrix.py` | 回归矩阵 **4 格**（原 5 格；无目标负例已因无承载者移除，见 (e)） | 里程碑 | 是 | ~520 s |
+| `scripts/run/run_smoke.py` | 离线冒烟 7 组 | 每次提交 | 否 | ~40 s |
+| `scripts/run/run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 | ~240 s |
+| `scripts/run/run_regression_matrix.py` | 回归矩阵 **4 格**（原 5 格；无目标负例已因无承载者移除，见 (e)） | 里程碑 | 是 | ~520 s |
 
 三者**不得互相替代**：headless 回归替代不了 GUI 验收；离线冒烟也证明不了整链能力。
 
@@ -88,7 +88,7 @@ accepted（2026-11-04）
 <a id="toolchain"></a>
 ### (f) toolchain pin 一致性进冒烟
 
-`scripts/toolchain_pin_check.py` 原本只有单测、**没有接任何门槛**（等于不跑）。现接入冒烟
+`scripts/tools/toolchain_pin_check.py` 原本只有单测、**没有接任何门槛**（等于不跑）。现接入冒烟
 `toolchain` 组（实测 41/41 PASS）。pin 清单真源仍是 `toolchain/README.md` 的机器可读块
 （[ADR-0005](0005-px4-toolchain-and-link.md#top)(c)），本项只负责"每次提交都验证它没漂"。
 
@@ -103,7 +103,7 @@ accepted（2026-11-04）
 ## Consequences
 
 - 三层入口实测：冒烟、整链 3/3、矩阵（视觉臂删除后 5 格；无目标负例移除后为 **4 格**）。
-- 负例判据有**自测**守护（`scripts/tests/test_dds_contract_guard.py`），防止断言被悄悄放宽成"只看终态"；
+- 负例判据有**自测**守护（`scripts/checks/self/test_dds_contract_guard.py`），防止断言被悄悄放宽成"只看终态"；
   同一文件另有 `test_vision_localization_path_is_retired` 作为**防复活闸门**。
 - **已知未修**：`full` 整链偶发 `air_hover_timeout`（约 1/10，与 GUI/headless、错峰参数
   均无稳定相关；重跑即过）。根因未定位，已在

@@ -36,7 +36,7 @@ scenes:
       run_logger: {scenario: "s02_linear_none_nominal_track"}
       # 高度**不在场景层声明**：ADR-0007 把权威来源改为**地图**（`flight_altitude.target_cruise_m`，
       # manifest `source=map`）。H0 时代的「场景显式声明、source=scene」要求**已作废**，
-      # 在这里写 `cruise_alt_m` 会被 `tests/test_scene_config_invariants.py` 判失败。
+      # 在这里写 `cruise_alt_m` 会被 `test_scene_config_invariants.py` 判失败。
       intruder_driver: {motion: linear, speed_mps: 0.5}
 
   s03_maneuver_none_nominal_track:
@@ -167,7 +167,7 @@ scenes:
   # `s04` 的路径本身无遮挡（安全层正确地不介入）；`s11` 用的是 `minimal` 的 pole（0.3 m 见方），
   # 在相机高度 3.39 m 下顶面只有 24 px、余量 5 px ⇒ 拿不到连通域 ⇒ 旧层能测、新层不能（几何不合）。
   #
-  # 几何（算术核查见 `tests/check_safety_scene_geometry.py`，不靠估算）：
+  # 几何（算术核查见 `check_safety_scene_geometry.py`，不靠估算）：
   # * 障碍取 `yard` 的 `container_yard_b`（三只集装箱，足迹 12.3 × 6.4 m、顶面 2.59 m）：
   #   顶面短边远超像素门限的 3 倍余量，且 `yard` 该区历史 `/agc/map` 实测整片 100/99；
   # * 车放 `(14, 0)`、朝 **−y**（对着柜组）；goal 放 `(14, -30)` —— **越过柜组**，
@@ -304,7 +304,7 @@ scenes:
   # 该图密集区**不留走廊**（用户 2026-11-10 裁定「不需要走廊和净空」；2026-11-12 复述
   # 「不要走廊，后面会做路径规划」—— 通行由规划器解决，地图不开洞），车沿占位规划器的
   # **直连**路径一出发即处于 `collision_monitor` 碰撞档（2.0 m）内而停车（出行点最近的实体
-  # 净空 ≈1.6 m，见 `tests/check_dense_map_layout.py` 的 (H)）；
+  # 净空 ≈1.6 m，见 `scripts/checks/check_dense_map_layout.py` 的 (H)）；
   # 而 `TRACKING_SUCCESS` 要求 `dist(车,目标) ≤ d_track = 3.0 m`。
   # ⇒ **跟踪终态不可达是设计意图**，不是缺陷；本场景的价值是压测"密排小件下的地面安全层
   # 行为 + 正下视感知建图"，不是再验一次跟踪。

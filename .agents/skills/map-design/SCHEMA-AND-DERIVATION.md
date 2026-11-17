@@ -192,10 +192,10 @@ DEFAULT_WORLD_MAP
 ## 7. 改完之后
 
 ```bash
-python3 tests/check_scene_geometry.py # 三图全查，退出码 0 = PASS
-python3 tests/check_scene_geometry.py --maps <name> --out /tmp/geom.json
+python3 scripts/checks/check_scene_geometry.py # 三图全查，退出码 0 = PASS
+python3 scripts/checks/check_scene_geometry.py --maps <name> --out /tmp/geom.json
 ```
 
 核查断言的语义以脚本的**代码**为准（文档里的"断言条数"不可信：断言随需求追加，而
-`tests/check_scene_geometry.py` 的 docstring 曾与实现不同步，例如仍写 `shape ∈ {box, cylinder}`
+`scripts/checks/check_scene_geometry.py` 的 docstring 曾与实现不同步，例如仍写 `shape ∈ {box, cylinder}`
 而代码支持 3 类）；**任何一组 FAIL 都整体 FAIL**，先修再谈视觉。

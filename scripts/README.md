@@ -1,84 +1,168 @@
 # scripts/ 索引
 
-> 本目录**只放当前阶段会用到的长期工具**。研究期工具在 [research/](research/README.md#research)，一次性驱动 / 台架 / 探针在 [archive/](archive/README.md#archive)，验收 / 回归核查在 [../tests/](../tests)。
-> 规则与家的划分见 [目录与命名规范](../docs/conventions/目录与命名规范.md#10-产物分类与生命周期)。
-> **本索引由 [`scripts/tests/test_scripts_index.py`](tests/test_scripts_index.py) 自动核对**：顶层实际文件集合、本表、[research/README](research/README.md#research) 与 [archive/README](archive/README.md#archive) 任一处漂移即测试失败。
+> 仓库级可执行脚本与核查**全部**在这棵树里：根 `tests/` 已取消，历史 `research/` / `archive/` 已删除
+> （一次性脚本用完即删，历史查 `git log`）。规则见 [ADR-0052](../docs/adr/0052-script-single-tree-and-base-lib.md#top)。
+> **本索引由 [`checks/self/test_scripts_index.py`](checks/self/test_scripts_index.py) 自动核对**：目录实况、本表、角色白名单任一处漂移即测试失败。
 
-<a id="top-tools"></a>
-## 长期工具（顶层 11 个）
+```bash
+./run_demo.sh test                                  # 唯一冒烟入口（= scripts/run/run_smoke.py）
+python3 scripts/run/run_smoke.py --list             # 看它要跑什么
+python3 scripts/checks/docs/docs_link_check.py      # 文档链接/锚点
+python3 scripts/tools/adr_index.py --check          # ADR 索引漂移
+python3 -m pytest -q                                # 离线单测（testpaths 见 pyproject.toml）
+```
+
+<a id="roles"></a>
+## 目录角色
+
+五个角色目录，职责互斥；新增顶层目录需要 ADR（ADR-0052(b)）。
+
+| 目录 | 放什么 | 谁跑 | 出口语义 |
+|---|---|---|---|
+| [`lib/`](lib/) | 共享基础库：可 import、无 CLI 副作用、**≤5 个模块** | 被其他脚本 import | 无退出码（库） |
+| [`checks/`](checks/) | PASS/FAIL 判据：断言行为或索引，**≤22 个** | 人按需 / 冒烟组 | 退出码 0/1/2 |
+| [`run/`](run/) | 入口：冒烟、整链回归、回归矩阵、批量列举 | 人 / 定时 | 汇总退出码 |
+| [`tools/`](tools/) | 长期人工工具：跑批、归档、审计、地图作者 | 人手动 | 工具语义 |
+| [`demo/`](demo/) | 一键演示的运行编排（`run_demo.sh` 的实现） | `run_demo.sh` | 演示语义 |
+| [`tracking/`](tracking/) | 跟踪误差取证（只读订阅、只落盘） | 人手动 | 证据 |
+| `temp/` | 一次性脚本，**不入库**、用完删除（ADR-0052(f)） | 人手动 | — |
+
+依赖方向**单向**：任何目录都可 import `lib/`；`checks/`、`run/`、`tools/` 之间**不得**互相 import，
+共享逻辑一律下沉到 `lib/`（ADR-0052(c)）。
+
+<a id="tree"></a>
+## 文件表
+
+### `lib/` — 基础库（≤5）
 
 | 文件 | 用途 |
 |---|---|
-| [`episode_runner.py`](episode_runner.py) | 批量跑 episode、三层验收判定、唯一 run 关联、完整性硬门 |
-| [`evidence_archive.py`](evidence_archive.py) | 证据不可变归档 + intake manifest（ADR-0006） |
-| [`reclaim_evidence.py`](reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删；ADR-0006） |
-| [`dep_audit.py`](dep_audit.py) | 包依赖审计 |
-| [`toolchain_pin_check.py`](toolchain_pin_check.py) | 工具链 pin 清单核对（只读、退出码语义，ADR-0005） |
-| [`toolchain_root_check.py`](toolchain_root_check.py) | 工具链根注入 / preflight 校验（ADR-0005） |
-| [`third_party_asset_check.py`](third_party_asset_check.py) | 第三方资产 provenance / 许可 / 哈希核对（ADR-0005） |
-| [`lock_px4_failsafe_params.sh`](lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定（ADR-0015） |
-| [`target_driver.py`](target_driver.py) | 目标驱动（直线 / 圆周）运行时驱动 |
-| [`adr_index.py`](adr_index.py) | 从 `docs/adr/*.md` 生成 ADR 索引；`--check` 校验漂移（纯静态、无副作用，ADR-0025） |
-| [`gen_dense_map.py`](gen_dense_map.py) | 高密度地图 `dense_map` 的作者工具（ADR-0036 / ADR-0037 / ADR-0044）：一次性生成几何 yaml，**默认拒绝覆盖已有文件**（`--force` 才写）；生成后 yaml 即唯一来源 |
-| [`gui_renderer_evidence.py`](gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe，纯 stdlib 库，**无 `__main__`**）；由 `episode_runner.py` 与 `scripts/tests/test_gui_renderer_evidence.py` 导入（ADR-0021/0097） |
+| [`checklib.py`](lib/checklib.py) | 读文件/JSON、`code_only`、`strip_code`、`dump()` 落盘与退出码、`check_categories()` 分类口径、`latest_report()`。**唯一**共享实现 |
+| [`grid_geometry.py`](lib/grid_geometry.py) | 栅格几何度量（可通行率、连通域），地图类判据共用 |
+| [`map_stability_recompute.py`](lib/map_stability_recompute.py) | 地图随机撒点的稳定性重算（判据本身可被测试守护） |
+| [`perception_quality.py`](lib/perception_quality.py) | 感知质量集合级诊断（分位数/质量分布） |
 
-跨进程交接叫醒脚本（原协作脚本目录）随机制退役已删除（[ADR-0026](../docs/adr/0026-leader-worker-collaboration-and-batch-authorization.md#top)），不属于本目录的长期工程工具索引；现行 Leader / Worker 交接规则见 [ADR-0026](../docs/adr/0026-leader-worker-collaboration-and-batch-authorization.md#top)。
+### `run/` — 入口
 
-<a id="subdirs"></a>
-## 子目录
-
-| 目录 | 放什么 | 索引 |
+| 文件 | 用途 | 何时跑 |
 |---|---|---|
-| `research/` | **暂停但未废弃**的研究期工具（/跑批、判定、诊断、取证的脚本）。当前阶段不用，但可复跑、可复核，**不删** | [research/README.md](research/README.md#research) |
-| `archive/` | **一次性**驱动 / 台架 / 探针：跑完即归档、证据归档后不再改动，保留供复核 | [archive/README.md](archive/README.md#archive) |
-| `tracking/` | 空中跟踪误差取证工具（只读订阅、只落盘；**不是**控制链一部分） | 见下节 |
-| `maps/` | 场景地图的**作者工具**（一次性生成几何 yaml；产物 yaml 才是唯一来源） | 见下节 |
-| `tests/` | 脚本自身的离线单测（不启仿真、不读 ROS 产物），含本索引的自动核对 | [tests/](../tests/README.md)（验收核查在项目根 `tests/`） |
+| [`run_smoke.py`](run/run_smoke.py) | **唯一**冒烟入口：9 组离线核查与单测，只读、不启仿真；`run_demo.sh test` 委托给它 | 每次提交 |
+| [`run_all.py`](run/run_all.py) | 列出/逐个跑 `checks/` 下的判据（退出码语义） | 按需 |
+| [`run_evidence_checks.py`](run/run_evidence_checks.py) | 证据核查可选组的执行体（`--with-evidence`） | 有真实证据根时 |
+| [`run_full_regression.py`](run/run_full_regression.py) | 整链回归：3 场景，**启仿真**，按 `report.json` 判定 | 定时 |
+| [`run_regression_matrix.py`](run/run_regression_matrix.py) | 回归矩阵：四类要求逐格跑 | 里程碑 |
 
-<a id="maps"></a>
-### `scripts/maps/`
+### `tools/` — 长期人工工具
 
-- [`gen_sparse_map.py`](maps/gen_sparse_map.py) —— 可通行正例地图 `sparse_map` 的作者工具
-  （[ADR-0049](../docs/adr/0049-sparse-map-and-dense-map-negative-control.md#top)）：
-  按 `2·r_vehicle + 2·r_inflation + δ_grid + δ_margin` 推导最小障碍中心距
-  （3.765 m → 取 4.0 m 留航向余量），一次性生成几何 yaml。
-  **默认拒绝覆盖**已有文件（`--force` 才写）；生成后 yaml 即唯一来源。
+| 文件 | 用途 | ADR |
+|---|---|---|
+| [`adr_index.py`](tools/adr_index.py) | 从 `docs/adr/*.md` 生成索引；`--check` 校验漂移（纯静态） | ADR-0050 |
+| [`dep_audit.py`](tools/dep_audit.py) | 包依赖审计 | ADR-0020 |
+| [`episode_runner.py`](tools/episode_runner.py) | 批量跑 episode、三层验收判定、run 身份关联、完整性硬门（唯一执行口） | ADR-0006 |
+| [`evidence_archive.py`](tools/evidence_archive.py) | 证据不可变归档 + intake manifest；`--list` 可枚举 | ADR-0006 |
+| [`gen_dense_map.py`](tools/gen_dense_map.py) | 高密度地图 `dense_map` 作者工具，默认拒绝覆盖 | ADR-0036 |
+| [`gui_renderer_evidence.py`](tools/gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe），**无 `__main__`** | ADR-0021 |
+| [`lock_px4_failsafe_params.sh`](tools/lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定 | ADR-0015 |
+| [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | ADR-0006 |
+| [`target_driver.py`](tools/target_driver.py) | 目标驱动（直线 / 圆周）运行时驱动 | ADR-0031 |
+| [`third_party_asset_check.py`](tools/third_party_asset_check.py) | 第三方资产 provenance / 许可 / 哈希核对 | ADR-0005 |
+| [`toolchain_pin_check.py`](tools/toolchain_pin_check.py) | 工具链 pin 清单核对（只读、退出码语义） | ADR-0005 |
+| [`toolchain_root_check.py`](tools/toolchain_root_check.py) | 工具链根注入 / preflight 校验 | ADR-0005 |
+| [`maps/gen_sparse_map.py`](tools/maps/gen_sparse_map.py) | 可通行正例地图 `sparse_map` 作者工具，一次性生成几何 yaml | ADR-0049 |
 
-> 为什么在 `maps/` 而不是顶层：`scripts/` 顶层有「≤12 个执行脚本」的治理上限
-> （防平铺）。地图作者工具是可分类的同类工具，归到子目录而不是放宽上限。
-> `gen_dense_map.py` 仍在顶层（历史遗留）；将来若再加地图工具，应一并迁入本目录。
+### `tracking/` — 跟踪取证
 
-<a id="tracking"></a>
-### `scripts/tracking/`
+| 文件 | 用途 |
+|---|---|
+| [`track_err_probe.py`](tracking/track_err_probe.py) | 按仿真时间戳配对 `/agc/air/tracking_ref` 与 `/agc/air/odom`，落 `err_eff` / `err_base` 的 p50/p95；**不得**表述为契约口径 |
+| [`alpha_beta_mc.py`](tracking/alpha_beta_mc.py) | α-β 跟踪器数值行为蒙特卡洛探针（只读、离线） |
 
-- [`track_err_probe.py`](tracking/track_err_probe.py) —— 空中跟踪误差取证：按仿真时间戳配对
-  `/agc/air/tracking_ref`（生效参考）与 `/agc/air/odom`，落 `err_eff` / `err_base` 的 p50/p95。
-  **不得**表述为契约口径；产物标 `not_a_summary_field`。
+### `checks/` — 判据（≤22）
 
-> 该工具原先在 `scripts/vision/`，2026-11-04 视觉定位路径退役时**迁出并保留**——
-> 它与视觉无关，N4 出口判据 1 的跟踪误差对照依赖它（[ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#b)）。
+| 文件 | 断言 | ADR |
+|---|---|---|
+| [`check_action_direction_escape.py`](checks/check_action_direction_escape.py) | 动作方向逃逸链路（节点级，需活图） | ADR-0045 |
+| [`check_config_orphans.py`](checks/check_config_orphans.py) | `src/*/config` 下每个 YAML 都被引用 | ADR-0036 |
+| [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0028 |
+| [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0036 |
+| [`check_doc_counts.py`](checks/check_doc_counts.py) | 文档里的 6 类计数与本文件、ADR、分类实况一致 | ADR-0002 |
+| [`check_entry_syntax.py`](checks/check_entry_syntax.py) | 入口文件可解析（shell `bash -n` + Python 编译） | ADR-0052 |
+| [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名 regex、README 必存在、索引一致 | ADR-0051 |
+| [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
+| [`check_safety_calibration.py`](checks/check_safety_calibration.py) | 地面安全层三档标定台架（分阶段，需仿真） | ADR-0045 |
+| [`check_safety_layer_live.py`](checks/check_safety_layer_live.py) | 安全层节点级三档 + `STOP_EMERGENCY` | ADR-0045 |
+| [`check_safety_tiers_escape.py`](checks/check_safety_tiers_escape.py) | 三档整链逃逸判据 | ADR-0046 |
+| [`check_sparse_map_layout.py`](checks/check_sparse_map_layout.py) | 可通行正例地图 7 项机械判据 | ADR-0049 |
+| [`docs/docs_link_check.py`](checks/docs/docs_link_check.py) | 活跃 markdown 本地链接与锚点可解析；代码注释无裸 ADR 路径 | ADR-0002 |
+| [`docs/docs_tooling_check.py`](checks/docs/docs_tooling_check.py) | 上面两个文档工具自身的口径（断链/锚点/索引幂等/漂移检测） | ADR-0002 |
+| [`self/test_*.py`](checks/self/) | 脚本自身的离线单测（不启仿真、不读 ROS 产物），含本索引的自动核对 | ADR-0052 |
 
-> **`research/` 与 `archive/` 的区别**：`archive/` 的语义是"证据归档后冻结"，`research/` 的语义是"研究暂停、脚本仍可重跑"。混在一起会稀释 `archive/` 的冻结语义，故分列。
+<a id="categories"></a>
+## 三分类：哪些能进默认冒烟，哪些不能
+
+判据按**运行前提**分三类，口径由 `checklib.check_categories()` **单一实现**（`check_doc_counts.py` 判据 e 拿它与本表逐项对账，所以"表里写 8、实际 7"会让冒烟变红）。
+
+| 类 | 数量 | 判据 | 能否进**默认**冒烟 | 跑法 |
+|---|---|---|---|---|
+| `static` | **8** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
+| `evidence` | **0** | 不 import `rclpy`，但接受 `--experiments-root` | 不能 | `run_evidence_checks.py` |
+| `needs_sim` | **4** | `import rclpy`：判定要活着的 ROS 图 / 仿真 | 不能 | `run_all.py --run <name>` |
+
+`docs/` 下的两个文档护栏不按此分类：`docs_link_check.py` 进冒烟 `docs` 组，`docs_tooling_check.py` 进离线单测。
+
+### 新 clone 能跑多少（**如实登记**）
+
+| 前提 | 数量 | 占比 | 说明 |
+|---|---|---|---|
+| **什么都不用准备** | **8** | **66.7%** | `static` 类；`git clone` 后直接跑 |
+| 需 `experiments/` 历史证据 | **0** | **0.0%** | 现有判据不再依赖历史证据根 |
+| 需活着的仿真 / ROS 图 | **4** | **33.3%** | 要 `run_demo.sh` 先起链路 |
+
+**真正的回归防线在哪**：`run_smoke.py` 的 9 组（纯静态 + 离线单测，`git clone` 后可全绿）
++ `src/*/test/` 的 gtest（57 条，`colcon test` 可跑）+ `checks/self/` 的离线单测。
+`needs_sim` 的 4 个判据的价值是**证据可复核**，不是"每次提交都跑"。
 
 <a id="new-script"></a>
-## 新增脚本前先问一句
+## 新增脚本前先问四句
 
-1. 它是**当前阶段会用到的长期工具**吗？→ 留 `scripts/` 顶层，并加进上面的表。
-2. 它是**研究期工具**（为某次/判定或诊断服务，暂停但未废弃）吗？→ `scripts/research/`，并登记 [research/README](research/README.md#research)。
-3. 它是**一次性**（跑完即归档）吗？→ `scripts/archive/`，并登记 [archive/README](archive/README.md#archive)。
-4. 它在**断言行为、有退出码语义**吗？→ `../tests/`（项目根，非本目录）。
+1. 它是**被多个脚本复用**的纯逻辑吗？→ `lib/`，并加进本表；不要在脚本里复制一份。
+2. 它在**断言、有退出码语义**吗？→ `checks/check_<能力>.py`，并加进本表与冒烟组。
+3. 它是**入口**（把若干判据/单测编排起来）吗？→ `run/run_<对象>.py`。
+4. 它是**人工跑的工具**（跑批、归档、出图、审计）吗？→ `tools/<对象>.py`，`--help` 必须可用。
 
-不要往 `scripts/` 顶层平铺一次性脚本 —— 这正是 curation 要根治的问题。**索引漂移靠测试拦，不靠纪律**：新增/移动脚本后跑
+四者都不是 → 它是一次性的，写 `temp/tmp_<对象>.py`，**用完删除**；同一能力第二次被需要时提升为上面四类之一（提升不需要新 ADR）。
+
+**索引漂移靠测试拦，不靠纪律**：新增/移动/删除脚本后跑
 
 ```bash
-python3 -m pytest scripts/tests/test_scripts_index.py -q
+python3 -m pytest scripts/checks/self/test_scripts_index.py -q
 ```
 
-<a id="migration"></a>
-## 迁移导航（，2026-10-29）
+<a id="naming"></a>
+## 命名
 
-顶层脚本 33 → **10**：20 个移入 [`research/`](research/README.md#research)，3 个移入 [`archive/`](archive/README.md#archive)，全部用 `git mv`（`git log --follow` 可追溯）。
+`snake_case`；`checks/check_<subject>.py`、`run/run_<subject>.py`、`tools/<subject>.py`、`temp/tmp_<subject>.py`。
+`<subject>` 描述被检查/运行的对象，≤40 字符，**不带阶段、轮次、批次编号**，一个文件一个目的（ADR-0052(e)）。
 
-- **活跃调用改新路径**：本仓脚本、`scripts/tests/**`、活跃文档与 ADR 中的调用/导入路径已改为 `scripts/research/...` / `scripts/archive/...`。
-- **历史命令证据不改写**：`experiments/` 内的既有命令串、历史规格、归档报告**保留旧路径**，按 [目录与命名规范](../docs/conventions/目录与命名规范.md#10-产物分类与生命周期) 不重写历史；查旧路径对应关系见 [research 迁移表](research/README.md#migration) 与 [archive 迁移表](archive/README.md#migration)。
-- **产物字段里的 `generated_by` / `runner` 随脚本更新**（重新生成时会写新路径）；**既有** run 的产物保留旧值，属历史记录。
+<a id="evidence"></a>
+## 证据与留证入口
+
+- 演示留证：`python3 scripts/demo/capture_run.py --out <dir> --scene <场景>`；**必须给可达终态的场景**，否则时间线无状态跳变、三张代表帧取不到。
+- 整链回归按 `episode_runner` 的 `report.json` 判定，不解析日志；`INFRA`（`ready=false` / `air_hover_timeout` / watchdog）与 `FAIL`（任务没打成）分开标注——`air_hover_timeout` 是已知**偶发** infra，先重跑一次再判定。
+- 证据根默认 `<repo>/experiments`；`--experiments-root` 只改**读/写位置**，不改判定逻辑。
+
+<a id="discipline"></a>
+## 纪律：测试基线**不得跟随 `HEAD`**
+
+写"改动前 vs 改动后"的回归时，基线**必须钉成常量 rev**，不能取 `HEAD`：
+
+```python
+BASELINE_REV = 'b627043'  # 改动入库前的最后一次提交
+r = sub('git -C %s show %s:%s > %s' % (ROOT, BASELINE_REV, REL_PATH, tmp))
+if r.returncode != 0:
+    pytest.skip('git 里取不到基线 %s' % BASELINE_REV)  # 跳过要**说明**，不静默通过
+```
+
+**为什么**：`test_intruder_visual_highlight.py` 曾用 `git show HEAD:<path>` 取"改动前"基线。当时改动尚未提交，`HEAD` 恰好等于改动前；一次**正常入库**之后 `HEAD` 变成"改动后"，于是"与基线逐字节一致"**恒真**、"原有 joint 数 +1"**恒假**。
+
+**恒真的守卫比失败的守卫更危险**：它看起来一直在跑，其实什么都没守。基线钉常量后入库不再改变基线语义；取不到 rev 时 `skip` 并打印原因。

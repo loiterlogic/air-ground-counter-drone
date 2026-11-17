@@ -69,7 +69,7 @@ description: "构建并打磨本项目的领域模型：维护 GLOSSARY.md、在
 2. **没有上下文会奇怪**：将来的人会问"当初为什么这么做"；
 3. **是真实取舍**：确实有别的选项，并且是为具体理由选的这一个。
 
-缺任何一条就跳过—— 普通实现决定留在它的修复规格里，不升 ADR。格式见 [ADR-FORMAT.md](./ADR-FORMAT.md)：本仓库的 ADR 用 `## Status` **节**（不是 frontmatter），状态取值沿用仓库既有写法；新增 ADR 后要重跑 `python3 scripts/adr_index.py` 更新索引。
+缺任何一条就跳过—— 普通实现决定留在它的修复规格里，不升 ADR。格式见 [ADR-FORMAT.md](./ADR-FORMAT.md)：本仓库的 ADR 用 `## Status` **节**（不是 frontmatter），状态取值沿用仓库既有写法；新增 ADR 后要重跑 `python3 scripts/tools/adr_index.py` 更新索引。
 
 ## 不要做
 

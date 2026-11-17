@@ -182,7 +182,7 @@ accepted（2026-11-13）
   新增 `definition_version` 并标注**不可与旧口径逐值对照**，不得静默重算历史。
 - **淘汰 Nav2 依赖不是零成本**：`agc_ground/package.xml` 的 `nav2_collision_monitor` /
   `nav2_lifecycle_manager`、`agc_task` 的 `nav2_msgs`（`run_logger` 读 cm 状态）都要在
-  实施任务里同步处置；`scripts/tests/test_g2_wiring.py` 对 `collision_monitor` 的断言
+  实施任务里同步处置；`test_g2_wiring.py` 对 `collision_monitor` 的断言
   须改为防复活闸门而不是删除。
 
 ### 未决（必须在实施前定型，不得靠默认值掩盖）
@@ -221,7 +221,7 @@ accepted（2026-11-13）
 > 安全层的年龄判据要求所有输入**同一时基**；混时基会表现为"莫名超时"。
 
 上表已固化成语料库内的可执行核查
-[`tests/check_safety_layer_live.py`](../../tests/check_safety_layer_live.py)（8 项，退出码语义）：
+[`scripts/checks/check_safety_layer_live.py`](../../scripts/checks/check_safety_layer_live.py)（8 项，退出码语义）：
 它把节点当黑盒、用专用 `ROS_DOMAIN_ID`（避免上述混时基假红），**不需要 Gazebo**、秒级完成，
 因此可以在没有仿真环境的机器上回答"节点接线对不对"——
 这是 45 条 gtest 覆盖不到的一层（gtest 只覆盖纯判定类，订阅 QoS / `frame_id` / 定时器都测不到）。
@@ -264,7 +264,7 @@ accepted（2026-11-13）
 
 **结论（可判定）**：② 的未达终态**不是本次改造引入的回归** —— 把改动 `git stash`
 回到改造前，同命令同样停在 `GROUND_APPROACH`。这是**既有的整链间歇性未达终态**
-（`tests/README.md` 已登记 `air_hover_timeout` 一类偶发 infra，此处是同一性质的地面侧表现）。
+（`scripts/README.md` 已登记 `air_hover_timeout` 一类偶发 infra，此处是同一性质的地面侧表现）。
 
 **为什么必须写在这里**：只报 ① 会让读者以为"改完就没问题"；只报 ② 会让读者以为"改坏了"。
 三次对照才把归属钉死。**这不能用来宣称改造"无回归"** —— 正确表述是：
@@ -272,7 +272,7 @@ accepted（2026-11-13）
 
 #### 实测证据 D：动力学标定（2026-11-13，`safety_dynamics_v1`）
 
-台架：[`tests/check_safety_calibration.py`](../../tests/check_safety_calibration.py)（分阶段，
+台架：[`scripts/checks/check_safety_calibration.py`](../../scripts/checks/check_safety_calibration.py)（分阶段，
 因为任务窗口 `t_max_s=120 s` 装不下四项）。**必须在 `backend:=full` 下做**——安全层只认
 `/agc/map`，无相机的台架地图恒空、车根本不动（见下）。
 
@@ -347,7 +347,7 @@ accepted（2026-11-13）
 
 | 组件 | 作用 |
 |---|---|
-| [`tests/record_safety_inputs.py`](../../tests/record_safety_inputs.py) | 录 `SafetyInputs` 每个字段（含**整幅地图快照**，按内容去重：1395 拍只需存 139 幅）；同时存下在线算好的四个输入年龄与在线判定状态 |
+| `record_safety_inputs.py`（一次性取证脚本，已退役；历史见 `git log`） | 录 `SafetyInputs` 每个字段（含**整幅地图快照**，按内容去重：1395 拍只需存 139 幅）；同时存下在线算好的四个输入年龄与在线判定状态 |
 | [`src/agc_ground/test/safety_replay.cpp`](../../src/agc_ground/test/safety_replay.cpp) | 离线重放：**`#include` 生产类 `SafetyPolicy`**，逐拍与在线对拍 |
 
 **实测**（`experiments/ground-nav-safety/20261113-calib-replay/`）：
@@ -396,7 +396,7 @@ accepted（2026-11-13）
 |---|---|---|
 | A. 台架改走 `backend:=full` | 用现成的含空中链路入口跑安全场景 | 要拉起 PX4 / 双机 / 相机，台架从"秒级最小场景"变成"整链"，且 `air_present: false` 的既有语义要一并改 |
 | B. 给该台架起一个"只为产地图"的感知机 | 在 `safety_scenario.launch.py` 里额外起 PX4 + nadir | 台架复杂性上升；且这是否算"新增路线分支"须按[路线分支治理](../conventions/路线分支治理.md#rule)走四项准入 |
-| C. 承认该台架**不再适用**，改用 `full` 整链做三档取证 | 不修台架，直接用证据 A/B 的方式在整链上取证 | 失去"最小场景"的快速回归能力；`tests/check_action_direction_escape.py` 等 5 个 L4 脚本一并作废 |
+| C. 承认该台架**不再适用**，改用 `full` 整链做三档取证 | 不修台架，直接用证据 A/B 的方式在整链上取证 | 失去"最小场景"的快速回归能力；`scripts/checks/check_action_direction_escape.py` 等 5 个 L4 脚本一并作废 |
 
 **重要事实（决定为什么不能"顺手补一张静态地图"）**：`map_adapter` 是 `/agc/map` 的**唯一**发布者，
 而它的内容**只能来自** `/agc/obstacles`（感知）。`obstacles_file`（静态先验）已随
@@ -407,7 +407,7 @@ accepted（2026-11-13）
 
 ### 按 C 执行的结果（如实登记：**仍未取得三档整链证据**）
 
-已按 C 改造[`tests/check_safety_tiers_escape.py`](../../tests/check_safety_tiers_escape.py)：
+已按 C 改造[`scripts/checks/check_safety_tiers_escape.py`](../../scripts/checks/check_safety_tiers_escape.py)：
 不再依赖 `safety_scenario`，改为在 `backend:=full` 上跑，并且**判据改用安全层自己的档位**
 （读 `/agc/ground/safety_status` 的 `state`），不再从"速度变小了"反推 —— 后者分不清
 "安全层限速"与"命令源本来就在减速"，属归因错误，是改造前的实际缺陷。
@@ -433,7 +433,7 @@ accepted（2026-11-13）
 
 **但三档整链证据其实已经拿到了** —— 在**标定**里，不是在上面那两个场景里：
 
-`tests/check_safety_calibration.py --stage cell` 会让车**朝地图里真实存在的障碍开过去**，
+`scripts/checks/check_safety_calibration.py --stage cell` 会让车**朝地图里真实存在的障碍开过去**，
 实测（`experiments/ground-nav-safety/20261113-calib-cell5/`）：
 
 | trial | 安全层状态 | `d_min_m` | 输出速度 |
@@ -449,7 +449,7 @@ accepted（2026-11-13）
 实测制动距离 `s_brake(0.8) = 0.245 m`，车在 `d≈1.77 m` 就被 `STOP_COLLISION` 的扫掠判据截住，
 **不会**再靠近到 `d < d_emergency = 1.0 m`。`STOP_EMERGENCY` 正确的触发条件是
 "障碍**单拍突现**在 footprint 内"，那属于故障注入而非"逐渐开近"。
-它已由活节点核查 [`tests/check_safety_layer_live.py`](../../tests/check_safety_layer_live.py)
+它已由活节点核查 [`scripts/checks/check_safety_layer_live.py`](../../scripts/checks/check_safety_layer_live.py)
 的用例 `d_near` 覆盖（实测 `state=STOP_EMERGENCY, v_out=0`）。
 
 **仍未完成**：`s11` 那条「车被立柱阻隔」的**最小场景回归**能力已因几何不合永久失去

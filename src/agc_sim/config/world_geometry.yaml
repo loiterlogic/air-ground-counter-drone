@@ -1,6 +1,6 @@
 # 场景几何与飞行高度：minimal 地图的作业区与静态障碍（ADR-0007）。
 # 由 composition 按地图名加载并派生注入；节点不得覆写。
-# 改几何只改对应地图文件，再跑 tests/check_scene_geometry.py 复核。
+# 改几何只改对应地图文件，再跑 scripts/checks/check_scene_geometry.py 复核。
 map: minimal
 
 work_area:

@@ -6,7 +6,7 @@
 // 于是"速度噪声被抑制 40–100 倍"这个结论只能写在 ADR 里，无法由可执行判据复核
 // （要求"产物含 σ_v 对照"，仓内当时既无脚本也无单测）。
 // 抽到公共头后：C++ 单测（`test_alpha_beta.cpp`）可直接跑蒙特卡洛，
-// `scripts/alpha_beta_mc.py` 用同一组解析增益产出对照产物。
+// `scripts/tracking/alpha_beta_mc.py` 用同一组解析增益产出对照产物。
 //
 // ## 口径（不得改动，改动即改行为）
 //
@@ -87,7 +87,7 @@ struct AlphaBeta
 ///
 /// 由 `σ_v = σ_p·√2/Δt` 直接得出（两个独立同分布位置观测之差）。参数 `window_s`
 /// 是**差分窗长**（`diff_window_s`），不是发布周期——旧实现用 0.15 s 窗，
-/// 同刻两帧相减时窗长退化为单拍周期，故两种口径都要能算（见 `scripts/alpha_beta_mc.py`）。
+/// 同刻两帧相减时窗长退化为单拍周期，故两种口径都要能算（见 `scripts/tracking/alpha_beta_mc.py`）。
 inline double diffVelocityNoiseRatio(double window_s)
 {
   return std::sqrt(2.0) / std::max(window_s, 1e-9);

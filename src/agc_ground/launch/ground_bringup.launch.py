@@ -16,7 +16,7 @@
  基线自持内建 costmap（同一 `config/costmap.yaml` 参数源），故不再单起 costmap 节点。
  * ~~`train`~~ / ~~`rl_high`~~ —— **2026-11-04 已删除**：两者都服务 / 的研究臂，
  而 已结档（[ADR-0023](../../../docs/adr/0023-adjudication-record-and-exit.md#top)：
- P1 inconclusive / P2 falsified）。研究复跑须用 `scripts/research/` 自带的参数文件，
+ P1 inconclusive / P2 falsified）。研究复跑须在临时脚本里自带参数文件，
  **不得**在主链保留"外部进程作命令源"的分支。见
  [路线分支治理](../../../docs/conventions/路线分支治理.md#rule) 5.3。
 
@@ -109,7 +109,7 @@ def _nodes(context, *args, **kwargs):
     # 它**不**是 Nav2 组件、**不**链接 nav2_*，唯一障碍输入是 `/agc/map`（与规划同源）。
     # 旧 `nav2_collision_monitor` 已随本改造退役：不保留"两套实现由开关选择"的路线分支
     # （[路线分支治理](../../../docs/conventions/路线分支治理.md#rule)）；
-    # 防复活闸门见 scripts/tests/test_retirement_ledger.py。
+    # 防复活闸门见 scripts/checks/self/test_retirement_ledger.py。
     managed = []
     actions.append(Node(
         package='agc_ground', executable='ground_safety_filter',

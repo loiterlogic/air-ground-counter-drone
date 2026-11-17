@@ -72,8 +72,8 @@ accepted（2026-11-17）
 ## 代码位置
 
 - 计划规则：`docs/plan/README.md`
-- ADR 索引与生成器：`docs/adr/README.md`、`scripts/adr_index.py`
-- 链接门禁：`tests/docs_link_check.py`（单树迁移后为 `scripts/checks/check_docs_links.py`）
+- ADR 索引与生成器：`docs/adr/README.md`、`scripts/tools/adr_index.py`
+- 链接门禁：`scripts/checks/docs/docs_link_check.py`；脚本索引：`scripts/checks/self/test_scripts_index.py`
 
 ## 参考
 

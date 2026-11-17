@@ -7,7 +7,7 @@ Leader 裁定（[ 派工单](../../ADR-0026) 第 3 条）：
  | # | 证据 | 本模块怎么取 |
  |---|---|---|
  | 1 | 本 run Gazebo GUI **非 headless** 的进程/launch 证据 | 本 run PGID 的进程成员 + `gz sim` 命令行**无 `-s`** + launch 日志 `gazebo` 行 |
- | 2 | 本 run **OGRE renderer** 证据 | 复用 [`scripts/gui_renderer_evidence.py`](../gui_renderer_evidence.py) 的 `snapshot/probe/combine`（逐 run 有界） |
+ | 2 | 本 run **OGRE renderer** 证据 | 复用 [`scripts/tools/gui_renderer_evidence.py`](../gui_renderer_evidence.py) 的 `snapshot/probe/combine`（逐 run 有界） |
  | 3 | 本 run **X11 窗口**存在证据 | `xdpyinfo`（连通性）+ `xwininfo -root -tree`（窗口树），**原样保存**原始输出 |
  | 4 | **单个** RViz2 + viz_markers + world_frame_tf 的进程/launch 证据 | 进程组 + launch 日志双源计数，必须各**恰好 1** |
 

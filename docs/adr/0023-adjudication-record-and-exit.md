@@ -161,4 +161,4 @@ P2 侧「协同观测」与「目标预测」消融**未执行**，裁定：**�
 - [ADR-0013](0013-ground-planning-path-contract.md#top) 地面规划与地图签名
 - [ADR-0027](0027-uxrce-startup-reproducibility.md#top) uXRCE 启动可复现性与 infra 重试
 - [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top) 实验产物与证据纪律（归档 manifest）
-- 预注册单一来源：`src/agc_rl/config/research_prereg.yaml`；分析脚本：`scripts/research/w7b_p1_adjudicate.py`、`w7b_p2_adjudicate.py`、`w7b_p1_ablation.py`、`w7b_p2_arm_b_diagnose.py`、`w7b_p1_decompose_fco.py`
+- 预注册单一来源：`src/agc_rl/config/research_prereg.yaml`；分析脚本：`w7b_p1_adjudicate.py`、`w7b_p2_adjudicate.py`、`w7b_p1_ablation.py`、`w7b_p2_arm_b_diagnose.py`、`w7b_p1_decompose_fco.py`

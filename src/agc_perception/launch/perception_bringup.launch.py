@@ -21,7 +21,7 @@
 （nominal / dropout / fov / no_target）在运行期**行为完全相同**，属"退役了功能但没退役
 承载物"。本次一并删除：节点、4 个 `perception_sensors*.yaml`、场景 `perception` 轴、
 `sensors_file` 解析/注入链、专项验收脚本。防复活闸门见
-`scripts/tests/test_retirement_ledger.py`；处置依据见
+`scripts/checks/self/test_retirement_ledger.py`；处置依据见
 [路线分支治理](../conventions/路线分支治理.md#retire) 5.2 台账。
 
 **结果（当前唯一行为）**：`/agc/targets` 的唯一发布者是 `gt_adapter`（**无几何门控，

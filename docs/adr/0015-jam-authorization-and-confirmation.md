@@ -46,7 +46,7 @@ accepted（2026-11-02）
 ### (f) 运行时参数锁定与记录
 
 - **单一真源** `src/agc_task/config/px4_failsafe_lock.yaml`（非 ROS 节点参数，顶层平铺）：`com_of_loss_t` / `com_obl_rc_act` / `nav_dll_act`（以及仿真时间源开关 `UXRCE_DDS_SYNCT: 0`，见 [ADR-0027](0027-uxrce-startup-reproducibility.md)）。
-- **注入**：`scripts/lock_px4_failsafe_params.sh` 读该真源，生成 SITL 启动参数文件 `build/px4_sitl_default/etc/init.d-posix/px4-rc.params`（`param set ...`）；写前若 `.agc-orig` 不存在则备份一次；SITL 目录不存在则告警并 `exit 0`（不阻断 launch）；末尾把 `NAME=VALUE` 三行打印到 stdout。**只写 build 产物，不改 PX4 源码**。
+- **注入**：`scripts/tools/lock_px4_failsafe_params.sh` 读该真源，生成 SITL 启动参数文件 `build/px4_sitl_default/etc/init.d-posix/px4-rc.params`（`param set ...`）；写前若 `.agc-orig` 不存在则备份一次；SITL 目录不存在则告警并 `exit 0`（不阻断 launch）；末尾把 `NAME=VALUE` 三行打印到 stdout。**只写 build 产物，不改 PX4 源码**。
 - **接线**：launch 的 `actions` **开头**插入该脚本，确保在 PX4 定时器之前执行。
 - **记录**：run 证据写 `runtime_px4_params` + `runtime_px4_params_source`，值取自**实际注入**的 `px4-rc.params`，**不以源码默认代填**。
 

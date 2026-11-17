@@ -34,7 +34,7 @@
 3. **文字容量**：按 DejaVu Sans 的**实测逐字符字宽**（`_EM`）累加，与 Qt 实测偏差 < 6%
  （有专门用例）。所以「这行放不放得下」是可以算出来的，不需要等渲染出来才发现溢出。
 
-## 一致性守卫（`scripts/tests/test_structure_diagram.py`）
+## 一致性守卫（`scripts/checks/self/test_structure_diagram.py`）
 
 1. 包集合 == 包边界#1-包清单 的 8 个业务包 ∪ 内联第三方 `px4_msgs`，可用时再与 `colcon list` 对齐；
 2. ② 库链接边**只有** `agc_air→agc_control` 与 `agc_ground→agc_control`（ADR-0004 唯一例外）；

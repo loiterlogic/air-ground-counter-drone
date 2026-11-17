@@ -8,7 +8,7 @@
 > 那是迁移**之前**的状态，保留它是为了不伪造历史（[ADR-0002](../../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)）。
 >
 > **它是历史快照，不是现行约束**：文中所有数字（实体数 / 覆盖率 / 净空 / 内存占用）都是
-> **当时**的实测值，会漂移；现行值一律跑 `python3 tests/check_scene_geometry.py` 读 JSON。
+> **当时**的实测值，会漂移；现行值一律跑 `python3 scripts/checks/check_scene_geometry.py` 读 JSON。
 > 现行流程见 [SKILL.md](../SKILL.md)，闸门口径见 [GATES.md](../GATES.md)，
 > schema 与派生链见 [SCHEMA-AND-DERIVATION.md](../SCHEMA-AND-DERIVATION.md)，
 > 取证纪律见 [EVIDENCE.md](../EVIDENCE.md)。
@@ -82,7 +82,7 @@ maps/open_field.yaml ← 能力对照 / 快跑（5 实体，故意稀疏）
 1. **改地图 = 改一份 yaml**；碰 SDF 就是错的（唯一例外：地面分层这类**非障碍**的纯视觉层）。
 2. **视觉与碰撞同源** —— 同一个 `<geometry>` 注入 collision 与 visual，禁止装饰性无碰撞块
    （否则出现"看着撞了却穿过去"的演示事故）。
-3. **每改一次真源，立刻跑核查**（[`tests/check_scene_geometry.py`](../../../../tests/check_scene_geometry.py)）。
+3. **每改一次真源，立刻跑核查**（[`scripts/checks/check_scene_geometry.py`](../../../../scripts/checks/check_scene_geometry.py)）。
 
 ---
 
@@ -157,7 +157,7 @@ maps/open_field.yaml ← 能力对照 / 快跑（5 实体，故意稀疏）
 
 **做法**：写一个只读脚本，**复刻正式核查的口径**，对候选布局算全部闸门，迭代到全绿再写真源。
 
-复刻的口径清单（必须与 [`check_scene_geometry.py`](../../../../tests/check_scene_geometry.py) **逐项一致**，
+复刻的口径清单（必须与 [`check_scene_geometry.py`](../../../../scripts/checks/check_scene_geometry.py) **逐项一致**，
 否则你在假绿上做设计）：
 
 ```text
@@ -427,9 +427,9 @@ scenarios.yaml 的 world_map 键 （场景登记：s04 → yard，其余 → min
 ### 11.1 一条命令
 
 ```bash
-python3 tests/check_scene_geometry.py # 三图全查
-python3 tests/check_scene_geometry.py --maps yard # 只查一张
-python3 tests/check_scene_geometry.py --out /tmp/g.json # 落盘 JSON 摘要
+python3 scripts/checks/check_scene_geometry.py # 三图全查
+python3 scripts/checks/check_scene_geometry.py --maps yard # 只查一张
+python3 scripts/checks/check_scene_geometry.py --out /tmp/g.json # 落盘 JSON 摘要
 ```
 
 **退出码语义：0 = PASS**。当前状态：`PASS (maps=minimal,yard,open_field)`。
@@ -512,7 +512,7 @@ car 8.67 / target 6.48 / own_uav 9.07 m car↔target 11.85 m
 |---|---|---|---|
 | 1 | [`world_geometry.yaml:11`](../../../../src/agc_sim/config/world_geometry.yaml) | 写 yard 是"29 实体 / 107 图元" | **36 / 186**（R5 已改，注释未跟上） |
 | 2 | [`world_geometry.yaml:13`](../../../../src/agc_sim/config/world_geometry.yaml) | 引用 `composition.resolve_geometry_file` | 该函数**不存在**，实际是 `world_map.geometry_path` |
-| 3 | [`check_scene_geometry.py:8`](../../../../tests/check_scene_geometry.py) | docstring 写 `shape ∈ {box, cylinder}` | 代码用 `SHAPES`（**3 类**，含 sphere） |
+| 3 | [`check_scene_geometry.py:8`](../../../../scripts/checks/check_scene_geometry.py) | docstring 写 `shape ∈ {box, cylinder}` | 代码用 `SHAPES`（**3 类**，含 sphere） |
 | 4 |规格（已删除，见 [ADR-0025](../../../../docs/adr/0025-publishing-boundary-and-retirement.md#top)）值 6.49 / 9.04 | 与实测 6.48 / 9.07 有 0.01–0.03 偏差 | 实测优先 |
 | 5 | [`world_bringup.launch.py:380`](../../../../src/agc_sim/launch/world_bringup.launch.py) | `plugin_dir` 算成 `install/agc_sim/share/lib`（**不存在**） | 真实插件在 `install/agc_sim/lib`；详见 [14.2](#run) |
 
@@ -560,8 +560,8 @@ ros2 launch agc_task main.launch.py backend:=lightweight \
 1. **`world_bringup.launch.py:383` 用 `EnvironmentVariable('GZ_SIM_SYSTEM_PLUGIN_PATH')`
    做"追加"**（`[plugin_dir, ':', EnvironmentVariable(...)]`，见 380–383 行）。该变量在
    `install/setup.bash` 里**不存在**，而 launch 的 `EnvironmentVariable` 对未定义变量**抛错**
-   （不像 `environ.get(..., default="")` 那样容忍）。历史脚本
-   [`run_w7_baseline.sh`](../../../../scripts/archive/run_w7_baseline.sh) 靠外部 `export` 绕过。
+   （不像 `environ.get(..., default="")` 那样容忍）。当时的基线脚本靠外部 `export` 绕过
+   （脚本已随脚本单树退役，查 `git log -- run_w7_baseline.sh`）。
 2. **`plugin_dir` 本身算错了**（实测确认）。`world_bringup.launch.py:380` 写的是
    `os.path.join(os.path.dirname(share), 'lib')`，而 `share` = `install/agc_sim/share/agc_sim`
    → 得到 `install/agc_sim/share/lib`，**该目录不存在**。真实插件在 `install/agc_sim/lib`。

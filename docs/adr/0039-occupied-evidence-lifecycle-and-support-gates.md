@@ -333,7 +333,7 @@ FP 到真值距离 p50 = 1.0 格（0.5 m）  p90 ≈ 2.0 格（1.0 m）
 - `src/agc_perception/include/agc_perception/log_odds_grid.hpp`（证据累积与生命周期）
 - `src/agc_perception/src/map_adapter.cpp`（空间支持门槛与 carve）
 - `src/agc_perception/src/nadir_projection.cpp`（时间错位补偿）
-- `scripts/tests/perception_quality.py`（六项指标 + FP 分档诊断）
+- `scripts/lib/perception_quality.py`（六项指标 + FP 分档诊断）
 
 ## 演进记录
 

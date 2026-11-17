@@ -13,7 +13,7 @@ description: "深度访谈并在决定定形时同步落文档（ADR + 术语表
 按 `grilling` 的轮次做访谈；每当一个术语定形、或一个**难以逆转**的决定落定，就用 `domain-modeling` 的做法**当场**写进：
 
 - 术语 → [GLOSSARY.md](../../../GLOSSARY.md)（只写术语与边界，不写实现细节）；
-- 架构/契约级决定 → `docs/adr/`（遵守项目模板：`## Status` 节、稳定锚点、不重写历史），写完跑 `python3 scripts/adr_index.py` 更新索引。
+- 架构/契约级决定 → `docs/adr/`（遵守项目模板：`## Status` 节、稳定锚点、不重写历史），写完跑 `python3 scripts/tools/adr_index.py` 更新索引。
 
 ## 边界
 

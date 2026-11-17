@@ -36,7 +36,7 @@ accepted（2026-11-14）
 
 `placeholder_path_planner` **退役**（替换而非并存）：立项时明令「不得在其旁边再起第二个
 主规划器」，也不得增加 `planner_mode` / `planner_backend` / `path_source` 运行时开关。
-防复活闸门见 `scripts/tests/test_retirement_ledger.py` 的 `DELETED_PATHS`。
+防复活闸门见 `scripts/checks/self/test_retirement_ledger.py` 的 `DELETED_PATHS`。
 
 ### (b) 栅格语义：按 ADR-0041 风险分档，**不**复用 `classifyCell`
 
@@ -292,7 +292,7 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 ### 正面
 
 - 第一条**可单测、可回放、可取证的**地面全局规划链落地：53 项 gtest 覆盖立项时的 13 类判据，
-  11 项真实地图核查（`tests/check_planner_real_map.py`）跑**生产二进制**。
+  11 项真实地图核查（`check_planner_real_map.py`）跑**生产二进制**。
 - 「规划成功」有了**可判定**的含义：footprint 无碰撞 + 走廊满足 + 曲率/动力学可行，
   四道闸顺序固定、失败原因单一可归因。
 - 探索推进第一次能**触发**重规划（自由面积判据），这使「未知段等地图补上」从愿望变成机制。

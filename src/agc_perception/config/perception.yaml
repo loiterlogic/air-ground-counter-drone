@@ -77,7 +77,7 @@ gt_adapter:
 # `/agc/air/obs` 恒无订阅者，`sensors_file` 通道配置亦不再影响任何运行期行为。
 # `/agc/targets` 的发布者**恒为** `gt_adapter`；`/agc/obstacles` 由 `nadir_projection`
 # 发布，`map_adapter` 以其为 `/agc/map` 的唯一障碍来源（无静态先验回退）。
-# 防复活闸门见 scripts/tests/test_retirement_ledger.py；台账见治理规范。
+# 防复活闸门见 scripts/checks/self/test_retirement_ledger.py；台账见治理规范。
 
 # ---- · 地图 ----
 map_adapter:

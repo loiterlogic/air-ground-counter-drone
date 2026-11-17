@@ -9,7 +9,7 @@
  ① **强制模式**（`forced_mode`）：`RTL / LAND / HOLD` 发 `SET_NAV_STATE`（nav_state 5 / 18 / 4）。
  ② **仅断 Offboard**（`offboard_only`）：`LOST` **只**停发 Offboard 流，**不**发 `SET_NAV_STATE`；
  其后的行为由运行时锁定的 `COM_OF_LOSS_T` / `COM_OBL_RC_ACT` 解释（见
- `src/agc_task/config/px4_failsafe_lock.yaml` 配置文件与 `scripts/lock_px4_failsafe_params.sh` 注入的
+ `src/agc_task/config/px4_failsafe_lock.yaml` 配置文件与 `scripts/tools/lock_px4_failsafe_params.sh` 注入的
  SITL 启动参数 `px4-rc.params`），**非**数据链失联。
  ③ **数据链失联**（`NAV_DLL_ACT`）：本轮**未实现**（如实限制，见 [ADR-0015]）。
  **停发 Offboard 流 ≠ `NAV_DLL_ACT`**：前者是 offboard-loss（`COM_OF_LOSS_T` + `COM_OBL_RC_ACT`），

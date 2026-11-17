@@ -183,7 +183,7 @@ accepted（2026-11-02）
   `SYS_HAS_MAG=0` / `EKF2_MAG_TYPE=5` 不是解法（实测 `Ready for takeoff` 降为 0 次）。
 - **"目标没起飞"不得靠感知致盲间接暴露**：量程改为 30.0 m 后，己方机与目标地面高度差
   14 m 时斜距仍小于量程，地面目标照样产生航迹。只能由 `target_takeoff_guard` 按真值 z 判定。
-- **`px4-rc.params` 由 `scripts/lock_px4_failsafe_params.sh` 生成**，使每次 SITL 启动确定化；
+- **`px4-rc.params` 由 `scripts/tools/lock_px4_failsafe_params.sh` 生成**，使每次 SITL 启动确定化；
   取值清单见 `src/agc_task/config/px4_failsafe_lock.yaml`。
 
 

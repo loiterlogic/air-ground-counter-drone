@@ -7,7 +7,7 @@
  1. **运行状态文件**（`experiments/demo/.run/`）—— 让 `stop` 能在**另一个终端**里按
  PID / PGID 找到并回收本次启动，而不靠 `pkill -f`（[整链排障速查](../../docs/conventions/整链排障速查.md#0-三条环境铁律)）。
  2. **进程组回收** —— SIGINT（优雅）→ 轮询 → SIGKILL（清理游离子进程）→ 轮询确认。
- 纪律与 [`scripts/episode_runner.py`](../episode_runner.py) 的 `_reap_process_group` 同源：
+ 纪律与 [`scripts/tools/episode_runner.py`](../tools/episode_runner.py) 的 `_reap_process_group` 同源：
  **只**回收本 run 的进程组（`start_new_session=True`），不按裸名匹配、不杀其它会话。
  3. **人话错误** —— 统一的 `[run_demo] 错误：…` + 建议行，绝不把 Python 栈丢给使用者。
  4. **证据落点** —— `experiments/demo/<timestamp>/`（ADR-0006 campaign=demo）。

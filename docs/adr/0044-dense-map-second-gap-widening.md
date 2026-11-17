@@ -19,7 +19,7 @@ ADR-0037 已按用户「稍微加宽一点，大概 15%」把最小间距从 2.0
 2.3 × 1.15 = 2.645 m   （最小间距下限；实测 nn_min = 2.646 m，nn_median = 2.758 m，中位 +14%）
 ```
 
-动手前先做了一次**只读可行性核查**（复用 `tests/check_dense_map_layout.py` 的闸门 + 自写的
+动手前先做了一次**只读可行性核查**（复用 `scripts/checks/check_dense_map_layout.py` 的闸门 + 自写的
 容量/通行探测脚本），得到两条**必须记下来否则会返工**的事实：
 
 1. **面积是硬约束**：70×70 m 内 gap=2.645 的容量上限约 **490 个**（367 682 次拒绝采样才到 490，
@@ -38,7 +38,7 @@ ADR-0037 已按用户「稍微加宽一点，大概 15%」把最小间距从 2.0
 
 ### (a) 最小间距下限 **2.645 m**，区域仍 **70×70 m**
 
-- 生成器 `scripts/gen_dense_map.py`：`MIN_GAP = 2.645`、`CORE_HALF = 35.0`（不变）；
+- 生成器 `scripts/tools/gen_dense_map.py`：`MIN_GAP = 2.645`、`CORE_HALF = 35.0`（不变）；
 - 判据仍是**拒绝采样的下限**（不是均值），并额外保留"足迹不穿插"的保守外扩 0.05 m；
 - 固定种子 `SEED = 20261110` **不变**：随机 ≠ 不可复现，证据仍可复核。
 
@@ -62,8 +62,8 @@ ADR-0037 已按用户「稍微加宽一点，大概 15%」把最小间距从 2.0
 
 ### (d) 核查断言同步（nn_min 2.3 → 2.645）
 
-- `tests/check_scene_geometry.py` (r)：`nn_min_ge_2_3m` → **`nn_min_ge_2_645m`**（容差 1 mm 不变）；
-- `tests/check_dense_map_layout.py` (M)：新增模块常量 **`MIN_GAP_M = 2.645`** 作为唯一阈值，
+- `scripts/checks/check_scene_geometry.py` (r)：`nn_min_ge_2_3m` → **`nn_min_ge_2_645m`**（容差 1 mm 不变）；
+- `scripts/checks/check_dense_map_layout.py` (M)：新增模块常量 **`MIN_GAP_M = 2.645`** 作为唯一阈值，
   键名 `min_gap_ge_2_3m` → `min_gap_ge_2_645m`；
 - 阈值属**验收口径**，改它须回 Leader 裁定并留痕，不得为了让某次布局变绿而放宽。
 
@@ -99,9 +99,9 @@ ADR-0037 已按用户「稍微加宽一点，大概 15%」把最小间距从 2.0
 
 | 项 | 结果 |
 |---|---|
-| `python3 tests/check_scene_geometry.py` | **PASS**（minimal / yard / open_field / dense_map） |
-| `python3 tests/check_dense_map_layout.py` | **PASS**（A/B/C/D/E/J/L/M 全过） |
-| 生成器重跑一致性 | 重跑 `scripts/gen_dense_map.py` 与入库 yaml **逐字节一致**（除生成器自身注释更新） |
+| `python3 scripts/checks/check_scene_geometry.py` | **PASS**（minimal / yard / open_field / dense_map） |
+| `python3 scripts/checks/check_dense_map_layout.py` | **PASS**（A/B/C/D/E/J/L/M 全过） |
+| 生成器重跑一致性 | 重跑 `scripts/tools/gen_dense_map.py` 与入库 yaml **逐字节一致**（除生成器自身注释更新） |
 | 间距 | `nn_min 2.646 m`（≥2.645）/ `nn_median 2.758 m` / 唯一 x 值占比 99.8% |
 | 尺度 / 高度 | 足迹 0.25–1.2 m、顶面 ≤3.0 m（与上轮同档，未放宽） |
 | 门控 | 486/486 在 14 m 下被垂直门控移除（与 ADR-0036/0037 结论一致） |
@@ -126,5 +126,5 @@ ADR-0037 已按用户「稍微加宽一点，大概 15%」把最小间距从 2.0
 - [ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top)（高密度图定位、出生位按地图派生、环带门控口径）
 - [ADR-0013](0013-ground-planning-path-contract.md#top)（占位规划器只发直线 —— 本图"车开不动"的直接原因）
 - [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（碰撞档 2.0 m 的标定来源）
-- 生成器 `scripts/gen_dense_map.py`；核验器 `tests/check_dense_map_layout.py`、
-  `tests/check_scene_geometry.py` (r)；地图真源 `src/agc_sim/config/maps/dense_map.yaml`
+- 生成器 `scripts/tools/gen_dense_map.py`；核验器 `scripts/checks/check_dense_map_layout.py`、
+  `scripts/checks/check_scene_geometry.py` (r)；地图真源 `src/agc_sim/config/maps/dense_map.yaml`

@@ -1,7 +1,7 @@
 # AGC 场景配置文件 · 地图 `sparse_map`（**可通行**正例图）
 #
-# 本文件由 `scripts/gen_sparse_map.py` 一次性生成；生成后**本文件即唯一来源**，
-# 核验器 `tests/check_sparse_map_layout.py` 只读本文件。
+# 本文件由 `scripts/tools/maps/gen_sparse_map.py` 一次性生成；生成后**本文件即唯一来源**，
+# 核验器 `scripts/checks/check_sparse_map_layout.py` 只读本文件。
 # 人工改过之后不要再跑生成器（会覆盖）。
 #
 # ---- 用途（ADR-0049）----

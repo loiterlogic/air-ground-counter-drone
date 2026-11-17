@@ -167,8 +167,8 @@ case "$MODE" in
     exec python3 "${DEMO_PY}/main.py" compare "${ARGS_REST[@]}"
     ;;
   test)
-    # 冒烟门槛：离线、只读、不启仿真；语义见 tests/run_smoke.py
-    exec python3 "${ROOT}/tests/run_smoke.py" ${ARGS_REST[@]+"${ARGS_REST[@]}"}
+    # 冒烟门槛：离线、只读、不启仿真；语义见 scripts/run/run_smoke.py
+    exec python3 "${ROOT}/scripts/run/run_smoke.py" ${ARGS_REST[@]+"${ARGS_REST[@]}"}
     ;;
 esac
 

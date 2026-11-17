@@ -1,7 +1,7 @@
 <a id="adr-index"></a>
 # ADR 索引（自动生成）
 
-> **本文件由 `scripts/adr_index.py` 生成，请勿手改**；改了会被 `--check` 抓到。
+> **本文件由 `scripts/tools/adr_index.py` 生成，请勿手改**；改了会被 `--check` 抓到。
 > 规则：编号与标题取自文件名与一级标题，`Status` 与「结论」取自各篇正文，**不推断、不改写**。
 > 用法：查决策先扫本表 → 只打开命中的 1–2 篇；**不要**靠 `grep` 全目录。
 > 全量决策仍以各 ADR 正文为准；本表只是索引。状态说明见 [目录与命名规范](../conventions/目录与命名规范.md#10-产物分类与生命周期)。
@@ -61,7 +61,7 @@
 | [0026](./0026-leader-worker-collaboration-and-batch-authorization.md) | 协作机制：双模型分工与批次授权 | accepted（2026-11-02） | Leader · 不固定（会话内可切） · 讨论、诊断、裁定、派工、独立验收 · `worker` 创建，`send_message` 复用 Worker · 钉死：workbuddy / `deepseek-v4.1-flash` / `max` · 实施、构建、实验、如实回报 · `send_… |
 | [0027](./0027-uxrce-startup-reproducibility.md) | uXRCE 启动可复现性：预热、错峰与种子协议 | accepted（2026-11-02） | 本篇只覆盖**启动可复现性**：进程清场、PX4 启动错峰、可选 warmup、空中就绪门、seed 派生与注入。 它**不**改变估计 odom 契约、**不**替代正式测量门、**不**宣称整链确定性。per-instance seed 派生 只适用于full 组合；standalone `a… |
 | [0028](./0028-dds-discovery-range-and-transport.md) | DDS 发现范围与传输：按 `lo` 能力探测，禁止写死 `LOCALHOST` | accepted（2026-11-04） | DDS 发现范围与传输的**唯一决定点**是 `scripts/demo/dds_transport.py`。 禁止在任何其它位置写死 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。 |
-| [0029](./0029-continuous-validation-layers.md) | 持续验证：三层回归入口与"负例加严"判定 | accepted（2026-11-04） | `tests/run_smoke.py` · 离线冒烟 7 组 · 每次提交 · 否 · ~40 s `tests/run_full_regression.py` · `full` 整链 3 场景 · 定时 · 是 · ~240 s `tests/run_regression_matrix.py`… |
+| [0029](./0029-continuous-validation-layers.md) | 持续验证：三层回归入口与"负例加严"判定 | accepted（2026-11-04） | `scripts/run/run_smoke.py` · 离线冒烟 7 组 · 每次提交 · 否 · ~40 s `scripts/run/run_full_regression.py` · `full` 整链 3 场景 · 定时 · 是 · ~240 s `scripts/run/run_reg… |
 | [0030](./0030-nadir-camera-capability.md) | 机载正下视（nadir）相机能力 | accepted（2026-11-04）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) | 新增机型取值 `gz_agc_x500_nadir`（复用**已有** launch 参数 `px4_sim_model`，**不新增 launch 参数**）。 默认 `gz_x500` 时：不加相机、不注入任何新环境变量、rcS 走原路径 —— 与改动前完全一致。 |
 | [0031](./0031-target-motion-and-speed-regime.md) | 目标无人机运动规则与三主体速度体制 | accepted（2026-11-04） | 本篇同时覆盖**目标无人机运动规则**与**速度调研与运行节奏优化**两项结论； 两者共用 `intruder_driver` 与 `scenarios.yaml` 的同一批参数（目标机速度本身就是 运动规则的一部分），故合并为一条决策。 |
 | [0032](./0032-pending-directions.md) | 待立项的后续方向（占位登记） | proposed（2026-11-06） | 以下 4 项**均未立项**，不得据本篇推定已实现、已批准或已有排期： |
@@ -76,7 +76,7 @@
 | [0041](./0041-geometry-metadata-instances-and-risk-map.md) | 几何层元数据、障碍实例层与规划风险图 | accepted（2026-11-10） | `ObstacleFootprintArray` 增两个**并行数组**（与 `points` 等长）： |
 | [0042](./0042-point-uncertainty-arbitrary-resolution-and-reachability.md) | ADR-0042 · 逐点不确定度、任意分辨率派生、实例轨迹历史与栅格可达率 | accepted（2026-11-11） | `ObstacleFootprintArray` 增**四条并行数组**（与 `points` 等长）： `point_cov_xx` / `point_cov_xy` / `point_cov_yy` / `point_view_cos`。 |
 | [0043](./0043-instance-drift-percentile-and-stability-criteria.md) | ADR-0043 · 稳定性主判据的分位数选择：p50 而非 p90 | accepted（2026-11-11） | `instance_drift` 主判据从 **p90 ≤ 0.25 m** 改为 **p50 ≤ 0.15 m**。 p90 保留为**诊断**（不进 verdict），与 `delta_p99` 同样处理。 |
-| [0044](./0044-dense-map-second-gap-widening.md) | `dense_map` 间距第二轮加宽 15%（2.3 → 2.645 m），区域不变、实体数降到 486 | accepted（2026-11-12） | 生成器 `scripts/gen_dense_map.py`：`MIN_GAP = 2.645`、`CORE_HALF = 35.0`（不变）； 判据仍是**拒绝采样的下限**（不是均值），并额外保留"足迹不穿插"的保守外扩 0.05 m； 固定种子 `SEED = 20261110` **不变*… |
+| [0044](./0044-dense-map-second-gap-widening.md) | `dense_map` 间距第二轮加宽 15%（2.3 → 2.645 m），区域不变、实体数降到 486 | accepted（2026-11-12） | 生成器 `scripts/tools/gen_dense_map.py`：`MIN_GAP = 2.645`、`CORE_HALF = 35.0`（不变）； 判据仍是**拒绝采样的下限**（不是均值），并额外保留"足迹不穿插"的保守外扩 0.05 m； 固定种子 `SEED = 20261110`… |
 | [0045](./0045-ground-safety-layer-self-owned.md) | 地面安全层自研：输入契约、判定模型与失效语义 | accepted（2026-11-13） | 输入契约固定为**五项必需 + 一项可选**：原始速度意图、车体状态、规划层地图、地图知识时效、 任务许可缺一即零速；逐格元数据只供离线标定与 GUI 取证，**不进实时路径**。 |
 | [0046](./0046-lateral-escape-capability-narrowing.md) | 地面横向逃逸能力裁定：收窄 `max_offset`、冻结反应窗口、`SLOW` 不降速 | accepted（2026-11-13） | 取值依据 = **方法修正后的重复实测下沿**（3 批 / 6 轮，见下表）， 不是"取个整数好看"，也**不是**沿用改造前那批 `0.769 m`。 |
 | [0047](./0047-directional-safety-tier-semantics.md) | 地面安全层的**方向化**定档：`d_collision` 保留数值，取消"圆形禁行区"语义 | accepted（2026-11-13） | 新增 `SweepResult::d_corridor_m` / `SafetyDiagnostics::d_corridor_m`：**只量**「沿当前运动方向、 车体宽度带内（`\|横向偏移\| ≤ footprint_half_width + cell_epsilon`）」的纵向间隙。 |

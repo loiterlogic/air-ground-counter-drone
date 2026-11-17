@@ -59,13 +59,13 @@ accepted（2026-11-02）
 
 - **删除** `reference/`（用户确认另有备份）；此后本机不再保留副本。
 - 活文档引用**同步改写**：`AGENTS.md` 铁律"只读旧树"改为"**无旧树**"、契约真源基线声明、`GLOSSARY.md` 的"只读旧树边界"条目、spec 模板的强制节、目录与命名规范目录树、`agc_rl/interface.py` 注释。
-- **保留 `.gitignore` 的 `/reference/` 规则**与 `tests/docs_link_check.py` 的 `reference/` 排除项：用户可能从备份恢复，保留可避免再次出现 439 MB untracked。
+- **保留 `.gitignore` 的 `/reference/` 规则**与 `scripts/checks/docs/docs_link_check.py` 的 `reference/` 排除项：用户可能从备份恢复，保留可避免再次出现 439 MB untracked。
 - **不改旧 ADR 正文**：历史记录只追加、不改写。
 
 ### (f) 退役暂停开关 `PAUSED.md`
 
 - **删除** `docs/plan/PAUSED.md`；**暂停事实不变**，状态改由[当前方向](../plan/README.md#plan-index)单一承载。
-- 引用同步改写：`AGENTS.md`、当前方向、spec 模板、`scripts/research/README.md`，以及 `scripts/adr_index.py` 与 ADR 模板中"暂停记在 plan 的**开关文件**里"的措辞（改为"plan 的**方向索引**"）。
+- 引用同步改写：`AGENTS.md`、当前方向、spec 模板、`scripts/README.md`，以及 `scripts/tools/adr_index.py` 与 ADR 模板中"暂停记在 plan 的**开关文件**里"的措辞（改为"plan 的**方向索引**"）。
 - **显式澄清**：退役开关文件**不等于**恢复迁移。迁移推进、论文优先与多 worker 的恢复仍须用户**显式裁定**；当前仍为暂停。
 
 ### (g) 作废旧候选清单 A1–E2
@@ -89,7 +89,7 @@ accepted（2026-11-02）
 
 ### (j) 索引由脚本生成，不手改
 
-`docs/adr/README.md` 由 `scripts/adr_index.py` 生成，`--check` 是防漂移护城河；**不**手改索引。
+`docs/adr/README.md` 由 `scripts/tools/adr_index.py` 生成，`--check` 是防漂移护城河；**不**手改索引。
 
 ## 不做什么（边界）
 
@@ -116,7 +116,7 @@ accepted（2026-11-02）
 
 - **正面**：公开仓库只含源码 / 文档，克隆体积从 ~150 MB 降到源码量级，本机路径与内部规格不外泄；规格、Runbook、ROS1 基线统一在 `docs/archive/` 且可被索引；技能在 DSH 默认扫描根下直接可用；"暂停"回到单一真源；仓库减约 439 MB 字节 + 约 2 MB 缓存。
 - **代价 / 限制**：公开 clone **不含** specs / workstream 规格，需要时必须在本机仓库操作；**旧树事实本机不可再核对**—— 对旧树的溯源只能引既有 ADR 正文记录，日后若须重做对照，须先从用户备份恢复旧树；历史链接在 `docs/archive/` 与 `.coordination/archive/` 内保持原样（有意残留）。
-- **可验证性**：迁移逐文件 `sha256` 一致、链接由脚本按解析后的绝对目标重算；`tests/docs_link_check.py` 迁移前后对比活跃范围断链为 0。
+- **可验证性**：迁移逐文件 `sha256` 一致、链接由脚本按解析后的绝对目标重算；`scripts/checks/docs/docs_link_check.py` 迁移前后对比活跃范围断链为 0。
 - **不放松**：独立验收、契约真源、硬约束红线均不变。
 
 ## 参考

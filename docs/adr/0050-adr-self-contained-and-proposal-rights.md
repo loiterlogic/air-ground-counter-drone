@@ -49,7 +49,7 @@ ADR 正文、代码、配置、规范与 README 中，决策引用只允许 `ADR
 
 ### (e) 索引只列现行编号
 
-`docs/adr/README.md` 由 `scripts/adr_index.py` 从文件名、一级标题与 `## Status` 生成，只列**现行编号**。
+`docs/adr/README.md` 由 `scripts/tools/adr_index.py` 从文件名、一级标题与 `## Status` 生成，只列**现行编号**。
 
 - 不维护旧编号映射表；历史编号与合并关系由 git 回答。
 - 索引顶部只保留使用说明与状态含义，不再重复 ADR 写法规则（规则在本篇）。
@@ -87,7 +87,7 @@ ADR 正文、代码、配置、规范与 README 中，决策引用只允许 `ADR
 
 ## 代码位置
 
-- 索引生成与 `--check`：`scripts/adr_index.py`
+- 索引生成与 `--check`：`scripts/tools/adr_index.py`
 - ADR 模板：`.agents/skills/domain-modeling/ADR-FORMAT.md`
 - 索引页：`docs/adr/README.md`
 

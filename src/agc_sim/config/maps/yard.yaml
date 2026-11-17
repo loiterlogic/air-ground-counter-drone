@@ -86,10 +86,10 @@
 # 消防栓 hydrant_a / 配电箱列 cabinet_row / 垃圾箱列 dumpster_row（本轮新增）
 # 周界：围墙 wall_n / wall_s / wall_w / wall_e（30–34 m 分段长墙 + 压顶，段间即门洞）
 #
-# ---- 实测边界（`python3 tests/check_scene_geometry.py` 断言 (o)(p) + 本图离线核验，2026-10-29）----
+# ---- 实测边界（`python3 scripts/checks/check_scene_geometry.py` 断言 (o)(p) + 本图离线核验，2026-10-29）----
 # ⚠ 下列是 **2026-10-29 的几何快照（36 实体）**，此后 yard 增到 42 实体（R6 加参照物等），
 # 数值已漂移 —— **不要当现值引用**。现值一律跑核查读 JSON：
-#   `python3 tests/check_scene_geometry.py --out /tmp/geom.json`
+#   `python3 scripts/checks/check_scene_geometry.py --out /tmp/geom.json`
 # * 实体 **36** 个；图元 **186** 个；形状 **3** 类（box / cylinder / sphere）；小型件 **19** 个；
 # 复合模型 **34** 个；材质档本图用到 **5 类**（concrete / steel / paint / glass / rubber；`asphalt` 用于地面，见 `agc_world.sdf`；`rust` 预留）；yaw 种类 **12** 种（含正交主向）。
 # * 障碍外接矩形 **X −46.2..+46.2（92.4 m）/ Y −45.4..+45.4（90.9 m）**——占 100×100 作业区约 84%。

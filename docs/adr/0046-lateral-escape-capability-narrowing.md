@@ -31,7 +31,7 @@ ADR-0045 已实测：`slow_min_ratio = 0.2` 时 2 s 横移只有 `0.0002 / 0.030
 - 取值依据 = **方法修正后的重复实测下沿**（3 批 / 6 轮，见下表），
   不是"取个整数好看"，也**不是**沿用改造前那批 `0.769 m`。
 
-#### 实测（同平台同摩擦，`tests/check_safety_calibration.py --stage slow`）
+#### 实测（同平台同摩擦，`scripts/checks/check_safety_calibration.py --stage slow`）
 
 | run | trial | 2 s 横移 | 说明 |
 |---|---|---|---|
@@ -92,7 +92,7 @@ ADR-0045 已实测：`slow_min_ratio = 0.2` 时 2 s 横移只有 `0.0002 / 0.030
 ### (e) 三档取证的**形式**（`PASS → SLOW → STOP_COLLISION`）
 
 - 取证场景必须是**独立场景轴的一格**（新增 `s19_static_static_safety_tiers`），
-  且必须先通过**几何可行性闸门**（`tests/check_safety_scene_geometry.py`）：
+  且必须先通过**几何可行性闸门**（`check_safety_scene_geometry.py`）：
   障碍顶面高度 / 相机高度 / GSD 像素尺寸 / goal 是否真在障碍另一侧 / 逼近段是否够长。
   几何不成立时**拒绝取证** —— 那时"全程 PASS"是安全层的正确行为。
 - 判据**只读安全层自己的 `state`**（`/agc/ground/safety_status`），
@@ -100,7 +100,7 @@ ADR-0045 已实测：`slow_min_ratio = 0.2` 时 2 s 横移只有 `0.0002 / 0.030
 - `STOP_EMERGENCY` **不要求**在"逐渐逼近"的整链里自然触发（实测 `s_brake(0.8) = 0.245 m`，
   车在 `d ≈ 1.77 m` 就被 `STOP_COLLISION` 的扫掠判据截住）。它的正确触发条件是
   "障碍单拍突现于 footprint 内"，属**故障注入**；由活节点核查
-  `tests/check_safety_layer_live.py` 的 `d_near` 用例覆盖。
+  `scripts/checks/check_safety_layer_live.py` 的 `d_near` 用例覆盖。
 
 ### (e2) 三档整链证据（**已取得**，2026-11-13）
 
@@ -117,7 +117,7 @@ goal `(14,-30)` 越过柜组），`backend:=full`，判据只读安全层自己�
 
 产物：`experiments/ground-nav-safety/20261113-s19-tiers-10/metrics/safety_tiers.json`。
 
-**几何前置闸门**（`tests/check_safety_scene_geometry.py`）在取证**之前**跑，六条判据全过：
+**几何前置闸门**（`check_safety_scene_geometry.py`）在取证**之前**跑，六条判据全过：
 相机高度 11.65 m、顶面 121.5 px（门限 4.5 px 的 27 倍）、goal 严格在柜组另一侧
 （线段内部区间 `t∈(0.611, 0.801)`）、直连路径只穿柜组、起终点净空充足、逼近段 20.78 m。
 **几何不成立时脚本直接拒绝取证**（返回 2）—— 因为那时"全程 PASS"是安全层的**正确行为**。
@@ -137,8 +137,8 @@ goal `(14,-30)` 越过柜组），`backend:=full`，判据只读安全层自己�
 - 它们断言的是**旧链路的取证口径**，按产物分类属"历史证据档案"，
   **改写等于伪造历史**。故：**保留原文**，在[路线分支治理](../conventions/路线分支治理.md#current)
   5.3 台账登记"引用已退役对象、不接活跃门槛"，并按新口径**另立**替代判据。
-- 替代判据 = `tests/check_safety_tiers_escape.py`（三档整链）+ `tests/check_safety_layer_live.py`
-  （节点级三档 + 失效语义）+ `tests/replay_escape_trace.py`（横向能力的离线可重放）。
+- 替代判据 = `scripts/checks/check_safety_tiers_escape.py`（三档整链）+ `scripts/checks/check_safety_layer_live.py`
+  （节点级三档 + 失效语义）+ `replay_escape_trace.py`（横向能力的离线可重放）。
 
 ## 不做什么
 
@@ -200,7 +200,7 @@ goal `(14,-30)` 越过柜组），`backend:=full`，判据只读安全层自己�
 - 规范：[地面安全层判定与标定](../conventions/地面安全层判定与标定.md#top)、
   [整链排障速查](../conventions/整链排障速查.md#safety-calib)、
   [路线分支治理](../conventions/路线分支治理.md#current)
-- 判据：`tests/check_safety_scene_geometry.py`（几何前置闸门）、
-  `tests/check_safety_tiers_escape.py`（三档整链）、
-  `tests/check_safety_layer_live.py`（节点级三档 + `STOP_EMERGENCY`）、
-  `tests/replay_escape_trace.py`（横向能力离线重放）
+- 判据：`check_safety_scene_geometry.py`（几何前置闸门）、
+  `scripts/checks/check_safety_tiers_escape.py`（三档整链）、
+  `scripts/checks/check_safety_layer_live.py`（节点级三档 + `STOP_EMERGENCY`）、
+  `replay_escape_trace.py`（横向能力离线重放）

@@ -4,7 +4,7 @@
 `reset() -> (obs, info)`；`step(action) -> (obs, reward, terminated, truncated, info)`。
 
 `terminated / truncated / info` 由**单一判定来源**生成 —— `agc_rl.termination`
-（**与评估 adapter `scripts/episode_runner.py` 共用**，判据是：评估摘要与训练 adapter
+（**与评估 adapter `scripts/tools/episode_runner.py` 共用**，判据是：评估摘要与训练 adapter
 的 end / reason 一致）：
 
  * **任务终态**（`/agc/task/state` ∈ `TERMINALS`）→ `terminated=True`（**含超时失败**，契约 ）；

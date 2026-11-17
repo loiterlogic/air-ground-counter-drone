@@ -264,7 +264,7 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
  世界路径经 gz_args token（按 basename 匹配替换，兼容相对/绝对）单一指定，不由上层手写。
 运行期世界文件名带地图名（`agc_world_static_obstacles_<map>.sdf`），使并行/
  连续 run 的不同地图不会互相覆盖；`minimal` 保留历史文件名 `agc_world_static_obstacles.sdf`
- （既有脚本 `scripts/archive/run_w6_r026.sh` 与 `tests/check_scene_axis_carriers.py` 按该名取证）。
+ （既有脚本 `run_w6_r026.sh` 与 `check_scene_axis_carriers.py` 按该名取证）。
  几何在 `_opaque` 内**按实际 `world_map`** 读取（不在 generate 阶段预读，避免读到默认图）。
     """
     def _opaque(context, *args, **kwargs):

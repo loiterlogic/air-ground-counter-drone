@@ -49,7 +49,7 @@ accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-r
   margin 等**安全余量**仍留 `air.yaml`（属安全参数，非几何）。
 - **standalone 回退副本**：`obstacles.yaml` / `obstacles_none.yaml` / `map.yaml` 保留给不经
   composition 的 `perception_bringup` / `air_bringup`，文件头注明「几何真源 = `world_geometry.yaml`，
-  本文件须与其一致」；一致性由 `tests/check_scene_geometry.py` 保（长期可统一改为派生）。
+  本文件须与其一致」；一致性由 `scripts/checks/check_scene_geometry.py` 保（长期可统一改为派生）。
 - **权限成文**：真源是**物理 / 真值**事实，**不等于**「所有算法都可读真值」；感知静态先验仍受
   [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top) 约束（不受空观测清除）。
 
@@ -180,7 +180,7 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
   行为等价（`static` 仍含两根立柱、`none` 仍无立柱，净空校验与 `safety_shield` 语义不变）。
 - **取证**（，先学后做 + 实测）：`experiments/mission-eval/<run_id>/r040/bench.json`（同 `data` 不同
   `origin_x` ⇒ data-only hash 相同而内容身份 hash 不同；跨格 ⇒ `update_seq` 递增；同内容反复输入 ⇒ 两者不变）；
-  三图核查 `tests/check_scene_geometry.py` 整体 PASS（含 `coverage_union_in_5_12`、`all_maps_uniform`、
+  三图核查 `scripts/checks/check_scene_geometry.py` 整体 PASS（含 `coverage_union_in_5_12`、`all_maps_uniform`、
   `is_100x100_origin_-50`、`material_finish_match`）。
 - **未决**：① standalone 回退副本现由检查器保一致，长期可统一改派生以彻底消除副本；② 长围墙在
   二维静态圆盘安全层下仍是**降级表达**（分段），安全层升级为多边形 / 线障碍后可改回通长围墙；

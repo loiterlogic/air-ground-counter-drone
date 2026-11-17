@@ -109,8 +109,8 @@ ADR-0036 落地 `dense_map` 后，用户实机启动 GUI 查看，提出三条�
 
 | 项 | 结果 |
 |---|---|
-| `python3 tests/check_scene_geometry.py` | **PASS**（maps=minimal,yard,open_field,dense_map） |
-| `python3 tests/check_dense_map_layout.py` | **PASS**（8 项闸门，含新增 L 地面 / M 随机+间距） |
+| `python3 scripts/checks/check_scene_geometry.py` | **PASS**（maps=minimal,yard,open_field,dense_map） |
+| `python3 scripts/checks/check_dense_map_layout.py` | **PASS**（8 项闸门，含新增 L 地面 / M 随机+间距） |
 | 地面剥离生效（走真实注入路径） | `dense_map` 装饰模型 **38 → 0**、`ground_plane` 仍在、障碍 620 全注入 |
 | 其余三图地面 | 装饰模型 **38 块不变**（`layered` 缺省） |
 
