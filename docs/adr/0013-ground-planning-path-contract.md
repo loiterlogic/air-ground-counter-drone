@@ -7,11 +7,13 @@ accepted（2026-11-02）
 
 ## 背景
 
-地面侧有两条并存的路径来源：离线对照基线 `ground_baseline`（Nav2 `navfn` 插件 + 自持 costmap + LQR 跟随）与
-`command_source=rl` 下由外部独立节点提供的占位规划器；两者共用同一消费接口 `/agc/ground/path`。历史上有三类病灶：① 规划失败只打 warning、不清旧 `path_`，车辆继续驶向旧目标 / 旧通道；② 目标失联时仍发新
-时间戳的固定点 goal，把"失联"伪装成"本时刻仍有有效目标"；③ 地图签名把未知格 / 膨胀环 / 移动目标的传感器层
-marking 都算作"地图变化"，每回合二十余次伪触发重规划。三者共同后果是**"路径还对不对"无法从产物判定**——
-本 ADR 定的就是判定口径本身。
+地面侧有两条并存的路径来源：离线对照基线（Nav2 规划插件 + 自持 costmap + LQR 跟随）与 RL 主控下的独立规划器；两者共用同一消费接口 `/agc/ground/path`。三类病灶曾让「路径还对不对」无法从产物判定：
+
+1. **规划失败不停车**：只打 warning、不清旧路径，车辆继续驶向旧目标；
+2. **失联伪装成有效**：目标失联时仍发新时间戳的固定点 goal；
+3. **伪触发重规划**：地图签名把未知格 / 膨胀环 / 移动目标的传感器层标记都算作「地图变化」，每回合二十余次。
+
+本篇定的就是判定口径本身。
 
 ## 决策
 
@@ -41,10 +43,9 @@ marking 都算作"地图变化"，每回合二十余次伪触发重规划。三�
 出界 / 全被占时 **throw `nav2_core::PlannerException`**，故"目标不可达"实际落在 `catch` 异常分支；`poses.size < 2`
 分支是对"返回空而不抛"的其它 planner 的防御分支。
 
-### (d) 目标失效策略：有期限保留最后有效目标（bounded hold-last-valid）
+### (d) 目标失效策略：有期限保留最后有效目标
 
-评审风险 **r-041**（目标失效与重规划抖动）的两处病灶即背景 ②③。三选一（立即安全停车 / 保留有期限的最后有效
-目标 / 受限搜索）中选**保留有期限的最后有效目标**，窗口 `goal_hold_valid_s`（default 1.0 s）：
+三选一（立即安全停车 / 保留有期限的最后有效目标 / 受限搜索）中选**保留有期限的最后有效目标**，窗口 `goal_hold_valid_s`（默认 1.0 s）：
 
 - 窗口内：位置 = 最后有效位置、`stamp` = **最后源时刻**（`age` 自然增长）、`valid=true reason=HOLD_LAST_VALID`；
   **不**反射固定点、**不**刷新 stamp。
@@ -63,11 +64,7 @@ marking 都算作"地图变化"，每回合二十余次伪触发重规划。三�
 
 ### (f) 重规划位移阈值化：移除任意浮点强制重规划
 
-**移除** goal 回调里的 `hypot(...) > 1e-6 → force_replan_ = true`；改为始终更新目标坐标，**仅首次**获得 goal
-（`!have_goal_`，合法实质绑定）时置 `force_replan_ = true`，后续重规划完全交给 (a) 的判据。依据（同版本 Nav2
-惯例）：目标变化以**离散事件**触发重规划（`GoalUpdatedController` / `GoalUpdatedCondition`），位移比较用**阈值化
-L2 距离容差**（`xy_goal_tolerance` / `euclidean_distance`）而非任意浮点相等，时限 / 有效性另行参与判据
-（`PathExpiringTimerCondition` / `IsPathValidCondition`）。
+**移除**任意浮点相等触发的强制重规划；改为始终更新目标坐标，**仅首次**获得 goal（合法实质绑定）时置强制重规划，后续完全交给 (a) 的判据。依据（业界惯例）：目标变化以**离散事件**触发重规划，位移比较用**阈值化**距离容差而非任意浮点相等，时限 / 有效性另行参与判据。
 
 ### (g) 地面失效动作与空中 `freeze` 分别定义
 
@@ -78,21 +75,16 @@ L2 距离容差**（`xy_goal_tolerance` / `euclidean_distance`）而非任意浮
   保持参考、不追逐旧目标。
 - **不假定两者相同**：地面是"有期限保持最后有效目标后安全停车"，空中是"冻结位姿 / 悬停"。
 
-### (h) 外部规划器契约：`/agc/ground/path` 的 `nav_msgs/Path` 主题
+### (h) 外部规划器契约：`/agc/ground/path`
 
 - 话题 `/agc/ground/path`，类型 `nav_msgs/Path`，`header.frame_id = world`（Gazebo world 的 ENU 基准）；整条路径
   一次性发布，新消息**整体替换**旧路径，不做增量拼接、不做分段订阅。
-- **这是 AGC 自定义数据接口，不是 Nav2 原生入口**：Nav2 控制器的路径输入是 `FollowPath` action 的 goal 负载
-  （`goal.path` → `setPlannerPath`），`controller_server` 全文只有一个订阅（`speed_limit`）；`planner_server` 的
-  `plan` 主题确实存在，但源码注释写明用途是可视化、**不驱动控制器**。
+- **这是本项目自定义数据接口，不是 Nav2 原生入口**：Nav2 控制器的路径输入是 action 的 goal 负载，`controller_server` 只有一个与限速相关的订阅；`planner_server` 的 plan 主题虽存在，但用途是可视化、**不驱动控制器**。
 - 代价一并登记：主题**没有 action result / error_code**，路径生命周期、失败分类、质量门三件事全由 AGC 自己定义。
 
 ### (i) 五类质量门、失效语义与路径 / goal 关系（禁止隐式回退）
 
-消费任何路径之前执行质量门：**从未收到**（启动后未收到过任何一条）/ **空**（`poses.empty`）/ **单点**
-（`size < 2`，无法确定行进方向）/ **帧不一致**（`frame_id` 不是 `world`，**不做**静默按同名轴解释）/ **过期**
-（距 `header.stamp` 超过有效期）。失效统一处置为**输出零速到既有 `cmd_vel_raw` 链**（`cmd_vel_raw` →
-`collision_monitor` → 唯一执行口保持不变）。
+消费任何路径之前执行质量门：**从未收到** / **空** / **单点**（无法确定行进方向）/ **帧不一致**（**不做**静默按同名轴解释）/ **过期**。失效统一处置为**输出零速到既有命令链**（`cmd_vel_raw` → 安全层 → 唯一执行口保持不变）。
 
 **禁止隐式回退**：路径无效 / 缺失时**不得**沿用旧路径，**不得**静默退回 goal-only。路径回答"沿什么线走"，goal
 仍回答"目标在哪、到没到"；两者不一致时按绑定失效触发重规划，**不得**静默按 goal 直连。"还能不能靠 goal 走"是
@@ -100,11 +92,9 @@ L2 距离容差**（`xy_goal_tolerance` / `euclidean_distance`）而非任意浮
 
 ### (j) 启动边界：命令源完全缺失时安全层不会兜底
 
-Nav2 `collision_monitor` 的 `process` **只由 `cmd_vel_in` 回调触发**，文件内没有独立的定时 `process`；
-`source_timeout` 的清零发生在 `process` **内部**。因此**启动后从未发出过 `cmd_vel_raw` 时它一个速度消息都不发**。
-现有 `stop_pub_timeout: 1.0e9` 只保证"**收到过**命令后持久发零速"，**不覆盖"从没收到"**。要求：消费者在启动后
-无路径时**仍须持续输出零速**到 `cmd_vel_raw` 并记录安全链的实际输出；三种情形须分别有行为证据——① 启动后无
-路径；② 运行中路径源消失；③ 收到路径但路径失效。**不得**靠"反正有安全层兜底"。
+`collision_monitor` 的 `process` **只由命令回调触发**，没有独立定时触发；源超时的清零发生在 `process` **内部**。因此**启动后从未发出过命令时它一条速度消息都不发**。现有的「长时间保持发布」参数只保证「**收到过**命令后持续发零速」，**不覆盖「从没收到」**。
+
+要求：消费者在启动后无路径时**仍须持续输出零速**并记录安全链的实际输出；三种情形须分别有行为证据——① 启动后无路径；② 运行中路径源消失；③ 收到路径但路径失效。**不得**靠「反正有安全层兜底」。
 
 ### (k) 路径 → 局部策略输入缝：传输缝 ≠ 模型观测缝
 
@@ -127,39 +117,19 @@ Nav2 `collision_monitor` 的 `process` **只由 `cmd_vel_in` 回调触发**，�
 
 - 空中只提供**处理后的数据**（障碍物分布 / 全局 map），全局路径由**地面侧**规划—— 把规划抬到空中会削弱「地面自主
   规划」这一研究点。地面侧占位规划器**只发布路径，不发布速度**；速度仍只由局部策略出，经安全层到唯一执行口。
-- ~~占位发布方 `agc_ground/placeholder_path_planner`：几何直连~~ —— **已退役**
-  （[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)）。现行发布方是
-  `agc_ground/hybrid_astar_se2_planner`（Hybrid A* on SE(2)，四阶段链），
-  仍非 Navfn / 非 `planner_server` / 无 costmap、只发路径不发速度；
-  无授权 / 无目标 / 过期 / **规划失败**时**不发**（**不重发旧路径刷新 `header.stamp`**）。
+- 占位规划器（几何直连）**已退役**（[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)）。现行发布方是 SE(2) 上的 Hybrid A* 规划器（四阶段链），仍非 Navfn / 非 planner server / 无 costmap、只发路径不发速度；无授权 / 无目标 / 过期 / **规划失败**时**不发**（**不重发旧路径刷新时间戳**）。
 - 消费方是 `agc_rl` 侧的**确定性占位消费者**（五类质量门 + 限界最近点 + 前视参考），**只替换航向参考**，不改变
   `interface.py` 的 obs / action 空间。运行图证据：`path` 唯一发布者是该规划器、唯一订阅者是 `ground_policy_rl`。
 - **本组决策不等于"外部节点到货即可零改动直接替换"**：四项未决未填，上述参数只属当前占位阶段。
 
 <a id="ruling-r1-r3"></a>
-### (n) 用户裁定 R1/R3（2026-10-31）：外部独立节点 + 地面自规划
+### (n) 两条方向裁定
 
-> 本节记录**用户直接裁定**，不是本 ADR 的技术推导。原措辞保留在
-> `.coordination/` 历史台账；此处只留决策与边界。
+**外部独立节点（终局）**：全局路径规划**最终由外部独立节点提供**——交付形态是**独立 ROS 节点**（**不是**本仓内部实现、**不是** Nav2 插件）。本仓须预留可替换接入缝，使该节点到货后能在**不改任务层、不改 9 消息 ABI、不改唯一执行口**的前提下接入。**阶段做法**：先用简单占位规划跑通「规划器 → 路径 → 车」这段接口，不追求路径质量。**「到货即可零改动替换」是明确被否定的表述**——(m) 四项未决未确认前，本篇只约束当前阶段。
 
-**R1 · 全局路径规划器：先占位跑通，后续接入外部独立节点**
+**空地数据流**：空中只把**处理后的数据**（障碍物分布 / 全局 map）交给地面，**全局路径由地面车自己规划**。[ADR-0001](0001-project-positioning-and-execution-scope.md#top) 对「把规划抬到空中」的否决继续有效，数据流沿用其「感知 → 融合 → 全局 map → 地面规划消费」骨架。
 
-- **终局**：全局路径规划**最终由外部独立节点提供**—— 对方交付形态是**独立 ROS 节点**
-  （**不是**本仓内部实现、**不是** Nav2 插件）。本仓须**预留可替换接入缝**，使该节点到货后能在
-  **不改任务层、不改 9 消息 ABI、不改唯一执行口**的前提下接入
-  （替换口径参照 [ADR-0011](0011-interception-and-fire-control.md#top)："对外零破坏、内部允许演进"）。
-- **阶段**：**现在先用简单占位规划顶着位置跑通链路**（几何 / 直连占位，只要能到目标位置即可，
-  **不追求路径质量与最优性**），先把"规划器 → 路径 → 小车"这段接口跑成，再等外部算法替换。
-- **"外部节点到货即可零改动替换"是被明确否定的表述**：(m) 四项未决未确认前，本 ADR 只约束当前占位阶段。
-
-**R3 · 空地数据流：空中只给"处理后的数据"，地面自己规划全局路径**
-
-- **澄清**：此前"规划算法把路径生成给小车"的说法，实指——**空中只把视觉处理后的数据**
-  （障碍物分布 / 全局 map）**交给地面，全局路径由地面车自己规划**。据此，
-  [ADR-0001](0001-project-positioning-and-execution-scope.md#top) 对"把规划抬到空中"的**否决继续有效**，
-  数据流沿用其"UAV 感知 → 融合 → 全局 map → 地面规划消费"骨架（`/agc/map`）。
-- **与 R1 的读法（须同时成立）**：R3 定"规划器住在**地面**侧"；R1 定"地面侧那个规划器**将来由外部独立节点
-  实现**、现在先用占位"。二者**不矛盾**——"小车自己规划" = 今天的占位实现；"外部独立节点" = 后续替换目标。
+两者**不矛盾**：「车自己规划」= 今天的实现；「外部独立节点」= 后续替换目标。
 
 <a id="open"></a>
 ### (m) 未决项（外部提供方确认前不得视为已定）
@@ -174,12 +144,13 @@ Nav2 `collision_monitor` 的 `process` **只由 `cmd_vel_in` 回调触发**，�
 四项确认前：(a)–(g)、(j) 是仓内现行口径；(h)(i)(k)(l) 中与占位链路绑定的部分只约束**当前占位阶段**，不构成外部
 节点契约。
 
-## 当前生效参数与证据
+### (o) 当前生效参数与验证
 
-- 基线（`src/agc_ground/config/baseline.yaml`）：`replan_displacement_m=1.0`、`max_path_age_s=5.0`、`replan_period_s`、`stop_on_invalid=True`、`goal_info_topic=/agc/ground/goal_info`。占位链路（`agc_rl/config/rl.yaml` + `agc_ground/config/ground.yaml`）：`path.max_age_s=5.0`、`lookahead_m=1.0`、`search_dist_m=0.0`、`goal_tol_m=0.3`、`goal_consistency_m=1.0`；`path_spacing_m=0.5`、`rate_hz=5.0`、`replan_period_s=2.0`、`replan_displacement_m=1.0`；`path.enabled` 默认 `true`（`false` 为显式对照，产物须标注）。契约参数入口**未新增**条目。
-- 证据：`experiments/ground-nav-safety/20261015-w5-r012-0/metrics/r012.json`（绑定 / 增障重规划 / 不可达停车，`overall_pass=true`）、`experiments/mission-eval/20261018-w6-r041-0/r041/bench.json`（目标失效台架）、`experiments/rl-training/20261024-w7-rl-b-p2-replan-audit/metrics/p2_replan_audit.json`（伪触发审计）、`experiments/rl-training/20261024-w7-rl-b-p2-map-trigger-bench/metrics/p2_replan_bench-postfix.json`（–回归）、GUI 双成功 `20261101-g2-r8b-track-gui-baseline` / `-rl`（终态 `TRACKING_SUCCESS`）。
-- 关键实测：（未知格 0 ↔ −1 翻转）14 → 0 次、（移动目标 marking 迁移）4 → 0 次、（真实增障 + 动态 marking）
-  4 → 1 次、真实增障仍恰好 1 次；增障重规划延迟 0.002 s；审计前该臂每回合 23.7 次重规划。
+- **基线**（`baseline.yaml`）：重规划位移阈值、路径最大年龄、重规划周期、`stop_on_invalid`（默认 `true`）、目标信息话题。
+- **RL 主控链路**（`rl.yaml` + `ground.yaml`）：路径最大年龄、前视距离、搜索距离、目标容差、目标一致性、路径点间距、发布频率、重规划周期与位移阈值；`path.enabled` 默认 `true`（`false` 为显式对照，产物须标注）。
+- 契约参数入口**未新增**条目；具体数值以配置文件为唯一来源，本篇不复述。
+
+验证：绑定 / 增障重规划 / 不可达停车由 `check_baseline_path_replan.py` 覆盖；伪触发审计确认未知格翻转与移动目标标记迁移不再触发重规划，而真实增障仍恰好触发一次。
 
 ## 不做什么（边界）
 
@@ -190,7 +161,7 @@ Nav2 `collision_monitor` 的 `process` **只由 `cmd_vel_in` 回调触发**，�
   原因，须另立决策）。
 - 不把"确定性占位消费者能沿路径走"写成"RL 局部避障已实现"；局部避障 ≠ 安全层（安全层只裁剪速度、不做绕行规划）。
 
-## Considered Options
+**被否方案**：
 
 - **action 承载路径（同构 `FollowPath`）** —— 暂不采用：能抄到完整错误码，但 RL 侧要引入 action client 与 goal
   handle 生命周期，与"只跑通接口"不匹配；保留为备选。
@@ -211,6 +182,15 @@ Nav2 `collision_monitor` 的 `process` **只由 `cmd_vel_in` 回调触发**，�
   内地面仍朝最后有效目标前进（故意，"不丢目标"优先）；`/agc/ground/goal_info` 与 `/agc/ground/goal` 须同源（由
   `task_manager` 单一发布）才能保证有效性一致。
 - **未决**：`goal_hold_valid_s` 的最终标定值；`/agc/ground/goal_info` 在 RL 主控侧是否同样接线；外部节点四项 (m)。
+
+## 代码位置
+
+- 基线与重规划：`src/agc_ground/src/ground_baseline.cpp`（`needReplan` / 地图签名 / `path_valid_`）、`src/agc_ground/config/baseline.yaml`
+- 目标伴随诊断：`/agc/ground/goal_info`（`task_manager` 发布）
+- 规划器：`src/agc_ground/src/hybrid_astar_se2_planner.cpp`（[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)）
+- 路径消费与质量门：`src/agc_rl/agc_rl/`（确定性占位消费者）、`src/agc_rl/config/rl.yaml`
+- 安全层与唯一执行口：`src/agc_ground/config/ground.yaml`、`/agc/ground/cmd_vel`
+- 核查：`scripts/checks/check_baseline_path_replan.py`
 
 ## 参考
 
