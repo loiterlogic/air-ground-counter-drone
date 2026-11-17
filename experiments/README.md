@@ -39,8 +39,8 @@
 experiments/<campaign>/
 ├── README.md            # 问题、入口、run 表、带数字结论、保留理由
 ├── <run_id>/            # 一次运行一个目录，格式见 ADR-0006
-│   ├── config/          # 参数快照、git/工具链指纹（入库）
-│   ├── metrics/         # 结构化指标（入库）
+│   ├── config/          # 参数快照、git/工具链指纹（本机保留，不入 git）
+│   ├── metrics/         # 结构化指标（本机保留，不入 git）
 │   ├── log/ bag/ figures/  # 按 ADR-0006 与 .gitignore 处理
 └── preregistration/     # 预登记（若该 campaign 有）
 ```
@@ -50,4 +50,4 @@ experiments/<campaign>/
 1. 先确认问题能过五条收录标准；过不了就不要建目录。
 2. 按命名规则建 `experiments/<name>/`，run 落盘按 ADR-0006。
 3. 写 `README.md`（问题/假设、场景与参数范围、入口、run 表、带数字结论、ADR 链接、保留理由）。
-4. 更新本文件的索引表；跑 `python3 scripts/checks/check_experiments_index.py`（脚本单树迁移后提供，见 [ADR-0052](../docs/adr/0052-script-single-tree-and-base-lib.md#top)）。
+4. 更新本文件的索引表；跑 `python3 scripts/checks/check_experiments_layout.py` 核对命名、README、空目录与索引。

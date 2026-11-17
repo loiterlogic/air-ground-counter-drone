@@ -53,7 +53,7 @@ accepted（2026-11-17）
 
 ### (f) 索引即真源
 
-`experiments/README.md` 用一张表列出全部 campaign：`campaign | 问题 | 状态 | ADR | 入口`。表与目录必须一致，由 `scripts/checks/check_experiments_index.py` 核对；目录存在但表里没有 = 失败。
+`experiments/README.md` 用一张表列出全部 campaign：`campaign | 问题 | 状态 | ADR | 入口`。表与目录必须一致，由 `scripts/checks/check_experiments_layout.py` 核对；目录存在但表里没有 = 失败。
 
 ### (g) 迁移
 
@@ -71,13 +71,13 @@ accepted（2026-11-17）
 
 - **正面**：`ls experiments/` 即可读懂研究版图；每个 campaign 自带问题、入口与结论；删除有明确判据。
 - **代价**：一次批量改名会打断旧路径引用，需要同步更新 ADR、README 与脚本；`git log --follow` 可追溯。
-- **验证**：`scripts/checks/check_experiments_index.py` 校验命名 regex、README 存在与索引一致。
+- **验证**：`scripts/checks/check_experiments_layout.py` 校验命名 regex、README 存在、空目录与索引一致。
 
 ## 代码位置
 
 - 入库白名单：`.gitignore`
 - 索引与记录：`experiments/README.md`、`experiments/<campaign>/README.md`
-- 核对：`scripts/checks/check_experiments_index.py`
+- 核对：`scripts/checks/check_experiments_layout.py`
 
 ## 参考
 
