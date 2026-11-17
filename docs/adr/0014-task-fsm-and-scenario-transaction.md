@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0028 / 0030 / 0031 / 0037 / 0076 合并；结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -185,9 +185,9 @@ capture 场景里里程碑先 `enterTerminal(TRACKING_SUCCESS)` → 状态离开
   CLEAR 后 `|x_after - x_before| < 0.3 m`）；capture 场景恢复登记语义。
 - **代价 / 限制**：capture 场景 episode 时长从 ~16 s 变为 ~28 s 或至 `t_max` ⇒ 固定观测窗口内的行为
   随之改变，**本改动前后的 P1 数值不可混用**；语义改变前产生的旧判定保留原样，只标注其口径已被取代。
-- **证据**：`experiments/w6-task-eval/20261016-w6-r013-0/metrics/r013.json`（起始门禁 a–d 全 PASS）、
-  `experiments/w6-task-eval/20261016-w6-r022-0/metrics/r022.json`（幂等 / 锁存 / 慢应答 6 用例 PASS）、
-  `experiments/w7-rl-b/20261020-w7-rl-b-220524-1123`（s08 恢复 `INTERCEPT_CONFIRMED`，
+- **证据**：`experiments/mission-eval/20261016-w6-r013-0/metrics/r013.json`（起始门禁 a–d 全 PASS）、
+  `experiments/mission-eval/20261016-w6-r022-0/metrics/r022.json`（幂等 / 锁存 / 慢应答 6 用例 PASS）、
+  `experiments/rl-training/20261020-w7-rl-b-220524-1123`（s08 恢复 `INTERCEPT_CONFIRMED`，
   `expected_match=true`，`vis_rate=0.991`、`fco_rate=0.301`）。
 - **回归防线**：`composition.assertions` 的 `capture_authorized_requires_nonterminal_milestone`
   （授权射击 ⇒ 必须关闭里程碑终态，配置自相矛盾即**拒绝运行**）+ `test_scene_config_invariants.py`

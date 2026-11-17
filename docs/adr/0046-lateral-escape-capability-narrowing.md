@@ -3,15 +3,7 @@
 
 ## Status
 
-accepted（2026-11-13，用户裁定；收窄能力主张，**不改**反应窗口与安全层判据结构）
-
-> **取代范围（部分 supersede）**：[ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)
-> (e) 的**能力主张部分** —— `max_offset = 1.0 m` 这个数值及其"2 s 内横移 1 m 可达"的表述。
-> **仍有效的部分**：动作方向约定 (c)、净空量纲 (d)、`min_offset = 0.3 m`、
-> 「不得用理想圆弧推定横向能力」的方法论、(e) 的**测量口径**（反应窗口 `T = 2.0 s`）。
->
-> **不取代**：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 的档位顺序不变量与三档绝对值；
-> [ADR-0045](0045-ground-safety-layer-self-owned.md#top) 的输入契约、判定模型与失效语义。
+accepted（2026-11-13）
 
 ## 背景
 
@@ -123,7 +115,7 @@ goal `(14,-30)` 越过柜组），`backend:=full`，判据只读安全层自己�
 | 车实测位移 | **11.33 m** | 证明车**真的开过**，不是"原地抖动" |
 | 地图占据格 | 887 → 3234 | 证明障碍**真的进了 `/agc/map`**（不是"全程 PASS 因为图里没东西"）|
 
-产物：`experiments/w5-ground-nav-safety/20261113-s19-tiers-10/metrics/safety_tiers.json`。
+产物：`experiments/ground-nav-safety/20261113-s19-tiers-10/metrics/safety_tiers.json`。
 
 **几何前置闸门**（`tests/check_safety_scene_geometry.py`）在取证**之前**跑，六条判据全过：
 相机高度 11.65 m、顶面 121.5 px（门限 4.5 px 的 27 倍）、goal 严格在柜组另一侧

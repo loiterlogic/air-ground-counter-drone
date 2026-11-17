@@ -18,7 +18,7 @@ experiments 4.2 G / 2 100+ run 目录、log 7.1 G / 430+ 目录。`scripts/evide
 | `demo_doctor` | `experiments/demo/*-doctor` | 纯环境预检，无任务判定 |
 | `demo_failed` | `experiments/demo/<run>` | `result.json` 的 `state` ∈ {`failed`, `timeout`} 或缺失 |
 | `demo_superseded` | `experiments/demo/<run>` | 同类型演示里**非最新一份**（保留最近 1 份） |
-| `rl_no_report` | `experiments/w7-rl-b/<run>` | 缺 `metrics/report.json`（不构成完整证据链） |
+| `rl_no_report` | `experiments/rl-training/<run>` | 缺 `metrics/report.json`（不构成完整证据链） |
 | `colcon_logs` | `log/build_*` `log/test*` | colcon 构建 / 测试日志（非 run 证据） |
 
 **不可删清单**（任何规则都不得越过）：

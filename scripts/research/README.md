@@ -11,7 +11,7 @@
 
 | 文件 | 用途 | 产物 / 依赖 |
 |---|---|---|
-| [`w7_episode_runner.py`](w7_episode_runner.py) | W7-a 单 worker 可重放 runner（spec R4）；复用 `episode_runner` 的进程组回收 | `experiments/w7-rl/` |
+| [`w7_episode_runner.py`](w7_episode_runner.py) | W7-a 单 worker 可重放 runner（spec R4）；复用 `episode_runner` 的进程组回收 | `experiments/rl-training/` |
 | [`w7b_arms_runner.py`](w7b_arms_runner.py) | W7-b T6：臂与消融批量跑（R1–R3；P1 需整链双 PX4） | 复用顶层 `episode_runner` |
 | [`w7b_worker_repeatability.py`](w7b_worker_repeatability.py) | **只读**单 worker 重复性 / 时间线诊断（ADR-0024）；被 `w7b_gui_headless_recheck` / `w8_gui_headless_pilot` 复用的解析库 | `metrics/*.json,md` |
 | [`w7b_gui_headless_recheck.py`](w7b_gui_headless_recheck.py) | **只读** GUI / headless 同口径复核（ADR-0024 R5）；不新增 run、不改写既有报告 | `metrics/gui_headless.{json,md}` |
@@ -27,7 +27,7 @@
 | [`w7b_p2_replan_bench.py`](w7b_p2_replan_bench.py) | P2 臂 B「重规划触发」**受控台架**（C1–C8，ADR-0007/0056/0092） | 台架结论写 ADR，非 run 产物 |
 | [`w7b_build_offline_dataset.py`](w7b_build_offline_dataset.py) | W7-b T5：从既有 run 产物构建离线数据集 / 回放库索引（可重建） | `config/dataset_manifest.json`、`metrics/dataset.json` |
 | [`w7c_worker_run.py`](w7c_worker_run.py) | W7-c 单 worker 启动器（rootless netns + 归属环境）；子进程调 `research/w7b_arms_runner.py` | `experiments/<campaign>/<run>/worker_<n>/` |
-| [`w8_determinism_probe.py`](w8_determinism_probe.py) | W8 P1 串行固定条件确定性探针（不可变输入、计数式报告）；子进程调 `research/w7b_arms_runner.py` | `experiments/w8-p1-redo/<batch>/` |
+| [`w8_determinism_probe.py`](w8_determinism_probe.py) | W8 P1 串行固定条件确定性探针（不可变输入、计数式报告）；子进程调 `research/w7b_arms_runner.py` | `experiments/gui-headless-determinism/<batch>/` |
 | [`w8_gui_headless_pilot.py`](w8_gui_headless_pilot.py) | W8-E1 GUI / headless 模式等价 pilot 编排与报告（ADR-0021）；子进程调 `research/w7b_arms_runner.py` | `metrics/gui_headless_pilot.{json,md}` |
 | [`w8_mission_fco_audit.py`](w8_mission_fco_audit.py) | ADR-0021 `mission_fco_fixed_budget_v1` 证据的**只读**审计 | 只读，不落 run 产物 |
 | [`uxrce_participant_probe.py`](uxrce_participant_probe.py) | uXRCE「agent 侧 participant 创建耗时」重复测量探针（ADR-0027） | 诊断 JSON（见 ADR 索引） |

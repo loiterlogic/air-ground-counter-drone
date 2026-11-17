@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """raw / effective 命令归因取证。
 
-读 `episode_runner` campaign 报告（`experiments/w7-rl-b/<run_id>/metrics/report.json`）里每个
+读 `episode_runner` campaign 报告（`experiments/rl-training/<run_id>/metrics/report.json`）里每个
 episode 的 `summary_path` → 读该 run 的 `metrics/summary.json` 的 `command_attribution` 块，核查：
 
   * 两话题均收到（`raw_msgs_received` > 0 且 `effective_msgs_received` > 0）；
@@ -16,7 +16,7 @@ episode 的 `summary_path` → 读该 run 的 `metrics/summary.json` 的 `comman
 （见 ADR-0011）。
 
 用法：
-  python3 tests/check_rl_command_attribution.py --report experiments/w7-rl-b/<run_id>/metrics/report.json
+  python3 tests/check_rl_command_attribution.py --report experiments/rl-training/<run_id>/metrics/report.json
   python3 tests/check_rl_command_attribution.py --experiments-root <root>   # 取该根下最新 run
 """
 

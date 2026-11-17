@@ -3,15 +3,7 @@
 
 ## Status
 
-accepted（2026-11-14，用户裁定）
-
-> **不改 `dense_map` 的语义**：[ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) 的随机撒点范式、
-> [ADR-0044](0044-dense-map-second-gap-widening.md#top) 的 2.645 m 间距、[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)
-> 的风险分档**全部不变**。本篇只回答"`dense_map` 到底能证明什么"以及"缺的那一半由谁补"。
->
-> **不新增任何模式开关**：`sparse_map` 是**地图资产选择**（`world_map` 参数），
-> 不是 `planner_mode` / `dense_map_mode` 之类的运行时路线分支
-> （[路线分支治理](../conventions/路线分支治理.md#rule) 明确「地图 / 模型文件选择」不算分支）。
+accepted（2026-11-14）
 
 ## 背景
 
@@ -117,10 +109,33 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 | 安全层 | 有 `SLOW` / `STOP_COLLISION` 转换，**未绕过** |
 | 地图 | 健康（263/268 帧有障碍，峰值 749 格） |
 
-**必须同时登记的一次失败（同一场景，更早的一轮）**：在 `t_max_s = 120` 下实测为
-`MISSION_FAILED / TIMEOUT`，车只推进 3.4 m。原因是**任务时限不足**，不是规划器或地图问题：
-车在等目标进入感知覆盖（目标是 `(0,0)`，己方机出生距它 34.1 m，可信半径 29.4 m），
-期间目标格 unknown ⇒ 规划器按「未知禁入」正确失败并停车。放宽时限后即到达。
+**必须同时登记的一次失败（同一场景、同一配置、更早的一轮）**：`MISSION_FAILED / TIMEOUT`，
+车只推进 3.4 m（目标距离 34.8 → 31.3 m）。
+
+> **更正（2026-11-17，原文归因错误）**：本节原文写「在 `t_max_s = 120` 下实测失败……
+> **放宽时限**后即到达」。**这个归因是错的**，逐项核对证据后不成立：
+>
+> | 核对项 | 失败 run `20261114-144523` | 成功 run `20261114-150539` |
+> |---|---|---|
+> | `config/params_applied.yaml` md5 | `c6f925679d4d11d62de32df87702898e` | **同一个**（两文件 `diff` 退出码 0）|
+> | `t_max_s` / `t_dwell_s` / `d_track_m` | 120.0 / 3.0 / 3 | **完全相同** |
+> | 地图 | `sparse_map`（sha256 `2341ffe9…41da`，150 个障碍） | **完全相同** |
+> | `git_commit` / `seed` | `566f8c4` / 0 | 相同 |
+> | 规划成功次数 | **4** | **53** |
+> | 主要规划失败原因 | **`start_collision`（起始 footprint 落在碰撞格）×35**、`goal_not_free`×18、`odom_valid_false`×19 | `odom_stale`×12、`start_not_free`×4，失败共 9 次 |
+> | 仿真窗口 / 拍数 | sim 0.08→146.28 s，4364 拍 | sim 0.16→97.57 s，2931 拍 |
+>
+> ⇒ **两次 run 的时限、地图、参数逐字节相同**，"放宽时限"不存在。
+> 真实差异是**规划器在起步位就被判 `start_collision`**：车停在自身 footprint 已与碰撞格相交的位置，
+> 规划器按"起点即碰撞"正确拒绝（`expanded=0`，1 ms 返回），于是**一次都规划不出来**，
+> 车推进不了 ⇒ 攒不满 dwell ⇒ 到 `t_max` 判 TIMEOUT。
+> `TIMEOUT` 是**下游症状**，不是病因。
+>
+> 至于为什么两次起步状态不同（同一 seed、同一出生位），**当前证据不足以定因**：
+> 失败 run 的 `odom_valid_false` 命中 19 次、`odom_valid_ratio` 0.954（成功 run 0.979），
+> 提示起步阶段地图/里程计新鲜度更差、0.5 m 规划层里起点格被邻域膨胀覆盖的窗口更长。
+> **这属未定位项，不得写成"已知原因"**，也**不得**用"重跑一次就好"掩盖 ——
+> 它意味着 `sparse_scene` 的整链正例**不是稳定可复现的**，单次成功不足以作为回归判据。
 
 **如实解读（不得夸大）**：
 
@@ -166,8 +181,11 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 
 - **`sparse_map` 不是 `dense_map` 的替代**：它的感知压力只有 150 个障碍，
   不能用于 ADR-0040–0044 的任何感知指标。
-- **两张图的整链终态都还是 `MISSION_FAILED`**：`sparse_map` 的规划器离线可达，
-  但整链到达受感知覆盖限制（目标距己方机 34.06 m > 可信半径 28.28 m）。
+- **`sparse_scene` 的整链到达是"实测发生过、但不可稳定复现"**：见 (f) 的更正块 ——
+  三次同配置 run 得到 `TRACKING_SUCCESS` / `MISSION_FAILED` / `IDLE` 三种结果，
+  差异出在**起步 footprint 是否落在碰撞格**，成因未定位。
+  ⇒ 单次成功**不足以**作为回归判据，也**不得**据此说"`sparse_scene` 已可达"。
+  （原文此处写「两张图的整链终态都还是 `MISSION_FAILED`」，已被 (f) 的实测推翻。）
 - **`sparse_map` 的"任意航向"判据是 12/16 而非 16/16**：留了 4 个航向的余量，
   因为外接圆口径（1.069 m）比半对角（0.933 m）保守 —— 真实车体不是圆盘。
 - **`gen_dense_map.py` 仍在 `scripts/` 顶层**（历史遗留），未随本次迁移；
@@ -177,9 +195,9 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 
 | # | 未决项 | 归宿 |
 |---|---|---|
-| 1 | `sparse_scene` 的 `expected_terminal` 何时改为 `TRACKING_SUCCESS` | **已实测到达**（见 (f)），但改期望值是独立裁定，本篇不改；现状是「实测 `TRACKING_SUCCESS` / 期望 `MISSION_FAILED`」不一致 |
+| 1 | `sparse_scene` 的 `expected_terminal` 何时改为 `TRACKING_SUCCESS` | **已实测到达一次**（见 (f)），但**不可稳定复现**（同配置三次 run 三种结果，见代价/限制第 2 条）；改期望值是独立裁定，本篇不改。**前置条件**：须先定位「起步 footprint 落在碰撞格」的成因并让它稳定通过，否则改期望值等于把期望绑在一次侥幸上 |
 | 2 | 是否把 `gen_dense_map.py` 迁入 `scripts/maps/` | 下次动脚本目录时一并处理 |
-| 3 | 是否需要一张"目标在感知覆盖内 + 路径有障碍"的专用整链场景 | 若 `sparse_scene` 整链仍不可达，需新决策 |
+| 3 | 是否需要一张"目标在感知覆盖内 + 路径有障碍"的专用整链场景 | `sparse_scene` 的可复现性未解决前，**建议做**（但属独立决策，不在本篇） |
 
 ## 参考
 

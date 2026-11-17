@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """runner 三层验收判定与完整性硬门 —— 自包含核查。
 
-**起过 run_w6_r031.sh 后**读 experiments/w6-task-eval/<run_id>/ 下的**实跑 runner 报告** +
+**起过 run_w6_r031.sh 后**读 experiments/mission-eval/<run_id>/ 下的**实跑 runner 报告** +
 **直接 import episode_runner 的判定 / 汇总纯函数**做逻辑核查，逐项判定 (a)…(g)；
-输出 experiments/w6-task-eval/<run_id>/metrics/r031.json；overall_pass = (a)∧…∧(g)。
+输出 experiments/mission-eval/<run_id>/metrics/r031.json；overall_pass = (a)∧…∧(g)。
 
 Case d 用**实跑** runner 报告（Phase A）；Case a/b/c 用**合成 episode** 直接验证
 `classify_acceptance_layers` / `summarize_metrics`（**不**跑仿真，非口径假绿）。

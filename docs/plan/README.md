@@ -1,83 +1,75 @@
 <a id="plan-index"></a>
 
-# 任务计划（Plan）· **规则**
+# 任务计划（Plan）· 规则
 
 > **本目录是临时工作区，不是真源。**
-> 这里的文件**只回答"这一轮做什么、做到什么算完成"**，任务结束即**删除**。
-> **任何地方不得长期引用本目录的文件**—— 结论必须写进永久归宿（[ADR](../adr/README.md#adr-index) /
-> [工程规范](../conventions/) / [契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)）后再删。
-> 约束仍只引用[契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本目录**不复述**约束。
+> 文件只回答「这一轮做什么、做到什么算完成」，任务结束即**删除**。
+> 任何地方不得长期引用本目录——结论先写进永久归宿（[ADR](../adr/README.md#adr-index) / [工程规范](../conventions/) / [契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)），再删文件。
+> 约束仍只引用[契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本目录**不复述**。
 
 <a id="lifecycle"></a>
-## 1. 生命周期：**写完就删**
+## 1. 生命周期：写完就删
 
 ```
-立项（写 plan 文件） → 执行 → 结论归位（写进永久归宿） → 删除 plan 文件
+立项（写 plan 文件） → 执行 → 结论归位 → 删除 plan 文件
 ```
 
 | 阶段 | 允许做的事 | 禁止 |
 |---|---|---|
-| 立项 | 写一个 `docs/plan/<任务>.md`，只含**范围 / 出口判据 / 依赖** | 写约束条文（那是契约的事）；写会长期被引用的结论 |
-| 执行 | 过程中更新 plan 文件；把**有用信息**随手记进永久归宿 | 让别的文档引用本目录 |
-| 结档 | 逐条确认结论已归位 → 删除本文件 | 留着"以备将来"；留"历史记录"（那是 `docs/archive/` 的事） |
+| 立项 | 写 `docs/plan/<任务>.md`，至少含范围 / 出口判据 / 依赖 | 写约束条文；写会长期被引用的结论 |
+| 执行 | 更新 plan；把**有用信息**随手记进永久归宿 | 让别的文档引用本目录；把 plan 当决策依据 |
+| 结档 | 逐条确认结论已归位 → 删除文件 | 留「以备将来」；留历史记录（历史查 git） |
 
-**判据**：任务完成后，删除 `docs/plan/<任务>.md` **不得产生任何断链**。
-若会产生断链，说明结论没归位——**先归位，再删**。
+**判据**：删除 plan 文件**不得产生任何断链**。若会断，说明结论没归位——先归位，再删。
 
 <a id="where"></a>
-## 2. 结论写到哪里（按信息类别，**唯一归属**）
+## 2. 结论写到哪里（按信息类别，唯一归属）
 
 | 信息类别 | 永久归宿 | 说明 |
 |---|---|---|
-| **难以逆转的决策**（选了什么、否了什么、为什么） | [`docs/adr/`](../adr/README.md#adr-index) | 一篇 ADR 一个决策域；含 Status / 背景 / 决策 / 不做什么 / Consequences |
-| **工程规范**（怎么做的规则、口径、命名、分层） | [`docs/conventions/`](../conventions/) | 按主题一份；不复述契约 |
-| **不可变约束 / 坐标系 / 终态语义 / 接口语义** | [契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) | 唯一约束来源；下游**只引用、不复述** |
-| **能力边界 / 已知限制** | [根 README「已知边界」](../../README.md#已知边界当前能力范围) | 解读结果的前提；写"不成立的范围" |
-| **可执行的判据** | `tests/` / `src/*/test/` | 结论固化为测试；测试比文档可靠 |
-| **排障知识**（症状 → 根因 → 修法） | [`docs/conventions/整链排障速查.md`](../conventions/整链排障速查.md) | 按症状可搜 |
-| **过程编排史**（当年按什么顺序推） | `docs/archive/` | 只留**不可替代**的；过程叙事不留 |
+| **难以逆转的决策、算法思想、数值裁定** | [`docs/adr/`](../adr/README.md#adr-index) | 一篇 ADR 一个决策域；写法见 [ADR-0050](../adr/0050-adr-self-contained-and-proposal-rights.md#top) |
+| **工程规范**（目录、命名、口径、分层） | [`docs/conventions/`](../conventions/) | 按主题一份；不复述契约 |
+| **不可变约束 / 坐标系 / 终态 / 接口语义** | [契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) | 唯一约束来源；下游只引用 |
+| **能力边界 / 已知限制** | [根 README「已知边界」](../../README.md#已知边界当前能力范围) | 解读结果的前提 |
+| **可执行判据** | `tests/` / `src/*/test/` | 结论固化为测试 |
+| **排障知识** | [`docs/conventions/整链排障速查.md`](../conventions/整链排障速查.md) | 按症状可搜 |
+| **实验产物与结论** | `experiments/`，规则见 [ADR-0006](../adr/0006-experiment-artifacts-and-evidence-discipline.md#top) 与 [ADR-0051](../adr/0051-experiment-naming-and-retention.md#top) | campaign README 记问题与结论 |
+| **过程编排史** | git | 不另设归档目录；`git log -- <路径>` 可取回 |
 
-**反例（不得写入任何地方）**：任务内的临时 TODO、逐轮汇报、被后续决策推翻的中间结论、
-"某轮试过但失败"的过程细节—— 除非它**解释了一个仍然生效的决策**，那就写进该 ADR 的 Consequences。
+**反例（不得写入任何地方）**：任务内临时 TODO、逐轮汇报、被后续决策推翻的中间结论、「某轮试过但失败」的过程细节——除非它解释了一个仍生效的决策，那写进该 ADR 的 Consequences。
 
 <a id="writing"></a>
-## 3. 写 plan 文件的最小结构
+## 3. plan 文件的结构
 
-只写四段，**不写更多**：
+**至少四段**：
 
 ```markdown
 <a id="goal"></a>
-## 目标 # 一句话：做完什么、为谁服务
+## 目标        # 一句话：做完什么、为谁服务
 <a id="scope"></a>
-## 实施边界 # 明确不做的事（比做什么更重要）
+## 实施边界    # 明确不做的事
 <a id="exit"></a>
-## 出口判据 # 可判定：怎么算完成；不可判定的判据等于没写
+## 出口判据    # 可判定：怎么算完成
 <a id="deps"></a>
-## 依赖与并行 # 前置、资源（是否独占仿真）、能否并行
+## 依赖与并行  # 前置、资源（是否独占仿真）、能否并行
 ```
 
-**不写**：背景长篇、方案对比、逐日计划、验收清单的复述—— 这些要么属于 ADR，要么属于执行记录。
+**允许写详版**：背景、候选方案、步骤、验证方式、风险都可以写——本目录是临时工作区，不要求压缩成四段。但**结论仍须归位**，plan 本身不被引用。
 
 <a id="discipline"></a>
 ## 4. 纪律
 
-- **一次只推进一个任务链**；独立链并行须**用户授权**（[协作边界](../../.coordination/README.md#parallel)）。
-- **先学后做**：查参照的优先顺序见 [AGENTS.md](../../AGENTS.md)（项目内同版本可运行实现 → 社区同类 → 外部搜索）。
-- **未决事项不得静默假设**：要么挂到对应任务，要么进 ADR。
+- **一次只推进一个任务链**；独立链并行须用户授权（[协作边界](../../.coordination/README.md#parallel)）。
+- **先学后做**：查参照顺序见 [AGENTS.md](../../AGENTS.md)；允许新解法，不得把未验证假设当结论。
+- **未决事项不得静默假设**：挂到对应任务，或进 ADR。
 - **不弱化**：契约红线、独立验收、失败证据留痕（[协作协议](../../.coordination/README.md#protocol)）。
-- **失败如实登记**：`TIMEOUT` 就是失败（[硬约束 hc-4](../adr/0020-package-boundaries-and-runtime-topology.md#hc-4)）；不得用"接近成功"等措辞。
+- **失败如实登记**：`TIMEOUT` 就是失败（[硬约束 hc-4](../adr/0020-package-boundaries-and-runtime-topology.md#hc-4)）。
 
 <a id="assets"></a>
 ## 5. 展示资产不放在本目录
 
-演示图与系统结构图已迁至 `docs/conventions/assets/`（被根 README、工程规范、
-回归脚本引用）。**新资产不放本目录**：放各包 `share/` 或 `docs/conventions/assets/`。
-本目录只放临时 plan 文件，结档即删。
+演示图与结构图放各包 `share/` 或 `docs/conventions/assets/`；本目录只放临时 plan 文件。
 
-<a id="current"></a>
 ## 6. 当前在办
 
-**无。** 本轮任务已完成并删除；下一步候选由用户提出后**新立** plan 文件，
-不再维护"候选清单"（未调研定型的方向不是任务，列出来只会腐烂）。
-
-> 后续方向若需登记，写在用户当时的指示里即可；**不要**在本目录攒"未排序占位"清单。
+本目录的文件列表即当前在办；**不维护状态表、不做候选清单**。没有文件就是没有在办任务。

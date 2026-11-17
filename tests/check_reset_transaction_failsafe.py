@@ -24,7 +24,7 @@
 
 注：用例 a–d 起节点后先用 active 态**抑制**启动初始复位（4 s 定时器门控拒绝），再切到目标态调用，
 避免启动复位污染 epoch / car_start 计数。结果落
-`experiments/w6-task-eval/<run_id>/metrics/r015.json`（ADR-0006）。
+`experiments/mission-eval/<run_id>/metrics/r015.json`（ADR-0006）。
 
 注：清理**禁止** pkill -f "<名字>"（会匹配 shell 自身命令行 → 自杀）；用 "[x]xx" 写法规避。
 """

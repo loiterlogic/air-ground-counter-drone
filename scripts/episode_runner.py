@@ -556,7 +556,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     if px4_run_root:
         launch_args.append('px4_run_root:=%s' % px4_run_root)
     # ADR-0024： worker 模式下给 run_logger 一个含 worker id 的唯一 run_id，
-    # 避免同秒启动的两个 worker 写同一 experiments/w6-task-eval/<run_id>/（实测碰撞）。
+    # 避免同秒启动的两个 worker 写同一 experiments/mission-eval/<run_id>/（实测碰撞）。
     if worker_id is not None:
         _rid = '%s-%s-%d-%s-w%d-%04d' % (
             datetime.now().strftime('%Y%m%d'), scene, seed,

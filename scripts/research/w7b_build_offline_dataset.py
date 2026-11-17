@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """w7b_build_offline_dataset —— W7-b T5（E5 / F-16）离线数据集 / 回放库构建。
 
-从**既有**可复现 run 产物（默认 W7-a 的 `experiments/w7-rl/*/episodes/ep_a*.json`，含 spawn /
+从**既有**可复现 run 产物（默认 W7-a 的 `experiments/rl-training/*/episodes/ep_a*.json`，含 spawn /
 动作序列 / 位姿轨迹 / 种子计划 / 终态）聚合为**离线数据集索引**，条目带身份与版本，**可重建**。
 
 产物（ADR-0006 唯一落点；`run_id` 不可覆盖）：
-  `experiments/w7-rl-b/<run_id>/{config/dataset_manifest.json, metrics/dataset.json}`
+  `experiments/rl-training/<run_id>/{config/dataset_manifest.json, metrics/dataset.json}`
 `dataset_manifest.json` 记：来源 campaign、条目（source run_id / attempt / scene / master_seed /
 steps / spawn / terminal / outcome / 文件 sha256）、字段版本、可重建命令。
 

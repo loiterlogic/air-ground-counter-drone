@@ -6,7 +6,7 @@
 
 用法（落点须遵 ADR-0006：`experiments/<campaign>/<run_id>/{config,log,metrics,figures}/`）：
   python3 tests/check_air_trajectory.py --duration 40 \\
-      --out experiments/w3-air-link/<run_id>/metrics/c1_figure8.csv
+      --out experiments/mission-eval/<run_id>/metrics/c1_figure8.csv
 """
 
 import argparse

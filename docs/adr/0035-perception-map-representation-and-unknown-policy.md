@@ -3,12 +3,7 @@
 
 ## Status
 
-accepted（2026-11-09，用户裁定）
-
-supersedes: [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) (e) 的地图内容口径、
-[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top) (c) 的障碍可见性边界、
-[ADR-0013](0013-ground-planning-path-contract.md#top) (b) 的地图签名与未知格语义、
-[ADR-0030](0030-nadir-camera-capability.md#top) 的相机参数与"不接任务链"结论。
+accepted（2026-11-09）
 
 ## 相关
 

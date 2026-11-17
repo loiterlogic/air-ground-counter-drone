@@ -82,10 +82,8 @@ FORBIDDEN = (
     (r'docs/plan/', '临时计划路径'),
     (r'\bspecs/', '历史规格路径'),
     (r'\bP\d+-\d|\bN3\b|\bM0\b', '过程批次号'),
-    # 现行 ADR 编号为 0001–0033；旧体系从 0034 起算。**新增 ADR 时必须同步上调**，
-    # 否则新编号会被误判成旧体系（此前上限 0032 就误伤过 0032 本身）。
-    # 旧体系 ADR 编号：**在 ADR 索引的合并映射表里有释义**，属可解析的历史沿革，
-    # 不是"无指向的裸编号"。故不列入 FORBIDDEN；ADR 索引须持续维护该映射表。
+    # ADR 引用只认现行编号：对应 ADR 文件存在即可解析；
+    # 旧体系编号与合并关系由 git 回答，不保留映射表（ADR-0050）。
     # 「真源」：**代码/配置里禁**（是口语指代）。文档里的「契约真源」「单一真源」是
     # 项目专有名词（GLOSSARY 定义），不是口语，故不在此列。
     (r'真源', '「真源」'),
@@ -379,8 +377,6 @@ def test_adr_filenames_have_no_process_numbers():
 def test_adr_references_resolve():
     missing = []
     files = []
-    idx_path = ROOT / 'docs' / 'adr' / 'README.md'
-    idx_text = idx_path.read_text(encoding='utf-8', errors='replace') if idx_path.is_file() else ''"'"''"'"
     for base in ('src', 'scripts', 'tests', 'docs'):
         files += [p for p in (ROOT / base).rglob('*') if p.is_file() and not _is_excluded(p)]
     files += [ROOT / 'AGENTS.md', ROOT / 'GLOSSARY.md', ROOT / 'README.md', ROOT / 'run_demo.sh',
@@ -393,10 +389,6 @@ def test_adr_references_resolve():
         for m in ADR_REF.finditer(text):
             num = m.group(1)
             if list((ROOT / 'docs' / 'adr').glob(num + '-*.md')):
-                continue
-            # 旧体系编号在「合并映射」表里有释义即算可解析——那是"旧号 → 新篇"
-            # 查询表，不是指向已删文件。判据：`| 0070 | [0022](...)` 这种首列为编号的行。
-            if re.search(r'^\|\s*' + num + r'\s*\|\s*\[', idx_text, re.M):
                 continue
             missing.append('%s: ADR-%s' % (p.relative_to(ROOT), num))
     assert not missing, '引用了不存在的 ADR：\n  %s' % '\n  '.join(sorted(set(missing)))

@@ -16,7 +16,7 @@
   C5 地图自由/未知翻转（-1 ↔ 0）→ 期望 0 次「地图变化」（低于硬障碍签名）
   C6 目标 twist 微扰（模拟 air_fusion 噪声）经 high_level_node → 记录 goal 抖动与触发；逐条判伪/真实
 
-产物：`experiments/w7-rl-b/<run_id>/metrics/p2_replan_bench.{json,md}` 与 `log/`、`config/`。
+产物：`experiments/rl-training/<run_id>/metrics/p2_replan_bench.{json,md}` 与 `log/`、`config/`。
 清理只回收**本进程组 / 本台架二进制**（`start_new_session` + `killpg`），**不**用裸名 `pkill -f`。
 环境：`ROS_DOMAIN_ID=0`、`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`（见报告 / runner）。
 """

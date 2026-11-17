@@ -4,8 +4,7 @@
 
 ## Status
 
-accepted（2026-11-11，用户裁定「同意」——采纳 [ADR-0042](0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)
-登记的两个候选改法中的「改用 p50」）
+accepted（2026-11-11）
 
 ## 背景
 

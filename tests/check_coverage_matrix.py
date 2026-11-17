@@ -12,7 +12,7 @@
   (d) 未覆盖轴如实标注（无「无证据却称已覆盖」）。
   (e) 冻结 ABI 回归：`capture_hit` 字面量仍恰为 `CAPTURE_NET`；`git status --porcelain src/agc_msgs` 未改。
 
-输出 `experiments/w6-task-eval/<run_id>/metrics/r025.json` 与 `<run_id>/coverage_matrix.md`。
+输出 `experiments/mission-eval/<run_id>/metrics/r025.json` 与 `<run_id>/coverage_matrix.md`。
 `overall_pass` = (a) ∧ (c) ∧ (d) ∧ (b') ∧ (e)（(e) 为红线回归，并入以保 ABI 不变）。
 """
 

@@ -675,7 +675,7 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
             # （裁定 α+，2026-10-31）：**写盘根显式派生自 agc_root**。
             # 原来这两个键在 `base.yaml` 里写死 `/home/chen/AGC/...`，而 `run_logger.cpp` 的
             # C++ 节点默认声明也是同一字面量 → 克隆到别处跑时评测产物**写回原仓库**
-            # （实测：summary 落 /home/chen/AGC/experiments/w6-task-eval/，克隆侧
+            # （实测：summary 落 /home/chen/AGC/experiments/mission-eval/，克隆侧
             # terminal_explanation 报"未取得本轮 summary"）。
             # launch 参数在 yaml 之后生效 → 这里的值**覆盖** yaml 与 C++ 默认值。
             # `git_root` 也必须传：漏了它，summary 里的 git 身份仍读主仓。

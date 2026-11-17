@@ -353,7 +353,7 @@ def main(argv=None):
         description='Repeat minimal uXRCE agent+PX4(SIH) chain and measure participant creation latency.')
     parser.add_argument('--runs', type=int, default=10)
     parser.add_argument('--out-dir',
-                        default='experiments/w7-rl-b/20261024-w7-rl-b-uxrce-probe')
+                        default='experiments/rl-training/20261024-w7-rl-b-uxrce-probe')
     parser.add_argument('--port', type=int, default=8899)
     parser.add_argument('--px4-timeout-s', type=float, default=12.0)
     parser.add_argument('--agent-settle-s', type=float, default=0.8)

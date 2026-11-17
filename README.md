@@ -26,7 +26,7 @@
 | 角色 | 职责 | 包 |
 |---|---|---|
 | 空中平台（PX4 四旋翼） | 常开跟踪目标、保持安全间距、自身避障 | `agc_air` |
-| 地面平台（差速 UGV） | 自主规划接近、**自研**安全层（见第 12 条）、RL 主控链路 | `agc_ground` |
+| 地面平台（差速 UGV） | 自主规划接近、**自研**安全层（见第 14 条）、RL 主控链路 | `agc_ground` |
 | 感知 | 真值派生（目标源：`gt_adapter`，**无几何门控、不分远近**） | `agc_perception` |
 | 任务 | 确定性状态机、终态裁决、指标落盘 | `agc_task` |
 
@@ -122,7 +122,7 @@ agc_perception（odom / gt / map 适配）
    ⇅ agc_msgs（9 条消息：唯一公共接口）
 agc_task（task_manager 状态机 · run_logger 指标 · 场景复位 · 捕获裁决）
    ⇅
-agc_air（PX4 uXRCE-DDS · LQR 跟踪） agc_ground（RL 主控 · Nav2 collision_monitor）
+agc_air（PX4 uXRCE-DDS · LQR 跟踪） agc_ground（RL 主控 · Hybrid A* 规划 · 自研 ground_safety_filter）
    ⇊ ⇊
 PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 ```
@@ -227,22 +227,22 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    > 整段**饱和在 ≈0.1 m**，两臂 p95 必然相等，判据**没有判别力**；真正有区分力的是 p50（−42.41%）
    > 与 p99（−22.62%），两者均超容差。故判**完成（带已知缺口）**：不事后更换判据，若将来要下
    > "等价 / 不等价"结论须**新任务 + 新预登记**（p50+p99 / 剔除饱和样本 /速度·高度误差）。
-6. **观测指向臂 = `track`（感知航迹指向，非 oracle）**：`observe_yaw_mode` 的 **launch 参数已于
+7. **观测指向臂 = `track`（感知航迹指向，非 oracle）**：`observe_yaw_mode` 的 **launch 参数已于
    2026-11-04 清退**（对照臂结档），现在**只由 `air.yaml` 真源 + 场景覆盖**决定：
    `air.yaml` 缺省 `velocity`，`s04` 场景覆盖为 **`track`**（机头对准 `/agc/targets` 感知航迹）。
    ⇒ 主场景**不是** oracle 臂，机头指向消费的是与任务同源的感知航迹，**不读** `/agc/gt/*`。
    `target`（oracle 真值指向）与 `velocity` 两档仍保留在节点里供研究臂使用，
    但**没有** run 级 CLI 覆盖口。引用结果时须标注实际生效档（见 manifest / `summary.json`）
    （[ADR-0010](docs/adr/0010-safety-thresholds-and-failsafe.md#top) 的 oracle 臂边界）。
-7. **可移植性验证有明确边界**：演示入口、评测产物与 Git 身份已实测支持克隆到任意路径；
+8. **可移植性验证有明确边界**：演示入口、评测产物与 Git 身份已实测支持克隆到任意路径；
    `toolchain/` 不入库，仍须按 `toolchain/README` 单独构建，克隆复验中借用了主仓已构建工具链，
    因此不能把该次耗时当作全新机器的完整部署耗时。研究 / 历史脚本不在本次可移植性保证范围内。
-8. **感知地图分两层，规划层不代表真实几何**（[ADR-0040](docs/adr/0040-perception-multi-resolution-evidence-and-planning-layers.md#top)）：
+9. **感知地图分两层，规划层不代表真实几何**（[ADR-0040](docs/adr/0040-perception-multi-resolution-evidence-and-planning-layers.md#top)）：
    `/agc/map` 是 **0.5 m 的规划派生层**（由 0.25 m 证据层 max-pool 派生），
    小障碍会被放大到整个粗格 —— 这是**为规划安全有意做的保守化**，不是画错。
    ⇒ **几何精度只能在证据层评价**，拿规划层和几何真值算 precision / IoU 会把保守化记成误差。
    规划层稳态 `|Δoccupied| p99 = 79`（改造前 104），**仍未达到预登记判据 ≤50**，本轮不宣称该项通过。
-9. **障碍实例层已接入在线链路，但支持门槛未按 0.25 m 重标定**
+10. **障碍实例层已接入在线链路，但支持门槛未按 0.25 m 重标定**
    （[ADR-0041](docs/adr/0041-geometry-metadata-instances-and-risk-map.md#top)）：
    `InstanceTracker`（实例拟合 + 生命周期 + 上升沿 + **有界轨迹历史**）已在 `map_adapter`
    主链上运行，与逐点累积**取并集**（不是替换）。实测每帧约 16 万点带实例 id。
@@ -252,7 +252,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    证据层改到 0.25 m 后其覆盖面积变为原来的 1/4，**未重新标定**（已知语义漂移）。
    ⇒ **实例轨迹历史只读、不参与栅格化**：栅格化用当前几何，让历史影响栅格
    等于让"它曾经在哪"决定"现在哪格被占"。
-10. **`dense_map` 的六项感知判据仍有 3 项未通过**（实跑 108 帧，
+11. **`dense_map` 的六项感知判据仍有 3 项未通过**（实跑 108 帧，
     [ADR-0040](docs/adr/0040-perception-multi-resolution-evidence-and-planning-layers.md#top)）：
     面积覆盖率 0.937 ✅ / 误覆盖率 **0.696 ❌** / IoU **0.298 ❌** / 面积比 1.123 ✅ /
     稳定性 p99 **60 ❌**（三次采样 79 / 129 / 60，方差大，**不宣称改善**）/ 形状抖动 0.000 ✅。
@@ -270,7 +270,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
     > `/agc/map` 的 `1–99` 是**风险代价**，`/agc/map/evidence` 的 `1–99` 是**量化 log-odds 概率**。
     > 读之前先确认是哪条话题。
 
-11. **感知链路新增的三项能力与其边界**（[ADR-0042](docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)）：
+12. **感知链路新增的三项能力与其边界**（[ADR-0042](docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)）：
     - **逐点不确定度**：每个足迹点带 2×2 位置协方差（world XY 上三角）与观测视角余弦，
       由位姿位置 / 位姿偏航 / 深度轴向 / 像素落位四项误差源解析传播。用途是**门控**
       （σ 超过半格宽的点本帧不进 hit 证据），**不是**逐点权重。
@@ -310,14 +310,14 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
     > （`scenario_not_ready` / `odom_invalid`，620 个障碍的加载开销）在启动阶段失败。
     > 同样的代码在 `yard` 上 989 帧正常。这是资源/时序限制，如实登记为未取证。
 
-8. **机载俯视相机（opt-in，2026-11-04）**：`px4_sim_model:=gz_agc_x500_nadir` 时己方机挂一台**正下视**
+13. **机载俯视相机（opt-in，2026-11-04）**：`px4_sim_model:=gz_agc_x500_nadir` 时己方机挂一台**正下视**
    相机，桥出 `/agc/air/nadir/image_raw` + `/agc/air/nadir/camera_info`
    （[ADR-0030](docs/adr/0030-nadir-camera-capability.md#top)）。
    **仅取证/测绘，无消费者**—— 识别仍靠真值（`gt_adapter`），图像**不**接入任务链；
    默认 `gz_x500` 行为逐字不变（无相机）。实测 `yard` 14 m 下中心 GSD 5.30 cm/px、画幅 33.9×25.5 m。
    单目正俯视只能拿 **XY 足迹**，**拿不到高度 Z**（需双视差 + 专门航线）。
 
-12. **地面安全层已自研，但能力边界换了一套**（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）：
+14. **地面安全层已自研，但能力边界换了一套**（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）：
    地面安全层已改为自研 `ground_safety_filter`（消费 `/agc/map`，不再用 Nav2 `collision_monitor`）。
    整链已跑通（headless `full` + `yard` + `s04` → `TRACKING_SUCCESS`），
    三档与启动零速有节点级实跑证据。三处**能力退化**须如实解读，不得表述为等价替换：
@@ -325,7 +325,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
      曾能看到灯杆（0.12 m）/ 门柱（0.18）/ 消防栓（0.16）；
    - **不覆盖动态障碍**：`/agc/map` 无动态层；
    - **判据依赖地图新鲜度**：地图链断流 / `valid=false` 期间只能停车（fail-closed）。
-   另外它**继承感知地图链的未达标项**（见第 10 条：误覆盖率 / IoU / 稳定性 p99 仍未通过），
+   另外它**继承感知地图链的未达标项**（见第 11 条：误覆盖率 / IoU / 稳定性 p99 仍未通过），
    故其误停与漏停率不能优于地图本身。
    还有一条**必要条件**（读结果时必须知道）：**没有空中链路就没有地图** ——
    `safety_scenario` 这类只起 `skeleton` 的台架没有 nadir 相机 ⇒ 地图恒空 ⇒ 安全层只能停。

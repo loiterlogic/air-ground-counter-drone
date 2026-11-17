@@ -2,7 +2,7 @@
 """`run_demo.sh compare <gui-run-dir> <headless-run-dir>` —— GUI ↔ headless 等价核验。
 
 **口径不是本脚本定的**：全部读
-[`experiments/p1-2//preregistration/gui-headless-equivalence.json`](../../experiments/p1-2//preregistration/gui-headless-equivalence.json)
+[`experiments/gui-headless-parity/preregistration/gui-headless-equivalence.json`](../../experiments/gui-headless-parity/preregistration/gui-headless-equivalence.json)
 （在**任何真实运行之前**落盘的预登记，见 [](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)）。
 脚本只做三件事：取值 → 按预登记规则判定 → 输出可引用的判定与逐项明细。
 
@@ -21,7 +21,7 @@ import sys
 
 import common
 
-PREREG_DEFAULT = os.path.join(common.ROOT, 'experiments', 'p1-2', 'round-2',
+PREREG_DEFAULT = os.path.join(common.ROOT, 'experiments', 'gui-headless-parity',
                              'preregistration', 'gui-headless-equivalence.json')
 
 NUMERIC = (int, float)
@@ -241,7 +241,7 @@ def main(argv):
 
 
 def _emit(doc, prereg):
-    out_dir = os.path.join(common.ROOT, 'experiments', 'p1-2', 'round-2', 'equivalence')
+    out_dir = os.path.join(common.ROOT, 'experiments', 'gui-headless-parity', 'equivalence')
     common.ensure_dir(out_dir)
     path = os.path.join(out_dir, 'gui-headless.json')
     common.write_json(path, doc)

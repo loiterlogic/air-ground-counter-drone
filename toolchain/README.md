@@ -157,7 +157,7 @@ agc_toolchain_pins:
 
 本次只读 pin 核查 **24 PASS / 1 FAIL / 0 SKIP，退出码 1**：PX4 二进制现值为 `0c2be6189fc6a0ee857379127bfc46ce516c509b16605dd5ab6dc0b6aa8863f5`，与 `artifacts` 中保留的历史 pin 不同。当前二进制与补丁源码的构建对应关系**未核验**，禁止仅抄现值更新 pin。P3 前置需留存新构建命令、退出码、输入/产物指纹，之后显式更新 artifact pin 并重跑校验。当前 checker 尚未校验 `local_patches`；P3 必须补上并验证负例，旧 checker 的通过也不足以证明补丁一致。
 
-**2026-10-26 R1 更新**：checker 已实现 `local_patches` 校验（补丁 sha256、从基准可应用、当前工作树 = 基准 + 补丁、登记源文件哈希、额外 dirty/untracked、子模块 commit 标记与已跟踪内容 dirty），负例在临时夹具构造。GPS 模块已按补丁源码强制重编（`ninja -C build/px4_sitl_default px4`，退出码 0，日志见 `experiments/w8-parity/20261026-w8-measurement-p3/log/px4_build.log`）；二进制 pin 已从 `1c990470…` 显式更新为 `0c2be618…`，旧值保留在 `note`。R1 完成后的 checker 结果见本轮交接报告。
+**2026-10-26 R1 更新**：checker 已实现 `local_patches` 校验（补丁 sha256、从基准可应用、当前工作树 = 基准 + 补丁、登记源文件哈希、额外 dirty/untracked、子模块 commit 标记与已跟踪内容 dirty），负例在临时夹具构造。GPS 模块已按补丁源码强制重编（`ninja -C build/px4_sitl_default px4`，退出码 0，日志见 `experiments/gui-headless-parity/20261026-w8-measurement-p3/log/px4_build.log`）；二进制 pin 已从 `1c990470…` 显式更新为 `0c2be618…`，旧值保留在 `note`。R1 完成后的 checker 结果见本轮交接报告。
 
 <a id="rebuild"></a>
 ## 从空目录恢复（配方）

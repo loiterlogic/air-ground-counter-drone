@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """唯一运行身份与可复现证据 —— 自包含核查。
 
-**起过 run_w6_r029.sh 的 Phase A…E 后**读 experiments/w6-task-eval/<run_id>/ 下各证据，
-逐项判定 (a)…(f)；输出 experiments/w6-task-eval/<run_id>/metrics/r029.json；
+**起过 run_w6_r029.sh 的 Phase A…E 后**读 experiments/mission-eval/<run_id>/ 下各证据，
+逐项判定 (a)…(f)；输出 experiments/mission-eval/<run_id>/metrics/r029.json；
 overall_pass = (a)∧…∧(f)。
 """
 

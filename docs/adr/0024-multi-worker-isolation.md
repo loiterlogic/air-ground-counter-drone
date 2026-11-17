@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0077 / 0095 合并；隔离机制与准入指标已落地，但 A/B 门因 1 次 `INFRA_FAILURE` 未通过，最终结论是**显式接受单 worker**—— 结论未变，见 (f) 末条与「结果」）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -169,7 +169,7 @@ legacy `vis_rate=0.2292` < 串行包络下界）—— 按 (f) 回退保留单 w
   [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与 run 身份）、
   [ADR-0016](0016-episode-window-and-sample-validity.md#top)（episode 窗口指标）、
   [ADR-0021](0021-gui-headless-equivalence.md#top)（输入与等价门）
-- 证据：`experiments/w7-rl-b/20261025-w7-rl-b-repeat-ab/ab_series.json`（A/B 环境与参数初态）、
-  `experiments/w7-rl-b/20261025-w7-rl-b-repeat-ab-diagnosis/metrics/worker_repeatability.json`、
+- 证据：`experiments/rl-training/20261025-w7-rl-b-repeat-ab/ab_series.json`（A/B 环境与参数初态）、
+  `experiments/rl-training/20261025-w7-rl-b-repeat-ab-diagnosis/metrics/worker_repeatability.json`、
   各 B run 的 `worker_0/metrics/px4_writable_isolation.json`、`20261025-w7-rl-b-c4-trial3`、`20261025-w7-rl-b-smoke-isolation`
 - 计划与运维：`src/agc_rl/config/multi_worker_admission.yaml`、`docs/conventions/整链排障速查.md`

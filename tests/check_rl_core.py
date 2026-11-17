@@ -9,7 +9,7 @@
   T3（R3）种子分解：确定可复现；外生流**不随 attempt 变**（CRN）；policy 随 attempt 变；
            多 seed 下 **spawn 与噪声都变**。
 
-证据落 `experiments/w7-rl/<run_id>/metrics/core.json`；退出码 0 = 全 PASS。
+证据落 `experiments/rl-training/<run_id>/metrics/core.json`；退出码 0 = 全 PASS。
 """
 
 import argparse

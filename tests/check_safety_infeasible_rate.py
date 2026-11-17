@@ -10,7 +10,7 @@
       Phase A `not_applicable` 键存在；
   (f) 口径记录于 `docs/adr/0010-safety-thresholds-and-failsafe.md`（`Status: accepted`、无 `§` 章节号引用）。
 
-输出 `experiments/w6-task-eval/<run_id>/metrics/r027.json`；`overall_pass` = (a)∧(b)∧(c)∧(d)∧(e)∧(f)。
+输出 `experiments/mission-eval/<run_id>/metrics/r027.json`；`overall_pass` = (a)∧(b)∧(c)∧(d)∧(e)∧(f)。
 """
 
 import functools

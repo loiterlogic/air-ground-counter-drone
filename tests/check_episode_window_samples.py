@@ -18,7 +18,7 @@
   (g) 真实回合（real_s11：窗口非空、有 ticks、applicable、窗口 ticks_total < 进程 ticks_total）；
   (h) ADR 记录于 `docs/adr/0016-episode-window-and-sample-validity.md`（`Status: accepted`）。
 
-输出 `experiments/w6-task-eval/<run_id>/metrics/r028.json`；`overall_pass` = (a)∧…∧(h)。
+输出 `experiments/mission-eval/<run_id>/metrics/r028.json`；`overall_pass` = (a)∧…∧(h)。
 """
 
 import functools

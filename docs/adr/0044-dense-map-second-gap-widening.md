@@ -3,18 +3,7 @@
 
 ## Status
 
-accepted（2026-11-12，用户裁定：「我需要把 dense_map 的地图中障碍物的间隔再增加 15%，
-现在太密集了，小车没有足够空间行驶」；并对"是否清走廊"另行裁定：「不要走廊，后面会做路径规划」；
-文档与核查断言「全部同步」）
-
-**supersedes**：[ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) (b) 的间距下限与实体数
-（随机撒点范式 (a)、`ground_style: plain` (c)、包络/门控结论**继续有效**）。
-**部分推翻**：[ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top) 的「实体数 620」这一登记值
-（该篇"高密度可判定"口径 (e)、出生位派生、环带门控判据继续有效）。
-
-**相关**：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（几何单一来源）、
-[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（地面三档阈值，本轮的"够不够空间"判据来源）、
-[ADR-0013](0013-ground-planning-path-contract.md#top)（占位规划器只发**直线**路径）。
+accepted（2026-11-12）
 
 ## 背景
 

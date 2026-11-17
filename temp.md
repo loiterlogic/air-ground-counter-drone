@@ -13,7 +13,7 @@
 **现象**：安全层的 `SLOW` 档会把线速度与角速度按同一比例裁剪。实测证明这会削弱横向逃逸能力，
 但更严重的是：**即使完全不降速，本车在 2 s 窗口内也做不出 `max_offset = 1.0 m` 的横移。**
 
-**证据**（`experiments/w5-ground-nav-safety/20261113-calib-slow3/metrics/safety_calibration.json`）：
+**证据**（`experiments/ground-nav-safety/20261113-calib-slow3/metrics/safety_calibration.json`）：
 
 | 条件 | 2 s 横向位移实测 |
 |---|---|

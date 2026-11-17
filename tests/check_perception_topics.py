@@ -6,7 +6,7 @@
 
 检查四话题频率（targets 10、ground/odom 30、map 2、gt/* 30）与 header.frame_id
 （须 world、无裸 base_link）。结果打印并落
-experiments/w4-perception/<run_id>/metrics/frequency.json（ADR-0006）。
+experiments/mission-eval/<run_id>/metrics/frequency.json（ADR-0006）。
 
 2026-11-06：`/agc/air/obs`（原 air_perception 发布）与 `/agc/obstacles`（原 air_fusion
 发布）两条话题已随节点/感知轴清除，不再有发布者，故从检查清单移除。消息定义

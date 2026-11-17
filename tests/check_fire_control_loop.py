@@ -11,7 +11,7 @@
   * **≥1 次完整射击闭环**：出现 `SHOT_FIRED` **且**随后出现 `SHOT_HIT` 或 `SHOT_MISS`（同一 `shot_id`）；
   * 命中时 `/agc/task/capture_hit` 值**恰为** `CAPTURE_NET`，终态 `INTERCEPT_CONFIRMED`；
   * 证据串携带 `shot=` / `flight_s=` / `miss_dist_m=`（逐帧比对可复核）；
-  * 结果落 `experiments/w7-rl-b/<run_id>/metrics/e2.json`（ADR-0006）。
+  * 结果落 `experiments/rl-training/<run_id>/metrics/e2.json`（ADR-0006）。
 
 用法：
   python3 tests/check_fire_control_loop.py --mode headless --campaign w7-rl-b

@@ -3,13 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0010 / 0055 / 0062 / 0106 / 0112 合并；结论未变）；
-**部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（2026-11-09）**
-
-> **被取代的部分**：本篇 (e) 末句「数据契约不变：`0=free / 100=occupied / -1=unknown`」——
-> `/agc/map` 自 2026-11-09 起输出**量化概率**（`-1=unknown / 0=free / 1–99=概率×100 / 100=occupied`）。
-> **仍有效的部分**：内容身份 hash、单调更新序号、逐字节等价比较、静态先验永不被空观测清除、
-> 动态轨按 `dynamic_max_age_s` 过期，(f) 的作业区与布局范式。
+accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
 
 ## 背景
 
@@ -184,7 +178,7 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
 - **代价 / 限制**：内容身份 hash 的字节序依赖**同机同架构**（本项目全链满足，跨架构须复核）；
   `rebuild` 每次候选都做完整栅格化（地图规模小、可接受）；`minimal` / `open_field` 除真源位置外
   行为等价（`static` 仍含两根立柱、`none` 仍无立柱，净空校验与 `safety_shield` 语义不变）。
-- **取证**（，先学后做 + 实测）：`experiments/w6-task-eval/<run_id>/r040/bench.json`（同 `data` 不同
+- **取证**（，先学后做 + 实测）：`experiments/mission-eval/<run_id>/r040/bench.json`（同 `data` 不同
   `origin_x` ⇒ data-only hash 相同而内容身份 hash 不同；跨格 ⇒ `update_seq` 递增；同内容反复输入 ⇒ 两者不变）；
   三图核查 `tests/check_scene_geometry.py` 整体 PASS（含 `coverage_union_in_5_12`、`all_maps_uniform`、
   `is_100x100_origin_-50`、`material_finish_match`）。

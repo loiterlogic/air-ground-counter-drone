@@ -18,7 +18,7 @@
 
 用法：
     ros2 run agc_rl ... # 不走 ros2 run；本脚本用 subprocess 直接起节点
-    python3 scripts/g2/g2_behavior_bench.py --out-dir experiments/g2-placeholder-path/<run_id>
+    python3 scripts/g2/g2_behavior_bench.py --out-dir experiments/demo/<run_id>
 
 退出码：0 全部通过；1 有判据不满足；2 环境/用法问题。
 """

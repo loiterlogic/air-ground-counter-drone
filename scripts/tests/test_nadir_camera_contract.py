@@ -6,7 +6,7 @@
    两处 launch 的 `px4_sim_model` 默认值须为 `gz_agc_x500_nadir`，且该模型 SDF 含相机传感器。
    历史坑：bridge.yaml 一旦有相机条目，无相机机型下 `ros2 topic list` 也会出现
   `/agc/air/nadir/*`（桥节点自己是订阅者），**看起来有相机、其实一帧都没有**
-  （见 experiments/p1-4//evidence/camera-ownership-finding.md）。
+  （见 experiments/camera-ownership/evidence/camera-ownership-finding.md）。
   ⇒ 判据必须落在"模型资产与机型注入"上，不能落在"话题是否存在"上。
 
 2. **模型本身**：`agc_x500_nadir` 存在、`<model name>` 正确（决定实体名 `agc_x500_nadir_0`）、

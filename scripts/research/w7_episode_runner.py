@@ -11,7 +11,7 @@ command_source:=train scene:=<scene> seed:=<spawn_seed> spawn_randomize:=true`�
 **物理轨迹 / 终态分叉边界**（R3：不承诺 bitwise 物理一致）。
 
 产物（[ADR-0006](../../docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top) 唯一落点，`run_id` 不可覆盖）：
-`experiments/w7-rl/<run_id>/{config/*.json, episodes/ep_a*.json, metrics/replay.json, log/*.log}`。
+`experiments/rl-training/<run_id>/{config/*.json, episodes/ep_a*.json, metrics/replay.json, log/*.log}`。
 
 用法：
   python3 scripts/research/w7_episode_runner.py --scene s01_static_none_nominal_track \

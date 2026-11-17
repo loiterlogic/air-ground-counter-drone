@@ -24,7 +24,7 @@
   c. 规划失败停车  ：改目标为**不可达点** → planner 抛异常 → 路径失效（`path_valid_=false`）、
                      发布零速、车停住，**不**继续驶向旧目标；记录日志分支。
 
-结果落 experiments/w5-ground-nav-safety/<run_id>/metrics/r012.json。
+结果落 experiments/ground-nav-safety/<run_id>/metrics/r012.json。
 """
 
 import argparse

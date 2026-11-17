@@ -3,21 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0027 / 0056 / 0089 / 0092 / 0108 / 0109 合并；路径绑定、重规划触发口径与外部规划器契约的结论均未变，四项外部对接未决仍挂起）；
-**补充 by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（2026-11-09，非取代）**；
-**部分补充 by [ADR-0047](0047-directional-safety-tier-semantics.md#top)（2026-11-13）**；
-**占位实现已被 [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) 替换（2026-11-14）**：
-(l) 的 `placeholder_path_planner` 退役，由 `hybrid_astar_se2_planner`（Hybrid A* on SE(2)）接替；
-路径契约（话题 / 类型 / `frame_id` / 质量门 / 绑定语义）**不变**。
-(l) 的占位规划器**形态不变**（仍是几何直连）—— ADR-0047 只改**安全层**的定档口径。
-「在规划层栅格上选间隙」曾在本篇的占位器里试做，**已回退**：全局路径规划属主链任务
-（[ADR-0032](0032-pending-directions.md#top) 方向 2），不在占位器里实现（见 ADR-0047 的 Considered Options）
-
-> 本篇 (b) 的地图签名口径（只计 `static_layer` 的 `cost == 254`）**仍然有效**：
-> `/agc/map` 现在输出 1–99 的量化概率，但 `static_layer` 按自己的阈值判 lethal，
-> 签名只看 `== 254`，**不受影响**。
-> "未知空间不可走 + 目标在未知区走直连兜底"由 ADR-0035 (g) 承载
-> （落点是 `planning_policy.hpp` 的端点判定，**不**用 Navfn 的私有 `allow_unknown`）。
+accepted（2026-11-02）
 
 ## 背景
 
@@ -191,7 +177,7 @@ Nav2 `collision_monitor` 的 `process` **只由 `cmd_vel_in` 回调触发**，�
 ## 当前生效参数与证据
 
 - 基线（`src/agc_ground/config/baseline.yaml`）：`replan_displacement_m=1.0`、`max_path_age_s=5.0`、`replan_period_s`、`stop_on_invalid=True`、`goal_info_topic=/agc/ground/goal_info`。占位链路（`agc_rl/config/rl.yaml` + `agc_ground/config/ground.yaml`）：`path.max_age_s=5.0`、`lookahead_m=1.0`、`search_dist_m=0.0`、`goal_tol_m=0.3`、`goal_consistency_m=1.0`；`path_spacing_m=0.5`、`rate_hz=5.0`、`replan_period_s=2.0`、`replan_displacement_m=1.0`；`path.enabled` 默认 `true`（`false` 为显式对照，产物须标注）。契约参数入口**未新增**条目。
-- 证据：`experiments/w5-ground-nav-safety/20261015-w5-r012-0/metrics/r012.json`（绑定 / 增障重规划 / 不可达停车，`overall_pass=true`）、`experiments/w6-task-eval/20261018-w6-r041-0/r041/bench.json`（目标失效台架）、`experiments/w7-rl-b/20261024-w7-rl-b-p2-replan-audit/metrics/p2_replan_audit.json`（伪触发审计）、`experiments/w7-rl-b/20261024-w7-rl-b-p2-map-trigger-bench/metrics/p2_replan_bench-postfix.json`（–回归）、GUI 双成功 `20261101-g2-r8b-track-gui-baseline` / `-rl`（终态 `TRACKING_SUCCESS`）。
+- 证据：`experiments/ground-nav-safety/20261015-w5-r012-0/metrics/r012.json`（绑定 / 增障重规划 / 不可达停车，`overall_pass=true`）、`experiments/mission-eval/20261018-w6-r041-0/r041/bench.json`（目标失效台架）、`experiments/rl-training/20261024-w7-rl-b-p2-replan-audit/metrics/p2_replan_audit.json`（伪触发审计）、`experiments/rl-training/20261024-w7-rl-b-p2-map-trigger-bench/metrics/p2_replan_bench-postfix.json`（–回归）、GUI 双成功 `20261101-g2-r8b-track-gui-baseline` / `-rl`（终态 `TRACKING_SUCCESS`）。
 - 关键实测：（未知格 0 ↔ −1 翻转）14 → 0 次、（移动目标 marking 迁移）4 → 0 次、（真实增障 + 动态 marking）
   4 → 1 次、真实增障仍恰好 1 次；增障重规划延迟 0.002 s；审计前该臂每回合 23.7 次重规划。
 

@@ -3,9 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 0007 / 0044 / 0045 / 0063 / 0064 合并；结论未变，其中一次真实证据丢失事故的
-登记与重做义务一并保留；2026-11-06 增补 (h) 产物保留策略与回收，用户裁定日期 2026-11-06、
-`demo/` 定位口径 2026-11-07）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -17,7 +15,7 @@ accepted（2026-11-02 由 0007 / 0044 / 0045 / 0063 / 0064 合并；结论未变
   「用的是哪份代码 / 参数 / 世界」。
 - 证据只写在 `config/` 入库，`bag/` / `log/` / `metrics/` 一律忽略且**无归档 manifest** → clone 不能复核已完成状态，
   重建机器或清临时目录可**永久失去**科研证据。这不是假设：一次清理残留进程时误执行
-  `rm -rf experiments/w6-task-eval/20261014-*`，把全部 `20261014-*` 产物（含当次要复核的目标）**永久删除**，
+  `rm -rf experiments/mission-eval/20261014-*`，把全部 `20261014-*` 产物（含当次要复核的目标）**永久删除**，
   `git ls-files experiments` 在该目录下为 0 条、无副本无备份。
 
 ## 决策
@@ -122,7 +120,7 @@ campaign 汇总报告 `report.{json,md}` 落 campaign run 的 **`metrics/`**（�
 | `demo_doctor` | `experiments/demo/*-doctor` | 纯环境预检，无任务判定 |
 | `demo_failed` | `experiments/demo/<run>` | `result.json` 的 `verdict` ≠ `expected_terminal`、或 `terminal_reached=false`、或 `exit_code≠0` |
 | `demo_superseded` | `experiments/demo/<run>` | 同类演示里**非最新一份**（保留最近 1 份） |
-| `rl_no_report` | `experiments/w7-rl-b/<run>` | 缺 `metrics/report.json`（不构成完整证据链） |
+| `rl_no_report` | `experiments/rl-training/<run>` | 缺 `metrics/report.json`（不构成完整证据链） |
 | `colcon_logs` | `log/build_*` `log/test*` | colcon 构建 / 测试日志（**非** run 证据） |
 
 **不可删清单**（任何规则不得越过；由脚本硬编码并逐项复核）：
@@ -134,7 +132,7 @@ campaign 汇总报告 `report.{json,md}` 落 campaign run 的 **`metrics/`**（�
 4. 未被授权的 campaign——脚本只动 `demo/`、`w7-rl-b/`、`log/`。
 
 **`demo/` 证据的定位**：`experiments/demo/` 是**演示**产物（GUI 截图 / timeline / panel），
-判据来源在 `experiments/w6-task-eval/` 的 run 目录（`summary.json`）。故 `demo/` 可回收、**不入不可删清单**；
+判据来源在 `experiments/mission-eval/` 的 run 目录（`summary.json`）。故 `demo/` 可回收、**不入不可删清单**；
 需要留证时用 `scripts/demo/capture_run.py` 重跑。这一点是用户 2026-11-07 的明确口径。
 
 **一次真实误删（必须据实登记，不得掩盖）**：2026-11-06 首次 `--apply` 时，脚本的 `_demo_state()`

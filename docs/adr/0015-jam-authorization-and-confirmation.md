@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0032 / ADR-0033 / ADR-0034 合并；结论未变。其中「发送即确认」与「停流 ≡ `NAV_DLL_ACT`」两处旧口径作废）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -75,7 +75,7 @@ accepted（2026-11-02 由 ADR-0032 / ADR-0033 / ADR-0034 合并；结论未变�
 
 - **正面**：干扰授权单一化—— 原始意图（未知 / 包络外 / 过期）不再能切断链路；`INTERCEPT_CONFIRMED` 只由真实 `nav_state` 持续达标驱动，PX4 缺席 / 无反馈 / `target_system` 不匹配 / 命令被拒 / 模式瞬进瞬出均产出负例事件而不确认；`RTL/LAND/HOLD`（发命令）与 `LOST`（不发命令）在时序日志上可区分；offboard-loss 的因果归因 = 运行时锁定参数。
 - **代价 / 限制**：`JAM_NONE` 无条件释放，`CLEAR` 后参考从干扰发生时刻连续续上（`|Δ| < 0.3 m`，重基准语义不变）；因子③未实现，需后续 workstream 单列；确认闭环的置信度受限于假 PX4 harness。
-- **证据**：`experiments/w6-task-eval/20261016-w6-r018-0/metrics/r018.json`（无状态 / `target_system` 不匹配 / 未达模式 / 短暂进入 / 持续达标 / 仅授权事件六类用例）与 `experiments/w6-task-eval/20261016-w6-r019-0/metrics/r019.json`（`LOST` 无 `SET_NAV_STATE`、`RTL` 有命令、运行时参数三源一致、因子③限制）均 `overall_pass: true`。
+- **证据**：`experiments/mission-eval/20261016-w6-r018-0/metrics/r018.json`（无状态 / `target_system` 不匹配 / 未达模式 / 短暂进入 / 持续达标 / 仅授权事件六类用例）与 `experiments/mission-eval/20261016-w6-r019-0/metrics/r019.json`（`LOST` 无 `SET_NAV_STATE`、`RTL` 有命令、运行时参数三源一致、因子③限制）均 `overall_pass: true`。
 
 ## 参考
 

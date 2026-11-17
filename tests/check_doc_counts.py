@@ -16,7 +16,7 @@
 | a | 文档里出现的"N 个 `check_*.py` / 核查"必须等于 `tests/` 实际数量 |
 | b | 冒烟组数（`run_smoke.py` 的 `GROUPS` 长度）必须与 `tests/README.md` 声称一致 |
 | c | `run_all.py` 的发现结果不得含库文件或 runner（防"假 PASS"回潮） |
-| d | ADR 索引里声称的编号上限必须等于 `docs/adr/` 实际最大编号 |
+| d | ADR 索引里声称的合计篇数必须等于 `docs/adr/` 实际文件数 |
 | e | `tests/README.md` 三分类表里的 `static` / `evidence` / `needs_sim` 数量必须等于 `checklib.check_categories()` 实况 |
 
 退出码：0 = PASS；1 = FAIL；2 = 用法/环境错误。
@@ -107,7 +107,7 @@ def adr_numbering_ceiling():
 
 def claimed_adr_ceiling():
     text = _read(os.path.join(ROOT, 'docs', 'adr', 'README.md')) or ''
-    m = re.search(r'现行有效编号只有本表\s*0001[–-](\d{4})', text)
+    m = re.search(r'合计 \*\*(\d+)\*\* 篇', text)
     return int(m.group(1)) if m else None
 
 
@@ -189,9 +189,10 @@ def main(argv=None):
         'leaked': leaked,
     }
 
-    actual_adr = adr_numbering_ceiling()
+    actual_adr = len([n for n in os.listdir(os.path.join(ROOT, 'docs', 'adr'))
+                      if re.match(r'^\d{4}-', n) and n.endswith('.md')])
     claimed_adr = claimed_adr_ceiling()
-    results['d_adr_ceiling_matches'] = {
+    results['d_adr_count_matches'] = {
         'pass': actual_adr == claimed_adr,
         'actual': actual_adr, 'documented': claimed_adr,
     }

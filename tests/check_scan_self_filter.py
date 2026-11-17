@@ -11,7 +11,7 @@
   C.   rotation_blocked   ：障碍在旋转区 → 命令旋转 → stop（cmd_vel→0）且停窗内 yaw 几乎不变。
   D.   backward_blocked   ：障碍在车后 → 命令 linear=-1.0 → 后向区触发 stop（车真实停）。
   E.   thin_obstacle      ：薄障碍（细柱）进入停车区（满足 min_points）→ stop。
-结果落 experiments/w5-ground-nav-safety/<run_id>/metrics/r007.json。
+结果落 experiments/ground-nav-safety/<run_id>/metrics/r007.json。
 """
 
 import argparse

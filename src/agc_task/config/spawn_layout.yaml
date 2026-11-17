@@ -42,7 +42,7 @@ spawn_layout:
   # —— 车出生位 2026-11-13 从 (−34,−6) 改为 (−40,−6)（ADR-0047）——
   # 旧出生位的**车心到最近障碍只有 1.75 m**，而安全层 `d_collision = 2.0 m`
   # ⇒ 一启动就落在 `STOP_COLLISION` 档、输出零速，车一步都不动。
-  # 实测（`experiments/w6-task-eval/20261112-dense_scene-*`，20 次）：`TRACKING_SUCCESS` = **0/20**，
+  # 实测（`experiments/mission-eval/20261112-dense_scene-*`，20 次）：`TRACKING_SUCCESS` = **0/20**，
   # `ticks_triggered` 5,420–7,176，`clearance_min_m` 稳定 1.66–1.74 m。
   # 这曾被误读成"地图太密、车过不去"；实测证伪：面积覆盖仅 **7.2%**、相邻间隙 p50 **4.54 m**、
   # 最小 0.99 m，而车宽仅 **0.57 m** ⇒ 通道本来就在，问题在出生位与安全判据。

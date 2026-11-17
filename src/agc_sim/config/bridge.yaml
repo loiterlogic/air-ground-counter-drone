@@ -110,7 +110,7 @@
 #     /agc/air/nadir/camera_info  （内参，由 <topic>/camera_info 派生）
 # 四者必须与 SDF 逐字一致；`scripts/tests/test_nadir_camera_contract.py` 静态守护这一点。
 #
-# ⚠ **话题存在 ≠ 有帧**（实测，见 experiments/p1-4//evidence/camera-ownership-finding.md）：
+# ⚠ **话题存在 ≠ 有帧**（实测，见 experiments/camera-ownership/evidence/camera-ownership-finding.md）：
 # `gz topic -l` 会列出**只有订阅者**的话题，而本文件正是以订阅方式桥接——换回无相机机型
 # （`gz_agc_x500` / `gz_x500`）时 `/agc/air/nadir*` 照样会出现在 `gz topic -l` / `ros2 topic list`，
 # 但**一帧都没有**。

@@ -13,7 +13,7 @@
 判据依据 [ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)(d)（E3）。
 
 用法：
-  python3 tests/check_visibility_active_window.py --report experiments/w7-rl-b/<run_id>/metrics/report.json
+  python3 tests/check_visibility_active_window.py --report experiments/rl-training/<run_id>/metrics/report.json
   python3 tests/check_visibility_active_window.py --experiments-root <root>   # 取该根下最新 run
 """
 

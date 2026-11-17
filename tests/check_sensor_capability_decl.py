@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """传感器/车体限制声明与能力标定 —— 自包含核查。
 
-**起过 run_w6_r037.sh 后**读 `experiments/w6-task-eval/<run_id>/r037/bench.json`（Phase A **实跑台架**证据）
+**起过 run_w6_r037.sh 后**读 `experiments/mission-eval/<run_id>/r037/bench.json`（Phase A **实跑台架**证据）
 + `r037/xacro_baseline.sdf.xacro`（该核查之前的安装模型基线）+ 源码 / 配置 / ADR 静态核查，逐项判定 (a)…(j)；
 输出 `.../<run_id>/r037/check.json`（含 `overall_pass` 布尔）与 `.../<run_id>/metrics/r037.json`。
 overall_pass = (a)∧…∧(j)。

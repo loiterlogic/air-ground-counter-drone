@@ -13,7 +13,7 @@
 
 用法（落点须遵 ADR-0006）：
   python3 tests/check_air_freshness_freeze.py --phase circle --duration 60 \\
-      --out experiments/w3-air-link/<run_id>/metrics/c10_p1_circle.csv
+      --out experiments/mission-eval/<run_id>/metrics/c10_p1_circle.csv
 """
 
 import argparse
