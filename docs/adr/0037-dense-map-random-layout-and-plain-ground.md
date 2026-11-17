@@ -3,18 +3,7 @@
 
 ## Status
 
-accepted（2026-11-10，用户裁定；推翻 [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) 对"随机撒点"的否决 —— **仅限本图**）
-
-**supersedes**：[ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top) (a) 的布局范式与地面约定
-（实体数 / 高度上限 / 出生位 / 环带判据等其余条款**继续有效**）。
-
-**部分被取代**：(b) 的间距与实体数已被 [ADR-0044](0044-dense-map-second-gap-widening.md#top)
-取代（第二轮 +15%：最小间距 2.3 → **2.645 m**、实体 620 → **486**、区域仍 70×70）。
-本文件 (a) 随机撒点范式、(c) 地面纯色化**继续有效**；下表数值为**当时快照**，不追改。
-
-**相关**：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（几何单一来源；本篇 (a) 局部推翻其布局范式）、
-[ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top)（本篇是它的修订）、
-[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（地表分层不属障碍族）。
+accepted（2026-11-10）
 
 ## 背景
 

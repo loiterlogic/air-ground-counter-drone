@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0039 / 0047 / 0054 合并；结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -84,9 +84,9 @@ episode 结束判定**收敛到唯一函数** `classify_episode_outcome(...)`：
 
 ### (k) 取证与验收
 
-- **本批取证实测**：`experiments/w6-task-eval/<run_id>/r039/bench.json` —— 修复后 odom 的 `Header.stamp` **逐条等于**源样本 stamp（`unmatched_stamps=0`）；`time_jump`（future stamp）→ `state=clock_anomaly` 且 `valid=false`；`teleport`（新 epoch + 跳变）→ 重建前速度 0、**无尖峰**（`max_speed_after_teleport ≤ 2.0 m/s`，旧实现跨 teleport 差分约 ~600 m/s），与同轴真值速度误差 ≤ 0.35 m/s。
-- **时间预算验收**：`run_w6_r024.sh` → `experiments/w6-task-eval/20261016-w6-r024-0/metrics/r024.json`（`overall_pass: true`，5/5）—— 暂停仿真时 `mission_budget_not_triggered=true` 而墙钟看门狗判 `wall_watchdog_timeout / infra`；恢复 `/clock` 后按仿真时钟触发 `MISSION_FAILED reason=TIMEOUT`；`rtf` 按两组墙钟 / 仿真组合得 2.0 / 0.5；`def classify_episode_outcome` 全仓**恰 1 处**。
-- **空中验收**：`run_w6_r032.sh` + `w6_r032_bench.py` 四场景（已获后失参考 → hold 不回落八字；旧 ref 重放 → 按源时间拒；低 confidence 持续 → 冻结不跟随；offset 超幅 ~17.3 m → 限幅到 2.0 m、源停即归零），产物 `experiments/w6-task-eval/<run_id>/r032/bench.json`；本台架隔离安全层（`safety.enabled=false`），非整链 / 非 GUI。
+- **本批取证实测**：`experiments/mission-eval/<run_id>/r039/bench.json` —— 修复后 odom 的 `Header.stamp` **逐条等于**源样本 stamp（`unmatched_stamps=0`）；`time_jump`（future stamp）→ `state=clock_anomaly` 且 `valid=false`；`teleport`（新 epoch + 跳变）→ 重建前速度 0、**无尖峰**（`max_speed_after_teleport ≤ 2.0 m/s`，旧实现跨 teleport 差分约 ~600 m/s），与同轴真值速度误差 ≤ 0.35 m/s。
+- **时间预算验收**：`run_w6_r024.sh` → `experiments/mission-eval/20261016-w6-r024-0/metrics/r024.json`（`overall_pass: true`，5/5）—— 暂停仿真时 `mission_budget_not_triggered=true` 而墙钟看门狗判 `wall_watchdog_timeout / infra`；恢复 `/clock` 后按仿真时钟触发 `MISSION_FAILED reason=TIMEOUT`；`rtf` 按两组墙钟 / 仿真组合得 2.0 / 0.5；`def classify_episode_outcome` 全仓**恰 1 处**。
+- **空中验收**：`run_w6_r032.sh` + `w6_r032_bench.py` 四场景（已获后失参考 → hold 不回落八字；旧 ref 重放 → 按源时间拒；低 confidence 持续 → 冻结不跟随；offset 超幅 ~17.3 m → 限幅到 2.0 m、源停即归零），产物 `experiments/mission-eval/<run_id>/r032/bench.json`；本台架隔离安全层（`safety.enabled=false`），非整链 / 非 GUI。
 - **地面验收**：`run_w6_r039.sh` + `w6_r039_bench.py`（真实二进制 + 合成真值 / epoch，四场景：断源 / 旧样本 / teleport / time jump，同一时间轴记录真值 / odom 速度）。
 
 ## 不做什么（边界）
@@ -121,4 +121,4 @@ episode 结束判定**收敛到唯一函数** `classify_episode_outcome(...)`：
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics) / [#namespace](0020-package-boundaries-and-runtime-topology.md#namespace) / [#params](0020-package-boundaries-and-runtime-topology.md#params) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
 - 相关决策：[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与覆盖矩阵）、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态锁存）、[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（复位事务）、[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（真值派生感知）、[ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 吸收）
-- 证据：`experiments/w6-task-eval/20261016-w6-r024-0/metrics/r024.json`、`experiments/w6-task-eval/<run_id>/r032/bench.json`、`experiments/w6-task-eval/<run_id>/r039/bench.json`
+- 证据：`experiments/mission-eval/20261016-w6-r024-0/metrics/r024.json`、`experiments/mission-eval/<run_id>/r032/bench.json`、`experiments/mission-eval/<run_id>/r039/bench.json`

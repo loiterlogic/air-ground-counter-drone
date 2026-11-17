@@ -19,7 +19,7 @@
                            → 车在 d_blind+s_brake 有界窗口内真实停住；PASS 判据：真值停住 且 盲行位移 ≤ 上界。
   C.   tf_source_lost    ：开阔区满速稳态 → SIGSTOP ground_odom_adapter（world↔car/base_link TF 停更）
                            → collision_monitor 判源无效并停车（非透传）。用 /agc/gt/agc_car 观测真值位移。
-结果落 experiments/w5-ground-nav-safety/<run_id>/metrics/r008.json。
+结果落 experiments/ground-nav-safety/<run_id>/metrics/r008.json。
 """
 
 import argparse

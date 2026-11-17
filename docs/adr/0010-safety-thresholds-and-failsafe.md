@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0021 / 0025 / 0042 / 0048 / 0050 合并；结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -39,7 +39,7 @@ accepted（2026-11-02 由 ADR-0021 / 0025 / 0042 / 0048 / 0050 合并；结论�
 - **感知源用 `scan`（2D `LaserScan`）而非点云**：水平扫描天然不返回地面，避免点云高度带 / 地面滤除的调参脆弱性。
 - **`source_timeout` 由 `5.0 s` 改为 `0.3 s`**（`src/agc_ground/config/ground.yaml` 单一注入）。原值照抄 Nav2 官方示例、未经本车标定：失源盲行尺度可达 `1.5 × 5.0 = 7.5 m`，远超 4 m 安全档。
 - **判据**：总停距 = 盲行 `d_blind = v_max · T` + 制动 `s_brake = v_max²/(2a)` 必须 ≤ 碰撞档 2.0 m，且 `T ≥ 3 ×` 扫描周期（10 Hz → 0.1 s）。取 `T = 0.3 s`：`0.45 + 1.25 = 1.70 m < 2.0 m`（余量 0.30 m），并与 `src/agc_perception/config/perception.yaml` 的 `source_timeout_s: 0.3` 同口径。
-- **语义取证**：本机 Jazzy `nav2_collision_monitor` 的 `Source::getData` 对失效源返回 false 并**封锁机器人**（`source.hpp`：`@return false if an invalid source should block the robot`）—— 源超龄即**停车**，非静默透传；由故障注入实测确认（`experiments/w5-ground-nav-safety/<run_id>/metrics/r008.json`）。
+- **语义取证**：本机 Jazzy `nav2_collision_monitor` 的 `Source::getData` 对失效源返回 false 并**封锁机器人**（`source.hpp`：`@return false if an invalid source should block the robot`）—— 源超龄即**停车**，非静默透传；由故障注入实测确认（`experiments/ground-nav-safety/<run_id>/metrics/r008.json`）。
 - **`stop_pub_timeout` 置极大**：使安全层持续发布（含零速），否则 idle 时停发零速会让任务门控的 `cmd_vel` 回环确认**死锁**。
 
 ### (e) 末端失效停车：意图 / 执行分离 + 死区看门狗
@@ -53,7 +53,7 @@ accepted（2026-11-02 由 ADR-0021 / 0025 / 0042 / 0048 / 0050 合并；结论�
 
 **边界**：插件 SHALL NOT 构成**第二 ROS 命令者**—— 只转发 ROS 已下达的值或归零，**永不自创运动**（无独立目标 / 轨迹 / 控制律），不产生任何 ROS 话题 / 节点；它能作为"保证"的**唯一**原因是位于 GZ 服务器进程内、与物理引擎同生命周期，ROS 侧全部死亡时仍生效。
 
-验收：`SIGKILL` 中继 → 真值停稳 **0.849 s**（上界 2.5 s）、残余位移 **0.729 m**（上界 2.0 m）；正常命令不误触发；重启中继即恢复（`experiments/w5-ground-nav-safety/20261015-w5-r009-0/metrics/r009.json`）。
+验收：`SIGKILL` 中继 → 真值停稳 **0.849 s**（上界 2.5 s）、残余位移 **0.729 m**（上界 2.0 m）；正常命令不误触发；重启中继即恢复（`experiments/ground-nav-safety/20261015-w5-r009-0/metrics/r009.json`）。
 
 ### (f) 真实碰撞与不可行率的诚实口径（r-027）
 
@@ -67,7 +67,7 @@ accepted（2026-11-02 由 ADR-0021 / 0025 / 0042 / 0048 / 0050 合并；结论�
 - **缺数据 → `not_applicable` 掩码**：`{"scan_derived": total_ticks_ == 0 || scan_samples_ == 0, "trigger_derived": trigger_events_ == 0, "collision_truth": contact_topic 参数为空}`。
 - `proxy_v1` 与 `gz_contact_v1` **均不与旧 RL 安全集指标直接对照**（口径 / 分母不同），写入 `metrics_comparability`。
 
-验收 `run_w6_r027.sh` + `check_safety_infeasible_rate.py`：Phase A 负对照（阈值外提前停车 → `collision_count == 0`）、Phase B 正例（spawn 几何重叠 → GZ 真实接触 → `collision_count >= 1` 且 `other` 含 `pole`）、Phase C 核查 (a)…(f)；产物落 `experiments/w6-task-eval/<run_id>/metrics/r027.json`。
+验收 `run_w6_r027.sh` + `check_safety_infeasible_rate.py`：Phase A 负对照（阈值外提前停车 → `collision_count == 0`）、Phase B 正例（spawn 几何重叠 → GZ 真实接触 → `collision_count >= 1` 且 `other` 含 `pole`）、Phase C 核查 (a)…(f)；产物落 `experiments/mission-eval/<run_id>/metrics/r027.json`。
 
 ### (g) 空中安全屏障：联合复检 + 扫掠复检 + 显式不可行（r-033）
 
@@ -79,7 +79,7 @@ accepted（2026-11-02 由 ADR-0021 / 0025 / 0042 / 0048 / 0050 合并；结论�
 - **余量分层**（`air.yaml` 的 `trajectory_tracker.safety` 段）：修正后半径 = 硬半径 **+** `obstacle_margin`（跟踪误差 / LQR 滞后）**+** `reaction_time_s × max_speed_mps`（反应时间）**+** `reachability_margin`（可达性 / 制动）。绝对值是可标定量（对齐精神）。
 - **二维静态限定模型**：只处理 XY 静态障碍圆盘 + 目标间距圆盘，**不**含车 / 动态障碍状态（记账 `unsupported`），**不**建模三维机体外形 / 载荷外伸 / 网几何。**不得**把二维立柱世界结论外推为三维通用安全。
 - 诊断：`/agc/air/tracking_status` 每 tick 追加 `shield_infeasible` / `shield_reason` / `shield_action`（非 ABI、非命令者）。
-- 验收：四场景台架（两障碍交叠 → `infeasible_joint`；端点安全但连线穿障 → `infeasible_swept`；目标快速闭合致盘冲突 → hold；真值最小净空按**硬半径**计 ≥ 0 且不可行事件计数 ≥ 3），产物落 `experiments/w6-task-eval/<run_id>/r033/bench.json`。本台架为**逻辑台架**，非整链 / 非 GUI。
+- 验收：四场景台架（两障碍交叠 → `infeasible_joint`；端点安全但连线穿障 → `infeasible_swept`；目标快速闭合致盘冲突 → hold；真值最小净空按**硬半径**计 ≥ 0 且不可行事件计数 ≥ 3），产物落 `experiments/mission-eval/<run_id>/r033/bench.json`。本台架为**逻辑台架**，非整链 / 非 GUI。
 
 ### (h) 空中控制唯一权威：显式许可 + claim/ack 顺序（r-035）
 
@@ -192,4 +192,4 @@ accepted（2026-11-02 由 ADR-0021 / 0025 / 0042 / 0048 / 0050 合并；结论�
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
 - 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据）、[ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（地面主控与安全层）、[ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 吸收）、[ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算与源时刻）、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期）
 - 第三方资产与许可：[`docs/conventions/第三方资产与许可.md`](../conventions/第三方资产与许可.md)
-- 证据：`experiments/w5-ground-nav-safety/`（r008 / r009）、`experiments/w6-task-eval/<run_id>/metrics/r027.json`
+- 证据：`experiments/ground-nav-safety/`（r008 / r009）、`experiments/mission-eval/<run_id>/metrics/r027.json`

@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-06，来源：用户裁定——"docs/reviews删掉，写在plan，然后执行"）
+accepted（2026-11-06）
 
 ## 背景
 
@@ -95,7 +95,7 @@ accepted（2026-11-06，来源：用户裁定——"docs/reviews删掉，写在p
   引用纪律的检查面变大（`/reviews/` 不再豁免）。
 - **代价 / 限制**：原始评审全文不再在工作区可读，需要时按 (a) 的 `git show` 取回；
   取回的是历史文本，其内部链接指向当时的文件，**不可直接当现状读**。
-- **可验证性**：E1–E2（见 plan 文件）——`git ls-files docs/reviews | wc -l` = 0、
+- **可验证性**：E1–E2——`git ls-files docs/reviews | wc -l` = 0、
   `docs_link_check.py` rc=0、`test_retirement_ledger.py` 通过且删目录后变红。
 
 ## 参考

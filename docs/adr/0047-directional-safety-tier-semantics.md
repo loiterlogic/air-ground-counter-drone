@@ -3,20 +3,7 @@
 
 ## Status
 
-accepted（2026-11-13，用户裁定并给出方案）
-
-> **不取代任何既有安全阈值**：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 的三档**绝对值**
-> （`1.0 / 2.0 / 4.0 m`）与**顺序不变量**不变；[ADR-0046](0046-lateral-escape-capability-narrowing.md#top)
-> 的 `max_offset = 0.65 m`、`T = 2.0 s`、`slow_min_ratio = 1.0` 不变；
-> [ADR-0045](0045-ground-safety-layer-self-owned.md#top) 的输入契约、判定顺序、失效语义不变。
->
-> **本篇改变的是 `d_collision` 等距离量的「度量对象」**，不是它们的数值：
-> 从「车周围 N 米内有任何障碍就停」（各向同性圆形禁行区）改为
-> 「沿当前运动方向、车体宽度带内，进入障碍前够不够停」。停车保证**不放宽**。
->
-> **不在本篇范围**：真正的全局路径规划（B′ 主链：全局路径参数化 + 局部滚动时域细化）
-> 仍未实现，属 [ADR-0032](0032-pending-directions.md#top) 方向 2 与 `docs/plan/` 的主链任务。
-> 本篇**不**改占位规划器 `placeholder_path_planner` 的行为（它仍是几何直连）。
+accepted（2026-11-13）
 
 ## 背景
 
@@ -181,7 +168,7 @@ ADR-0044 早已如实登记过征兆（"把 gap 加到 3.6 m，车中心沿直�
 | 新出生位朝 goal | **PASS** | 4.031 |
 | 新出生位原地旋转 | **PASS**（不误停） | −1 |
 
-**整链实跑**（`experiments/w5-ground-nav-safety/20261113-dense-dir-safety-1`，
+**整链实跑**（`experiments/ground-nav-safety/20261113-dense-dir-safety-1`，
 `dense_scene` + `backend:=full` + headless）：
 
 | 项 | 值 |

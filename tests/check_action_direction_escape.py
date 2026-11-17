@@ -16,7 +16,7 @@
 （t_before ∈ [1.2, 2.0] s）。理论横向界（常 yaw 率圆弧）：lateral(T) ≈ (v/ω)·(1 − cos(ω·T))。
 车端限幅：GZ DiffDrive `max_angular_velocity = 2.0`；RL 节点另限 `max_yaw_rate = 1.0`（本测 w=0.96 < 1.0 未截）。
 
-结果落 experiments/w5-ground-nav-safety/<run_id>/metrics/r011.json。
+结果落 experiments/ground-nav-safety/<run_id>/metrics/r011.json。
 """
 
 import argparse

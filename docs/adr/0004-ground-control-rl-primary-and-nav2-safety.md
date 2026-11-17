@@ -3,22 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 0004 / 0018 / 0026 合并；分层口径、`agc_control` 归属与标定值均未变）；
-**部分 superseded by [ADR-0045](0045-ground-safety-layer-self-owned.md#top)（2026-11-13）**；
-**部分 superseded by [ADR-0046](0046-lateral-escape-capability-narrowing.md#top)（2026-11-13）**
-
-> **被取代的部分**：(a) 中「经 Nav2 `collision_monitor`（按多边形区域缩放 / 急停）收敛」一句，
-> 以及标题里「Nav2 安全层」的实现归属。安全层改由 AGC 自有实现
-> （[ADR-0045](0045-ground-safety-layer-self-owned.md#top)），
-> **链路顺序不变**：`命令源 → cmd_vel_raw → 安全层 → /agc/ground/cmd_vel → 执行中继`。
-> **仍有效的部分**：RL 主控地位、`agc_control` 唯一公共库、(c)(d)(e) 的动作方向 / 量纲 /
-> 路径输入缝的边界、以及「局部避障 ≠ 安全层」的口径。
-> **被 [ADR-0046](0046-lateral-escape-capability-narrowing.md#top) 取代的部分**：(e) 的
-> **能力主张数值** —— `max_offset` 由 `1.0` 收窄为 **`0.75 m`**（重复实测下沿 `0.769 m`），
-> 且明确"局部横向逃逸属 RL/策略能力，**不是**安全层承诺"。
-> **仍有效**：(e) 的**测量口径**（反应窗口 `T = 2.0 s`）与"不得用理想圆弧推定"的方法论。
-> **实施状态**：ADR-0045 只定方案，运行期代码尚未改动，**当前**安全层仍是
-> `nav2_collision_monitor`（`ground.yaml` 的 `collision_monitor` 段仍生效）。
+accepted（2026-11-02）；部分 superseded by [ADR-0045](0045-ground-safety-layer-self-owned.md#top)、[ADR-0046](0046-lateral-escape-capability-narrowing.md#top)
 
 ## 背景
 
@@ -89,7 +74,7 @@ forward_clearance_m = forward_clearance(sectors, ..., half) * lidar_max_range # 
   > 下沿为 `0.769 m`；两批数据最小值不一致，按实测可达范围收窄。
 - **物理解释**：实测横向 ≈ 理想圆弧界的 ~0.72×——4 轮滑移底盘（横向 μ2=0.2）转弯时侧滑削刮，实际横向小于理想滚动圆弧，故**不得**用理想弧模型推定。`max_yaw_rate = 1.0` 未构成瓶颈（本测 `w = k_lateral*max_offset = 0.8 < 1.0`，未截）。
 - **方向闭环**：所有采样中 `left` / `left_fast` → 世界 yaw 增且横向 y 为正，`right` / `right_fast` 反向——ROS 约定经安全层 + 唯一执行中继端到端成立、可复现。
-- 证据：`experiments/w5-ground-nav-safety/20261015-w5-r011-0/metrics/r011.json`（最终配置 PASS）；标定前 FAIL 批次 `20261015-w5-r011-precalib-0`；单测 `python3 -m pytest src/agc_rl/test/ -q` → 11 passed。
+- 证据：`experiments/ground-nav-safety/20261015-w5-r011-0/metrics/r011.json`（最终配置 PASS）；标定前 FAIL 批次 `20261015-w5-r011-precalib-0`；单测 `python3 -m pytest src/agc_rl/test/ -q` → 11 passed。
 
 ## 不做什么（边界）
 

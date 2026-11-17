@@ -13,7 +13,7 @@
   * 发布 `/agc/task/envelope_in`（Bool，可控）+ 订 `/agc/task/jam_state`（授权）/`jam_confirm`
     （确认）/`jam_evidence`（证据）。
 
-用例（结果落 `experiments/w6-task-eval/<run_id>/metrics/r019.json`，ADR-0006）：
+用例（结果落 `experiments/mission-eval/<run_id>/metrics/r019.json`，ADR-0006）：
   a `LOST` **仅断 Offboard**：授权 `JAM_LOST`；jammer **未**发任何 `SET_NAV_STATE`（command==100001）；
     证据含 `factor=offboard_only`。子检：假 PX4 模拟「收到授权后停 offboard，经 `com_of_loss_t` 后
     把 `nav_state` 置为映射值（POSCTL=2）并保持」→ jammer 随后确认 `JAM_LOST`。

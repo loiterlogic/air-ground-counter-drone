@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0069 / 0096 / 0097 / 0098 / 0099 合并；结论未变—— 等价门仍 `not_evaluable_as_specified`、平台冻结仍 `conditional`、headless 规模统计仍未授权；模式等价设计一节按原文保留 `deferred` 状态说明）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -30,17 +30,17 @@ accepted（2026-11-02 由 ADR-0069 / 0096 / 0097 / 0098 / 0099 合并；结论�
 
 - **pilot 预声明**：`src/agc_rl/config/gui_headless_plan.yaml`（version 1，`frozen_before_runs`，sha256 `3afa82c4…a292`）；P1 `s15_static_none_fov_capture` / `p1_coop` / seed 5、P2 `s08_static_none_nominal_capture` / `p2_rl_high` / seed 0，每场景每模式 5 次；固定 `backend=full`、普通单 worker、`--infra-retries 0`、`--obs-horizon-s 60`、`--timeout 240`、`--ready-timeout-s 180`、`--start-timeout-s 60`；**唯一差异**是 `--mode gui|headless`（gz `-r` vs `-s -r`，ROS 节点图相同），起始模式跨场景相反交替。每次 attempt 新 `run_id`，全部尝试保留（含 mission failure / timeout / infra），不重跑替代、不自动重试。pilot 只估 within-mode 散布与成本，**不是**等价判定。
 - **结果口径**：逐 attempt 报终态 / `outcome_class`、active FCO、active 可见率、`env_occ|visible`、active 窗口、首次 FCO、首次包络进入、捕获时间、首发 / 射击数、最小净空、干预段数 / 拍比例 / 时长、RTF、墙钟、硬不变量。超时按契约算 mission 失败并留在分母；infra 单列；率类分母 = mission attempts；未发生事件记 `null` + `occurred=false` + occurrence rate，不插补。
-- **判定**：`Δ = GUI − headless`；等价 iff 95% 双侧 CI **完全落入** `[−δ, +δ]`（等价检验，报两个单侧 p）。**禁止**以"差异检验不显著""CI 覆盖 0""pilot Δ 小"代替等价。co-primary（全部须通过）：active FCO、active 可见率、超时率、捕获成功率；secondary：首次 FCO、捕获条件时间、最小净空（GUI 非劣）、干预拍比例 / 段数（GUI 非劣）、RTF / 成本（描述）。δ 候选锚点：FCO / 可见率 0.02、率类 0.05、时间 2 s、净空 0.20 m、干预比例 0.05。样本量 `n_per_mode = ceil((z_0.975 + z_0.80)^2 (σ_GUI^2 + σ_headless^2) / (δ − |Δ_pilot|)^2)`，多 co-primary 取最大 n；`|Δ_pilot| ≥ δ` 判为在该 δ 下不可行；成本上限每场景每模式 ≤40 attempts 且每场景正式墙钟 ≤6 h。plan v2 须在 pilot 后冻结，**不得**在正式结果后回填 / 放宽 δ 或 n。
+- **判定**：`Δ = GUI − headless`；等价 iff 95% 双侧 CI **完全落入** `[−δ, +δ]`（等价检验，报两个单侧 p）。**禁止**以"差异检验不显著""CI 覆盖 0""pilot Δ 小"代替等价。co-primary（全部须通过）：active FCO、active 可见率、超时率、捕获成功率；secondary：首次 FCO、捕获条件时间、最小净空（GUI 非劣）、干预拍比例 / 段数（GUI 非劣）、RTF / 成本（描述）。δ 候选锚点：FCO / 可见率 0.02、率类 0.05、时间 2 s、净空 0.20 m、干预比例 0.05。样本量 `n_per_mode = ceil((z_0.975 + z_0.80)^2 (σ_GUI^2 + σ_headless^2) / (δ − |Δ_pilot|)^2)`，多 co-primary 取最大 n；`|Δ_pilot| ≥ δ` 判为在该 δ 下不可行；成本上限每场景每模式 ≤40 attempts 且每场景正式墙钟 ≤6 h。正式等价设计 须在 pilot 后冻结，**不得**在正式结果后回填 / 放宽 δ 或 n。
 - **闸门**：**go** = 每场景 / 模式至少 3 个有效 mission attempts、`|Δ_pilot| < δ`、n ≤ 成本上限。**pass** = 全部 co-primary 的 CI 落入 ±δ、secondary 无未解释 material difference、infra 率不高于预声明上限、硬不变量无缺陷 ⇒ 授权 headless 用于规模统计，产物标 `backend` / `mode`，GUI 定性 / 关键场景验收仍保留。**fail / 不可行** = **不**授权，定位模式差异（RTF / 渲染 / 调度 / 启动时序）或改用 GUI 完成验证并记录成本，**不静默切换**。
 - **infra 单列**：`cmd_vel_loopback_missing`（ground lifecycle 未 activate、240 s、0 shot）是独立 infra 项，**不归因于** GUI / headless 或隔离栈；单 worker 若复发先判系统性，反复出现则专项排障，不继续扩容。
 
-**deferred**：本节的正式等价设计**至今未执行**—— 原因是 GPU-GUI 修正后 pilot 仍 `feasible=false`（δ≤0.05、n≤40/模式下不可判定），且下一步须先做范围裁定；因此 headless 规模统计未获授权、plan v2 未冻结。这与"方案不可行"不是一回事。
+**deferred**：本节的正式等价设计**至今未执行**—— 原因是 GPU-GUI 修正后 pilot 仍 `feasible=false`（δ≤0.05、n≤40/模式下不可判定），且下一步须先做范围裁定；因此 headless 规模统计未获授权、正式等价设计 未冻结。这与"方案不可行"不是一回事。
 
 ### (d) GUI 渲染后端：项目默认 GPU-GUI，但只是部署默认
 
 `gui_render_backend=auto|d3d12|software`，默认 **`auto`**；只在 GUI（`gz sim -r`）生效，headless 忽略。注入点为 `main.launch.py` → `world_bringup.launch.py` 的 gz 启动前 `SetEnvironmentVariable`，选择逻辑单一来源 `src/agc_sim/launch/gui_render_backend.py`。**`auto`**：WSL2（内核串含 `microsoft`/`wsl`）+ `/dev/dxg` + X11（`DISPLAY` 含 `:`）→ 注入 `MESA_LOADER_DRIVER_OVERRIDE=d3d12` + `GALLIUM_DRIVER=d3d12`；原生 Linux 保持系统默认 GL；无 `/dev/dxg` 或非 X11 不强行 D3D12。**`d3d12`**：显式强制 Mesa D3D12 + X11（不支持时 GUI 可能起不来）。**`software`**：显式强制 llvmpipe（`LIBGL_ALWAYS_SOFTWARE=1` + `MESA_LOADER_DRIVER_OVERRIDE=swrast` + `GALLIUM_DRIVER=llvmpipe`）。
 
-**实际 renderer 必须逐 run 记录**：`episode_runner` 在 GUI 启动前记 OGRE 日志游标，启动后 / 结束后只解析**本 run 窗口内**新增的 `Device Name` / `GL_RENDERER`，写入 `arms.json` 与`attempts.json`；读取失败 / 轮转 / 多值 → `null` + 状态，**不以批次 `render_backend` 回填**。plan v1 固定 `software`、plan v1.1 固定 `d3d12`，使默认 `auto` 不会让历史 pilot 条件漂移。
+**实际 renderer 必须逐 run 记录**：`episode_runner` 在 GUI 启动前记 OGRE 日志游标，启动后 / 结束后只解析**本 run 窗口内**新增的 `Device Name` / `GL_RENDERER`，写入 `arms.json` 与`attempts.json`；读取失败 / 轮转 / 多值 → `null` + 状态，**不以批次 `render_backend` 回填**。pilot v1 固定 `software`、pilot v1.1 固定 `d3d12`，使默认 `auto` 不会让历史 pilot 条件漂移。
 
 <a id="redo"></a>
 ### (e) 确定性探针：固定 seed 仍存在执行级散布
@@ -91,7 +91,7 @@ accepted（2026-11-02 由 ADR-0069 / 0096 / 0097 / 0098 / 0099 合并；结论�
 <a id="next"></a>
 ### (j) 出口状态与 P3 待办
 
-gate 仍为 **`not_evaluable_as_specified`**；headless 规模统计**未授权**；出口二未进入；仍 `deferred`。P3 需：实现并验证上述记录器；预声明新 seed 网格及 seed 内执行重复如何建模；选择等价界限、缺测规则及适用的多指标推断方法；重新规划 n 与成本，明确解决旧设计中容差 / n 上限 / 公式的冲突。旧 n 公式与 pilot 差值门**不因本组获得新的有效性**。本组不冻结 plan v2、不启动新 pilot / 正式等价、不授权在线 RL。
+gate 仍为 **`not_evaluable_as_specified`**；headless 规模统计**未授权**；出口二未进入；仍 `deferred`。P3 需：实现并验证上述记录器；预声明新 seed 网格及 seed 内执行重复如何建模；选择等价界限、缺测规则及适用的多指标推断方法；重新规划 n 与成本，明确解决旧设计中容差 / n 上限 / 公式的冲突。旧 n 公式与 pilot 差值门**不因本组获得新的有效性**。本组不冻结 正式等价设计、不启动新 pilot / 正式等价、不授权在线 RL。
 
 ### (k) 历史证据对照与条件平台冻结（旧环境不可重建）
 
@@ -109,10 +109,10 @@ gate 仍为 **`not_evaluable_as_specified`**；headless 规模统计**未授权*
 
 - **pilot（软件 GUI）**：20 个预声明 attempt。P1 headless 3 capture + 1 `MISSION_FAILED(TIMEOUT)` + 1 `INFRA_FAILURE(clock_not_progressing)`；P1 GUI 4 capture + 1 `INFRA_FAILURE(reset_failed)`；P2 headless 5 capture；P2 GUI 4 capture + 1 `INFRA_FAILURE(cmd_vel_loopback_missing)`。active FCO 描述性差 P1 Δ=−0.0660（CI [−0.234, +0.103]）、P2 Δ=−0.0268（CI [−0.123, +0.069]），within-mode 散布很大 ⇒ 按候选 δ 两场景均 `infeasible`。
 - **渲染后端诊断**：默认 GUI 走 **llvmpipe 软件渲染**（`Device Name: llvmpipe (LLVM 20.1.2, 256 bits)`、`GPU Vendor: unknown`），`gz sim` CPU 267–281% vs headless 22%；强制 D3D12 + X11 后 `GL_RENDERER = D3D12 (NVIDIA GeForce GTX 1050 Ti)`、GPU util 16–18%、整链 RTF 0.80–0.87；Wayland + D3D12 失败（`failed to create dri2 screen`），本机 GPU-GUI 只能走 X11。⇒ 软件渲染 + CPU 争抢是**已确认的性能混杂**，pilot 的 `mode` 变量同时混入"渲染后端 + CPU 负载"，其数值**不能**直接用于冻结 δ / n，也**不能**读作语义不等价。
-- **GPU-GUI 修正 pilot（plan v1.1）**：20 attempts，GUI 侧 renderer 均为 `D3D12`。RTF 已对齐（P1 Δ=−0.0067，CI [−0.0298, +0.0165]；P2 Δ=−0.0084，CI [−0.0216, +0.0048]），但结果散布仍主导（P1 active FCO Δ=+0.0397、P2 Δ=+0.0284）；按候选 δ，P1 率类所需 n≈**1256/模式**、P2 率类 `|Δ|=0.4` ⇒ **两场景 feasible=false**。
-- **正式等价未执行**：软件渲染混杂已由 GPU-GUI 修正，但修正后 pilot 仍 `feasible=false`（δ≤0.05、n≤40/模式下不可判定）；下一步须先做范围裁定（配对臂差 / 模式作协变量、GUI 完成关键验证、扩大预算或换平台），裁定前**不冻结 plan v2**。
+- **GPU-GUI 修正 pilot（pilot v1.1）**：20 attempts，GUI 侧 renderer 均为 `D3D12`。RTF 已对齐（P1 Δ=−0.0067，CI [−0.0298, +0.0165]；P2 Δ=−0.0084，CI [−0.0216, +0.0048]），但结果散布仍主导（P1 active FCO Δ=+0.0397、P2 Δ=+0.0284）；按候选 δ，P1 率类所需 n≈**1256/模式**、P2 率类 `|Δ|=0.4` ⇒ **两场景 feasible=false**。
+- **正式等价未执行**：软件渲染混杂已由 GPU-GUI 修正，但修正后 pilot 仍 `feasible=false`（δ≤0.05、n≤40/模式下不可判定）；下一步须先做范围裁定（配对臂差 / 模式作协变量、GUI 完成关键验证、扩大预算或换平台），裁定前**不冻结 正式等价设计**。
 - **测量 P2 的历史边界**：只读审计 40 个历史 pilot attempts + P1 重做 5 次，41 个有 active 窗的有效 mission 中 **35 个 active 窗短于 60 s（最短 10.316 s）** ⇒ 评审所述"最短约 72 s"不能作为 active 窗内固定 60 s 的依据，必须对齐首个 active 时刻。P2 v3 配对的只读复算（原配对 n=20、B−A=−0.056082、CI [−0.097101, −0.015063]；剔除 degraded 的事后敏感性 n=17、CI 上限约 −0.0065）**不替代**预注册判定，不重开预注册、不改 adjudication 原件。
-- **证据**：`experiments/w8-parity/20261025-w8-gui-headless-pilot/metrics/gui_headless_pilot.json`、`.../metrics/gpu_renderer_diagnosis.json`、`experiments/w8-parity/20261025-w8-gui-gpu-pilot/metrics/gui_headless_pilot.json`、`experiments/w8-parity/20261026-w8-p1-determinism-probe/metrics/probe.json`、`experiments/w8-p1-redo/20261026-w8-p1-redo-r2/metrics/probe.json`、`experiments/w8-parity/20261026-w8-measurement-p2/metrics/audit.json`、`experiments/w8-parity/20261025-w8-historical-parity/metrics/comparison_matrix.json`。
+- **证据**：`experiments/gui-headless-parity/20261025-w8-gui-headless-pilot/metrics/gui_headless_pilot.json`、`.../metrics/gpu_renderer_diagnosis.json`、`experiments/gui-headless-parity/20261025-w8-gui-gpu-pilot/metrics/gui_headless_pilot.json`、`experiments/gui-headless-parity/20261026-w8-p1-determinism-probe/metrics/probe.json`、`experiments/gui-headless-determinism/20261026-w8-p1-redo-r2/metrics/probe.json`、`experiments/gui-headless-parity/20261026-w8-measurement-p2/metrics/audit.json`、`experiments/gui-headless-parity/20261025-w8-historical-parity/metrics/comparison_matrix.json`。
 
 ## 不做什么（边界）
 

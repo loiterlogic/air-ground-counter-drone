@@ -3,23 +3,13 @@
 
 ## Status
 
-accepted（2026-11-10，用户裁定「完全按这个文件进行修复」并指定 `temp.md` 的审查结论为实施依据）
-
-**修订**：[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top) 的 (f) 与 Consequences
-（"gz 引擎 spawn 段仍是计时而非就绪信号"、"不把启动依赖全部改成就绪等待"两处**已不成立**）；
-[ADR-0027](0027-uxrce-startup-reproducibility.md#top) (d)(e)(f) 的**实现手段**（错峰改由事件承载，
-结论"两个 uXRCE 参与者不得并发创建"不变）；[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)
-的预热定位（降级为可选优化，不再是启动正确性前提）。
-
-**相关**：[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（复位事务与读回）、
-[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（受控复位事务）、
-[ADR-0021](0021-gui-headless-equivalence.md#top)（GUI / headless 同一就绪语义）。
+accepted（2026-11-10）
 
 ## 背景
 
 用户报告："地图加载一会儿后车和目标才出现；之后又过一段时间我方无人机才出现。"
 
-静态审查（`temp.md`）与本次实测确认根因不是"某个秒数不合理"，而是**启动编排整体用固定秒数
+静态审查与本次实测确认根因不是"某个秒数不合理"，而是**启动编排整体用固定秒数
 代替就绪判据**：
 
 | 位置 | 旧行为 | 后果 |

@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0075 / 0094 / 0100 / 0101 合并；结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -209,8 +209,8 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   `w7b_arms_runner --timeout` 默认提高到 240 s；单 episode 最坏墙钟 ×(K+1)（K=3），报出的成功率含
   「重试后成功」⇒ **infra 率与重试分布必须随报告一并报出**；本篇**不**消除根因。若显式开启 warmup，
   每回合多一个 SIH 进程（约 6.5 s）并短暂产生 `/px4_3/fmu/out/*` 话题。
-- **证据**：诊断报告 `experiments/w7-rl-b/20261024-w7-rl-b-uxrce-diagnosis/metrics/uxrce_diagnosis.md`；
-  R1 静态 / 构建验证日志 `experiments/w8-parity/20261026-w8-measurement-p3/log/pytest_r1.log`、
+- **证据**：诊断报告 `experiments/rl-training/20261024-w7-rl-b-uxrce-diagnosis/metrics/uxrce_diagnosis.md`；
+  R1 静态 / 构建验证日志 `experiments/gui-headless-parity/20261026-w8-measurement-p3/log/pytest_r1.log`、
   `.../log/px4_build.log`、`.../metrics/pin_check_after.json`（41 PASS / 0 FAIL / 0 SKIP）；种子协议
   13 项测试通过（同 seed 重启一致、异 seed 区分、实例 0/1/3 私有、seed=0 映射 `0x6D2B79F5`、
   unset=1、非法值拒绝、uint32 边界接受）。

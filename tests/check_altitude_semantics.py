@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """高度语义统一与同时间证据曲线 —— 自包含核查。
 
-**起过 run_w6_r036.sh 后**读 `experiments/w6-task-eval/<run_id>/r036/bench.json`（Phase A **实跑台架**证据）
+**起过 run_w6_r036.sh 后**读 `experiments/mission-eval/<run_id>/r036/bench.json`（Phase A **实跑台架**证据）
 + `r036/curves.csv`（同时间轴 5 曲线）+ 源码 / 配置 / ADR 静态核查，逐项判定 (a)…(j)；
 轨迹容限**读取** `src/agc_air/config/air.yaml`（`trajectory_tracker.ros__parameters.c1`，不复制参数）。
 输出 `.../<run_id>/r036/check.json`（含 `overall_pass` 布尔）与 `.../<run_id>/metrics/r036.json`。

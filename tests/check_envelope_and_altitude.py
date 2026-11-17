@@ -13,7 +13,7 @@ jammer}` + 临时参数文件（`use_sim_time: False`，墙钟，规避无 `/clo
     `/agc/task/envelope_jam`；case c 另订 jammer 的 `/agc/task/jam_state` /
     `/agc/task/jam_confirm` / `/agc/task/jam_evidence`，并发布 `/agc/task/jam_cmd`。
 
-用例（结果落 `experiments/w6-task-eval/<run_id>/metrics/r020.json`，ADR-0006）：
+用例（结果落 `experiments/mission-eval/<run_id>/metrics/r020.json`，ADR-0006）：
   a 车体高度计入：`car.z=1.0`、`launcher_height_m=0.0`、目标 `z=1.0` 近距 → 断言 `capture_hit` 命中
     且 `capture_evidence` 里 `h≈0.0`（旧式会得 `1.0`，故可证新式）。
   b 超适用范围 → 不命中并标注：目标 `z=3.0`（>`applicable_max_alt_m`，`car.z=0`）→ 断言**无**

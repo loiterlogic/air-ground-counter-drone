@@ -3,14 +3,7 @@
 
 ## Status
 
-accepted（2026-11-04）；**部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（2026-11-09）**
-
-> **被取代的部分**：本篇「决策 4」的相机参数表（`horizontal_fov 1.745`、`640×480`、
-> `update_rate 30`）、「几何：地面足迹与 GSD」的足迹/GSD 数值表，以及「决策 6：为什么**不接**任务链」
-> 的结论 —— 相机自 2026-11-08 起已接任务链，2026-11-09 定为 **1152×1152 @130° @10 Hz**。
-> **仍有效的部分**：挂载范式（独立 link + fixed joint）、`pitch = +1.5708 rad` 的姿态推导、
-> `camera_info` 必须显式命名、能力是 opt-in、`gz_x500_mono_cam` 保留不退休。
-> 正文按下文原样保留，仅追加本演进记录（[ADR-0002](../adr/0002-docs-source-of-truth-and-reference-discipline.md#top) (c)）。
+accepted（2026-11-04）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
 
 ## 相关
 
@@ -112,7 +105,7 @@ sdformat14 的该元素在 **`<camera>` 下**（不是 `<sensor>` 下），写�
 - 不新增识别/定位节点、不新增参数、不改任务数据来源；
 - 桥条目注释明写"无消费者、仅取证/测绘"与"话题存在 ≠ 有帧"的判据。
 
-> **"话题存在 ≠ 有帧"**（实测，`experiments/p1-4//evidence/camera-ownership-finding.md`）：
+> **"话题存在 ≠ 有帧"**（实测，`experiments/camera-ownership/evidence/camera-ownership-finding.md`）：
 > `gz topic -l` 会列出**只有订阅者**的话题，而 `bridge.yaml` 正是以订阅方式桥接。
 > 故默认臂（无相机）里 `/agc/air/nadir*` **照样出现在话题列表**，但一帧都没有（本轮实测 **0 帧**，见下）。
 > 判"相机是否真的在发布"必须看 `ros2 topic hz` / 累计帧数 / 真实像素。

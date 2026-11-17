@@ -9,7 +9,7 @@
   * **P1 协同 / 非协同**（R1，`--backend full`）：观测自变量 α = `observe_yaw_mode` ∈ {`target`, `velocity`}。
 
 复用 `episode_runner.run_episode`（同一就绪门 / 回收 / 三层验收）。产物落
-`experiments/w7-rl-b/<run_id>/{metrics/arms.json,metrics/arms.md,log/*}`。
+`experiments/rl-training/<run_id>/{metrics/arms.json,metrics/arms.md,log/*}`。
 
 **CRN 配对**（[ADR-0022](docs/adr/0022-w7b-research-propositions-and-decision-rule.md#top)(e)）：`--seeds` 同 seed 逐臂跑，
 按 (arm, seed) 记录；P1 两臂给**逐 seed 配对差**（协同 − 非协同）块，P2 两臂给（臂 B − 臂 A）块，

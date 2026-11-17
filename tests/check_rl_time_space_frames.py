@@ -14,7 +14,7 @@
 
 对拍向量取自既有单测 `src/agc_air/test/test_px4_conversions.cpp`（**不**另造期望值）。
 
-证据落 `experiments/w7-rl/<run_id>/`：`config/run_identity.json`、`d1/{bench.json,check.json,curves.csv}`、
+证据落 `experiments/rl-training/<run_id>/`：`config/run_identity.json`、`d1/{bench.json,check.json,curves.csv}`、
 `metrics/d1.json`。退出码 0 = PASS。须由 `scripts/archive/run_w7_d1.sh` 拉起（已 source ROS + 工作区）。
 """
 

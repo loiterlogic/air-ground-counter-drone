@@ -13,7 +13,7 @@ server），随后对每个用例按参数重启一个 `scenario_reset` 节点�
   f. 随机可合法（重采样找到合法）→ 收
 
 服务调用走 `ros2 service call` CLI（规避同名节点重启后的客户端端点缓存）。结果落
-`experiments/w6-task-eval/<run_id>/metrics/r014.json`（ADR-0006）。
+`experiments/mission-eval/<run_id>/metrics/r014.json`（ADR-0006）。
 
 注：清理**禁止** pkill -f "<名字>"（会匹配 shell 自身命令行 → 自杀）；用 "[x]xx" 写法规避。
 """

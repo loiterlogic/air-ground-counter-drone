@@ -23,7 +23,7 @@
 
 用法：
   python3 scripts/tracking/alpha_beta_mc.py \
-      --out experiments/n4-tracking-metrics/20261104-alpha-beta-0/metrics/alpha_beta_mc.json
+      --out experiments/air-tracking-metrics/20261104-alpha-beta-0/metrics/alpha_beta_mc.json
 """
 
 import argparse

@@ -3,17 +3,7 @@
 
 ## Status
 
-accepted（2026-11-10，用户裁定「完全按这里做优化」并指定 `temp.md` 的审查结论为实施依据）
-
-**修订**：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 的
-(b)（log-odds 累积口径）、(j) 的时间同步手段（新增错位**补偿**，不只是配对容差）、
-(k)（时间衰减的**下限**语义）、(m)(n)（carve 的遮挡判据）、(o)（证据单位之上再加空间支持门槛）。
-ADR-0035 的正文与历史行**逐字保留**，演进记录见其 Consequences。
-
-**相关**：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（几何单一真源）、
-[ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)
-（`dense_map` 小障碍高密度图）、[ADR-0030](0030-nadir-camera-capability.md#top)（相机能力）、
-[契约真源](0020-package-boundaries-and-runtime-topology.md#hard-constraints)。
+accepted（2026-11-10）
 
 ## 背景
 
@@ -315,9 +305,9 @@ FP 到真值距离 p50 = 1.0 格（0.5 m）  p90 ≈ 2.0 格（1.0 m）
 "点数按格面积/距离归一"而不是绝对计数；或对已确认过的格改用**更低的再入门槛**
 （迟滞式的支持门槛），让"回来"比"首次确认"容易。两者都需要新的实跑取证。
 
-### 三条缺口与 temp.md 的对应（自查表）
+### 三条缺口与整改要求的对应（自查表）
 
-| temp.md 要求 | 落地 |
+| 整改要求 | 落地 |
 |---|---|
 | 二、occupied 有条件过期 → unknown | (a) |
 | 二、occupied→free 只能由射线确认 | (a) + (b) |

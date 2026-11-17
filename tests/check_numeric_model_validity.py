@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """数值模型暴露与配置合法性启动校验 —— 自包含核查。
 
-**起过 run_w6_r038.sh 后**读 `experiments/w6-task-eval/<run_id>/r038/` 的
+**起过 run_w6_r038.sh 后**读 `experiments/mission-eval/<run_id>/r038/` 的
 `gtest/*.xml`（Phase A **实跑**失败型 gtest）+ `bench.json`（Phase B **实跑**节点启动期拒绝台架）
 + 源码 / ADR 静态核查，逐项判定 (a)…(j)；
 输出 `.../<run_id>/r038/check.json`（含 `overall_pass` 布尔）与 `.../<run_id>/metrics/r038.json`。

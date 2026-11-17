@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0049 / ADR-0072 / ADR-0080 合并；结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -54,7 +54,7 @@ px4_msgs / uORB `VehicleOdometry.q` 为 `float32[4]`，`q[0]` 即实部 `w`（�
 
 - 修复：`px4AttitudeToEnu` 按 `Quaternion q_px4(w=q[0], x=q[1], y=q[2], z=q[3])`；单测 identity 字面由 `{0,0,0,1}` 改 `{1,0,0,0}`，并新增回归用例 `AttitudeFieldOrderIsPx4HamiltonWxyz`（58.1° NED → 31.9° ENU，容差 1e-3°）拦字段序回退。
 - **影响面**：`px4AttitudeToEnu` 是 `px4_adapter` 唯一姿态归一化入口，决定 `/agc/air/odom` 的 `pose.orientation` 及由此推导的机体速度。解析错约 58° 会让感知的 FOV 门把目标判在视场外（`visibility_rate≈1.4%` → 无持续获取 → `TIMEOUT`），也让 tracker 的机体速度反馈与接管初始 yaw 被旋转错。任何**依赖 `/agc/air/odom` 姿态 / 机体速度**的旧空中结论（航向 / 机体速度 / 速度 P95 等）建立在错误口径上，须按新解析**重验**；本条只登记影响，**未**在旧 run 上重跑。
-- 修后同 run 因果链：相位复位 → 起飞完成 / 悬停 → `release_control` 移交 → tracker 接管（唯一授权）→ `start OK`；终态 **`TRACKING_SUCCESS`**、`visibility_rate=0.982`（335/341）。证据 `experiments/w6-task-eval/20261019-s08_static_none_nominal_capture-0-225005-4480/`。
+- 修后同 run 因果链：相位复位 → 起飞完成 / 悬停 → `release_control` 移交 → tracker 接管（唯一授权）→ `start OK`；终态 **`TRACKING_SUCCESS`**、`visibility_rate=0.982`（335/341）。证据 `experiments/mission-eval/20261019-s08_static_none_nominal_capture-0-225005-4480/`。
 
 ## 不做什么（边界）
 

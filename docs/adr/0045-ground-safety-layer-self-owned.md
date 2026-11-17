@@ -3,54 +3,7 @@
 
 ## Status
 
-accepted（2026-11-13，用户裁定；实施前运行期仍由 Nav2 `collision_monitor` 承担）
-
-> **补充 by [ADR-0047](0047-directional-safety-tier-semantics.md#top)（2026-11-13，非取代）**：
-> 本篇 (c) 的**档位判定**里，「按车体外缘到最近阻挡/未知格的距离 `d` 落档」这一条
-> 由 ADR-0047 改为**方向化走廊净空** `d_corridor`（只量沿运动方向、车体宽度带内）。
-> 三档**绝对值**、**顺序不变量**、输入契约、失效语义、判定顺序**全部不变**。
-
-> **取代范围（部分 supersede）**：本篇取代 [ADR-0003](0003-nav2-paradigm-absorption.md#top) (a)
-> 「**地面域**真跑 Nav2 本体组件」中**安全层**这一项，以及 [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)
-> (a) 的链路「经 Nav2 `collision_monitor` 收敛到唯一执行口」。
-> **仍有效的部分**：唯一执行口语义与链路**顺序**（命令源 → 安全层 → `/agc/ground/cmd_vel` →
-> 执行中继）不变；RL 主控地位、(c)(d)(e) 的动作方向 / 量纲 / 逃逸标定、
-> [ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 的**档位顺序不变量**与末端失效停车均不变。
->
-> **实施状态（2026-11-13 更新）**：**已实施**。`ground_safety_filter` 已接入主链并跑通整链
-> （headless `full` 后端 + `yard` + `s04`，终态 `TRACKING_SUCCESS`，见「实施回填」），
-> Nav2 安全层已退役（台账见[路线分支治理 5.2.6](../conventions/路线分支治理.md#current)）。
-> 逐例判定表、标定方案与验收矩阵见
-> [地面安全层判定与标定](../conventions/地面安全层判定与标定.md#top)。
-> **标定状态（2026-11-13）**：`a_brake` / `t_react` / `cell_epsilon` / `slow_min_ratio`
-> **已在真实差速车上重标并写回配置**，且有**可重放的录制输入序列**（974 拍逐拍一致）。
-> 三档距离沿用 ADR-0010 的实测值（新制动模型下仍自洽，见「证据 D」）。
-> 仍待标定的是**计算预算**与**未知占比阈值**（见「已知未完成项」）。
-> 标定方法与可重放链路见[判定与标定](../conventions/地面安全层判定与标定.md#calibration)。
-
-<a id="why"></a>
-## 背景
-
-地面主链的职责分层是「局部策略 → 原始速度 → 安全层 → 唯一执行口」。安全层此前**恒为**
-Nav2 `collision_monitor`，其判据、参数与失效语义都是 Nav2 的。2026-11-13 的任务裁定要求
-「不依赖 Nav2 运行时或 Nav2 私有判据」，因此必须先回答三件事，否则改写只会把同一套假设换个壳：
-
-1. **输入从哪来**。Nav2 安全层的唯一观测源是 `scan`（`z≈0.48 m` 单水平切面、20 m 量程），
-   而任务1 已经把障碍真值换成**感知地图链**（`/agc/map`）。若安全层继续订阅激光，
-   同一个障碍就会有两套表示（地图 + 扫描），违反「输入同源」。
-2. **哪些 Nav2 语义值得留、哪些必须丢**。逐条核对本机安装的 `nav2_collision_monitor`
-   （Jazzy 1.3.13）后，有四条语义是**已验证的失败模式**，不得继承：
-   - **启动静默**：`process()` 只由 `cmd_vel_in` 回调触发，节点**无定时器**
-     ⇒ 命令源从未发过命令时**一个速度消息都不发**（`stop_pub_timeout` 覆盖不到）。
-     本仓已把该坑写在 `ground.yaml` 与 `ground_bringup.launch.py` 注释里，但它一直是**已知缺口**。
-   - **输入自身不设时效**：`cmd_vel_in` 陈旧**无检测**（源码无 `cmd_vel_timeout` 类判据）。
-   - **状态边沿发布**：`state_topic` 仅在 `polygon_name` **变化**时发一条、且消息**无时间戳/header**
-     ⇒ 下游必须自锁存。`run_logger` 已为此专门改过口径（`window_valid_v2`）。
-   - **停发抑制即活性缺陷**：`stop_pub_timeout` 到期后**停止发布**零速，任何要求周期命令的下游会卡死。
-3. **风险图给的新信息要不要用**。`/agc/map` 自 [ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)
-   起输出**风险分档**（`-1/0/1–98/99/100`），其中 `99 = 车心进入即擦碰` 是 Nav2 的
-   二值 lethal 语义**表达不了**的量。自研层如果只按 `100` 判障碍，等于把上游已经算好的
-   内切带丢掉，再退回二值。
+accepted（2026-11-13）
 
 ## 决策
 
@@ -397,7 +350,7 @@ Nav2 `collision_monitor`，其判据、参数与失效语义都是 Nav2 的。20
 | [`tests/record_safety_inputs.py`](../../tests/record_safety_inputs.py) | 录 `SafetyInputs` 每个字段（含**整幅地图快照**，按内容去重：1395 拍只需存 139 幅）；同时存下在线算好的四个输入年龄与在线判定状态 |
 | [`src/agc_ground/test/safety_replay.cpp`](../../src/agc_ground/test/safety_replay.cpp) | 离线重放：**`#include` 生产类 `SafetyPolicy`**，逐拍与在线对拍 |
 
-**实测**（`experiments/w5-ground-nav-safety/20261113-calib-replay/`）：
+**实测**（`experiments/ground-nav-safety/20261113-calib-replay/`）：
 **974 拍，状态一致 974，不一致 0** —— `PASS`。
 
 **三处靠对拍才暴露的分叉**（都属"线上对、离线错"或反之，人工阅读极难发现）：
@@ -481,7 +434,7 @@ Nav2 `collision_monitor`，其判据、参数与失效语义都是 Nav2 的。20
 **但三档整链证据其实已经拿到了** —— 在**标定**里，不是在上面那两个场景里：
 
 `tests/check_safety_calibration.py --stage cell` 会让车**朝地图里真实存在的障碍开过去**，
-实测（`experiments/w5-ground-nav-safety/20261113-calib-cell5/`）：
+实测（`experiments/ground-nav-safety/20261113-calib-cell5/`）：
 
 | trial | 安全层状态 | `d_min_m` | 输出速度 |
 |---|---|---|---|

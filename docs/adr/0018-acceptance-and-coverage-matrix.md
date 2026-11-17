@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0040 / 0041 / 0046 / 0057 合并；结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -97,7 +97,7 @@ accepted（2026-11-02 由 ADR-0040 / 0041 / 0046 / 0057 合并；结论未变）
 
 - 本修复**只**在 run 产物（`report.json` / `same_run.json` / `coverage_matrix.md`）如实标注后端与模式，**不改**契约文字；headless 产物**只作辅助证据**，定性验收仍需 GUI 材料。
 - 新增的仅为**非 ROS 接口**的 run 产物与**只读**探针；`/agc/task/capture_event` / `/agc/task/jam_confirm` 仍是 `std_msgs/String` **配套事件**（**非**命令者）；`/agc/task/capture_hit` 仍**恰为** `CAPTURE_NET`；**未**新增第二 ROS 命令者；冻结 **9 消息**（`src/agc_msgs/`）字段 / 顺序**未改**。
-- 验收脚本：`run_w6_r025.sh`（Phase A 轻量 → Phase B 整链 → Phase C 核查）、`run_w6_r026.sh` + `check_scene_axis_carriers.py`（轻量实跑 none/static/linear/maneuver/dropout/fov 采集 manifest 与「none 世界生成」产物，验证 dynamic 拒绝运行）、`run_w6_r031.sh` + `check_runner_acceptance_layers.py`（三层判定 / 缺 summary / 空集合 / 报告三层全过 / 脚本卫生 / 9 消息 ABI）。产物落 `experiments/w6-task-eval/<run_id>/{manifests,worlds,runner,lightweight,metrics/*.json,log}`。
+- 验收脚本：`run_w6_r025.sh`（Phase A 轻量 → Phase B 整链 → Phase C 核查）、`run_w6_r026.sh` + `check_scene_axis_carriers.py`（轻量实跑 none/static/linear/maneuver/dropout/fov 采集 manifest 与「none 世界生成」产物，验证 dynamic 拒绝运行）、`run_w6_r031.sh` + `check_runner_acceptance_layers.py`（三层判定 / 缺 summary / 空集合 / 报告三层全过 / 脚本卫生 / 9 消息 ABI）。产物落 `experiments/mission-eval/<run_id>/{manifests,worlds,runner,lightweight,metrics/*.json,log}`。
 
 ## 不做什么（边界）
 
@@ -129,4 +129,4 @@ accepted（2026-11-02 由 ADR-0040 / 0041 / 0046 / 0057 合并；结论未变）
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics) / [#params](0020-package-boundaries-and-runtime-topology.md#params) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
 - 相关决策：[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）、[ADR-0016](0016-episode-window-and-sample-validity.md#top)（episode 窗口与样本有效性）、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态）、[ADR-0021](0021-gui-headless-equivalence.md#top)（GUI / headless 等价与平台冻结）、[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（场景几何真源）
-- 证据：`experiments/w6-task-eval/20261016-w6-r025-0/`（`coverage_matrix.md` / `same_run.json` / `metrics/r025.json`）、`<run_id>/metrics/r026.json`、`<run_id>/metrics/r031.json`
+- 证据：`experiments/mission-eval/20261016-w6-r025-0/`（`coverage_matrix.md` / `same_run.json` / `metrics/r025.json`）、`<run_id>/metrics/r026.json`、`<run_id>/metrics/r031.json`

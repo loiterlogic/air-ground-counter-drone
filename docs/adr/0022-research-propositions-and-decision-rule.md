@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 ADR-0070 / ADR-0074 / ADR-0084 / ADR-0086 / ADR-0088 合并；结论未变。其中「固定观测窗 + `mean ≥ MDE`」的判定口径已被后续 active-window primary 与三态 CI 规则取代，旧口径作废）
+accepted（2026-11-02）
 
 ## 背景
 

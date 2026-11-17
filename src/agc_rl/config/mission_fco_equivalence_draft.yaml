@@ -16,19 +16,19 @@ w8_mission_fco_equivalence_draft:
 
   historical_seed_evidence:
     runs:
-      - path: experiments/w7-rl-b/20261023-w7-rl-b-p1v5-n20
+      - path: experiments/rl-training/20261023-w7-rl-b-p1v5-n20
         seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         role: P1 v5 科研确证
-      - path: experiments/w7-rl-b/20261022-w7-rl-b-v3-n20r
+      - path: experiments/rl-training/20261022-w7-rl-b-v3-n20r
         seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         role: P2 v3 科研确证
-      - path: experiments/w7-rl-b/20261023-w7-rl-b-p1abl-n20
+      - path: experiments/rl-training/20261023-w7-rl-b-p1abl-n20
         seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         role: P1 机制消融（同集合）
-      - path: experiments/w8-parity/20261025-w8-gui-headless-pilot
+      - path: experiments/gui-headless-parity/20261025-w8-gui-headless-pilot
         seeds: [5, 0]
         role: 模式等价 pilot（工程 seeds）
-      - path: experiments/w8-parity/20261025-w8-gui-gpu-pilot
+      - path: experiments/gui-headless-parity/20261025-w8-gui-gpu-pilot
         seeds: [5, 0]
         role: GPU-GUI 修正 pilot（工程 seeds）
     independence_status: >-

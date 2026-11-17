@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """地图内容身份与单调更新序号 —— 自包含核查。
 
-**起过 run_w6_r040.sh 后**读 `experiments/w6-task-eval/<run_id>/r040/bench.json`（真实节点台架）
+**起过 run_w6_r040.sh 后**读 `experiments/mission-eval/<run_id>/r040/bench.json`（真实节点台架）
 + 源码 / ADR 静态核查，逐项判定；输出 `.../<run_id>/r040/check.json`（含 `overall_pass`）与
 `.../<run_id>/metrics/r040.json`。overall_pass = (a)∧…∧(j)。
 

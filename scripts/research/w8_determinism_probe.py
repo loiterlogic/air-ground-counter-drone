@@ -143,7 +143,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if '/' in args.batch_id or args.batch_id in ('.', '..'):
         parser.error('batch-id must be a single directory name')
-    directory = ROOT/'experiments/w8-p1-redo'/args.batch_id
+    directory = ROOT/'experiments/gui-headless-determinism'/args.batch_id
     if args.action == 'run':
         run(directory)
     else:

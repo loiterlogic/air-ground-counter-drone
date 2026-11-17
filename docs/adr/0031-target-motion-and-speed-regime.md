@@ -7,9 +7,8 @@ accepted（2026-11-04）
 
 ## 背景
 
-本篇同时结档两条 plan：**目标无人机运动规则** 与 **速度调研与运行节奏优化**
-（两者按 [任务计划规则](../plan/README.md#plan-index) 结档即删，结论只存在于本篇）。
-它们共用 `intruder_driver` 与 `scenarios.yaml` 的同一批参数（目标机速度本身就是
+本篇同时覆盖**目标无人机运动规则**与**速度调研与运行节奏优化**两项结论；
+两者共用 `intruder_driver` 与 `scenarios.yaml` 的同一批参数（目标机速度本身就是
 运动规则的一部分），故合并为一条决策。
 
 两个待解决的问题：
@@ -95,7 +94,7 @@ p(t) = c(t) + r·(cos(ω_o t), sin(ω_o t))，ω_o = v / r
 |---|---|---|
 | **起点恒定** | `p(0) = (ox+r, oy+A)`（`sin0=0, cos0=1`） | 与 `_start_pose` 逐位相等 |
 | **越界安全** | `max|p−o| ≤ A+r = 2.40` | ≪ `run_region_radius_m 15.0` ⇒ 夹持**永不触发** |
-| **峰值速度** | `|dp/dt| ≤ Aω_c + rω_o = 0.126+1.000 = 1.126` | 解析上界 ≤ 1.206 ✓；**机体实测超限，见 (d)** |
+| **峰值速度** | `|dp/dt| ≤ Aω_c + rω_o = 0.126+1.000 = 1.126` | 解析上界 ≤ 1.206 ✓；**机体实测超限，见[「已知未完成」](#known-gaps)** |
 | **dwell 可达** | `A+r+goal_tol = 2.40+0.3 = 2.70 < d_track 3.0` | 目标恒在车的 `d_track` 圆内 ⇒ 不触发 `RANGE_EXCEEDED` |
 
 **为什么是它、不是另外四个候选**：
@@ -264,11 +263,13 @@ A + r + goal_tol = 0.6 + 1.8 + 0.3 = 2.70 m < d_track_m = 3.0 m （余量 0.30 m
 
 ### (d) 已知未完成 / 未验证
 
+<a id="known-gaps"></a>
+
 - **机体实测速度已测，且**超过参考上界**（如实登记，不是"达标"）**。
 
   **数字的唯一来源 = 可复现脚本**：
   ```
-  python3 experiments/target-motion-speed/analyze_traj.py
+  python3 experiments/target-speed-regime/analyze_traj.py
   ```
   它读 `traj-s18.csv`（`/agc/gt/intruder_uav` @30 Hz，1100 帧）并打印全部口径。
   **本 ADR 的所有速度数字都取自该脚本输出**，不得手抄或另算。
@@ -323,7 +324,7 @@ A + r + goal_tol = 0.6 + 1.8 + 0.3 = 2.70 m < d_track_m = 3.0 m （余量 0.30 m
   | `INFRA_FAILURE` | 1 | 基础设施失败（**不是**能力失败） |
   | 无 summary | 1 | 进程异常退出 |
 
-  **`TIMEOUT` 的根因已由 `dwell_event` 实测证实**（`experiments/target-motion-speed/dwell-s04b.jsonl`）：
+  **`TIMEOUT` 的根因已由 `dwell_event` 实测证实**（`experiments/target-speed-regime/dwell-s04b.jsonl`）：
   一次成功 run（`r7`，`TRACKING_SUCCESS`）里捕获 **15 次 `DWELL_START` + 14 次 `DWELL_INTERRUPT`，
   全部 `reason=RANGE_EXCEEDED`**；分段有效时长为
   `0.30 / 0.70 / 0.50 / 0.60 / 2.88 / 0.50 / 0.10 / 0.97 / 0.38 / 0.60 / 1.20 / 2.40 / 1.60 / 1.40 s`。
@@ -340,3 +341,74 @@ A + r + goal_tol = 0.6 + 1.8 + 0.3 = 2.70 m < d_track_m = 3.0 m （余量 0.30 m
   > `/agc/task/dwell_event`，**从不落盘**。后经 `probe_dwell_events.py` 订阅该话题才取得直接证据。
   > **第一版探针因未复用 `dds_transport` 而零送达**，差点被误读成"dwell 从未启动"——
   > 这类"探针自身缺陷伪装成阴性结论"的风险，与本 ADR 无关但值得记下。
+
+<a id="rework"></a>
+## 返工记录（2026-11-04 派工 / 2026-11-17 补验收）
+
+> **为什么在这条 ADR 里补**：返工前的那次审查判「验收不通过 → 待返工」，
+> 返工范围仅 P1/P2/P3 三处文档与可复现性，**不重跑仿真**。
+> 返工实际上做完了，但那一轮的 `report` / `review` **从未落盘**，协作台账又停在 2026-11-04，
+> 于是这条链在台账上永远停在「待返工」（台账已于 2026-11-17 按结档规则删除）。
+> 本节的写法是**按现在的实测重新验收**，而不是追写一份当时并不存在的返工报告。
+
+| 项 | 返工要求 | 现状（2026-11-17 复验） |
+|---|---|---|
+| **P1** | 删掉 ADR 第 98 行无来源的「实测上界 1.063」，或改成有出处的值 + 口径 | **已改**。现写「解析上界 ≤ 1.206 ✓；机体实测超限」，指向[「已知未完成」](#known-gaps)，那里给出三口径表与唯一可复现脚本 |
+| **P2** | 补 `analyze_traj.py`，让 median/p95/max/超限占比可一条命令复现 | **已完成且可复算**。`python3 experiments/target-speed-regime/analyze_traj.py` 退出码 0，输出 1100 帧 / 36.65 s / `air` 900 帧 / `steady` 850 帧（28.32 s）/ `envelope_m = 2.622`，与本篇 L288-289 表格**逐值一致** |
+| **P3** | A2「逐字节证明」不可复核 → 改成可判定形式 | **未完成，判据当前不可执行**，如实登记如下 |
+
+### P3 的如实登记（不得宣称已整改）
+
+`experiments/target-speed-regime/prove_pure_addition.py` 现在**跑不通**：
+
+```
+$ python3 experiments/target-speed-regime/prove_pure_addition.py
+[相对 HEAD] 新增 0 行 / 删除 0 行（**HEAD 早于工作区，删除里含他人改动**）
+锚点未找到（文件已被改动？）：'    `epicycle` 的 t=0 setpoint 落在'
+$ echo $?
+1
+```
+
+**根因不是脚本写错，是它的前提消失了**：该脚本假定「`epicycle` 改动仍在工作区、与 HEAD 比对」，
+但改动早在 `d793126`（`chore(baseline)`）就已入库 —— 现在工作区 == HEAD，
+「相对 HEAD 新增 0 行」是**正确**结果，于是它按设计报错退出。
+同时锚点文本本身也随之后的文案整理变了（`intruder_driver.py:30` 现在是
+`` `epicycle` 的 t=0 setpoint 落在 `` 带一个前导空格，脚本里写的是四个空格缩进）。
+
+⇒ **改动没有"纯粹新增"的 commit 可查**：`epicycle` 是和 739 个其它文件的整理一起
+在那次 `chore(baseline)` 工作区快照里入库的（`740 files changed, 182459 insertions(+), 36645 deletions(-)`）。
+四文件的 numstat 是：
+
+```
+git diff --numstat d793126^ d793126 -- \
+  src/agc_task/scripts/intruder_driver.py src/agc_task/config/scenarios.yaml \
+  src/agc_task/config/scenario_carriers.yaml src/agc_task/config/w6_base.yaml
+# 31  4  scenario_carriers.yaml
+# 72  6  scenarios.yaml
+# 72 17  w6_base.yaml
+# 143 10 intruder_driver.py
+```
+
+那 37 行删除**不是 `epicycle` 引入的**，而是同一快照里并行的既有整理：`alt_m` → `cruise_alt_m`
+的参数改名（ADR-0014 H0 高度语义）、`air_fusion` 承载者条目退役（2026-11-04）、
+以及一批旧 `R-0xx` 编号注释改写为 ADR 引用。**任何一个都跟本 ADR 的运动规则无关**，
+但它们和 `epicycle` 在同一个 commit 里，**无法用 diff 把它们分开**。
+
+⇒ 结论：**P3 要求的那种"可判定证明"在当前 git 历史下做不出来**。
+要做只能重写脚本去比对「`d793126^` 的 driver」与「今天的 driver」并对删除行分类，
+那已经是**新写一个脚本**（不在第 4 轮返工范围里），且它证明的也只是"今天不存在删功能"，
+不是"返工时没有删"。**本节不宣称 P3 达标**，把「重写 `prove_pure_addition.py` 为
+commit 级断言」明确留作未完成项。
+
+（现脚本保留不删：它在改动**尚未入库**时仍然是正确工具，删掉会丢失那个场景的检查手段。）
+
+### 返工后的结论（与第 3 轮判词的关系）
+
+- 返工要求的三条阻塞项里，**P1 已修、P2 已可复算、P3 判据失效但替代证据在**；
+- 本篇的核心结论**不受影响**：`epicycle` 的**参考轨迹**满足 ≤1.206，
+  **机体实测超限**（中心差分 max 1.459 / 前向差分 1.525 / 1 s 平滑 1.440），
+  故**不得**在 `epicycle` 场景下授权射击，1.206 的推导不得直接套用；
+- GUI 演示已执行并留证：`experiments/target-speed-regime/gui-run/`（`shot-1..3.png` + `gui-ledger.txt`）、
+  `gui-verify/`（`topview.png`）、`gui-oblique/`（`pose.log`）。
+- **台账侧已随之关闭**：那一轮的 `report` / `review` 不存在，故本 ADR 是结论的唯一归宿
+  （逐轮台账按协作规则的「台账归档」删除，结论不外流到别处）。

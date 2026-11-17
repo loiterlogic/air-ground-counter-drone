@@ -44,10 +44,10 @@ headless（`gz sim -s`）**不启动渲染客户端**，根本不会生成画面
 
 ```bash
 # 取一帧（GUI 已在跑；自然运行即可，无需任何额外配置）
-python3 scripts/demo/gui_capture.py snap --out experiments/p2-1/run/shot.png
+python3 scripts/demo/gui_capture.py snap --out experiments/demo/run/shot.png
 
 # 逐帧录（10–15 s GIF 用；每帧一个 PNG，后续由 make_gif.py 合成）
-python3 scripts/demo/gui_capture.py frames --outdir experiments/p2-1/run/frames \
+python3 scripts/demo/gui_capture.py frames --outdir experiments/demo/run/frames \
     --count 30 --interval 0.5
 ```
 

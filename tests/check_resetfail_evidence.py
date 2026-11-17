@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """resetfail 证据矛盾登记与唯一新 run 重做 —— 自包含核查。
 
-**起过 run_w6_r030.sh 后**读 experiments/w6-task-eval/<run_id>/ 下各证据，逐项判定 (a)…(h)；
-输出 experiments/w6-task-eval/<run_id>/metrics/r030.json；overall_pass = (a)∧…∧(h)。
+**起过 run_w6_r030.sh 后**读 experiments/mission-eval/<run_id>/ 下各证据，逐项判定 (a)…(h)；
+输出 experiments/mission-eval/<run_id>/metrics/r030.json；overall_pass = (a)∧…∧(h)。
 
 本 check **不**重建 / 伪造旧原件：Case g 断言旧丢失路径不存在，Case h 断言 Runbook `#status` 未被凭推断改写。
 """

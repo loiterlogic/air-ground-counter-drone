@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 0036 / 0038 / 0043 / 0078 合并；结论未变，其中样本掩码已两次修订，正文只保留现行 `window_valid_v2` / `scan_frame_fresh_v2` 口径并注明旧口径作废）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -137,8 +137,8 @@ accepted（2026-11-02 由 0036 / 0038 / 0043 / 0078 合并；结论未变，其�
   （`no_early_success`），再续 1.5 s 才成功；换 id → `TARGET_ID_CHANGED seg=1.000`；停发 odom →
   `CAR_ODOM_STALE seg=1.450`；`epoch += 7` → `EPOCH_CHANGED seg=1.000`；有效段 1.2 s 后置空 →
   `DWELL_INTERRUPT seg=1.200 total=1.200`。证据
-  `experiments/w6-task-eval/20261016-w6-r023-0/metrics/r023.json`（6/6）与
-  `experiments/w6-task-eval/20261016-w6-r021-0/metrics/r021.json`。
+  `experiments/mission-eval/20261016-w6-r023-0/metrics/r023.json`（6/6）与
+  `experiments/mission-eval/20261016-w6-r021-0/metrics/r021.json`。
 
 ### (h) ABI / 命令者边界
 

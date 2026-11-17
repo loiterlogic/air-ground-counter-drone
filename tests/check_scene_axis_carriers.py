@@ -11,7 +11,7 @@
   (d) 轻量栈运动轴 / 感知轴 → 覆盖账本标 not_carried（manifest + runner 报告）。
   (e) scene_manifest 实际生效参数 == 声明轴（断言全真）。
 
-输出 `experiments/w6-task-eval/<run_id>/metrics/r026.json`；`overall_pass` = (a)∧(b)∧(c)∧(d)∧(e)。
+输出 `experiments/mission-eval/<run_id>/metrics/r026.json`；`overall_pass` = (a)∧(b)∧(c)∧(d)∧(e)。
 """
 
 import argparse

@@ -502,7 +502,7 @@ def test_doctor_never_raises_on_broken_check(monkeypatch):
 # 5. 等价比较有区分度（四类结论）
 # --------------------------------------------------------------------------------------
 
-PREREG = os.path.join(ROOT, 'experiments', 'p1-2', 'round-2', 'preregistration',
+PREREG = os.path.join(ROOT, 'experiments', 'gui-headless-parity', 'preregistration',
                       'gui-headless-equivalence.json')
 
 

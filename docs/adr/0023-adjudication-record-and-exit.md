@@ -3,7 +3,7 @@
 
 ## Status
 
-accepted（2026-11-02 由 0071 / 0073 / 0082 / 0083 / 0085 / 0087 / 0090 / 0093 合并；P1 = `inconclusive`、P2 = `falsified` / 保留 c2、v7 未注册、已闭合，结论未变）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -23,7 +23,7 @@ accepted（2026-11-02 由 0071 / 0073 / 0082 / 0083 / 0085 / 0087 / 0090 / 0093 
 | **E4** | `obs_version` **v2** | v1 **逐位**可回放；v2 = v1 + 4 维；元数据可区分，旧权重不静默失效 |
 | **E5** | **离线数据集** | 条目带 `run_id` / `sha256`，可重建（mismatch=0） |
 
-证据：`experiments/w7-rl-b/` 下对应 run（`e4-obs-versioning/metrics/e4.json` 等）。
+证据：`experiments/rl-training/` 下对应 run（`e4-obs-versioning/metrics/e4.json` 等）。
 
 ### (b) 射击授权 = 任务决策，不自动开火
 
@@ -86,7 +86,7 @@ P2 v2 批次判定后被审计出两处缺陷，**不能**作为「职责分层 
 - **预登记的已知风险**：cell ④ 会触发 [硬约束 hc-10](0020-package-boundaries-and-runtime-topology.md#hc-10) hold 自锁而退化；若退化，照实报告并把「跟踪主效应」只按 pointing=target 一侧解读，**不得**把退化 cell 当公平基线。
 - **结果（80 episodes）**：**指向主效应** +0.0658（tracking=on，p=0.0019）与 +0.1347（tracking=off，p=5.6e-05）；**跟踪主效应**（pointing=target）**−0.0719**（p=0.011，跟踪参考无收益、反而降低 FCO）；tracking=velocity 侧 +0.0006（p=0.949，该侧退化严重）；**交互 −0.0667**（负交互）；对角总差 +0.0628。
 - cell ④ 如预登记退化（4/20 捕获），其成功回合 FCO 0.094（n=4）说明该组合并非「无能力」，而是**任务成功率崩塌**。
-- **诚实边界**：收益主要来自「指向」；「跟踪位置」在本场景（静止目标）无收益且在指向开启时有害，**限 s15 静止目标**，不得外推到移动目标；③ 的 FCO 优势（0.155 vs 0.083）**伴随更低的任务成功率**（15/20 vs 19/20），本消融的 DV 只有 FCO，**不** adjudicate 成功率。证据 `experiments/w7-rl-b/20261023-w7-rl-b-p1abl-n20/metrics/p1_ablation.{json,md}`。
+- **诚实边界**：收益主要来自「指向」；「跟踪位置」在本场景（静止目标）无收益且在指向开启时有害，**限 s15 静止目标**，不得外推到移动目标；③ 的 FCO 优势（0.155 vs 0.083）**伴随更低的任务成功率**（15/20 vs 19/20），本消融的 DV 只有 FCO，**不** adjudicate 成功率。证据 `experiments/rl-training/20261023-w7-rl-b-p1abl-n20/metrics/p1_ablation.{json,md}`。
 
 ### (h) P2 臂 B 负向诊断（只归因，不改 verdict）
 

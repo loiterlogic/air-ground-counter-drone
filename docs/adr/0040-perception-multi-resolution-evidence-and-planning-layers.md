@@ -3,17 +3,7 @@
 
 ## Status
 
-accepted（2026-11-10，用户裁定「按 temp.md 把改革方向 1-5 全部完成」）
-
-**修订**：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) (b)(c) 的
-「单一分辨率 log-odds 栅格即地图真源」与 (o) 的证据单位（**证据层分辨率**从 0.5 m 改为 0.25 m，
-证据单位"每格每帧一次"不变）。ADR-0035 正文与历史行**逐字保留**，演进记录见其 Consequences。
-
-**相关**：[ADR-0039](0039-occupied-evidence-lifecycle-and-support-gates.md#top)（占据证据生命周期）、
-[ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)
-（`dense_map` 小障碍）、[ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 范式吸收）、
-[ADR-0013](0013-ground-planning-path-contract.md#top)（地面规划契约）、
-[契约真源](0020-package-boundaries-and-runtime-topology.md#hard-constraints)。
+accepted（2026-11-10）
 
 ## 背景
 

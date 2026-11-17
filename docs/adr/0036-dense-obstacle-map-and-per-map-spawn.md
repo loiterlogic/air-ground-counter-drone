@@ -3,19 +3,7 @@
 
 ## Status
 
-accepted（2026-11-10，用户逐条裁定；6 轮 grilling 定案）
-
-**⚠ 修订**：本篇 (a) 的布局范式与地面约定已由
-[ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) 取代（2026-11-10，用户裁定）——
-改为**随机撒点**、间距加宽 15%、地面按地图纯色化。本篇其余条款（实体数 620 / 高度 ≤3 m /
-出生位 per_map / 环带门控判据 / 断言 (r)）**继续有效**。
-
-**相关**：
-[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（几何单一来源 / 布局范式）、
-[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（垂直门控；本篇 (c) 把它接进核查判据）、
-[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（出生净空）、
-[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（感知地图表示；其「实验 D」的承载图）、
-[飞行高度分层](../conventions/飞行高度分层与按地图定高.md#flight-altitude)（高度是地图属性，本篇 (b) 把同款论证用到出生位）。
+accepted（2026-11-10）
 
 ## 背景
 

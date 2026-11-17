@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """空中控制唯一权威与控制许可 —— 自包含核查。
 
-**起过 run_w6_r035.sh 后**读 `experiments/w6-task-eval/<run_id>/r035/bench.json`（Phase A **实跑台架**证据）
+**起过 run_w6_r035.sh 后**读 `experiments/mission-eval/<run_id>/r035/bench.json`（Phase A **实跑台架**证据）
 + 源码 / 配置 / ADR 静态核查，逐项判定 (a)…(h)；
 输出 `.../<run_id>/r035/check.json`（含 `overall_pass` 布尔）与 `.../<run_id>/metrics/r035.json`。
 overall_pass = (a)∧…∧(h)。

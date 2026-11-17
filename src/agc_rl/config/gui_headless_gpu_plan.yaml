@@ -8,7 +8,7 @@ w8_gui_headless_plan:
   campaign: w8-parity
   reference:
     base_plan: "src/agc_rl/config/gui_headless_plan.yaml（v1，sha256 3afa82c4…a292；未修改）"
-    renderer_diagnosis: "experiments/w8-parity/20261025-w8-gui-headless-pilot/metrics/gpu_renderer_diagnosis.md"
+    renderer_diagnosis: "experiments/gui-headless-parity/20261025-w8-gui-headless-pilot/metrics/gpu_renderer_diagnosis.md"
     w7c_plan: "src/agc_rl/config/multi_worker_admission.yaml"
     adr_0095: "docs/adr/0024-multi-worker-isolation.md#top"
     adr_0057: "docs/adr/0018-acceptance-and-coverage-matrix.md#top"
@@ -59,7 +59,7 @@ w8_gui_headless_plan:
     reason: "默认 GUI 被确认走 llvmpipe 软件渲染（Ogre2 Device Name=llvmpipe；GUI CPU 267–281% vs headless 22%），mode 变量混入渲染后端 + CPU 负载。"
     base_gui_condition: "plan v1 的软件 GUI 保留为受限条件（restricted_gui），不进入修正后等价分母"
     corrected_gui_condition: "GPU-GUI：Mesa D3D12 + X11（MESA_LOADER_DRIVER_OVERRIDE=d3d12，GALLIUM_DRIVER=d3d12）"
-    evidence: "experiments/w8-parity/20261025-w8-gui-headless-pilot/metrics/gpu_renderer_diagnosis.{json,md}"
+    evidence: "experiments/gui-headless-parity/20261025-w8-gui-headless-pilot/metrics/gpu_renderer_diagnosis.{json,md}"
     note: "本 amendment 在任何 GPU-GUI pilot run 前冻结；base plan v1 不修改；GPU-GUI 仍不构成等价判定，只用于修正后的散布 / 成本估计。"
 
   metrics:
