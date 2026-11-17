@@ -85,6 +85,12 @@ ADR 正文、代码、配置、规范与 README 中，决策引用只允许 `ADR
 - **迁移**：各篇 `Status` 的合并说明已压缩为一行；被取代的旧正文删除，过程叙事随修订清理，不改变仍生效的结论。
 - **不受影响**：ADR-0020 的硬约束变更仍走单独复核，不因本篇放宽。
 
+## 代码位置
+
+- 索引生成与 `--check`：`scripts/adr_index.py`
+- ADR 模板：`.agents/skills/domain-modeling/ADR-FORMAT.md`
+- 索引页：`docs/adr/README.md`
+
 ## 参考
 
 - 信息分层、当前态文档与引用纪律：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)

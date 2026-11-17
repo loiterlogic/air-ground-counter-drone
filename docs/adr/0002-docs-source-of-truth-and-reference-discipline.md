@@ -69,6 +69,12 @@ accepted（2026-11-17）
 - **代价**：旧论证只能查 git；删除旧内容是一次性迁移成本。
 - **约束**：删除任何文件前先清引用；文档链接检查与 ADR 索引 `--check` 为门禁。
 
+## 代码位置
+
+- 计划规则：`docs/plan/README.md`
+- ADR 索引与生成器：`docs/adr/README.md`、`scripts/adr_index.py`
+- 链接门禁：`tests/docs_link_check.py`（单树迁移后为 `scripts/checks/check_docs_links.py`）
+
 ## 参考
 
 - ADR 写法、取代压缩与提案权：[ADR-0050](0050-adr-self-contained-and-proposal-rights.md#top)

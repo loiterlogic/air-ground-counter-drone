@@ -49,7 +49,7 @@ accepted（2026-11-17）
 
 ### (e) run 与产物
 
-沿用 [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)：`experiments/<campaign>/<run_id>/`；run_id 格式不变；`config/` 入库，`metrics/`、`bag/`、`log/`、`figures/` 按该 ADR 与 `.gitignore` 处理；证据 manifest 与本地 `_archive/` 按该 ADR，`_archive/` 不入 git。
+沿用 [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)：`experiments/<campaign>/<run_id>/`；run_id 格式不变。**入库的只有记录文件**：`experiments/README.md` 与每个 campaign 的 `README.md`；`config/`、`metrics/`、`bag/`、`log/`、`figures/` 与 `_archive/` 均不入 git（[ADR-0025](0025-publishing-boundary-and-retirement.md#top) 的体积与机器指纹边界）。证据 manifest 与本地 `_archive/` 按 ADR-0006。
 
 ### (f) 索引即真源
 
@@ -72,6 +72,12 @@ accepted（2026-11-17）
 - **正面**：`ls experiments/` 即可读懂研究版图；每个 campaign 自带问题、入口与结论；删除有明确判据。
 - **代价**：一次批量改名会打断旧路径引用，需要同步更新 ADR、README 与脚本；`git log --follow` 可追溯。
 - **验证**：`scripts/checks/check_experiments_index.py` 校验命名 regex、README 存在与索引一致。
+
+## 代码位置
+
+- 入库白名单：`.gitignore`
+- 索引与记录：`experiments/README.md`、`experiments/<campaign>/README.md`
+- 核对：`scripts/checks/check_experiments_index.py`
 
 ## 参考
 

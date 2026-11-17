@@ -15,11 +15,16 @@ accepted（2026-11-02）
 
 ### (a) 公开仓库排除 `.trae/` 与 `experiments/`
 
-`.gitignore` 增精确规则：
+`.gitignore` 增精确规则；`experiments/` 只放行索引与 campaign README（无机器路径），其余不入库：
 
 ```gitignore
 /.trae/
-/experiments/
+/experiments/*
+!/experiments/README.md
+!/experiments/*/
+/experiments/*/*
+!/experiments/*/README.md
+/experiments/_archive/
 ```
 
 替换原先「`experiments/*/*/*` 忽略、但放行 `config/`」的规则；今后实验证据**不再随 git 推送**。首轮推送已含这些路径，故用 `git filter-branch --index-filter` 从**全部历史**删除 `.trae` 与 `experiments`，清理 `refs/original` / reflog / 不可达对象后 **force-push** `main`（仓库刚建、无协作者，历史重写风险可控）。

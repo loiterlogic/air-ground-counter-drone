@@ -14,7 +14,7 @@
 - **自足**：一篇 ADR 让读者直接回答选了什么、为什么、关键数值、边界、代码落点；不写过程叙事。
 - **Status 一行**：`accepted` / `deferred` / `superseded by ADR-NNNN` / `proposed`；合并史不写进 Status。
 - **取代即压缩**：旧篇只留标题、`Status` 与一句「由 ADR-NNNN 取代」，正文删除；git 承担审计。
-- **引用**：决策只引 `ADR-NNNN` + 稳定锚点；禁止 plan、评审、轮次、章节编号作为决策依据。
+- **引用**：决策只引 `ADR-NNNN` + 稳定锚点；禁止评审、轮次、章节编号或临时文件编号作为决策依据。
 - **提案权**：现行规范不得否决技术提案；否决只依据硬约束、安全、证据真实性或用户裁定。
 
 ## 怎么用
@@ -23,7 +23,7 @@
 - **`Status` 是原文摘录**（可能带日期与限定语）；`accepted` 表示决策有效，不代表实施完成。
 - **`deferred` 不等于废止**：表示已裁定暂缓，括号里通常写了阻塞原因。
 - **`deferred` 项写在正文对应小节**：以 `**deferred**` 显式标注；查暂缓项请搜正文，不要只看本表。
-- **暂停的路线其 ADR 仍是 `accepted`**：暂停事实由  [ADR-0025](./0025-publishing-boundary-and-retirement.md#top) 承载（原 plan 开关文件已退役），  不写进 ADR 状态。
+- **暂停的路线其 ADR 仍是 `accepted`**：暂停事实由  [ADR-0025](./0025-publishing-boundary-and-retirement.md#top) 承载，不写进 ADR 状态。
 
 ## 统计
 
@@ -57,7 +57,7 @@
 | [0022](./0022-research-propositions-and-decision-rule.md) | 科研命题、度量口径与判定规则 | accepted（2026-11-02） | **P1 协同收益（主线）** · **协同程度 α** = {空地协同策略, 非协同（地面单体 / 空中固定航迹）} · 同传感权限 / 速度约束 / 安全层 / 终态 **P2 RL 职责分层（副线）** · **职责分层 β** = {臂 A: c2（RL 直接出 `cmd_vel`）, 臂… |
 | [0023](./0023-adjudication-record-and-exit.md) | 裁定记录与出口闭合 | accepted（2026-11-02） | **E1** · raw / effective **同拍**归因 · 同拍配对 + 干预标注；shield=true 时 `intervened=276/439`、干预时长 13.09 s，shield=false 时 `intervened=0` **E2** · **最小动态火控** · 完… |
 | [0024](./0024-multi-worker-isolation.md) | 多 worker 隔离与扩容准入 | accepted（2026-11-02） | 约束 4 封死了"按 domain 隔离"的常规做法；独立 netns 下每 worker 拥有独立 loopback，于是所有 worker 可**统一使用 `ROS_DOMAIN_ID=0`**（规避非 0 域缺陷）、DDS 发现（`LOCALHOST`）天然不出 netns、PX4 MAVL… |
-| [0025](./0025-publishing-boundary-and-retirement.md) | 发布边界与退役清理 | accepted（2026-11-02） | `.gitignore` 增精确规则： |
+| [0025](./0025-publishing-boundary-and-retirement.md) | 发布边界与退役清理 | accepted（2026-11-02） | `.gitignore` 增精确规则；`experiments/` 只放行索引与 campaign README（无机器路径），其余不入库： |
 | [0026](./0026-leader-worker-collaboration-and-batch-authorization.md) | 协作机制：双模型分工与批次授权 | accepted（2026-11-02） | Leader · 不固定（会话内可切） · 讨论、诊断、裁定、派工、独立验收 · `worker` 创建，`send_message` 复用 Worker · 钉死：workbuddy / `deepseek-v4.1-flash` / `max` · 实施、构建、实验、如实回报 · `send_… |
 | [0027](./0027-uxrce-startup-reproducibility.md) | uXRCE 启动可复现性：预热、错峰与种子协议 | accepted（2026-11-02） | 本篇只覆盖**启动可复现性**：进程清场、PX4 启动错峰、可选 warmup、空中就绪门、seed 派生与注入。 它**不**改变估计 odom 契约、**不**替代正式测量门、**不**宣称整链确定性。per-instance seed 派生 只适用于full 组合；standalone `a… |
 | [0028](./0028-dds-discovery-range-and-transport.md) | DDS 发现范围与传输：按 `lo` 能力探测，禁止写死 `LOCALHOST` | accepted（2026-11-04） | DDS 发现范围与传输的**唯一决定点**是 `scripts/demo/dds_transport.py`。 禁止在任何其它位置写死 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。 |
