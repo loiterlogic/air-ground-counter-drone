@@ -263,7 +263,7 @@ def test_goal_derived_from_target_and_offset():
 
 
 # ------------------------------------------------------------------------------
-# H0（2026-11-02）：目标巡航高度**单一有效来源**
+# H0：目标巡航高度**单一有效来源**
 # ------------------------------------------------------------------------------
 def _composition_module(tag='h0'):
     import importlib.util
@@ -285,7 +285,7 @@ def _merged_for(scene):
 
 
 # ------------------------------------------------------------------------------
-# ADR-0007（2026-11-02）：高度随地图派生——测试侧的最小几何/场景解析辅助
+# ADR-0007：高度随地图派生——测试侧的最小几何/场景解析辅助
 # ------------------------------------------------------------------------------
 # CONFIG_DIR = <root>/src/agc_task/config → 上溯三级 = <root>
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(CONFIG_DIR)))
@@ -409,7 +409,7 @@ def test_cruise_altitude_missing_is_invalid_not_defaulted():
 
 
 # ------------------------------------------------------------------------------
-# H0 （2026-11-02）：s02/s04 显式巡航高度 + standoff 安全窗口
+# H0 ：s02/s04 显式巡航高度 + standoff 安全窗口
 # ------------------------------------------------------------------------------
 def test_cruise_altitude_comes_from_map_not_scene():
     """ADR-0007（2026-11-02）：巡航高度**随地图**派生，场景层不再硬编码。
@@ -501,7 +501,7 @@ def test_standoff_safe_max_respects_safety_floor_and_sensor_range():
         air = yaml.safe_load(f)
     sf = air['standoff_follower']['ros__parameters']
     safety = air['trajectory_tracker']['ros__parameters']['safety']
-    # 2026-11-06：`perception_sensors*.yaml` 随 `perception` 轴退役，量程 R 的登记处
+    # ：`perception_sensors*.yaml` 随 `perception` 轴退役，量程 R 的登记处
     # 改为 `air.yaml` 的 standoff_follower 注释与飞行高度规范 K1（30.0 m）。本测试用
     # 该常量做**配置自洽性验算**（`gt_adapter` 不做几何门控，R 不是运行期限制），
     # 不读已退役文件、不新建第二份数值配置文件。
@@ -568,7 +568,7 @@ def test_standoff_stop_point_matches_safety_floor_minimally():
 
 
 # ------------------------------------------------------------------------------
-# H0 （2026-11-02）：s04 场景级 observe_yaw_mode=track + CLI 覆盖优先
+# H0 ：s04 场景级 observe_yaw_mode=track + CLI 覆盖优先
 # ------------------------------------------------------------------------------
 def _air_merged_for(scene):
     """按 `main.launch.py` 的真实合并路径（air.yaml 基参 → 场景覆盖）构造 air_merged。"""
@@ -745,20 +745,20 @@ def test_flight_altitude_assertions_pass_for_all_scenes():
 
 
 # ------------------------------------------------------------------------------
-# 2026-11-03：反无人机场景禁用固定轨迹 —— **从文档变成测试**
+# ：反无人机场景禁用固定轨迹 —— **从文档变成测试**
 #
-# 背景：`docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory` 在 2026-11-02
+# 背景：`docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory` 在
 # 17:12 就写死了硬规则（用户原话「各种无人机固定轨迹是用来确定之前流程的，反无人机场景
 # 直接禁止使用」），但**从未落地**：`air.yaml` 仍是 `Figure8Trajectory`，
 # `scenarios.yaml` 零覆盖，且没有任何测试守护。
-# 实测后果：已退役的 `air_fusion` 路径长期靠「八字偶然扫进量程」看见目标（占空比 42%），
+# 后果：已退役的 `air_fusion` 路径长期靠「八字偶然扫进量程」看见目标（占空比 42%），
 # 把一条**已被否决**的机制当成了主线依赖。
 #
 # 本测试把该规则变成可执行判据。**注意它的适用边界**（写在这里以免误读）：
 # * 规则针对**反无人机（counter-UAV）场景**的己方机参考来源；
 # * `Figure8Trajectory` 等预设轨迹**插件本身保留**（流程验证 / 回归基线仍可用），
 # 禁止的是「在反无人机场景里把它选为参考来源」；
-# * 2026-11-03 用户已裁定搜索能力取消、主线转真值目标指示 ——
+# * 用户已裁定搜索能力取消、主线转真值目标指示 ——
 # 因此本测试的**要求方向**是「显式声明」，不是「必须用 Hover」。
 # `HoverTrajectory` 与其它"不产生运动"的实现同等合法。
 # ------------------------------------------------------------------------------
@@ -864,7 +864,7 @@ def test_flow_validation_scene_may_use_preset_trajectory():
 
 
 # ------------------------------------------------------------------------------
-# ADR-0036（2026-11-10）：出生位是**地图属性**（`spawn_layout.per_map`）
+# ADR-0036：出生位是**地图属性**（`spawn_layout.per_map`）
 # ------------------------------------------------------------------------------
 def _spawn_layout_raw():
     with open(os.path.join(CONFIG_DIR, 'spawn_layout.yaml')) as f:
@@ -949,7 +949,7 @@ def test_spawn_layout_per_map_applies_for_dense_map():
 def test_dense_map_spawn_is_not_inside_collision_tier():
     """车出生位到最近障碍的净空必须 **> `d_collision` + 余量**，否则一启动就被判停车。
 
- ## 为什么需要这条（ADR-0047，2026-11-13）
+ ## 为什么需要这条（ADR-0047，）
 
  旧出生位 `(-34,-6)` 的车心到最近障碍只有 **1.75 m**，而安全层 `d_collision = 2.0 m`
  ⇒ 整链 20 次实跑 `TRACKING_SUCCESS` = **0/20**、`ticks_triggered` 5,420–7,176。

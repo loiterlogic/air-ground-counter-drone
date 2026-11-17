@@ -63,7 +63,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
                    effective_own=None, air_merged=None, cli_observe_yaw_mode='',
                    perception_path='truth', vision_plane=None, detector_backend=None):
     # `perception_path` / `vision_plane` / `detector_backend` 三个形参**保留但不再使用**：
-    # 视觉定位路径已于 2026-11-04 退役，manifest 对应字段恒写固定值（见 vision_plane_block）。
+    # 视觉定位路径已于 退役，manifest 对应字段恒写固定值（见 vision_plane_block）。
     # 保留形参是为了不改既有调用点的签名（w6.launch / w6_geometry_check 等）。
     _ = (perception_path, vision_plane, detector_backend)
     """产出 manifest dict（身份与入口名一致 + 完整展开节点 + 生效参数）。
@@ -160,13 +160,13 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
                 'air_present', 'goal_follow_target', 'goal_x', 'goal_y', 't_max_s')},
             'intruder_driver': {k: merged.get('intruder_driver', {}).get(k) for k in (
                 'motion', 'speed_mps', 'radius_m')},
-            # H0（2026-11-02）：巡航高度**实际生效值 + 来源**。`cruise_alt_m` 是唯一权威输入；
+            # H0：巡航高度**实际生效值 + 来源**。`cruise_alt_m` 是唯一权威输入；
             # 场景/基参未给时回落弃用别名 `alt_m`（与 intruder_driver 的解析规则同口径）。
             # 同时显式登记**该值的参考基准**，避免下游把"相对 episode 原点的增量"误当世界 ENU 高度。
             'cruise_altitude': cruise_altitude_block(merged, info, effective_spawn),
             # H0 ：空中机**观测偏航实际生效值 + 来源**（场景默认 / CLI 覆盖 / air.yaml 缺省）。
             'observe_yaw_mode': observe_yaw_block(info, air_merged, cli_observe_yaw_mode),
-            # 视觉定位路径已于 2026-11-04 退役：两键**保留、值固定**（schema 不漂移；
+            # 视觉定位路径已于 退役：两键**保留、值固定**（schema 不漂移；
             # 见 vision_plane_block 文件头）。
             'perception_path': 'truth',
             'vision_plane': vision_plane_block(),
@@ -177,7 +177,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
                 'master_seed': seed,
                 'px4_sim_seeds': px4_seeds,
             },
-            # `sensors_file` 随 `perception` 轴退役（2026-11-06）：保留键、值固定为
+            # `sensors_file` 随 `perception` 轴退役：保留键、值固定为
             # 退役标记（规范 schema 不漂移），使新旧 run 仍可直接对比，且审查
             # 一眼能看出本 run 不使用任何传感器通道变体（而非"忘了记"）。
             'sensors_file': 'retired:perception-axis',

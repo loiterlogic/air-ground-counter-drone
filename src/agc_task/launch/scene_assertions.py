@@ -113,12 +113,12 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
     # ADR-0014 不变量：**已授权射击**的场景必须关闭「跟踪里程碑即终态」——
     # 否则 `capture_adjudicator` 的交火窗口（`task_state == GROUND_APPROACH`）会在
     # `TRACKING_SUCCESS` 锁存时被提前关闭，捕获（`INTERCEPT_CONFIRMED/CAPTURE_NET`）**永不发生**
-    # （实测 s08 协同臂 20/20 落 TRACKING_SUCCESS）。此断言把该配置矛盾挡在启动前。
+    # （ s08 协同臂 20/20 落 TRACKING_SUCCESS）。此断言把该配置矛盾挡在启动前。
     authorized = bool((merged.get('capture_adjudicator') or {}).get('interception_authorized', False))
     milestone_terminal = bool(
         (merged.get('task_manager') or {}).get('tracking_milestone_is_terminal', True))
     res['capture_authorized_requires_nonterminal_milestone'] = (not authorized) or (not milestone_terminal)
-    # H0（2026-11-02）：巡航高度必须**配置文件且合法**——两个同值参数各自承担语义正是 H0 要消除的歧义。
+    # H0：巡航高度必须**配置文件且合法**——两个同值参数各自承担语义正是 H0 要消除的歧义。
     # 与 `intruder_driver._resolve_cruise_alt` 同判据，此处**启动前**就挡住，避免跑到半程才崩。
     _ca = cruise_altitude_block(merged, info, effective_spawn)
     res['cruise_altitude_single_valid_source'] = bool(

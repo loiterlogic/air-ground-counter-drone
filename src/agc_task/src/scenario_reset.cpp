@@ -71,7 +71,7 @@ public:
     // （ADR-0007）：作业区边界（map_*）与静态障碍清单（obstacle_*）的**配置文件**为
     // `agc_sim/config/world_geometry.yaml`，由 w6_composition 派生注入；此处默认值
     // **仅**为 standalone 回退，不构成第二份配置文件（修改几何只改配置文件文件）。
-    // 2026-10-29 用户裁定作业区 80×80 → **100×100（origin −50,−50）**，回退默认值随之同步。
+    // 用户裁定作业区 80×80 → **100×100（origin −50,−50）**，回退默认值随之同步。
     map_x_min_ = declare_parameter<double>("map_x_min", -50.0);
     map_x_max_ = declare_parameter<double>("map_x_max", 50.0);
     map_y_min_ = declare_parameter<double>("map_y_min", -50.0);
@@ -471,7 +471,7 @@ private:
     reset_epoch_pub_->publish(msg);
   }
 
-  // ADR-0038：启动初始复位的**有界重试**。每次 tick 尝试一次 doReset()：
+  // ADR-0038：启动初始复位的**有界重试**。每次 tick 尝试一次 doReset：
   // * 成功 → 取消定时器 + 发布 ready=true（latched），此后不再重试；
   // * 失败 → 记次数并**节流**打印原因（gt_stale / car_set_pose_failed … 都在重试窗口内正常），
   // 继续下一拍；超过次数或墙钟上界 → 取消定时器 + 发布 ready=false + ERROR。

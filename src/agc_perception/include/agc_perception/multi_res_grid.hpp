@@ -1,6 +1,6 @@
 // multi_res_grid —— 高分辨率感知证据层 → 低分辨率规划层的**派生**规则（纯逻辑，不 include ROS）
 //
-// **为什么需要它**（本仓实测的表示能力上限）：
+// **为什么需要它**（本仓的表示能力上限）：
 // `dense_map` 的障碍是 box 0.6–1.2 m、cylinder r 0.25–0.40 m，而 `/agc/map` 只有 0.5 m 格。
 // 于是：
 //   * 直径 0.5–0.8 m 的小圆柱只覆盖 1–2 个格；
@@ -16,18 +16,18 @@
 //
 // **参照结论（决定了下面对聚合规则的取舍）**：
 //   * Nav2 的 `CostmapDownsampler` 只有 `max`（或 `use_min_cost_neighbor` 时的 `min`），
-//     且 `downsampling_factor` 是整数 —— 它回答的是"规划器用多粗的图跑得快"，不回答
+// 且 `downsampling_factor` 是整数 —— 它回答的是"规划器用多粗的图跑得快"，不回答
 //     "这一格实际被占了多少"。`max` 规则下，一个 0.25 m 子格（占 0.5 m 格 25% 面积）
-//     就能把整格判成致命占据，小障碍因此被**放大到整格**。
+// 就能把整格判成致命占据，小障碍因此被**放大到整格**。
 //   * RACER 的两级 `UniformGrid` 并**不**做 fine→coarse 聚合：粗级只是 `cidx*2` 的命名，
-//     每级各自按感知分辨率重数一遍。所以没有"现成的正确聚合规则"可抄。
+// 每级各自按感知分辨率重数一遍。所以没有"现成的正确聚合规则"可抄。
 //   * 没有任何参照实现存"子格占据比例"（0..1）—— 连续占据率是本仓的新设计，
-//     不是移植，因此**必须自己给判据**（见下面各函数的注释与单测）。
+// 不是移植，因此**必须自己给判据**（见下面各函数的注释与单测）。
 //
 // **三条语义严格分开**（对齐 Nav2 `cost_values.hpp` 的"占据 vs 代价"分离，
 // 并避免 ego-planner 把 `isKnownFree` 定义成"膨胀后为空"那种混淆）：
-//   * `occupancyRatio()`   —— 几何：这一格有多少比例被占（连续，评价用）；
-//   * `maxPoolOccupied()`  —— 规划：任一子格确认占据 ⇒ 整格占据（保守，规划用）；
+//   * `occupancyRatio`   —— 几何：这一格有多少比例被占（连续，评价用）；
+//   * `maxPoolOccupied`  —— 规划：任一子格确认占据 ⇒ 整格占据（保守，规划用）；
 //   * 膨胀在 `inflation_field.hpp`，**按米**，不在这里。
 
 #ifndef AGC_PERCEPTION__MULTI_RES_GRID_HPP_
@@ -158,7 +158,7 @@ bool maxPoolOccupied(
   return false;
 }
 
-// 粗层整图的占据率数组（0..1，行主序，尺寸 = coarseWidth()*coarseHeight()）。
+// 粗层整图的占据率数组（0..1，行主序，尺寸 = coarseWidth*coarseHeight）。
 //
 // 供评价 / 可视化：**这是"几何重建"的可读形式**，不是概率、不是规划输入。
 template<typename FineOccupied>
@@ -205,7 +205,7 @@ std::vector<uint8_t> maxPoolMap(const MultiResGeometry & geo, FineOccupied && fi
 //   * **概率次之**：有子格带证据但未跨门限时，报其中最可能的值。丢掉它会让
 //     "差一点就确认"的区域退化成 unknown，规划器失去"这里可疑"的信息。
 //   * **未知高于自由**：只要还有子格没看过，就不能对规划器承诺"这格确认安全"。
-//     把"部分未观测"折成 free 是对消费者的过度承诺（与 ADR-0035 的三态纪律一致）。
+// 把"部分未观测"折成 free 是对消费者的过度承诺（与 ADR-0035 的三态纪律一致）。
 //   * **全自由才报 0**：只有所有子格都确认空闲才写 0。
 //
 // **注意**：`1–99` 在本仓被消费者当 unknown（`planning_policy.hpp` 的
@@ -237,7 +237,7 @@ inline int8_t planningCellValue(const int8_t * children, int n)
 
 // 整图派生：细层四态快照 → 粗层四态快照。
 //
-// `fine` 是细层 `snapshot()` 的输出（尺寸必须等于 fine_width*fine_height）。
+// `fine` 是细层 `snapshot` 的输出（尺寸必须等于 fine_width*fine_height）。
 // 尺寸不符时返回空 vector（调用方据此走"全 unknown"回退），**不**静默产出半张图。
 inline std::vector<int8_t> planningSnapshot(
   const MultiResGeometry & geo, const std::vector<int8_t> & fine)

@@ -107,7 +107,7 @@ class IntruderDriver(Node):
         super().__init__('intruder_driver')
         self.ns_ = self.declare_parameter('px4_ns', 'px4_1').value
         self.motion_ = self.declare_parameter('motion', 'static').value
-        # ---- H0（2026-11-02）：巡航高度**单一权威输入** ----
+        # ---- H0：巡航高度**单一权威输入** ----
         # `cruise_alt_m` = 目标相对 **episode 原点** 的巡航高度（m，向上为正）；这是唯一有效来源。
         # `alt_m` 降级为**弃用别名**（旧配置/历史 run 兼容），仅在 `cruise_alt_m` 未显式给出时生效。
         # 二者**同时显式给出且不相等** → 拒绝启动：那正是 H0 要消除的"两个同值参数各自承担语义"。
@@ -170,9 +170,9 @@ class IntruderDriver(Node):
         self.jammed_ = False
         self.jam_on_us_ = None
         self.dt_ = 1.0 / self.rate_hz_
-        # H0-回归（2026-11-03）：**odom 未到达的静默超时**诊断。
+        # H0-回归：**odom 未到达的静默超时**诊断。
         # 病灶：`_tick` 在 `have_odom_/origins_` 未就绪时**静默 return**，节点看起来"活着"
-        # 却从不 ARM——s04 抬高度实测中目标机因此全程停在地面，而日志里**一条错误都没有**
+        # 却从不 ARM——s04 抬高度中目标机因此全程停在地面，而日志里**一条错误都没有**
         # （3 分钟 AIR_SEARCH 才被发现）。现改为：超时后周期性 WARN + 一次性 ERROR 说明原因。
         self.odom_deadline_s_ = 20.0      # 超过此秒数仍无 odom → ERROR（不自杀，只大声报）
         self.last_odom_warn_ = None
@@ -359,10 +359,10 @@ class IntruderDriver(Node):
 
     def _tick(self):
         # H0-回归：odom（或 episode 重锚后尚无 odom）未就绪时**不得静默 return**。
-        # 实测病灶：`px4_1` 的 uXRCE session 比 `intruder_driver` 启动晚约 3 s，
+        # 病灶：`px4_1` 的 uXRCE session 比 `intruder_driver` 启动晚约 3 s，
         # driver 先收到 latched epoch → `origins_=None`，随后在上百拍内收不到 odom，
         # `_tick` 每拍静默返回 → 永不 ARM → 目标机停地面，任务 3 分钟后才以 AIR_SEARCH 超时暴露。
-        # 2026-11-03 更正：旧注释以"垂直差 14 m > 量程 12 m ⇒ 感知恒盲"为**诊断特征**；
+        # 更正：旧注释以"垂直差 14 m > 量程 12 m ⇒ 感知恒盲"为**诊断特征**；
         # 量程改 30.0 后 √(26.17²+14²)=29.68 m 仍在量程内（余量 0.32 m），该特征**已失效**。
         # 目标未起飞的判定**只能**靠下面的 `have_odom` 错误日志，不得依赖感知致盲。
         if not self.have_odom_ or self.origins_ is None:

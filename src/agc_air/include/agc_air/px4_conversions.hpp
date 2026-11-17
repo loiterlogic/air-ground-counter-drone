@@ -129,7 +129,7 @@ class Px4TimeMapper
 public:
   /// 偏移跳变判定阈值（µs）：新观测的偏移与当前估计之差超过此值 → 判为**时间源尺度跳变**
   /// （典型 = uXRCE-DDS 桥时间同步把 PX4 时间戳推到墙上时钟尺度，而 ROS 侧是仿真时钟），
-  /// **直接重锚**而非 EMA 混合——否则旧估计会把新尺度稀释成**离奇时间戳**（实测曾产出
+  /// **直接重锚**而非 EMA 混合——否则旧估计会把新尺度稀释成**离奇时间戳**（曾产出
   /// `sec≈−1.7e9` / `sec≈+8.5e7` 的脏 stamp，令下游年龄门失效）。
   static constexpr double kReanchorJumpUs = 100000.0;  // 0.1 s
 
@@ -137,7 +137,7 @@ public:
   : alpha_(alpha), reanchor_jump_us_(reanchor_jump_us) {}
 
   /// 丢弃当前锚定 → 下一帧观测重新锚定。用于 **EKF 复位** / **时钟跳变** / **不可信映射自愈**
-  /// （实测：一次脏映射必须重锚，否则偏移被污染后会持续产出离奇 stamp）。
+  /// （一次脏映射必须重锚，否则偏移被污染后会持续产出离奇 stamp）。
   void reset()
   {
     valid_ = false;

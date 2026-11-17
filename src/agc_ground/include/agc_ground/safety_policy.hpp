@@ -6,7 +6,7 @@
 // 不接管任务状态。判据不是"某区域里有几个点"，而是「**能不能在进入之前停住**」——
 // 后者有物理量纲，可被真实差速车标定与重放。
 //
-// 为什么不用 Nav2 collision_monitor：它的 `process()` 只由 cmd_vel 回调触发、节点无定时器，
+// 为什么不用 Nav2 collision_monitor：它的 `process` 只由 cmd_vel 回调触发、节点无定时器，
 // 命令源从未发过命令时**一条速度都不发**；它也不检测自己输入是否陈旧。这两条在本层必须消失。
 
 #ifndef AGC_GROUND__SAFETY_POLICY_HPP_
@@ -115,7 +115,7 @@ inline const char * toString(SafetyState s)
 struct SafetyParams
 {
   // 三档距离（顺序不变量：emergency < collision < safety，见 ADR-0010）。
-  // 缺省值沿用 ADR-0010 已回填的实测标定 1.0 / 2.0 / 4.0 m。
+  // 缺省值沿用 ADR-0010 已回填的标定 1.0 / 2.0 / 4.0 m。
   double d_emergency{1.0};
   double d_collision{2.0};
   double d_safety{4.0};
@@ -139,7 +139,7 @@ struct SafetyParams
   double footprint_half_width{0.28545};
 
   // 制动模型：s_brake = |v|·t_react + v²/(2a)。
-  // 默认值 = 2026-11-13 实测标定（safety_dynamics_v1），与 `config/ground.yaml` 同值：
+  // 默认值 = 标定（safety_dynamics_v1），与 `config/ground.yaml` 同值：
   //   a = 3.2754 m/s²（v_max 阶跃到 0，取多次最小值 = 安全方向）
   //   t_react = 0.1841 s（安全层输出零速 → 真值开始减速，p95）
   // 与 YAML 不一致会让"改了配置却没生效"和"没改配置却变了行为"同样难查。
@@ -147,27 +147,27 @@ struct SafetyParams
   double t_react{0.1841};
 
   // 离散误差：扫掠闭包按半格膨胀后再取格（不得取 0）。
-  // 0.3536 = 0.5 m 格的**半格对角**；实测判停净空跨距 ≈ 1 个格，量化误差不得低估。
+  // 0.3536 = 0.5 m 格的**半格对角**；判停净空跨距 ≈ 1 个格，量化误差不得低估。
   double cell_epsilon{0.3536};
 
   // 判据阈值。
   // SLOW 的最低速度比例。**不得凭手感取小值**（改造前取 0.2）。
   //
   // 为什么：`SLOW` 把 v 与 ω **同比例**裁剪。横移 ≈ (v/ω)(1−cos ωT)：
-  // 比值 v/ω 不变，但 ω 变小让 (1−cos ωT) 变小。实测（2026-11-13，max_offset 标定台架）：
+  // 比值 v/ω 不变，但 ω 变小让 (1−cos ωT) 变小。（，max_offset 标定台架）：
   //   ratio=0.20 → 2 s 横移 **0.0002 / 0.030 / 0.048 m**（车基本不动，逃逸能力实质归零）
   //   ratio=1.00 → 0.956 / 1.153 / 0.769 m
   // 即：把速度裁到 20% 等于**取消横向逃逸能力**。对一个"兜底屏障"来说，
   // 那是把"躲开"变成"停死"——安全层的职责是停在障碍前，不是让车失去机动性。
   //
-  // 下限由 `slowRatioFloor()` 反解，并在启动期校验（低于下限即拒绝启动）。
+  // 下限由 `slowRatioFloor` 反解，并在启动期校验（低于下限即拒绝启动）。
   double slow_min_ratio{1.0};
 
   // —— 逃逸能力标定参数（用于反解 slow_min_ratio 的物理下限）——
   // `lateral_reach_required_m` = `rl.yaml` 的 `control.max_offset`（ADR-0046 裁定 0.65 m）。
   // 两处必须同值：不同就是"策略以为能做 A、安全层按 B 校验"的两套能力口径。
   // `lateral_window_s` = 反应窗口 T（ADR-0010：2.0 s，**未**为迁就能力主张而放宽）。
-  // `lateral_eff_ratio` = 实测横移 / 同轮理想圆弧（0.68 / 0.82 / 0.55，取最小值 0.55）。
+  // `lateral_eff_ratio` = 横移 / 同轮理想圆弧（0.68 / 0.82 / 0.55，取最小值 0.55）。
   double lateral_reach_required_m{0.65};
   double lateral_window_s{2.0};
   double lateral_eff_ratio{0.55};
@@ -185,7 +185,7 @@ struct SafetyParams
 
 // SLOW 比例的下限：**由逃逸能力反解**，不是手感值（自由函数，供校验与成员共用）。
 //
-// 理想圆弧横移 L(r) = (v_cap/ω_cap)·(1 − cos(r·ω_cap·T))；`eff` 是实测折扣（侧滑削刮）。
+// 理想圆弧横移 L(r) = (v_cap/ω_cap)·(1 − cos(r·ω_cap·T))；`eff` 是折扣（侧滑削刮）。
 // 要求 L(r)·eff ≥ required，二分求最小 r。换底盘 / 换窗口 / 改 max_offset 时自动跟随，
 // 不让一个陈旧常数静默失效。
 inline double computeSlowRatioFloor(const SafetyParams & p)
@@ -236,7 +236,7 @@ inline std::string validateParams(const SafetyParams & p)
   if (!(p.a_brake > 0.0)) {return "a_brake must be > 0";}
   if (!(p.t_react >= 0.0)) {return "t_react must be >= 0";}
   if (!(p.cell_epsilon >= 0.0)) {return "cell_epsilon must be >= 0";}
-  // 允许取 1.0：那表示"实测横向能力贴着要求，SLOW 不再降速"（诚实表达，不是 bug）。
+  // 允许取 1.0：那表示"横向能力贴着要求，SLOW 不再降速"（诚实表达，不是 bug）。
   // 拒绝的是 >1（那会把速度放大，超出"只裁不造"）与 <=0（等于停车，语义应走 STOP）。
   if (!(p.slow_min_ratio > 0.0) || p.slow_min_ratio > 1.0) {
     return "slow_min_ratio must be in (0, 1]";
@@ -430,9 +430,9 @@ public:
   // SLOW 比例的下限：**由逃逸能力反解**，不是手感值。
   //
   // 理想圆弧横移：L(r) = (v_max/ω_max)·(1 − cos(r·ω_max·T))，r 是线/角同比例裁剪系数。
-  // 实测折扣 `lateral_eff_ratio` 把理想值打折（侧滑削刮）。要求
+  // 折扣 `lateral_eff_ratio` 把理想值打折（侧滑削刮）。要求
   //     L(r) · eff ≥ required
-  // 的最小 r 就是 `slowRatioFloor()`。二分求解，不写死数字 —— 换底盘 / 换窗口 /
+  // 的最小 r 就是 `slowRatioFloor`。二分求解，不写死数字 —— 换底盘 / 换窗口 /
   // 改 max_offset 时它会自动跟随，而不是让一个陈旧常数静默失效。
   double slowRatioFloor() const {return computeSlowRatioFloor(params_);}
 
@@ -473,7 +473,7 @@ public:
     }
 
     // ③ 输入存在性闸：什么都没收到 = 启动期；缺哪一项就报哪一项（不合并成一句"没数据"，
-    //    否则补链路的调参方向会被掩盖）。
+    // 否则补链路的调参方向会被掩盖）。
     if (!in.has_command && !in.has_body && !in.has_map) {
       out.state = SafetyState::kStartup;
       out.reason = "no inputs yet";
@@ -731,7 +731,7 @@ private:
     // **搜索区 = 扫掠闭包 ∪ 当前位姿的 d_safety 邻域**。
     // 只搜扫掠闭包是不够的：距离档（SLOW / STOP_COLLISION / STOP_EMERGENCY）由"车体外缘到
     // 最近障碍的距离"定档，而该距离在低速时**远大于**制动距离 —— 只搜闭包会让"前方 3 m 有柱、
-    // 我正慢慢挪"被判成 PASS（实测：v=0.5 时制动距离 0.29 m，柱子根本不在搜索区里）。
+    // 我正慢慢挪"被判成 PASS（v=0.5 时制动距离 0.29 m，柱子根本不在搜索区里）。
     // 两件事必须分开量：**净空**看邻域，**可停性**只看扫掠区。
     const double search_r = p.d_safety + r_fp;
     min_x = std::min(min_x, in.body.x - search_r);
@@ -842,13 +842,13 @@ private:
     // 为什么不能再用各向同性的 `d_min_m` 定档（ADR-0047）：`d_min_m` 是"车体外缘到
     // **任意方向**最近阻挡格"的距离。用它当停车判据等于给车套一个**各向同性的圆形禁行区**：
     // 侧面 2 m 外有个柱子，即使车正笔直沿走廊走、永远不会碰到它，也会被判 `STOP_COLLISION`。
-    // 实测后果（`dense_map`，面积覆盖仅 7.2%、相邻间隙中位数 4.54 m、车宽仅 0.57 m）：
+    // 后果（`dense_map`，面积覆盖仅 7.2%、相邻间隙中位数 4.54 m、车宽仅 0.57 m）：
     // 出生点侧向净空 1.75 m ⇒ 一启动即零速，整链 0 次到达。**几何上能过，判据不让过。**
     //
-    // 口径（用户 2026-11-13 裁定）：
+    // 口径（用户 裁定）：
     // * 前方：按**当前运动方向**上的纵向间隙量（车体宽度带内），与 `d_collision` 比；
     // * 侧方：**不参与**定档 —— 它只在"当前转向/旋转会扫到它"时才生效，
-    //   而那条路径已由上面的制动扫掠（含 ω 引起的偏航变化与纯旋转）覆盖；
+    // 而那条路径已由上面的制动扫掠（含 ω 引起的偏航变化与纯旋转）覆盖；
     // * 原地旋转：扫掠位姿里 `psi` 随 ω 变化，纯旋转时 `travelled=0` 但朝向在转，
     //   ⇒ 车角扫到障碍仍判 `swept_blocked`（既有用例 `PureRotationIsAlsoConstrained` 守此）。
     //
@@ -910,7 +910,7 @@ private:
 
   // 由几何量定档（不含迟滞）。
   //
-  // **定档用方向化净空 `d_corridor`，不用各向同性的 `d_min_m`**（ADR-0047，用户 2026-11-13 裁定）。
+  // **定档用方向化净空 `d_corridor`，不用各向同性的 `d_min_m`**（ADR-0047，用户 裁定）。
   // `d_collision = 2.0 m` 的**数值与安全保证不变**，变的只是它**度量什么**：
   // 从"车周围 2 m 内有任何障碍就停"改为"沿当前运动方向、车体宽度带内，进入障碍前够不够停"。
   // 侧方障碍不再单独触发停车 —— 它只在当前转向/旋转会扫到它时才生效，而那条路径由
@@ -925,7 +925,7 @@ private:
     // `d_corridor_m < 0` = 车体宽度带内**没有任何阻挡** ⇒ 前方净空为**无穷**，
     // 距离档（emergency / collision / slow）一律不成立。这一点必须显式表达：
     // 若退化去用各向同性的 `d_iso`，侧方 1.2 m 外的柱子照样会把车判成停车档，
-    // 本次变更就等于没做（实测：穿缝用例报 `corridor d=0.866 < emergency`，
+    // 本次变更就等于没做（穿缝用例报 `corridor d=0.866 < emergency`，
     // 而 0.866 正是侧方障碍的各向同性距离）。
     const bool corridor_known = (sw.d_corridor_m >= 0.0);
     const bool stationary = std::fabs(v) <= 1e-6 && std::fabs(w) <= 1e-6;
@@ -1007,13 +1007,13 @@ private:
       // 恢复门槛用**方向化**净空（ADR-0047）：侧方障碍不应把车永久钉在降级态。
       //
       // `d_corridor_m < 0` 有**两个**互斥含义，必须区分，否则会造出"永远恢复不了"的死锁
-      // （实测踩过：新出生位朝 +x 时走廊带内无阻挡 ⇒ -1，而旧代码把它当成"没有走廊数据"
-      //  退化去用 `d_min_m = 4.00`，永远达不到 `d_recover_pass = 4.5` ⇒ 状态锁在 STOP_COLLISION）：
+      // （踩过：新出生位朝 +x 时走廊带内无阻挡 ⇒ -1，而旧代码把它当成"没有走廊数据"
+      // 退化去用 `d_min_m = 4.00`，永远达不到 `d_recover_pass = 4.5` ⇒ 状态锁在 STOP_COLLISION）：
       // * 有运动方向时：**走廊带内无阻挡** = 前方净空**无穷** ⇒ 直接满足恢复门槛；
       // * 静止时（v≈0 ∧ w≈0）：走廊无定义，退化为各向同性 `d_min_m`。
       // **不要用 `sw.diag.v_raw` 判静止**：那是 `SafetyDecision::diag` 的字段，
       // `SweepResult::diag` 里**从未被赋值**（恒 0）⇒ `stationary` 恒为 true ⇒
-      // 恢复永远退化用各向同性（实测：变异测试抓不住、真实图上锁死）。
+      // 恢复永远退化用各向同性（变异测试抓不住、真实图上锁死）。
       // 静止判据取 `sw.cmd_v` / `sw.cmd_w`（`evaluateSweep` 写入的输入命令）。
       const bool stationary = std::fabs(sw.cmd_v) <= 1e-6 && std::fabs(sw.cmd_w) <= 1e-6;
       double d = 0.0;
@@ -1052,7 +1052,7 @@ private:
       d.out_w = 0.0;
       prev_state_ = d.state;
       // **不得**在这里清恢复计数：`applyHysteresis` 返回的"仍在降级态"本身就带着
-      // "已连续满足 N 拍"的进度，在这里清零会让恢复永远停在 1/N（实测过）。
+      // "已连续满足 N 拍"的进度，在这里清零会让恢复永远停在 1/N（过）。
       // 计数只在 `applyHysteresis` 的 else 分支（条件不成立 / 已不在降级态）里复位。
       return d;
     }

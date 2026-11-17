@@ -2,7 +2,7 @@
 //
 // 职责只有两件：
 //   1. 把 `/agc/map` 的 `data/width/height/resolution/origin/frame` 包成一个只读视图，
-//      提供世界↔栅格的确定性转换与边界判定；
+// 提供世界↔栅格的确定性转换与边界判定；
 //   2. 算出**地图签名**，供重规划判据使用（双判据，见下）。
 //
 // ## 为什么快照不需要拷贝
@@ -18,7 +18,7 @@
 // 「只计 lethal 格」。但那套口径服务的是 costmap 的 `static_layer`，且它有一个**盲点**：
 // 未知格被探索成自由格时，lethal 集**完全不变**，签名不动 → 永不触发重规划。
 //
-// 实测（`dense_map`，UAV 已知半径 10 → 28.28 m 六步推进）：
+// （`dense_map`，UAV 已知半径 10 → 28.28 m 六步推进）：
 //
 // ```text
 // known_r=10.0 → free= 2999  blocked=1448  unknown=35553
@@ -29,11 +29,11 @@
 // 也就是说：只计阻挡格时，「等地图探索出来就能补上」这件事**永远不会被触发**。
 //
 // 所以本文件同时给出两个量：
-//   * `blocked_signature()` —— 只计阻挡档（`kInscribed` + `kLethal`）的 FNV-1a 哈希；
-//   * `free_cell_count()`  —— 已知自由（`kFree`）的格数。
+//   * `blocked_signature` —— 只计阻挡档（`kInscribed` + `kLethal`）的 FNV-1a 哈希；
+//   * `free_cell_count`  —— 已知自由（`kFree`）的格数。
 //
 // 重规划判据 = 「阻挡签名变」**或**「自由格数变化超过阈值」。后者才感知探索推进。
-// 阈值取 200 格：实测探索步进的自由格增量是 +1876 / +2153 / +2228 / +2403 / +1433，
+// 阈值取 200 格：探索步进的自由格增量是 +1876 / +2153 / +2228 / +2403 / +1433，
 // 而 `publish_deadband=5` 的量化噪声每帧只动几十格 —— 两者差一个数量级，判别力充足。
 
 #ifndef AGC_GROUND__OCCUPANCY_GRID_VIEW_HPP_
@@ -161,8 +161,8 @@ inline std::string fnv1aBytes(const std::vector<int8_t> & data)
 // 那类变化对规划是**实质**的，不该被签名忽略。
 //
 // **为什么不计 `kCost` / `kFree` / `kUnknown`**：这三档的翻转是探索与量化的常态，
-// 计进去就是 ADR-0013 当年实测的「每回合 23.7 次伪触发重规划」。
-// 探索推进由 `free_cell_count()` 单独承载（见文件头）。
+// 计进去就是 ADR-0013 当年的「每回合 23.7 次伪触发重规划」。
+// 探索推进由 `free_cell_count` 单独承载（见文件头）。
 inline std::string blockedSignature(const GridView & g)
 {
   std::vector<int8_t> blob;
@@ -230,7 +230,7 @@ inline MapSignature computeMapSignature(const GridView & g)
 // 重规划判据：阻挡集变 **或** 已知自由面积变化超阈值。
 //
 // **阈值为什么必须存在**：`publish_deadband=5` 的量化 + 单帧毛刺会让自由格数抖动
-// 几十格；不设阈值就是伪触发重规划。实测探索步进的增量是 +1433..+2403 格，
+// 几十格；不设阈值就是伪触发重规划。探索步进的增量是 +1433..+2403 格，
 // 与噪声差一个数量级（见文件头）。
 inline bool signatureChanged(
   const MapSignature & a, const MapSignature & b, int free_delta_cells)

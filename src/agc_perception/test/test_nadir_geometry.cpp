@@ -93,7 +93,7 @@ TEST(NadirGeometry, CenterPixelHitsNadir)
   EXPECT_NEAR(g.z, 0.0, 1e-9);
 }
 
-// 2. 边缘像素对称（轴映射经 gz GUI 实测标定：u↔v 互换 + 双符号反转）
+// 2. 边缘像素对称（轴映射经 gz GUI 标定：u↔v 互换 + 双符号反转）
 //    +Δu → world −y，+Δv → world −x。
 TEST(NadirGeometry, OffCenterPixelsAreSymmetric)
 {
@@ -140,9 +140,9 @@ TEST(NadirGeometry, YawRotatesImageFrame)
   EXPECT_NEAR(a.x, (14.0 + kCamMountZ) * du / k.fx, 1e-6);
 }
 
-// 4b. gz GUI 实测靶点复现（最硬判据）：相机 (0,0,14) 正俯视，障碍顶面中心
+// 4b. gz GUI 靶点复现（最硬判据）：相机 (0,0,14) 正俯视，障碍顶面中心
 //     world (2,1,z=1) 落在 labels_map 像素 (299,199)，内参 f=268.6 cx=320 cy=240。
-//     因正俯视只看到顶面，投影按 z=0 平面会略有透视差，误差应 < 0.3 m。
+// 因正俯视只看到顶面，投影按 z=0 平面会略有透视差，误差应 < 0.3 m。
 TEST(NadirGeometry, GuiMeasuredTargetReproduced)
 {
   const CamIntrinsics k = defaultK();
@@ -253,7 +253,7 @@ TEST(NadirGeometry, AggregateObbSeparatesComponentsAndDropsNoise)
 }
 
 // ---------------------------------------------------------------------------------
-// 10. 深度反投影（2026-11-08 起的主路径）：轴向深度 → world 3D 点
+// 10. 深度反投影（起的主路径）：轴向深度 → world 3D 点
 // ---------------------------------------------------------------------------------
 
 // 正下视：相机在 (0,0,H) 时，中心像素深度 = H ⇒ 落点 (0,0,0)。
@@ -308,7 +308,7 @@ TEST(NadirGeometry, WallPointsStayAtWallNotSmearOutward)
   // 墙顶某点的真实 3D 位置 → 反推它应落在哪个像素、深度是多少
   // （用 pixelToGround 无法反推，这里直接构造：取该点相对相机的向量）
   const Vec3 rel{wall_x, 0.0, wall_top - camH};
-  // body_p = rel；p_cam 由实测轴映射的逆：(p_cam.x, p_cam.y, p_cam.z) = (−body.y, −body.x, −body.z)
+  // body_p = rel；p_cam 由轴映射的逆：(p_cam.x, p_cam.y, p_cam.z) = (−body.y, −body.x, −body.z)
   const double d = -rel.z;                       // 轴向深度（光轴朝下）
   const double u = k.cx + k.fx * (-rel.y) / d;   // p_cam.x = −body.y
   const double v = k.cy + k.fy * (-rel.x) / d;   // p_cam.y = −body.x
@@ -370,7 +370,7 @@ TEST(NadirGeometry, AssociationKeepsIdWhenCentroidJitters)
   std::vector<TrackState> tracks(1);
   tracks[0].x = 10.0;
   tracks[0].y = 5.0;
-  // 质心抖 0.3 m（实测量级），远小于 1.5 m 门
+  // 质心抖 0.3 m（量级），远小于 1.5 m 门
   const std::vector<std::pair<double, double>> obs{{10.3, 5.1}};
   const auto a = associateNearest(obs, tracks, 1.5);
   ASSERT_EQ(a.size(), 1u);
@@ -423,7 +423,7 @@ TEST(NadirGeometry, AngleSmoothingTakesShortestArc)
 }
 
 // 关联表不变式：tracks 与 id 必须等长，且连续多帧不得膨胀。
-// 这条守的是一个**实测崩溃**：next_tracks(size) 预填 + push_back 会让表每帧翻倍、
+// 这条守的是一个**崩溃**：next_tracks(size) 预填 + push_back 会让表每帧翻倍、
 // 与 id 表错位，越界读到垃圾字符串 → FastCDR 序列化抛
 // "The string contains null characters"、节点 abort（表现为"跳变没了，障碍也没了"）。
 TEST(NadirGeometry, AssociationTableDoesNotGrowAcrossFrames)
@@ -579,7 +579,7 @@ TEST(NadirGeometry, TrackIdWindowTablesStayAligned)
 }
 
 // =================================================================================
-// 批次 2（2026-11-08 用户裁定 Q8）：z 直方图剔除侧墙
+// 用户裁定：z 直方图剔除侧墙
 // =================================================================================
 //
 // **为什么需要**：正下视画面里一栋楼同时有**屋顶**（稳定、就是它的足迹）与**侧墙**
@@ -679,11 +679,11 @@ TEST(NadirGeometry, RoofBandThresholdIsRatioWithFloor)
 }
 
 // =================================================================================
-// 批次 2b（2026-11-08 用户裁定 Q26）：min_area 从像素改成**物理尺寸**
+// 用户裁定：min_area 从像素改成**物理尺寸**
 // =================================================================================
 //
 // **为什么**：`min_area_px` 的单位是像素，但它的物理含义是"最小可测障碍尺寸"。
-// 一旦相机分辨率或飞行高度可变（Q24 的自主定高），固定像素数会让判据**随高度漂移**：
+// 一旦相机分辨率或飞行高度可变（的自主定高），固定像素数会让判据**随高度漂移**：
 // 飞低了 GSD 变小，同样的像素门限对应更小的物理尺寸 → 突然多出一堆 0.05 m 的碎片。
 // 改成物理量 + 运行时换算，判据才稳定。
 
@@ -725,17 +725,17 @@ TEST(NadirGeometry, MinAreaPxRejectsDegenerateInput)
 }
 
 // ---------------------------------------------------------------------------------
-// 点池（2026-11-09 性能修复）：collectComponentPoints + aggregateObbs(ComponentPoints)
+// 点池（性能修复）：collectComponentPoints + aggregateObbs(ComponentPoints)
 // ---------------------------------------------------------------------------------
 //
 // 背景：改造前 `aggregateObbs` 对**每个连通域各扫全图两遍**，O(C·N²)。
-// 640×480 下 C 小、N² 小，掩盖了它；1152² 下实测 C=30 就要 89 ms（10 Hz 预算 100 ms）。
+// 640×480 下 C 小、N² 小，掩盖了它；1152² 下 C=30 就要 89 ms（10 Hz 预算 100 ms）。
 // 修复后一次 CC + 一次全图扫描，成本与 C 解耦。
 //
 // 这一组测试守两件事：
 //   1. **等价性** —— 点池版必须与"逐域扫描"版输出逐字段相同（不能为提速改语义）；
 //   2. **不随 C 退化** —— 点池的 raw_pixels 与"所有达标连通域像素之和"一致，
-//      且聚合成本不因 C 增大而膨胀（用计数断言，不测时间：单测里计时不可靠）。
+// 且聚合成本不因 C 增大而膨胀（用计数断言，不测时间：单测里计时不可靠）。
 
 namespace
 {
@@ -976,7 +976,7 @@ TEST(NadirGeometry, PointPoolCostIndependentOfComponentCount)
 }
 
 // ---------------------------------------------------------------------------------
-// 地面画幅与遮挡阴影（2026-11-09 用户裁定 Q7/Q13/Q14/Q16/Q17）
+// 地面画幅与遮挡阴影（用户裁定 //）
 // ---------------------------------------------------------------------------------
 //
 // 这一组守两件事：
@@ -1018,7 +1018,7 @@ TEST(FootprintGeometry, NonSquareSensorYieldsRectangularFootprint)
   using agc_perception::footprintFromCamera;
   // 640×480：4:3 ⇒ 画幅是矩形，不是正方形（旧口径的坑）。
   //
-  // **比例是 480/640 = 0.75，不是 640/480**：实测轴映射把图像 u（宽）映到 world
+  // **比例是 480/640 = 0.75，不是 640/480**：轴映射把图像 u（宽）映到 world
   // **y**、v（高）映到 world **x**（`opticalRayToBody` 的 u↔v 互换，见 GUI 靶点标定）。
   // 改造前的画幅公式直接拿 `width` 当 x 方向半宽，等于**没有套这个轴映射** ——
   // 1152² 时看不出来（宽高相同），换成 4:3 就会把画幅算成转置的。
@@ -1102,11 +1102,11 @@ TEST(FootprintGeometry, LowObstacleLeavesRoomBeyondShadowButTallOneDoesNot)
   EXPECT_GT(tall_far, edge) << "高楼后面不应有可见区";
 }
 
-// 判据（2026-11-09 实测 bug 的防复活闸门）：**足迹点必须与 OBB 共用同一份屋顶带掩码**。
+// 判据（ bug 的防复活闸门）：**足迹点必须与 OBB 共用同一份屋顶带掩码**。
 //
 // 改造前：`aggregateObbs` 内部过滤侧墙（只影响 OBB），而 `publishFootprints`
 // 发的是点池里的**全部点** ⇒ 侧墙点被逐点栅格化。侧墙点投影到地面外扩 `H/(H−h)`
-// （9 m 高的楼 2.74×、10.55 m 的 3.86×），实测误覆盖散布到离障碍 1–24 格。
+// （9 m 高的楼 2.74×、10.55 m 的 3.86×），误覆盖散布到离障碍 1–24 格。
 TEST(NadirGeometry, PointPoolKeptMaskExcludesSideWall)
 {
   const int W = 200, H = 200;
@@ -1181,11 +1181,11 @@ TEST(NadirGeometry, PointPoolKeptPixelsMatchesMask)
   EXPECT_EQ(cp.kept_pixels, n) << "kept_pixels 必须等于掩码里 1 的个数";
 }
 
-// 判据（2026-11-09 实测 bug 的防复活闸门）：**carve 途经障碍格时不得打 miss**。
+// 判据（ bug 的防复活闸门）：**carve 途经障碍格时不得打 miss**。
 //
 // 不加这个，宽障碍会被自己的 carve 擦掉：14.5 m 宽的楼在 15 m 处占 51.6°
 // （512 箱里 73 个），而每箱只射一条到**最近点**，楼宽方向上的其余格会被射线
-// 穿过 ⇒ 实测 **69.6% 的可见真值障碍被标成 free**，覆盖率因此只有 0.29。
+// 穿过 ⇒  **69.6% 的可见真值障碍被标成 free**，覆盖率因此只有 0.29。
 TEST(LogOddsCarve, ObstacleCellsAreNotErasedByTheirOwnRay)
 {
   agc_perception::LogOddsGrid g;
@@ -1196,7 +1196,7 @@ TEST(LogOddsCarve, ObstacleCellsAreNotErasedByTheirOwnRay)
   const int W = 100;
   std::vector<char> obstacle(static_cast<size_t>(W * 100), 0);
   for (int y = 30; y < 70; ++y) {
-    // **2026-11-09**：每格每帧一次 ⇒ 打满必须跨帧。
+    // ****：每格每帧一次 ⇒ 打满必须跨帧。
     // **ADR-0039 补正**：确认门按**地图帧**计数，两个时钟必须一起推进，
     // 否则 `map_frame_hits_` 恒为 1，墙永远到不了 occupied（本用例的前提失效）。
     for (int f = 1; f <= 8; ++f) {
@@ -1255,7 +1255,7 @@ TEST(LogOddsCarve, ObstacleCellsAreNotErasedByTheirOwnRay)
   for (int y = 30; y < 70; ++y) {
     if (a2[static_cast<size_t>(y) * W + 50] == 100) {++occ2;}
   }
-  // **2026-11-09 行为升级**：现在射线遇到**已判为 occupied** 的格就停
+  // ** 行为升级**：现在射线遇到**已判为 occupied** 的格就停
   // （不再依赖外部掩码）。所以这个反例的期望从"会被擦掉"反转为"也不会被擦掉"——
   // 这不是判据放松，而是修复更强了：连历史累积的障碍格也保护住了。
   EXPECT_EQ(occ2, 40) << (
@@ -1264,7 +1264,7 @@ TEST(LogOddsCarve, ObstacleCellsAreNotErasedByTheirOwnRay)
 }
 
 // 判据：射线必须**被障碍挡住**，不能穿过它去擦后面的格。
-// 这是覆盖率的最大杀手 —— 实测覆盖率曲线在 3 s 达峰 0.29 后一路下滑（地图先建后毁）。
+// 这是覆盖率的最大杀手 —— 覆盖率曲线在 3 s 达峰 0.29 后一路下滑（地图先建后毁）。
 TEST(LogOddsCarve, RayStopsAtOccupiedCellAndDoesNotEraseBehind)
 {
   agc_perception::LogOddsGrid g;
@@ -1273,7 +1273,7 @@ TEST(LogOddsCarve, RayStopsAtOccupiedCellAndDoesNotEraseBehind)
   const int W = 100;
 
   // 墙在 x=50，墙后 x=60 放一个"目标格"（先打满 hit，模拟它曾被观测为障碍）。
-  // **2026-11-09**：证据单位改为"每格每帧一次"，打满必须**跨帧**。
+  // ****：证据单位改为"每格每帧一次"，打满必须**跨帧**。
   for (int f = 1; f <= 8; ++f) {
     g.beginFrame(f);
     // **ADR-0039 补正**：确认门按**地图帧**计数，两个时钟必须一起推进。
@@ -1297,7 +1297,7 @@ TEST(LogOddsCarve, RayStopsAtOccupiedCellAndDoesNotEraseBehind)
 }
 
 // =================================================================================
-// 2026-11-09：相机几何单一来源 + 时间同步 + 视野外不衰减
+// ：相机几何单一来源 + 时间同步 + 视野外不衰减
 // =================================================================================
 //
 // 这一组守的是"**两个节点不得各算一套相机几何**"这条不变式。
@@ -1348,7 +1348,7 @@ TEST(FootprintGeometry, FootprintRotatesWithCameraYaw)
   const auto fp0 = footprintFromCamera(p, k, 640, 640);
   ASSERT_TRUE(fp0.valid);
   // 无 yaw：四角是**轴对齐**的（|x| = half_x、|y| = half_y）。
-  // 具体象限由实测轴映射决定（图像左上角 → world +x/+y），这里不假设符号。
+  // 具体象限由轴映射决定（图像左上角 → world +x/+y），这里不假设符号。
   for (int i = 0; i < 4; ++i) {
     EXPECT_NEAR(std::fabs(fp0.corners[i].x), fp0.half_x, 1e-9) << "i=" << i;
     EXPECT_NEAR(std::fabs(fp0.corners[i].y), fp0.half_y, 1e-9) << "i=" << i;
@@ -1485,7 +1485,7 @@ TEST(LogOdds, MaskedDecayLeavesOutsideCellsAlone)
   EXPECT_LT(g.probAt(1), 0.99) << "视野内的格仍必须能衰减";
 }
 
-// 判据：`decayMiss()`（无掩码）必须与旧口径逐值等价（单测与对照依赖它）。
+// 判据：`decayMiss`（无掩码）必须与旧口径逐值等价（单测与对照依赖它）。
 TEST(LogOdds, UnmaskedDecayEqualsLegacyBehaviour)
 {
   agc_perception::LogOddsGrid a, b;
@@ -1553,10 +1553,10 @@ TEST(NadirGeometry, FragmentMergeJoinsNearbyConsistentPieces)
   EXPECT_EQ(cp_off.points.size(), 100u) << "关闭合并后只应有母体的 100 个点";
 }
 
-// 判据（2026-11-09 修正的防复活闸门）：**可信测量半径必须由高度+内参派生**，
+// 判据（修正的防复活闸门）：**可信测量半径必须由高度+内参派生**，
 // 且必须**小于**倾斜画幅的包围盒 —— 否则 carve 会射到视场外去擦真值障碍。
 //
-// 实测踩过的坑：倾斜 2° 时画幅 bbox 半宽从 30.0 涨到 32.5 m、四角最远 46 m，
+// 踩过的坑：倾斜 2° 时画幅 bbox 半宽从 30.0 涨到 32.5 m、四角最远 46 m，
 // 而真实可信半宽只有 30 m。carve 射到几何画幅边界 ⇒ 911 个真值障碍格被标 free，
 // 其中 86% 从未进入过任何一帧画幅。
 TEST(FootprintGeometry, TrustedRadiusIsDerivedNotHardcoded)
@@ -1592,7 +1592,7 @@ TEST(FootprintGeometry, TrustedRadiusIsSmallerThanTiltedFootprintBbox)
   const double H = 14.0;
   CamPose p;
   p.body_pos = {0.0, 0.0, H};
-  // pitch = 2°（实测悬停姿态量级）
+  // pitch = 2°（悬停姿态量级）
   const double th = 2.0 * M_PI / 180.0;
   p.body_q = Quat{0.0, std::sin(th / 2.0), 0.0, std::cos(th / 2.0)};
 
@@ -1612,9 +1612,9 @@ TEST(FootprintGeometry, TrustedRadiusIsSmallerThanTiltedFootprintBbox)
     << "正下视时画幅半宽应等于可信半径/edge_ratio（同一恒等式）";
 }
 
-// 判据（2026-11-09 修正的防复活闸门）：**大前倾/退化画幅必须被判为不可信**。
+// 判据（修正的防复活闸门）：**大前倾/退化画幅必须被判为不可信**。
 //
-// 实测踩过的坑：过渡段无人机大幅前倾时画幅算出 123.9×188.2 m（俯仰约 18°），
+// 踩过的坑：过渡段无人机大幅前倾时画幅算出 123.9×188.2 m（俯仰约 18°），
 // 甚至 0.0×0.0。此时若继续拿它圈定负证据/边缘区，射线会射到根本不存在的"边界"上。
 TEST(FootprintGeometry, ImplausibleFootprintRejected)
 {
@@ -1638,7 +1638,7 @@ TEST(FootprintGeometry, ImplausibleFootprintRejected)
   EXPECT_TRUE(footprintPlausible(fp0, cam_h, k.fx, 1152))
     << "正下视画幅必须判为可信";
 
-  // 轻微倾斜（2°，实测悬停量级）：仍应可信
+  // 轻微倾斜（2°，悬停量级）：仍应可信
   const double t2 = 2.0 * M_PI / 180.0;
   CamPose tilt2;
   tilt2.body_pos = {0.0, 0.0, H};

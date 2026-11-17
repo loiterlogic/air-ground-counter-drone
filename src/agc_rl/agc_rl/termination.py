@@ -79,7 +79,7 @@ def classify_episode_outcome(terminal_state, reason_code, expected_terminal, exp
                 'expected_match': bool(match), 'is_task_terminal': True, 'is_truncation': False,
                 'reason': reason_code}
     if terminal_state in ('MISSION_FAILED', 'ABORTED'):
-        # 任务终态（**含超时失败**，契约 ）→ MDP terminated，不 bootstrap。
+        # 任务终态（**含超时失败**，契约）→ MDP terminated，不 bootstrap。
         return {'outcome_class': 'mission_terminal', 'classification': 'mission',
                 'budget_kind': 'mission_sim_budget', 'counted_as_success': False,
                 'expected_match': bool(match), 'is_task_terminal': True, 'is_truncation': False,

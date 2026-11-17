@@ -131,7 +131,7 @@ private:
     }
 
     // 取证（整链 full）：先用**当前**估计映射并做**合理性校验**——非负且与 `now` 的偏差
-    // 在 `stamp_max_skew_s` 内。实测 uXRCE-DDS 桥时间同步与仿真 `/clock` 打架时，会产出
+    // 在 `stamp_max_skew_s` 内。 uXRCE-DDS 桥时间同步与仿真 `/clock` 打架时，会产出
     // `sec≈−1.7e9` / `+8.5e7` 的脏 stamp，令下游 `rclcpp::Time(stamp)` 抛
     // "cannot store a negative time point"（**整节点崩溃**）与年龄门失效。
     // 处置：**拒发该帧** + 一次性如实告警 + **重锚**（丢弃被污染的偏移，下一帧自愈）——

@@ -46,7 +46,7 @@ TEST(Px4Conversions, AttitudeIdentityIsLevelFacingNorth)
 TEST(Px4Conversions, AttitudeFieldOrderIsPx4HamiltonWxyz)
 {
   // 回归：PX4 q 为 Hamilton **[w,x,y,z]**。取 NED 偏航 58.1° 的纯偏航四元数
-  // （≈ 实测 raw q=[0.877,0.004,0.002,0.480]）→ ENU 偏航应为 90°−58.1°=31.9°。
+  // （≈  raw q=[0.877,0.004,0.002,0.480]）→ ENU 偏航应为 90°−58.1°=31.9°。
   // 若误按 ROS [x,y,z,w] 解析，会得到 ≈90°（正是复现的 ~58° 姿态错误）。
   const double y = 58.1 * M_PI / 180.0;
   const auto q = agc_air::px4AttitudeToEnu({static_cast<float>(std::cos(y / 2.0)), 0.0f, 0.0f,

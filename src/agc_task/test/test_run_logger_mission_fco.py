@@ -191,7 +191,7 @@ def _publish_case():
     # `odom_valid` 是 VOLATILE + depth=10 → 那一刻若还没匹配上就**永久丢失**，`odom_valid_ratio`
     # 的分母照常增长而分子永不增，指标静默变 0（不报错、难定位）。
     # 注：`episode` / `reset_retries` / `reset_failed` 是 TRANSIENT_LOCAL，晚订阅者仍能收到
-    # 最后一次值（2026-11-04 实测），故它们不是丢失源；但同样等齐，保证本 60 s 预算账从
+    # 最后一次值，故它们不是丢失源；但同样等齐，保证本 60 s 预算账从
     # 完整匹配开始，避免把发现时延记进 mission 区间。
     # 只等**会真正发布**的关键话题；`contact` 本测试从不发布（run_logger 侧有
     # `if (!contact_topic_.empty)` 才订阅），等它必然超时。

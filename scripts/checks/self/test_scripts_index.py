@@ -65,6 +65,7 @@ ROLE_DIRS = {
     }),
     'checks': frozenset({
         'check_action_direction_escape.py',
+        'check_adr_self_containment.py',
         'check_config_orphans.py',
         'check_dds_contract.py',
         'check_dense_map_layout.py',

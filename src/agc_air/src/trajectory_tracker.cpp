@@ -92,8 +92,8 @@ protected:
     // 目标门同时校验**源时间窗**与 **confidence**：两者都新鲜才放行。
     target_max_age_s_ = declare_param_idempotent<double>("target_max_age_s", 0.5);
     confidence_min_ = declare_param_idempotent<double>("confidence_min", 0.5);
-    // 2026-11-03：`acquired_` 判据 = **连续新鲜** `latch_hold_s` 秒（0 = 旧行为"一帧即建立"）。
-    // 理由见 ⑨ 参考来源裁定处注释：一帧看见 ≠ 已捕获（实测会导致永久 hold）。
+    // ：`acquired_` 判据 = **连续新鲜** `latch_hold_s` 秒（0 = 旧行为"一帧即建立"）。
+    // 理由见 ⑨ 参考来源裁定处注释：一帧看见 ≠ 已捕获（会导致永久 hold）。
     latch_hold_s_ = declare_param_idempotent<double>("latch_hold_s", 3.0);
     // RL 局部偏移的**寿命 / 生效窗口**与**能力限幅**（幅值上限）。
     rl_offset_timeout_s_ = declare_param_idempotent<double>("rl_offset_timeout_s", 0.5);
@@ -114,7 +114,7 @@ protected:
     // 指向臂**（ADR-0022 允许「显式 oracle 臂」并须标注）；**测量**仍走真实感知通道
     // （噪声 / 丢包 / FOV 照常生效，不因指向而放宽）。
     // 为何不用 `/agc/targets`（融合航迹）：对准会依赖「相机已看见目标」→ **冷启动自锁**
-    // （实测：目标不在初始视场时两臂可见性同为 0，对不准 ⇒ 看不见 ⇒ 更对不准）。
+    // （目标不在初始视场时两臂可见性同为 0，对不准 ⇒ 看不见 ⇒ 更对不准）。
     yaw_aim_gt_topic_ =
       declare_param_idempotent<std::string>("yaw_aim_gt_topic", "/agc/gt/intruder_uav");
     // （ADR-0009）：`observe_yaw_mode=track` —— **感知航迹指向**（非 oracle）。
@@ -202,7 +202,7 @@ protected:
       target_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
         // 空数组 = **本拍无新观测**（感知侧门控 / 丢包），**不是**目标消失（ADR-0009）。
-        // 2026-11-03 修正，与 `standoff_follower` 同款：旧实现 `have_target_=false` 把
+        // 修正，与 `standoff_follower` 同款：旧实现 `have_target_=false` 把
         // "没新数据"当成"目标丢了"，`drop_prob=0.1` 下每 ~10 拍就误判一次 → `targetFresh`
         // 假阴性 → `acquired_` 分支进入 hold。保持上一有效航迹，由年龄（`target_max_age_s=0.5`）
         // 判定失效——那才是契约 的过期语义。
@@ -335,7 +335,7 @@ private:
     return targetFresh();
   }
 
-  /// ：目标新鲜度 = **源时间窗内** **且** `confidence >= confidence_min`（对齐契约 ）。
+  /// ：目标新鲜度 = **源时间窗内** **且** `confidence >= confidence_min`（对齐契约）。
   bool targetFresh() const
   {
     if (!have_target_) {return false;}
@@ -450,9 +450,9 @@ private:
     // hold —— **已获目标后**失参考 / 失目标 → 显式 hold（保持最后有效位置、前馈清零）；
     // base —— **从未获目标** → 正常基础八字。
     //
-    // 2026-11-03：`acquired_` 判据由「收到一帧新鲜航迹」改为
+    // ：`acquired_` 判据由「收到一帧新鲜航迹」改为
     // **「连续 `latch_hold_s` 秒满足新鲜度」**。理由：旧判据把"偶然看见一帧"当成"已捕获"，
-    // 实测后果是——八字偶然扫进量程、看见 1 帧（`gate_ok=30`）后立刻失新鲜 → 永久 hold
+    // 后果是——八字偶然扫进量程、看见 1 帧（`gate_ok=30`）后立刻失新鲜 → 永久 hold
     // → 全程 `gate_ok=0` → TIMEOUT（`20261103-n1-stag70` episode 1 的真实死因）。
     // 契约 的"过期即冻结"针对的是**已捕获目标后**失联；"一帧看见"不等于"已捕获"。
     // 判据放宽的是**捕获的定义**，不是**冻结的语义**——冻结仍然在过期后立即生效。
@@ -512,9 +512,9 @@ private:
     // 高度基准对齐（见接管处说明）
     effective.pos.z() += z_offset_;
 
-    // 联合安全屏障（+ ）：联合约束复检（障碍 + 目标间距**同时**）+ 扫掠复检
+    // 联合安全屏障（+）：联合约束复检（障碍 + 目标间距**同时**）+ 扫掠复检
     // + **显式不可行路径**（无可行参考 → hold / 逃逸）； 记录安全层是否介入。
-    // ADR-0010「垂直门控」：传入**实测垂直速度**——门控用 `z − v_z⁺·τ` 判定，下降穿越顶面
+    // ADR-0010「垂直门控」：传入**垂直速度**——门控用 `z − v_z⁺·τ` 判定，下降穿越顶面
     // 之前圆盘即复活（不需要状态机 / 滞回）。
     const agc_air::SafetyResult shield_res =
       shield_.apply(effective, state.pos, state.vel, target_pos_, tgt_fresh);
@@ -874,7 +874,7 @@ private:
   bool have_target_{false};
   // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
   unsigned long long diag_empty_{0};
-  // 2026-11-03：`acquired_` 连续新鲜计时起点 + 判据时长（0 = 旧行为"一帧即建立"）
+  // ：`acquired_` 连续新鲜计时起点 + 判据时长（0 = 旧行为"一帧即建立"）
   rclcpp::Time latch_start_{0, 0, RCL_ROS_TIME};
   double latch_hold_s_{3.0};
   agc_air::Vector3 rl_offset_{agc_air::Vector3::Zero()};

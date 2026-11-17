@@ -5,9 +5,9 @@
 // 按连通域聚合成带 yaw 的 OBB（XY 包络 + z 范围），发布
 // `agc_msgs/msg/ObstacleTrackArray` 到 `/agc/obstacles`，供 `map_adapter` 的 live_ 槽位消费。
 //
-// **为什么用深度而不是"投到地面平面"**（2026-11-08 修）：正下视画面里不只有屋顶，
+// **为什么用深度而不是"投到地面平面"**（修）：正下视画面里不只有屋顶，
 // 还有高层建筑的**侧墙**。把标签像素一律投到 z=0，等于假设"每个像素都落在地面上"，
-// 墙像素会被按 H/(H−h) 向外放大 —— yard 实测 admin_block（10.55 m / H=14.24 m）
+// 墙像素会被按 H/(H−h) 向外放大 —— yard  admin_block（10.55 m / H=14.24 m）
 // 糊成 3.86 倍面积、罐区 2.28 倍、整图 IoU 仅 0.363，视觉上就是"影子"。
 // 有深度后每个像素的 3D 位置直接可测，视差误差归零，并顺带得到障碍高度（写入 size.z）。
 //
@@ -110,42 +110,42 @@ public:
     info_topic_ = declare_parameter<std::string>(
       "camera_info_topic", "/agc/air/nadir/seg/camera_info");
     // 标签与深度来自**两个不同传感器**（segmentation 与 rgbd），靠时间戳配对。
-    // ⚠ 2026-11-08 实测更正：**不是**"同一次渲染就自动对齐"——rgbd 只保证它自己的
-    // color 与 depth 对齐；segmentation 是另一个传感器，实测两者时间戳偏差
+    // ⚠ 更正：**不是**"同一次渲染就自动对齐"——rgbd 只保证它自己的
+    // color 与 depth 对齐；segmentation 是另一个传感器，两者时间戳偏差
     // p50=32 ms、p95=196 ms、最大 364 ms，只有约 51% 的帧能精确同戳。
     //
     // 容差由**几何判据**定，不靠感觉：错位造成的地面位移须 < 半个地图格（0.25 m）。
-    //   地面 GSD = H/f = 14.242/268.6 = 5.30 cm/px；UAV 最大 2.0 m/s（air.yaml max_speed_mps）
+    // 地面 GSD = H/f = 14.242/268.6 = 5.30 cm/px；UAV 最大 2.0 m/s（air.yaml max_speed_mps）
     //   ⇒ dt ≤ 0.25/2.0 = 0.125 s
-    // 取 0.10 s：实测配对覆盖率 100%（p95=196 ms 的尾部也被覆盖），
+    // 取 0.10 s：配对覆盖率 100%（p95=196 ms 的尾部也被覆盖），
     // 最坏错位 0.20 m = 3.8 px，仍在半格内。
     depth_tol_s_ = declare_parameter<double>("depth_pair_tolerance_s", 0.10);
-    // odom 查询容差（2026-11-09）：按**标签时间戳**取相机位姿，超出此时间差即丢帧。
+    // odom 查询容差：按**标签时间戳**取相机位姿，超出此时间差即丢帧。
     // 取 0.15 s 与深度配对同量级 —— 位姿错位与深度错位是同一类误差。
     odom_tol_s_ = declare_parameter<double>("odom_pair_tolerance_s", 0.15);
     // odom 环形缓冲长度（条）：30 Hz × 2 s = 60；留一倍余量给突发抖动。
     odom_buffer_n_ = declare_parameter<int>("odom_buffer_n", 120);
     // 深度环形缓冲长度（帧）：用于"按标签时间戳选最近的深度"，而不是"用最新一张"。
     depth_buffer_n_ = declare_parameter<int>("depth_buffer_n", 8);
-    // 四元数范数容差（2026-11-09）：偏离单位四元数超过此值即判 odom 非法、丢帧。
+    // 四元数范数容差：偏离单位四元数超过此值即判 odom 非法、丢帧。
     quat_norm_tol_ = declare_parameter<double>("quat_norm_tolerance", 0.01);
     // 深度空间一致性门限（m）：0 = 关闭。与相邻像素轴向深度差超过它即判边缘。
     depth_edge_m_ = declare_parameter<double>("depth_edge_m", 0.5);
-    // 碎片合并（2026-11-09）：被深度噪声/遮挡/画幅边缘切碎的大障碍，
+    // 碎片合并：被深度噪声/遮挡/画幅边缘切碎的大障碍，
     // 每块单独可能低于面积门限。空间邻近 + 高度一致的碎片并入达标母体后再判门限。
     // gap=0 即关闭（与改造前逐字节等价，用于对照）。
     fragment_merge_gap_m_ = declare_parameter<double>("fragment_merge_gap_m", 1.5);
     fragment_merge_dz_m_ = declare_parameter<double>("fragment_merge_dz_m", 1.0);
     odom_topic_ = declare_parameter<std::string>("odom_topic", "/agc/air/odom");
     out_topic_ = declare_parameter<std::string>("obstacles_topic", "/agc/obstacles");
-    // 足迹点话题（2026-11-08 Q7/Q28）：与 OBB 话题**并行**发布。
-    // 为什么并行而不是替换：OBB 仍被 viz 与跨帧关联使用，替换会让批次 2 与批次 3
-    // 耦合；等批次 3 删掉框之后，OBB 话题再一并退役（届时本话题成为唯一障碍输出）。
+    // 足迹点话题：与 OBB 话题**并行**发布。
+    // 为什么并行而不是替换：OBB 仍被 viz 与跨帧关联使用，直接替换会让两批改动耦合；
+    // 等框层删掉之后，OBB 话题再一并退役（届时本话题成为唯一障碍输出）。
     footprint_topic_ = declare_parameter<std::string>(
       "footprint_topic", "/agc/obstacle_footprints");
     world_frame_ = declare_parameter<std::string>("world_frame", "world");
     label_id_ = declare_parameter<int>("obstacle_label", kObstacleLabel);
-    // 连通域最小尺寸（2026-11-08 用户裁定 Q26：像素 → **物理量**）。
+    // 连通域最小尺寸（用户裁定 ：像素 → **物理量**）。
     // **判据**：横截面小于 `min_obstacle_side_m` 的碎片不进地图。
     // 为什么改成物理量：固定像素数会让判据**随飞行高度漂移** —— 飞低了 GSD 变小，
     // 同样的像素门限对应更小的物理尺寸 ⇒ 突然多出一堆 0.05 m 的碎片；
@@ -156,12 +156,12 @@ public:
     // 不进 /agc/map；它们由**车的激光**在 20 m 内局部感知（分工，非丢失）。
     min_obstacle_side_m_ = declare_parameter<double>("min_obstacle_side_m", 0.24);
     // 关联门：新观测与上一帧 track 的质心距离 ≤ 此值才认为是同一目标。
-    // 取 2.5 m（2026-11-08 由 1.5 提高，用户裁定）：连通域在帧间会**分裂/合并**
-    // （实测每帧障碍数在 6/7/8 之间变），碎片与母体的质心差可达 2 m 量级；
+    // 取 2.5 m（由 1.5 提高，用户裁定）：连通域在帧间会**分裂/合并**
+    // （每帧障碍数在 6/7/8 之间变），碎片与母体的质心差可达 2 m 量级；
     // 门太小会让碎片被判成新目标、每帧新增/消失 1.2 个 id，画面上就是持续跳变。
     gate_m_ = declare_parameter<double>("assoc_gate_m", 2.5);
-    // 尺寸平滑系数（0<alpha≤1）；0.35 能把实测 3.14 m 的 sx 跨度压到 ~1 m 量级。
-    // **稳健形状估计**（2026-11-08 Q1 丙）：窗口长度与 MAD 离群倍数。
+    // 尺寸平滑系数（0<alpha≤1）；0.35 能把 3.14 m 的 sx 跨度压到 ~1 m 量级。
+    // **稳健形状估计**（丙）：窗口长度与 MAD 离群倍数。
     // window_n=10 帧（30 Hz 下 0.33 s）：足够让中位数稳定，又不至于跟不上真实渐变。
     // mad_k=3.0：|x−中位| > 3·MAD 判离群。选 3 而非 2，避免把正常渐变误杀。
     window_n_ = declare_parameter<int>("shape_window_n", 10);
@@ -171,9 +171,9 @@ public:
 
     pub_ = create_publisher<agc_msgs::msg::ObstacleTrackArray>(
       out_topic_, rclcpp::QoS(1).transient_local().reliable());
-    // 足迹点（2026-11-08 用户裁定 Q7/Q28）：**规划真正需要的是"哪些格被占据"**，
+    // 足迹点（用户裁定）：**规划真正需要的是"哪些格被占据"**，
     // 不是"连通域的旋转外接矩形"。OBB 对 L 形/多栋/斜置实体必然包大
-    // （实测框面积/真实足迹 1.65×），且框边界随"连通域恰好切在哪"跳变。
+    // （框面积/真实足迹 1.65×），且框边界随"连通域恰好切在哪"跳变。
     // 直接发点，地面侧按格累积（log_odds + carving），表示误差归零。
     // 这是**新增**的第 10 个消息，不改动契约里 9 个既有消息的字段与顺序。
     footprint_pub_ = create_publisher<agc_msgs::msg::ObstacleFootprintArray>(
@@ -183,7 +183,7 @@ public:
       labels_topic_, rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::Image::SharedPtr m) {onLabels(m);});
     // 深度图（rgbd 的 depth_image）：R_FLOAT32，值 = 沿光轴的**轴向深度**（米）。
-    // **2026-11-09 修正**：改成**环形缓冲**而不是"只存最新一张"。
+    // ** 修正**：改成**环形缓冲**而不是"只存最新一张"。
     // 只存最新一张时，标签帧落后深度半帧（10 Hz 下 50 ms）就配错帧；
     // 现在按标签时间戳选最近的一张，配对误差从"最多一整帧"降到"两帧中较近者"。
     sub_depth_ = create_subscription<sensor_msgs::msg::Image>(
@@ -211,13 +211,13 @@ public:
           return;
         }
         intrinsics_ = k;
-        // **内参必须带图像尺寸**（2026-11-09）：画幅与 GSD 都依赖 width/height，
+        // **内参必须带图像尺寸**：画幅与 GSD 都依赖 width/height，
         // 只存 fx/fy 会让"内参与图像是否同一分辨率"无从校验。
         info_w_ = static_cast<int>(m->width);
         info_h_ = static_cast<int>(m->height);
         have_intrinsics_ = true;
       });
-    // 机体位姿：**按时间戳存环形缓冲**（2026-11-09），而不是"只存最新一条"。
+    // 机体位姿：**按时间戳存环形缓冲**，而不是"只存最新一条"。
     // 图像 10 Hz、odom 30 Hz，拿"最新 odom"服务一张落后 100–200 ms 的标签帧
     // 会产生 0.2–0.4 m 的系统性偏移 —— 接近一个地图格。
     sub_odom_ = create_subscription<nav_msgs::msg::Odometry>(
@@ -251,7 +251,7 @@ public:
 private:
   void onLabels(const sensor_msgs::msg::Image::SharedPtr msg)
   {
-    // ---- 严格时间同步（2026-11-09 用户裁定 P0）----
+    // ---- 严格时间同步（用户裁定 P0）----
     // 标签、深度、odom 是三个独立流。此前只存"最新一条深度"和"最新一条 odom"，
     // 收到标签帧就直接拿缓存 —— 三者可能来自三个不同时刻，最终点不对应任何真实时刻。
     // 现在：深度按**标签时间戳**从环形缓冲里选最近一帧；位姿按**同一时间戳**插值。
@@ -285,8 +285,8 @@ private:
         "缺少有效 camera_info，跳过本帧（不发布空观测掩盖失效）");
       return;
     }
-    // **没有深度就不发观测**（2026-11-08）：退回"投到地面平面"会让高层建筑的侧墙
-    // 糊成影子（实测 IoU 0.363、面积膨胀 2.17×），那是**错误的地图**，
+    // **没有深度就不发观测**：退回"投到地面平面"会让高层建筑的侧墙
+    // 糊成影子（ IoU 0.363、面积膨胀 2.17×），那是**错误的地图**，
     // 比"暂时没有地图"更危险——规划会以为障碍真的伸出去那么远。
     // 故这里如实失败：跳过本帧 + 告警，让 map_adapter 的 source_max_age 判失效。
     if (!depth_msg) {
@@ -344,7 +344,7 @@ private:
       double depth_odom_dt = 0.0;
       if (std::fabs(t_depth - t_label) <= 1e-6) {
         // 标签与深度**同戳**（gz 同一次渲染）：不存在错位，无需补偿。
-        // 这是实测的常见情形（`dt_depth=0.000s`），**不能**算作"缺位姿" ——
+        // 这是的常见情形（`dt_depth=0.000s`），**不能**算作"缺位姿" ——
         // 否则诊断会把"不需要补"和"补不了"混成一个数，掩盖真实缺口。
         last_depth_shift_m_ = 0.0;
         ++depth_shift_not_needed_frames_;
@@ -397,7 +397,7 @@ private:
       return;
     }
 
-    // **内参必须与图像同分辨率**（2026-11-09）：只比深度/标签尺寸还不够 ——
+    // **内参必须与图像同分辨率**：只比深度/标签尺寸还不够 ——
     // 若 camera_info 是另一档分辨率（gz 换档、桥缓存旧值），fx 与像素坐标就不配套，
     // 点会**系统性**偏移（不是随机噪声）。宁可丢帧，也不要发布系统性错误的地图。
     if (info_w > 0 && info_h > 0 && (info_w != img.cols || info_h != img.rows)) {
@@ -413,7 +413,7 @@ private:
     cv::Mat xs(img.size(), CV_32FC1, cv::Scalar(NAN));
     cv::Mat ys(img.size(), CV_32FC1, cv::Scalar(NAN));
     cv::Mat zs(img.size(), CV_32FC1, cv::Scalar(NAN));
-    // 深度空间一致性（2026-11-09）：与右/下邻像素的**轴向深度**跳变超过门限即判边缘，
+    // 深度空间一致性：与右/下邻像素的**轴向深度**跳变超过门限即判边缘，
     // 该像素不进点池。深度边缘是"墙深被套到地面像素"的主要来源，其投影点会外扩很远。
     const double depth_edge_m = depth_edge_m_;
     const int step = 1;  // 全分辨率；1152² 在 Jazzy 实机足够
@@ -451,7 +451,7 @@ private:
     }
     depth_edge_rejected_ = edge_rejected;
 
-    // 运行时把**物理门限**换算成像素门限（2026-11-08 Q26）。
+    // 运行时把**物理门限**换算成像素门限。
     // GSD = H/f，H = 相机相对地面的高度（机体 z + 相机安装高），f 来自 camera_info。
     // 高度无效（odom 未就绪）时退回"1 像素"——即不额外过滤，让下游按 OBB 尺寸兜底；
     // **不**退回一个猜的高度（那会让门限静默变成另一个物理含义）。
@@ -461,12 +461,12 @@ private:
       ? agc_perception::minAreaPxForPhysicalSize(min_obstacle_side_m_, gsd)
       : 1;
 
-    // ---- 点池（2026-11-09 性能修复）：一次 CC 同时供 OBB 聚合与足迹点发布 ----
+    // ---- 点池（性能修复）：一次 CC 同时供 OBB 聚合与足迹点发布 ----
     // 改造前这里是 `aggregateObbs(mask,...)` + `publishFootprints(...)`，各自跑一次
     // `connectedComponentsWithStats`，且 aggregateObbs 内部还按连通域**各扫全图两遍**
     // （O(C·N²)，1152² 下 C=30 就要 89 ms，10 Hz 预算 100 ms 的临界点）。
     // 现在 CC 只做一次、全图只扫一次，复杂度与连通域个数解耦。
-    // 碎片合并门限（2026-11-09）：大型建筑被深度噪声/遮挡/画幅边缘切成多块时，
+    // 碎片合并门限：大型建筑被深度噪声/遮挡/画幅边缘切成多块时，
     // 每块单独都可能低于面积门限。先按"空间邻近 + 高度一致"并入达标母体，再判门限。
     agc_perception::FragmentMergeParams merge;
     merge.max_gap_m = fragment_merge_gap_m_;
@@ -483,13 +483,13 @@ private:
     // `associateNearest` 分配。改造前这里先发点、后关联，于是点永远拿不到实例归属 ——
     // 这正是"几何层不是第一等公民"的具体表现。
 
-    // ---- 每帧诊断（2026-11-09）：把「真实连通域数 / 实际帧率」变成可观测数字 ----
+    // ---- 每帧诊断：把「真实连通域数 / 实际帧率」变成可观测数字 ----
     // 性能临界点是 C ≈ 30（1152²），而 C 由场景决定、不由代码决定。没有这条日志时
     // 只能靠 launch.log 里 map 重建行的疏密去反推，而那个数字是**内容变化率**、
     // 不是帧率（内容收敛后自然掉下来），我据此做过错误推断。这里如实上报。
     reportFrameStats(comp_points, obbs);
 
-    // ---- 跨帧 id 关联 + 尺寸平滑（2026-11-08 修「地图一直跳变」）----
+    // ---- 跨帧 id 关联 + 尺寸平滑（修「地图一直跳变」）----
     // 旧做法 id = 质心量化格，质心一抖 id 就翻格 → 下游同一障碍反复画/擦。
     // 现改为最近邻关联：id 一旦分配就随目标走，不随质心漂移。
     // 连通域 label → 实例 id（ADR-0041）。键是 `comp_points.group_of` 的**母体 label**，
@@ -503,10 +503,10 @@ private:
     }
     const auto assoc = agc_perception::associateNearest(obs, tracks_, gate_m_);
 
-    // ⚠ 必须是**空** vector 再 push_back：写成 next_tracks(tracks_.size()) 会预填
-    // tracks_.size() 个默认条目，push_back 又追加 → tracks_ 每帧膨胀、与 prev_id_ 长度
+    // ⚠ 必须是**空** vector 再 push_back：写成 next_tracks(tracks_.size) 会预填
+    // tracks_.size 个默认条目，push_back 又追加 → tracks_ 每帧膨胀、与 prev_id_ 长度
     // 错位 → prev_id_[a.index] 越界读垃圾字符串 → FastCDR 序列化抛
-    // "The string contains null characters"、节点 abort（2026-11-08 实测崩溃）。
+    // "The string contains null characters"、节点 abort（崩溃）。
     std::vector<TrackState> next_tracks;
     next_tracks.reserve(obbs.size() + tracks_.size());
     std::vector<std::string> next_ids;
@@ -535,7 +535,7 @@ private:
         st.misses = 0;
         st.x = o.cx;
         st.y = o.cy;
-        // **稳健估计**（Q1 丙）：把本帧观测压进该 id 的历史窗口，再用
+        // **稳健估计**（丙）：把本帧观测压进该 id 的历史窗口，再用
         // "中位数 + MAD 剔除离群"出尺寸/朝向。这样某帧侧墙整片断开造成的
         // 形状大幅跳变会被 MAD 判为离群**直接丢弃**，不会污染输出；
         // 而真实渐变（UAV 移动导致侧墙可见性缓慢变化）MAD 会跟随，不被误杀。
@@ -603,7 +603,7 @@ private:
       t.pose.orientation.z = std::sin(st.yaw / 2.0);
       t.size.x = st.sx;
       t.size.y = st.sy;
-      // 高度由深度直接观测（不再恒 0）：2026-11-08 用户裁定"以后大概率会用到"。
+      // 高度由深度直接观测（不再恒 0）： 用户裁定"以后大概率会用到"。
       // 注意 `/agc/map` 仍是 2D 栅格，map_adapter 只用 sx/sy 做栅格化，
       // 写 z 不改变现有地图行为；它是给将来 3D 消费者（低空避让 / 垂直门控）留的接口。
       t.size.z = st.sz;
@@ -640,7 +640,7 @@ private:
 
     pub_->publish(arr);
 
-    // ---- 足迹点发布（2026-11-08 用户裁定 Q7/Q28；ADR-0041 移到此处）----
+    // ---- 足迹点发布（用户裁定 ；ADR-0041 移到此处）----
     // 与 OBB 并行发：OBB 供 viz 与跨帧关联用。
     // 只发**属于有效连通域**的点：孤立噪点（不达物理门限）不得进地图，
     // 否则"最小可测尺寸"的判据在点层就被绕过了。
@@ -652,13 +652,13 @@ private:
       get_logger(), "labels_map → %zu 个 OBB（label=%d）", arr.tracks.size(), label_id_);
   }
 
-  // 发布足迹点（2026-11-08 用户裁定 Q7/Q28）。
+  // 发布足迹点（用户裁定）。
   //
   // **为什么只发"属于有效连通域"的点**：`aggregateObbs` 已按物理门限筛过连通域；
   // 若这里直接把整张 mask 的点全发出去，孤立噪点会绕过最小可测尺寸判据，
   // 让"细杆不进地图"这条能力边界失效。
   //
-  // **2026-11-09 性能修复**：改造前这里对同一张 mask **又跑一次 CC + 一次全图扫描**，
+  // ** 性能修复**：改造前这里对同一张 mask **又跑一次 CC + 一次全图扫描**，
   // 与 `aggregateObbs` 里的两次全图扫描叠加。现在直接复用点池 `comp_points`：
   // 点池里只含 `area_px ≥ min_area_px_` 的连通域（门限口径不变），且已是光栅顺序，
   // 连 `labels` / `keep` 都不再需要。
@@ -682,11 +682,11 @@ private:
     out.source = "nadir_segmentation";
     // 预分配：点池点数已知，直接按它 reserve（不再按画幅面积猜）。
     out.points.reserve(comp_points.points.size());
-    // **2026-11-09 修复（实测 bug）**：只发**通过屋顶带门限**的点。
+    // ** 修复（ bug）**：只发**通过屋顶带门限**的点。
     //
     // 改造前这里发的是点池里的**全部**点，而屋顶带过滤只在 `aggregateObbs` 内部
     // 对 OBB 生效 ⇒ **侧墙点被逐点栅格化**。侧墙点投影到地面会外扩 `H/(H−h)` 倍
-    // （9 m 高的楼 2.74×、10.55 m 的 3.86×），实测误覆盖散布到离障碍
+    // （9 m 高的楼 2.74×、10.55 m 的 3.86×），误覆盖散布到离障碍
     // **1–24 格（最大 11.9 m）**，与侧墙外扩量级完全吻合。
     //
     // 现在掩码 `comp_points.kept` 在点池层算一次，OBB 聚合与足迹点发布**共用**它，
@@ -773,12 +773,12 @@ private:
     footprint_max_sigma_ = max_sigma;
   }
 
-  // 每帧诊断（2026-11-09）：把「真实连通域数 / 实际帧率 / 单帧耗时」变成可观测数字。
+  // 每帧诊断：把「真实连通域数 / 实际帧率 / 单帧耗时」变成可观测数字。
   //
   // **为什么必须有**：1152² 的聚合成本与连通域个数 C 成正比（改造前 O(C·N²)），
   // 而 C 由场景决定。没有这条日志时，只能拿 launch.log 里 map 重建行的疏密去反推，
   // 而那个数是**地图内容变化率**、不是帧率（内容收敛后自然掉下来）—— 我据此做过错误推断。
-  // 现在直接上报实测值，C 一旦接近临界点会立刻在日志里看到，不必再猜。
+  // 现在直接上报值，C 一旦接近临界点会立刻在日志里看到，不必再猜。
   void reportFrameStats(
     const agc_perception::ComponentPoints & comp_points,
     const std::vector<Obb> & obbs)
@@ -792,7 +792,7 @@ private:
     const double dt = (now_t - last_frame_t_).seconds();
     if (dt < kStatsPeriodS) {return;}
     const double fps = static_cast<double>(frame_count_) / dt;
-    // 同步质量必须可见（2026-11-09）：实际使用的标签↔深度、标签↔odom 时间差，
+    // 同步质量必须可见：实际使用的标签↔深度、标签↔odom 时间差，
     // 以及被深度边缘判据剔除的像素数。没有这些数字就只能靠猜。
     RCLCPP_INFO(
       get_logger(),
@@ -821,7 +821,7 @@ private:
   CamIntrinsics intrinsics_;
   bool have_intrinsics_{false};
   int info_w_{0}, info_h_{0};                  // camera_info 声明的图像尺寸
-  // 位姿与深度都是**环形缓冲**（2026-11-09 严格同步）：按标签时间戳取用，
+  // 位姿与深度都是**环形缓冲**（严格同步）：按标签时间戳取用，
   // 不再"只存最新一条"（那会让三者对应三个不同时刻）。
   std::deque<agc_perception::PoseSample> odom_buf_;
   std::deque<sensor_msgs::msg::Image::ConstSharedPtr> depth_buf_;
@@ -829,7 +829,7 @@ private:
   double last_depth_dt_s_{0.0};
   double last_odom_dt_s_{0.0};
   long depth_edge_rejected_{0};
-  // 标签↔深度时间错位补偿（ADR-0039）：实测补偿量与被跳过次数
+  // 标签↔深度时间错位补偿（ADR-0039）：补偿量与被跳过次数
   double last_depth_shift_m_{0.0};
   long depth_shifted_frames_{0};
   long depth_shift_missing_frames_{0};
@@ -851,7 +851,7 @@ private:
   // 深度边缘门限（m）：与相邻像素轴向深度差超过它即视为边缘像素、不进点池。
   // 0.5 m 是"半个地图格"的同量级 —— 深度台阶小于它不会显著改变落点。
   double depth_edge_m_{0.5};
-  // 碎片合并（2026-11-09）：空间邻近 + 高度一致，把被切碎的大障碍并回母体。
+  // 碎片合并：空间邻近 + 高度一致，把被切碎的大障碍并回母体。
   double fragment_merge_gap_m_{1.5};
   double fragment_merge_dz_m_{1.0};
   double gate_m_{2.5};
@@ -864,7 +864,7 @@ private:
   std::vector<agc_perception::TrackState> tracks_;
   std::vector<std::string> prev_id_;
   int next_id_{0};
-  // 帧统计（2026-11-09）：把实际帧率 / 连通域数变成可观测数字。
+  // 帧统计：把实际帧率 / 连通域数变成可观测数字。
   // 周期取 5 s：足够看出趋势，又不会在 90 s 的 demo 里刷屏。
   static constexpr double kStatsPeriodS = 5.0;
   int frame_count_{0};

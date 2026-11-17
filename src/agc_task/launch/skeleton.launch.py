@@ -43,7 +43,7 @@ def generate_launch_description():
             'world_obstacles': LaunchConfiguration('world_obstacles'),
             # 按地图选择配置文件（minimal | yard | open_field）
             'world_map': LaunchConfiguration('world_map'),
-            # F1（2026-10-31）：世界 spawn 由**出生布局配置文件**派生后经 w6 透传。
+            # F1：世界 spawn 由**出生布局配置文件**派生后经 w6 透传。
             # 缺省 'auto' = 不覆盖 world_bringup 自己的 car.yaml / target.yaml 缺省
             # （即 standalone 行为不变）；w6 会显式传入**与复位同值**的坐标。
             'car_x': LaunchConfiguration('car_x'),
@@ -67,7 +67,7 @@ def generate_launch_description():
             # （P1）：观测来源（lightweight 缺省 gt_adapter；可被上层覆盖）
             'target_source': LaunchConfiguration('target_source'),
             # 障碍真值文件按场景轴由上层选择并单一注入
-            # 2026-11-06：`sensors_file` / `seed` 随 `perception` 轴退役，不再透传。
+            # ：`sensors_file` / `seed` 随 `perception` 轴退役，不再透传。
             'obstacles_file': LaunchConfiguration('obstacles_file'),
             # （ADR-0007）：地图几何文件由上层经配置文件派生注入
             'map_file': LaunchConfiguration('map_file'),
@@ -86,7 +86,7 @@ def generate_launch_description():
         }.items(),
     )
     # **必须在 `ld` 创建之前收集**：这两个声明原先直接 `ld.add_action(...)`，
-    # 而 `ld = LaunchDescription()` 在下面才执行 —— 属"用了还没赋值的变量"，
+    # 而 `ld = LaunchDescription` 在下面才执行 —— 属"用了还没赋值的变量"，
     # 一启动就 `cannot access local variable 'ld'`。改成先收集、后统一 add。
     early_args = [
         DeclareLaunchArgument(
@@ -149,9 +149,9 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='gt_adapter',
         description='观测来源（gt_adapter；air_fusion 已退役）'))
-    # 2026-11-06 清退：`seed` 与 `sensors_file` 随 `perception` 场景轴退役，
+    # 清退：`seed` 与 `sensors_file` 随 `perception` 场景轴退役，
     # 本入口不再声明、也不再向 perception_bringup 透传（见 docs/conventions/路线分支治理.md）。
-    # 2026-11-04 清退：`shield` 开关已删除——安全层恒定启用
+    # 清退：`shield` 开关已删除——安全层恒定启用
     # （见 docs/conventions/路线分支治理.md 5.3）。
     # 场景轴承载者接线（缺省 = 既有行为：static 世界 + 默认障碍 + 无 manifest）
     ld.add_action(DeclareLaunchArgument(
@@ -161,7 +161,7 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'world_map', default_value='minimal',
         description='地图（几何来源选择）：minimal（默认）| yard | open_field（由上层传入）'))
-    # F1（2026-10-31）：出生布局透传口。缺省 **'auto'** = 不改 world_bringup 的缺省
+    # F1：出生布局透传口。缺省 **'auto'** = 不改 world_bringup 的缺省
     # （car.yaml / target.yaml 的值）→ standalone 行为逐字不变；main.launch.py 显式传入
     # 布局配置文件派生值（或场景覆盖值），两侧（世界 spawn / 复位）同源。
     for _arg, _desc in (
@@ -174,7 +174,7 @@ def generate_launch_description():
             ('target_z', '目标 spawn z（m；auto=用 agc_sim target.yaml 缺省）'),
             ('target_yaw', '目标 spawn yaw（rad；auto=用 agc_sim target.yaml 缺省）')):
         ld.add_action(DeclareLaunchArgument(_arg, default_value='auto', description=_desc))
-    # `sensors_file` 已于 2026-11-06 随 `perception` 轴退役（无消费者），不再声明。
+    # `sensors_file` 已于 随 `perception` 轴退役（无消费者），不再声明。
     ld.add_action(DeclareLaunchArgument(
         'obstacles_file',
         default_value=os.path.join(perception_share, 'config', 'obstacles.yaml'),

@@ -106,7 +106,7 @@ public:
     max_path_age_s_ = declare_parameter<double>("max_path_age_s", 5.0);
     // stop_on_invalid：路径失效（规划失败 / 绑定破坏）时是否失效停车（默认 fail-stop）
     stop_on_invalid_ = declare_parameter<bool>("stop_on_invalid", true);
-    // 边缘直连兜底（2026-11-08 用户裁定 Q12）：goal 在未知区时从已知边缘直连。
+    // 边缘直连兜底（用户裁定）：goal 在未知区时从已知边缘直连。
     // 这是**粗糙路径**兜底，不是精细轨迹；关闭它则未知区 goal 一律判不可规划。
     direct_link_enabled_ = declare_parameter<bool>("direct_link_enabled", true);
     goal_tol_m_ = declare_parameter<double>("goal_reached_tol_m", 0.3);
@@ -246,13 +246,13 @@ private:
   // 复用 Nav2 组件 `Costmap2DROS::getCostmap` + `Costmap2D::getCharMap`（本机 Jazzy 头文件已核验）。
   // 只计入 **LETHAL_OBSTACLE=254**（真实占据格；static/obstacle/voxel 层 marking 的落点），
   // 以屏蔽 obstacle/voxel 层逐帧 raytrace clearing（FREE/UNKNOWN 翻转）与 inflation 传播的噪声：
-  // 实测（r012 GUI）全景内容哈希在行驶中会瞬态抖动，而致命占据集在行驶中稳定、增障时即偏离。
+  // （r012 GUI）全景内容哈希在行驶中会瞬态抖动，而致命占据集在行驶中稳定、增障时即偏离。
   //
-  // 2026-10-24（ADR-0013，P2 重规划审计）：此前的判据是 `cost >= 253`，把
+  // （ADR-0013，P2 重规划审计）：此前的判据是 `cost >= 253`，把
   // `NO_INFORMATION=255`（未知 / `track_unknown_space` 下的 -1）与
   // `INSCRIBED_INFLATED_OBSTACLE=253`（inflation 内切圆环）也计为「硬障碍」——
   // 未知格翻转与膨胀环变化都会造成**伪地图触发**。改为仅 `== 254` 后：
-  // ① 真实增删占据格仍触发（回归用例 ）；② 未知翻转与 inflation 环不再触发。
+  // ① 真实增删占据格仍触发（回归用例）；② 未知翻转与 inflation 环不再触发。
   //
   // 诊断用：地图签名的分量（只读，不参与签名算法本身）。
   // `hash` 与 mapSignature 逐位一致；`layers` 为各 CostmapLayer 自己的栅格中硬障碍格计数
@@ -363,7 +363,7 @@ private:
   }
 
   // 地图自上次规划以来是否变化：costmap 栅格内容签名（尺寸 / 原点 / 硬障碍栅格）与规划时刻不一致。
-  // 实测（r012 GUI）：路径跟踪中签名稳定（无增障时不抖动）；增障后签名即偏离 → 触发重规划。
+  // （r012 GUI）：路径跟踪中签名稳定（无增障时不抖动）；增障后签名即偏离 → 触发重规划。
   bool mapChangedSincePlan()
   {
     return mapSignature() != last_plan_map_sig_;
@@ -427,7 +427,7 @@ private:
     return age >= replan_period_s_;                          // 周期性刷新
   }
 
-  // 边缘直连兜底（2026-11-08 用户裁定 Q12）。
+  // 边缘直连兜底（用户裁定）。
   //
   // **什么时候用**：goal 落在**未知区**（地图覆盖不足）且起点在已知自由区。
   // 用户原话："如果没覆盖到目标点就从已知区域边缘直接连一条直线到目标点，
@@ -435,9 +435,9 @@ private:
   //
   // **做什么**（三条判据，缺一不可）：
   //   1. 从车当前位置出发，沿"车→goal"直线**走已知自由格**，走到不能再走为止
-  //      （边缘点）；这段由规划器正常规划，保证可通行；
+  // （边缘点）；这段由规划器正常规划，保证可通行；
   //   2. 从边缘点**直连** goal；直连段不得穿过**已知占据**格（未知不挡 ——
-  //      未知正是要穿过去的部分）；
+  // 未知正是要穿过去的部分）；
   //   3. 直连段拼在规划路径尾部，作为**粗糙路径**发布（不是精细轨迹）。
   //
   // **失败条件**：直连段穿过已知占据 → 返回 false（交给上层按"不可规划"处理，
@@ -549,7 +549,7 @@ private:
 
     last_plan_s_ = now().seconds();
 
-    // ---- 未知空间策略（2026-11-08 用户裁定 Q9/Q11/Q21）----
+    // ---- 未知空间策略（用户裁定 /）----
     // **为什么在规划前自己检查**：`track_unknown_space: true` 与 Navfn 的
     // `allow_unknown`（默认 true）互相抵消，实际是"未知区随便穿"。
     // 项目正与 Nav2 解绑，故"未知不可走"由我们自己的判据表达（不依赖 Navfn 私有参数），
@@ -560,7 +560,7 @@ private:
     {
       const auto cls_start = classifyCell(cellValueAt(x_, y_));
       const auto cls_goal = classifyCell(cellValueAt(goal_x_, goal_y_));
-      // **Q12 边缘直连兜底**：goal 在未知区不是"不可规划"，而是"需要直连兜底"。
+      // ** 边缘直连兜底**：goal 在未知区不是"不可规划"，而是"需要直连兜底"。
       // 判据（用户裁定）：从已知区域边缘直接连一条直线到目标点 —— 这一步本来就是粗路径。
       // 起点仍必须已知自由（车不能从没看过的地方出发）；goal 未知时走兜底分支。
       if (cls_goal == CellClass::kUnknown && cls_start == CellClass::kFree &&
@@ -730,7 +730,7 @@ private:
   bool stop_on_invalid_{true};
   // 未知空间策略的诊断状态（限流告警用）
   PlanRejection last_rejection_{PlanRejection::kNone};
-  // 边缘直连兜底开关（Q12；缺省开启，0/false 用于对照）
+  // 边缘直连兜底开关（；缺省开启，0/false 用于对照）
   bool direct_link_enabled_{true};
   double lookahead_m_{1.0}, k_yaw_{1.5}, v_max_{1.5}, w_max_{2.0};
   double v_ref_{1.0};

@@ -184,6 +184,13 @@ campaign 汇总报告 `report.{json,md}` 落 campaign run 的 **`metrics/`**（�
   多后端（含 PX4）工具链身份待 `px4_root` 实跑回填；外部（异地）归档与分发属正式冻结项；
   「小审定摘要入 git」按项目裁定另行决定；证据丢失事故的重做一致性结论待据实回填。
 
+## 代码位置
+
+- run 身份与 manifest：`scripts/tools/episode_runner.py`、`src/agc_task/src/run_logger.cpp`
+- 归档与回收：`scripts/tools/evidence_archive.py`、`scripts/tools/reclaim_evidence.py`
+- 布局门禁：`scripts/checks/check_experiments_layout.py`
+- 入库白名单：`.gitignore`
+
 ## 参考
 
 - 评审：**运行产物规范**、**证据保存**、**运行身份与复现**、**文档与产物矛盾**（评审快照已于 2026-11-06 退役，见 [ADR-0033](0033-review-snapshot-retirement.md#top)）

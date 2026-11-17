@@ -144,7 +144,7 @@ TEST(Instances, ConsecutiveMissesKillAndExpire)
   EXPECT_EQ(t.instances().size(), 0u);
 }
 
-// **上升沿才是事件**：confirmed 一旦为真，第二拍 justConfirmed() 必须为假。
+// **上升沿才是事件**：confirmed 一旦为真，第二拍 justConfirmed 必须为假。
 // 若把 prev_* 在 absorb 里就地覆盖，这条会红（同一实例一拍内更新两次会丢边沿）。
 TEST(Instances, JustConfirmedIsAnEdgeNotAState)
 {
@@ -161,7 +161,7 @@ TEST(Instances, JustConfirmedIsAnEdgeNotAState)
   EXPECT_FALSE(t.instances()[0].justConfirmed()) << "已确认状态不是事件，不得重复上报";
 }
 
-// 死亡后重新出现 ⇒ revived() 上升沿为真（这是"重新发现"，要能区分于持续存在）。
+// 死亡后重新出现 ⇒ revived 上升沿为真（这是"重新发现"，要能区分于持续存在）。
 TEST(Instances, RevivalIsDetectedAsRisingEdge)
 {
   InstanceParams p;
@@ -209,7 +209,7 @@ TEST(Instances, GeometryIsSmoothedNotOverwritten)
   t.beginFrame();
   t.spawn(obs(0.0, 0.0));
   t.beginFrame();
-  // 单帧质心跳到 1.0 m（拟合受可见像素集合影响，实测可达此量级）
+  // 单帧质心跳到 1.0 m（拟合受可见像素集合影响，可达此量级）
   t.absorb(t.associate(0.9, 0.0), obs(1.0, 0.0));
   const double cx = t.instances()[0].cx;
   EXPECT_GT(cx, 0.0) << "必须跟随观测";

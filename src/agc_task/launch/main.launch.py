@@ -95,13 +95,13 @@ def _resolve(context):
     # rl（RL 主控，默认）| baseline（Navfn + 自研 LQR 离线对照基线）| train（外部训练/评估适配层作命令源）。
     command_source = LaunchConfiguration('command_source').perform(context)
     # （P1，ADR-0022）：`target_source` **覆盖**——P1 的自变量 α（协同程度）：
-    # 缺省（空）= 用 backend 能力表值（**2026-11-04 起两 backend 都恒为 gt_adapter**）；
+    # 缺省（空）= 用 backend 能力表值（** 起两 backend 都恒为 gt_adapter**）；
     # 显式 `gt_adapter` = 地面直取真值（空中域不参与观测 → **非协同**臂）。
     # 仅变更观测来源，余同（同场景 / seed / 安全层 / 终态 / 预算）。
     _ts = LaunchConfiguration('target_source').perform(context)
     target_source = _ts if _ts else BACKENDS[backend]['target_source']
     # （R3）：训练视图开关——显式设置时按 seed 随机化出生位（spawn 流）；缺省 None 不改既有行为。
-    # 2026-11-04：`spawn_randomize` 已删除（服务已结档的 训练视图，见路线分支治理 5.3）。
+    # ：`spawn_randomize` 已删除（服务已结档的 训练视图，见路线分支治理 5.3）。
     spawn_randomize = None
     # P2 v3（ADR-0023）：`goal_follow_target` 覆盖——true = 任务目标跟随**感知目标**
     # （A 与 B 同源 `/agc/targets`）；空/缺省 = 沿用场景值（不改既有场景语义）。
@@ -117,7 +117,7 @@ def _resolve(context):
     # 未知值在 `resolve_world_map` 内拒绝运行（不静默回退）。此处**不**先行解析空串。
     world_map = LaunchConfiguration('world_map').perform(context).strip()
 
-    # ---- 视觉定位路径已于 2026-11-04 退役（用户裁定）----
+    # ---- 视觉定位路径已于 退役（用户裁定）----
     # 原 `perception_path` ∈ {truth, vision} / `vision_detector` / `detector_backend` 三个
     # launch 参数及其互斥校验已删除：项目不做目标识别，目标位置**始终由真值给出**
     # （ADR-0009 (a2)）。`/agc/targets` 的发布者此后**恒为 `gt_adapter`**（air_fusion 亦已退役）。
@@ -132,12 +132,12 @@ def _resolve(context):
     # `target_motion:=` CLI 覆盖（`--escape`）：必须在 **load_scene 之后、两个 backend 分支之前**
     # 一次性对齐「生效参数 / 声明轴 / 承载者」三处，否则启动期断言
     # `target_motion_effective_equals_declared` 会拿旧声明轴（s04=static）比新生效值
-    # （epicycle）→ 拒绝运行（2026-11-05 实测），且 manifest 的 declared_axes / carriers
+    # （epicycle）→ 拒绝运行，且 manifest 的 declared_axes / carriers
     # 会如实写成 static 而实际跑 epicycle，证据链失真。空串 = 不覆盖，既有场景语义逐值不变。
     target_motion = (LaunchConfiguration('target_motion').perform(context) or '').strip()
     apply_target_motion_override(info, info['carriers'], target_motion, backend)
 
-    # ---------------- F1：出生布局**配置文件**（2026-10-31） ----------------
+    # ---------------- F1：出生布局**配置文件** ----------------
     # 车 / 目标 / 己方机的出生位只从 `config/spawn_layout.yaml` 取一次，再派生四处：
     # ① 世界 spawn（world_bringup 的 car_x/car_y/target_x/target_y —— 覆盖 car.yaml/target.yaml 缺省）；
     # ② 复位位置（scenario_reset 的同一组参数——由下方 apply_spawn_layout 显式覆盖）；
@@ -219,7 +219,7 @@ def _compose_lightweight(ctx):
                     'startup_reset_max_attempts'),
                 'startup_reset_timeout_s': LaunchConfiguration(
                     'startup_reset_timeout_s'),
-                # `sensors_file` 已于 2026-11-06 随 `perception` 轴退役，不再透传。
+                # `sensors_file` 已于 随 `perception` 轴退役，不再透传。
                 # 障碍先验 / 地图几何由**配置文件派生**（不再读 agc_perception 包内副本）
                 'obstacles_file': info['obstacles_file'],
                 'map_file': info['derived_map_file'],
@@ -230,7 +230,7 @@ def _compose_lightweight(ctx):
                 # （P1）：观测来源——**用已解析的 `target_source`**（含 backend 能力表回退），
                 # **不**直接透传 `LaunchConfiguration('target_source')`：后者在未显式给出时为
                 # **空串**，会**覆盖** perception_bringup 的默认值 → gt_adapter 不发布
-                # 「不发布 /agc/targets」→ 任务无目标 → TIMEOUT（实测轻量栈回归）。
+                # 「不发布 /agc/targets」→ 任务无目标 → TIMEOUT（轻量栈回归）。
                 'target_source': ctx['target_source'],
             }, **world_spawn_args).items(),
         ),
@@ -278,7 +278,7 @@ def _full_params(ctx, agc_root):
                        own_pose=ctx['own_pose'], effective_spawn=effective_spawn,
                        effective_own=ctx['effective_own'], air_merged=air_merged,
                        cli_observe_yaw_mode='',
-                       # 视觉定位路径已于 2026-11-04 退役：manifest 不再带路径/平面/后端字段
+                       # 视觉定位路径已于 退役：manifest 不再带路径/平面/后端字段
                        perception_path='truth',
                        vision_plane=None,
                        detector_backend=None),
@@ -306,7 +306,7 @@ def _px4_env(ctx, agc_root):
     gz_models = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'models')
     gz_worlds = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds')
 
-    # ---- ADR-0030：机载正下视相机机型（2026-11-08 起为**默认**，相机是平台基本能力）----
+    # ---- ADR-0030：机载正下视相机机型（起为**默认**，相机是平台基本能力）----
     # 分割标签 → nadir_projection → /agc/obstacles → /agc/map 是感知地图唯一障碍来源，
     # 故默认机型即带相机，不再是 opt-in。`gz_agc_x500_nadir` 的模型资产在**本仓**
     # `install/agc_sim/share/agc_sim/models/agc_x500_nadir/`，不在 PX4 工具链里
@@ -413,7 +413,7 @@ def _compose_full(ctx, agc_root):
             'GZ_SIM_RESOURCE_PATH': gz_models + ':' + gz_worlds,
             'PX4_GZ_STANDALONE': '1', 'PX4_GZ_WORLD': 'agc_world',
             'PX4_SIM_MODEL': 'gz_x500', 'PX4_GZ_MODEL_NAME': 'intruder_uav',
-            # 2026-10-20（uXRCE 实体创建失败排障）：按实例注入 **独立 agent 端口**——rcS 支持
+            # （uXRCE 实体创建失败排障）：按实例注入 **独立 agent 端口**——rcS 支持
             # `PX4_UXRCE_DDS_PORT` 覆盖（`uxrce_dds_client start -p $uxrce_dds_port`）。此前两实例
             # 都用默认 8888（8889 空置）→ 单 agent 承双客户端，约 1 s 的客户端实体创建超时更易触发
             # `create entities failed: participant: 255`（own 实例无 odom / 不收 arm）。
@@ -466,14 +466,14 @@ def _compose_full(ctx, agc_root):
                 os.path.join(perc_share, 'launch', 'perception_bringup.launch.py')),
             launch_arguments={
                 'use_sim_time': use_sim_time,
-                # 2026-11-04：`target_source` 恒为 gt_adapter（air_fusion 退役）；仍保留透传口，
+                # ：`target_source` 恒为 gt_adapter（air_fusion 退役）；仍保留透传口，
                 # 因为 gt_adapter 用该参数决定自己是否发布 `/agc/targets`。
-                # 2026-11-06：`sensors_file` / `perception` 轴已退役，不再透传。
+                # ：`sensors_file` / `perception` 轴已退役，不再透传。
                 'target_source': ctx['target_source'],
                 # 障碍先验 / 地图几何由**配置文件派生**（不再读 agc_perception 包内副本）
                 'obstacles_file': info['obstacles_file'],
                 'map_file': info['derived_map_file'],
-                # 视觉定位路径已于 2026-11-04 退役（`perception_path` / `target_plane_z_m` /
+                # 视觉定位路径已于 退役（`perception_path` / `target_plane_z_m` /
                 # `obstacles_source` 的 vision 特判一并删除）。`/agc/targets` 的发布者恒为 gt_adapter。
             }.items()),
         IncludeLaunchDescription(
@@ -539,7 +539,7 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
              # 这是旧的 `own_px4_delay_s=25` 真正在保护的东西：整链启动时十几个节点 +
              # 两个 uXRCE Agent 同时上线，此时启动 PX4 会让其 participant 创建撞上发现
              # 风暴，PX4 侧 1 s 硬预算超时 → `create entities failed: participant: 255`
-             # → 无 odom / 不 arm / 整链 infra（2026-11-10 实测：实体就绪 +12.9 s 就起 PX4
+             # → 无 odom / 不 arm / 整链 infra（实体就绪 +12.9 s 就起 PX4
              # 即命中该故障）。判据是可观测的"图不再变化"，不是"过了 25 秒"。
              # 嵌套列表：前缀 + 两个替换必须拼成**同一个** argv 元素
              # （`'…%s…' % LaunchConfiguration(...)` 只会拼出替换对象的 repr）。
@@ -558,7 +558,7 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
              # 判据 = **己方 PX4 的原始链路已在发数据**（`/fmu/out/vehicle_odometry`）。
              # 这一刻之后才创建第二个参与者，二者不会并发（ADR-0027 的错峰理由在此保留）。
              #
-             # 为什么不用 `/agc/air/odom`（2026-11-10 实测死锁）：那是 px4_adapter 在
+             # 为什么不用 `/agc/air/odom`（死锁）：那是 px4_adapter 在
              # **on_activate 之后**才发布的，而 activate 依赖 lifecycle_manager，manager 又
              # 排在本门之后 ⇒ 循环等待。`/fmu/out/*` 由 PX4 经 uXRCE 直发，不经任何 lifecycle
              # 节点，因此它是"own 参与者已建立"的**最短可达**证据。
@@ -603,11 +603,11 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
                                     'trajectory_tracker', 'standoff_follower']}],
         output='screen')
     # ADR-0019：manager 启动前预热 lifecycle 服务连接（只读 get_state），避免其阻塞式
-    # `change_state` 在 DDS 发现预热期永久挂起（实测停在 `Configuring takeoff_controller`）。
+    # `change_state` 在 DDS 发现预热期永久挂起（停在 `Configuring takeoff_controller`）。
     #
-    # baseline closure（2026-10-30）：**加硬超时**。原实现只有
+    # baseline closure：**加硬超时**。原实现只有
     # `RegisterEventHandler(OnProcessExit(target_action=prewarm, on_exit=[lifecycle_manager]))`
-    # 这一条**单事件依赖**——若预热进程因 rclpy 收尾竞态挂住不退出（实测：四个节点都打印
+    # 这一条**单事件依赖**——若预热进程因 rclpy 收尾竞态挂住不退出（四个节点都打印
     # `ok (attempt 1)` 之后**没有**打印 `done ok=`，进程一直活着直到 SIGINT 才被强杀），
     # `OnProcessExit` 永不触发 → `lifecycle_manager_air` **从不启动** → 空中节点停在 inactive
     # → `/agc/air/odom` 无发布者 → 整链就绪超时（run_demo 报 `air_odom_fresh` 未就绪）。
@@ -615,13 +615,13 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
     # 修复只做**一件事**：用 `timeout` 给预热进程一个确定的上界，使 `OnProcessExit` 必定触发。
     # 预热本身仍是 best-effort（ADR-0019 的语义不变：它只是让 manager 的首次服务调用落在
     # 已建立的连接上；预热没跑满也不改变任何节点状态）。超时值 45 s < run_demo 的 180 s 就绪门，
-    # 且远大于正常预热耗时（实测 T-A 全程数秒）。
+    # 且远大于正常预热耗时（ T-A 全程数秒）。
     #
     # **必须带 `-k`**：GNU `timeout` 在只给一个时长时，到点只发 SIGTERM 然后**无限期等待**子进程；
     # 若子进程忽略 / 卡住不响应 SIGTERM，`timeout` 自己**永不返回** → `OnProcessExit` 依旧不触发
     # （修复等于没做）。 T-B 的失败形态正是"SIGINT 5 s 不退、SIGTERM 10 s 不退、只能 SIGKILL"，
     # 故单靠 `timeout N` 不成立。`-k KILL_AFTER` 使到点后 `KILL_AFTER` 秒强杀，保证进程一定退出。
-    # T1 实测（本任务 ）：`timeout 3` 对忽略 TERM 的子进程**永不返回**；`timeout -k 2 3` 在 4.3 s
+    # T1 （本任务）：`timeout 3` 对忽略 TERM 的子进程**永不返回**；`timeout -k 2 3` 在 4.3 s
     # 以 rc=137 退出。故 `prewarm_timeout_s + prewarm_kill_after_s` 才是真正的上界（45 + 5 = 50 s
     # < 180 s 就绪门）。
     prewarm_timeout_s = 45
@@ -648,9 +648,9 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
              '--timeout-s', str(int(air_lifecycle_timeout_s)),
              # 判据必须用**PX4 原始链路**，不能用 `/agc/air/odom`。
              #
-             # 为什么（2026-11-10 实测死锁）：`/agc/air/odom` 由 px4_adapter 在
+             # 为什么（死锁）：`/agc/air/odom` 由 px4_adapter 在
              # **on_activate 之后**才发布；而 activate 由 lifecycle_manager 执行，manager 又
-             # 在等本门通过 ⇒ 循环等待，150 s 必然超时（实测 `air_lifecycle_gate` 卡满 150 s，
+             # 在等本门通过 ⇒ 循环等待，150 s 必然超时（ `air_lifecycle_gate` 卡满 150 s，
              # 任务层随后 `air_hover_timeout`）。
              #
              # `/fmu/out/vehicle_odometry` 是 PX4 经 uXRCE 直发的话题，**不经过**任何 lifecycle
@@ -672,10 +672,10 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
         # ：安全层开关（字符串承载→节点内解析）
         if exe == 'run_logger':
             extra = extra + [{'shield_layer_enabled': True}]
-            # （裁定 α+，2026-10-31）：**写盘根显式派生自 agc_root**。
+            # （裁定 α+，）：**写盘根显式派生自 agc_root**。
             # 原来这两个键在 `base.yaml` 里写死 `/home/chen/AGC/...`，而 `run_logger.cpp` 的
             # C++ 节点默认声明也是同一字面量 → 克隆到别处跑时评测产物**写回原仓库**
-            # （实测：summary 落 /home/chen/AGC/experiments/mission-eval/，克隆侧
+            # （summary 落 /home/chen/AGC/experiments/mission-eval/，克隆侧
             # terminal_explanation 报"未取得本轮 summary"）。
             # launch 参数在 yaml 之后生效 → 这里的值**覆盖** yaml 与 C++ 默认值。
             # `git_root` 也必须传：漏了它，summary 里的 git 身份仍读主仓。
@@ -684,7 +684,7 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
                 'experiments_root': os.path.join(_agc_root, 'experiments'),
                 'git_root': _agc_root,
             }]
-            # 视觉定位路径已于 2026-11-04 退役：以下四个键**保留并恒写固定值**。
+            # 视觉定位路径已于 退役：以下四个键**保留并恒写固定值**。
             # 为什么保留而不删：`summary.json` 是对外产物 schema，历史 run 都带这些键；
             # 删键会让新旧 run 不可直接对比（ADR-0009「证据必须可区分」的反面要求——
             # **schema 不得漂移**）。值恒为 `truth` / `none` / 空串，不再由 launch 参数驱动。
@@ -697,7 +697,7 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
                 'vision_model_sha256': '',
             }]
             # ADR-0024： 并行时 run_logger 的默认 run_id 只到秒 + 随机后缀，
-            # 同秒启动的两个 worker 会撞同一 run 目录（实测 20261025...-091552-6372）。
+            # 同秒启动的两个 worker 会撞同一 run 目录（ 20261025...-091552-6372）。
             # episode_runner 在 worker 模式下注入含 worker id 的唯一 override。
             _rid = LaunchConfiguration('run_id_override').perform(ctx['context'])
             if _rid:
@@ -713,11 +713,11 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
             Node(package='agc_task', executable='intruder_driver', name='intruder_driver',
                  parameters=common, output='screen')])))
 
-    # ---- 2026-11-03：目标机"是否真的起飞"的启动期守卫 ----
-    # 病灶（s04 抬高度 run `20261103-093912` 实测）：`intruder_driver` 的 odom 订阅 QoS 漏
+    # ---- ：目标机"是否真的起飞"的启动期守卫 ----
+    # 病灶（s04 抬高度 run `20261103-093912` ）：`intruder_driver` 的 odom 订阅 QoS 漏
     # `TRANSIENT_LOCAL` → 与 PX4 writer 不兼容 → 静默收不到 odom → 永不 ARM → 目标停地面
     # → 卡 AIR_SEARCH 三分钟，**全程无任何错误日志**。
-    # （2026-11-03 更正：当时把它归因为"垂直差 14 m > 量程 12 m ⇒ 感知恒盲"，该**诊断特征
+    # （更正：当时把它归因为"垂直差 14 m > 量程 12 m ⇒ 感知恒盲"，该**诊断特征
     # 已失效**——量程改为 30.0 后 √(26.17²+14²)=29.68 m 仍在量程内（余量 0.32 m），
     # 目标停地面时感知照样有航迹，只是钉在地面不动。**因此本守卫不能省**：它是唯一
     # 能在启动期把"目标没起飞"大声报出来的机制。）
@@ -732,10 +732,10 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
             'target_gt_topic': '/agc/gt/intruder_uav',
             'result_topic': '/agc/task/target_takeoff',
             'min_takeoff_alt_m': round(_tgt_cruise * 0.5, 3),
-            # 2026-11-03 实测标定：目标机从 launch 到"真正 Armed 并开始爬升"落在 **110 s 量级**
-            # ——EKF 收敛 + uXRCE 会话 + driver 首帧 odom + 反复 ARM 重试，实测
+            # 标定：目标机从 launch 到"真正 Armed 并开始爬升"落在 **110 s 量级**
+            # ——EKF 收敛 + uXRCE 会话 + driver 首帧 odom + 反复 ARM 重试，
             # `Armed by external command` 在 tw≈110 s。原 60 s 会在这个正常时序**之前**判死
-            # （实测超时点比 ARM 成功早约 6 s），把"还没到"误报成"不会起飞"。
+            # （超时点比 ARM 成功早约 6 s），把"还没到"误报成"不会起飞"。
             # 放宽到 150 s：仍拦得住真正卡死（odom 永不到），又不与正常启动竞争。
             # ADR-0038 起 PX4 启动改由就绪门驱动（不再有 +25/+35 s 错峰），本值仍是**任务级**
             # 上界（等的是 ARM 与爬升，不是进程启动）；若整链就绪门预算整体调整，本值须同步复核。
@@ -748,7 +748,7 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
     # R6 演示叠加层（viz:=true）**不在此处注册** —— 唯一注册点在
     # `generate_launch_description` 末尾的顶层 `OpaqueFunction(lambda c: _viz_actions(c, sim_share))`。
     # 两处同时注册会使 `backend:=full` 把 static_tf / viz_markers / rviz2 **各起两份**
-    # （lightweight 因提前 return 只命中顶层一处，故该缺陷只在 full 链显形；实测
+    # （lightweight 因提前 return 只命中顶层一处，故该缺陷只在 full 链显形；
     # full+viz 三节点各 2 份、lightweight+viz 各 1 份）。回归见
     # `scripts/checks/self/test_viz_registration.py`。
 
@@ -770,7 +770,7 @@ def _viz_actions(context, sim_share):
     from ament_index_python.packages import get_package_share_directory
     rviz_cfg = os.path.join(get_package_share_directory('agc_task'), 'config', 'agc_demo.rviz')
     # RViz 的 Fixed Frame 必须是 TF 里**存在**的帧。本项目所有话题都在 `world` 系，但
-    # TF 里没有 `world` 这个帧（实测 `tf2_echo world map` 报 frame does not exist），
+    # TF 里没有 `world` 这个帧（ `tf2_echo world map` 报 frame does not exist），
     # 于是 RViz 什么都不画。→ 发一条 map→world 的恒等静态变换，Fixed Frame 用 `map`。
     tf = Node(package='tf2_ros', executable='static_transform_publisher', name='world_frame_tf',
               arguments=['0', '0', '0', '0', '0', '0', 'map', 'world'], output='log')
@@ -840,14 +840,14 @@ def generate_launch_description():
         'command_source', default_value='rl',
         description='命令源（互斥）：rl（RL 主控）| baseline（离线对照基线）| train（外部适配层）'))
     # （R3）：训练视图——按 seed 随机化出生位；缺省空（不改既有 行为）。
-    # 2026-11-04 清退：`spawn_randomize`（训练视图）已删除。
-    # 2026-11-04 清退：`shield` 主链开关已删除——**安全层恒定启用**。
+    # 清退：`spawn_randomize`（训练视图）已删除。
+    # 清退：`shield` 主链开关已删除——**安全层恒定启用**。
     # 无 shield 消融臂属 研究（ADR-0023 已结档），须在临时脚本里自带参数，
     # 不得在主链开"关安全层"的口子（演示/验收永远不该关）。
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='',
         description='观测来源覆盖（空=用 backend 能力表值，恒为 gt_adapter；air_fusion 已退役）'))
-    # ---- 2026-11-04 用户裁定清退的路线分支（见 docs/conventions/路线分支治理.md 5.3）----
+    # ---- 用户裁定清退的路线分支（见 docs/conventions/路线分支治理.md 5.3）----
     # `observe_yaw_mode` / `air_tracking_ref` / `standoff_safe_max` 三个 launch 参数已删除：
     # * 前两者服务已结档的 对照实验（ADR-0023: P1 inconclusive / P2 falsified）；
     # * `standoff_safe_max` 是零调用方的死参数。
@@ -855,7 +855,7 @@ def generate_launch_description():
     # 研究复跑若需要旧行为，改 `air.yaml` 或研究脚本自带的参数文件，**不得**在主链开回覆盖口。
     # `goal_follow_target` **不属于**上述清退集合：它是任务语义参数（目标移动时任务目标是否
     # 跟随，ADR-0001 / ADR-0013），见路线分支治理 5.1 台账「不删」。s02/s03 等活跃场景依赖
-    # 场景值；本覆盖口空 = 沿用场景值（不改既有场景语义）。2026-11-05 修复：此前清退时
+    # 场景值；本覆盖口空 = 沿用场景值（不改既有场景语义）。 修复：此前清退时
     # 误删本声明而 `_compose` 仍引用，导致 ros2 launch 解析期抛
     # `launch configuration 'goal_follow_target' does not exist`，整链无法启动。
     ld.add_action(DeclareLaunchArgument(
@@ -868,7 +868,7 @@ def generate_launch_description():
     # 世界 spawn 的门限（**上界，不是延时**：实体一出现就继续）。
     #
     # **为什么必须能调**：`dense_map` 有数百个障碍（ADR-0037 时 620、ADR-0044 起 486），
-    # `create` 服务会连续超时约 50 s 后才恢复应答 —— 实测 620 个障碍下 `agc_car` 在 +68 s 才确认
+    # `create` 服务会连续超时约 50 s 后才恢复应答 ——  620 个障碍下 `agc_car` 在 +68 s 才确认
     # （`yard` 只需 +23 s）。
     # `world_bringup` 自身的默认值是 60 s，而此前 `main.launch.py` **不转发**它，
     # 于是"换到更大的图"没有任何入口能把门限放宽，只能随机启动失败。
@@ -883,7 +883,7 @@ def generate_launch_description():
     # `attempts >= startup_reset_max_attempts_ || elapsed >= startup_reset_timeout_s_`，
     # 默认 60 次 × 1 s = 60 s **先触发**，`startup_reset_timeout_s`（120 s）从未被用满。
     # 于是"按超时调"实际调不动 —— 这是两个上界口径不一致导致的隐藏上限。
-    # `dense_map`（数百个障碍）实测实体上线需 90 s+（该实测取自 620 个障碍的版本），
+    # `dense_map`（数百个障碍）实体上线需 90 s+（该取自 620 个障碍的版本），
     # 60 s 必然失败。
     # 两个都暴露出来，调用方按需同时放大。
     ld.add_action(DeclareLaunchArgument(
@@ -957,7 +957,7 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'agc_root', default_value='/home/chen/AGC',
         description='固定项目根（AGENTS.md；colcon 根即项目根）；工具链在其下 toolchain/'))
-    # 视觉定位路径已于 2026-11-04 退役：`perception_path` / `vision_detector` /
+    # 视觉定位路径已于 退役：`perception_path` / `vision_detector` /
     # `vision_model_*` / `detector_backend` 六个 launch 参数一并删除（项目不做目标识别，
     # 目标位置始终由真值给出，ADR-0009 (a2)）。summary.json 的对应键保留恒写固定值。
     ld.add_action(DeclareLaunchArgument(

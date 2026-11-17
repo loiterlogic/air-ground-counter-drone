@@ -211,7 +211,7 @@ private:
 
     // 1) 捕获 / 干扰命中 → INTERCEPT_CONFIRMED。
     //    jam 只认**已确认事件**（jam_confirm）；授权 / 发送不结算。
-    //    先命中者胜按**事件到达时刻**定序（不固定 capture 优先）。
+    // 先命中者胜按**事件到达时刻**定序（不固定 capture 优先）。
     const bool have_cap = !in.capture_reason.empty();
     const bool have_jam = !in.jam_reason.empty() && in.jam_reason != "JAM_NONE";
     if (have_cap && have_jam) {

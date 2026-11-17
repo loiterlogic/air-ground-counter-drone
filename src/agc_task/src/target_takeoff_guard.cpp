@@ -1,4 +1,4 @@
-// target_takeoff_guard.cpp —— 目标机"是否真的起飞"的启动期守卫（2026-11-03）
+// target_takeoff_guard.cpp —— 目标机"是否真的起飞"的启动期守卫
 //
 // ## 为什么需要它
 //
@@ -8,11 +8,11 @@
 // * 于是 `origins_` 恒为 `None`，`_tick` 每拍 `return`，**永不 ARM** → 目标机停在地面；
 // * ⇒ 任务卡在 `AIR_SEARCH` 三分钟，**全程没有任何错误日志**，最后只表现为"超时"。
 //
-// ## 2026-11-03 更正：旧版赖以暴露该故障的「感知致盲」特征**已失效**
+// ## 更正：旧版赖以暴露该故障的「感知致盲」特征**已失效**
 //
 // 旧注释写「己方机 14 m，与地面目标垂直差 14 m > `range_max_m=12` ⇒ 感知恒盲」。
 // 量程改为 **30.0** 后（原依据 `perception_sensors.yaml` 文件头已随 `perception` 轴
-// 于 2026-11-06 退役；现登记处 = `air.yaml` standoff_follower 注释 + 飞行高度规范 K1）：
+// 于 退役；现登记处 = `air.yaml` standoff_follower 注释 + 飞行高度规范 K1）：
 // √(26.17² + 14²) = 29.68 m < 30.0 m 余量仅 0.32 m
 // ⇒ 目标停地面时**感知照样能看见**（`gate_ok` 不再恒 0），只是航迹钉在地面某点不动。
 // ⚠ 当前 `gt_adapter` 是 `/agc/targets` 唯一发布者且无几何门控，上述"看不见"机制
@@ -70,9 +70,9 @@ public:
 
     // **类型必须与发布方一致**：`/agc/gt/<entity>` 由 `gt_bypass` 以
     // `geometry_msgs/PoseStamped` 发布（见 `src/agc_perception/src/gt_bypass.cpp`）。
-    // 2026-11-03：本节点此前按 `nav_msgs/Odometry` 订阅 → 同一话题上出现**两种类型**，
+    // ：本节点此前按 `nav_msgs/Odometry` 订阅 → 同一话题上出现**两种类型**，
     // DDS 类型不匹配 → 回调**永不触发** → `have_gt_` 恒 false → 守卫只会误报"目标机未起飞"
-    // （实测 `ros2 topic info` 显示 Type 为 `[PoseStamped, Odometry]` 两个）。
+    // （ `ros2 topic info` 显示 Type 为 `[PoseStamped, Odometry]` 两个）。
     sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       gt_topic_, rclcpp::QoS(10),
       [this](geometry_msgs::msg::PoseStamped::SharedPtr m) {

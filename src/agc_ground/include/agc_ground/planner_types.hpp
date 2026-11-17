@@ -9,17 +9,17 @@
 //
 // **栅格语义**（本文件是全链唯一的规划侧分类口径）：
 //   `/agc/map` 自 [ADR-0041](../../../../docs/adr/0041-geometry-metadata-instances-and-risk-map.md#top)
-//   起输出**风险分档**而不是裸占据：`-1` 未知 / `0` 可通行 / `1–98` 有代价可通行 /
+// 起输出**风险分档**而不是裸占据：`-1` 未知 / `0` 可通行 / `1–98` 有代价可通行 /
 //   `99` 车心进入即擦碰 / `100` 格内占据。
 //
 //   **为什么不复用 `planning_policy.hpp` 的 `classifyCell`**：它把 `1–99` 一律当未知，
-//   那是 [ADR-0035](../../../../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)
-//   时代的口径，已被 ADR-0041 取代。实测（`dense_map` 真实几何、footprint 级 Hybrid A*）：
-//   按 `classifyCell` 把 `1–99` 全禁，80 s / 33.9 万节点仍**无解**；按 ADR-0041 分档
+// 那是 [ADR-0035](../../../../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)
+// 时代的口径，已被 ADR-0041 取代。（`dense_map` 真实几何、footprint 级 Hybrid A*）：
+// 按 `classifyCell` 把 `1–99` 全禁，80 s / 33.9 万节点仍**无解**；按 ADR-0041 分档
 //   3.3 s / 1.4 万节点到达。两者对 `1–98` 的判定不同，且**不可互换**。
 //
-//   两个函数各司其职、并存是**有意**的：`classifyCell` 回答「是否已确认」（baseline 对照臂
-//   与感知侧引用它），`classifyCellRisk`（安全层）与本文件的 `classifyPlanningCell` 回答
+// 两个函数各司其职、并存是**有意**的：`classifyCell` 回答「是否已确认」（baseline 对照臂
+// 与感知侧引用它），`classifyCellRisk`（安全层）与本文件的 `classifyPlanningCell` 回答
 //   「能不能走」。见 ADR-0048 的「双分类函数」一节。
 
 #ifndef AGC_GROUND__PLANNER_TYPES_HPP_
@@ -76,7 +76,7 @@ inline bool footprintBlocks(CellBand b)
 // **为什么走廊只看 `kLethal`**：走廊是「沿运动方向、车体宽度带内的纵向间隙」，
 // 它要回答的是「前方有没有**真东西**」。`99` 是膨胀环——相邻障碍的 `99` 环在
 // `dense_map`（间距 2.645 m、膨胀半径 1.0 m）上几乎相接，若把它算进走廊，
-// 实测在 `dense_map` 上走廊阈值 ≥1.5 m 即**无解**（1.5/2.0 m 均 100 s 内找不到路径），
+// 在 `dense_map` 上走廊阈值 ≥1.5 m 即**无解**（1.5/2.0 m 均 100 s 内找不到路径），
 // 而只挡 `100` 时 2.0/2.6/3.0 m 全部可达。见 ADR-0048 的「走廊双阻挡集」一节。
 inline bool corridorBlocks(CellBand b)
 {
@@ -156,7 +156,7 @@ struct Primitive
 //
 // **为什么不能只按 (x_cell, y_cell) 合并**：同一格内不同航向的可达性完全不同
 // （差速车非完整约束）。只按位置合并会错误丢弃「同位置不同航向」的可行状态，
-// 表现为搜索在某些狭窄通道里假失败。实测（`dense_map`）：仅位置键 vs 含航向键
+// 表现为搜索在某些狭窄通道里假失败。（`dense_map`）：仅位置键 vs 含航向键
 // 的到达率不同，后者才稳定。
 struct DiscreteKey
 {
@@ -199,7 +199,7 @@ struct SearchNode
   // **为什么必须存**：回溯若只取节点的终点位姿，基元内部的采样点全部丢失。
   // 对平移基元影响不大（点距 0.15 m），但对**原地旋转**是灾难性的：
   // 一次 0.666 rad 的旋转在回溯后只剩 1 个点，航向跳变全部挤到接缝，
-  // 表现为"接缝不连续 0.44 rad" —— 归因完全错位（实测 `yard` s19 pose 18）。
+  // 表现为"接缝不连续 0.44 rad" —— 归因完全错位（ `yard` s19 pose 18）。
   //
   // 内存代价：每个节点多存 4–8 个 Pose2D（96–192 B）。相对节点本身很小，
   // 且只保留 `max_expanded_nodes` 个节点。
@@ -346,13 +346,13 @@ struct PlannerParams
   // **曲率 κ** 表达方向，而不是用 `(v, ω)` 的笛卡尔积 —— 后者会让同一条圆弧
   // 被多种速度重复表达，而且极易与 `kappa_max` 冲突。
   //
-  // 实测教训：早先 `omega_set = {±2, ±1, ±0.5, 0}` 配 `v_set = {0.3..1.5}`，
+  // 教训：早先 `omega_set = {±2, ±1, ±0.5, 0}` 配 `v_set = {0.3..1.5}`，
   // 在 `kappa_max = 1.0` 下 `v=0.3, ω=2.0` 的曲率是 6.67 /m（半径 0.15 m），
   // 这条基元**永远**过不了曲率复核。搜索却大量使用它，产出的路径曲率 2.44 /m。
   //
   // 现在：`κ ∈ {±κ_max, ±κ_max/2, 0}` × `v ∈ v_set`，`ω = κ·v` 自动满足
-  // `|ω| <= κ_max·v`。`candidateControls()` 仍会按 `kappa_max` 过滤，
-  // `validateParams()` 会拒绝不自洽的组合。
+  // `|ω| <= κ_max·v`。`candidateControls` 仍会按 `kappa_max` 过滤，
+  // `validateParams` 会拒绝不自洽的组合。
   std::vector<double> v_set{0.3, 0.6, 1.0, 1.5};
   // 曲率档（相对 kappa_max 的比例）：-1, -1/2, 0, +1/2, +1
   std::vector<double> curvature_fractions{-1.0, -0.5, 0.0, 0.5, 1.0};
@@ -388,7 +388,7 @@ struct PlannerParams
   // ---- 解析连接 ----
   // Dubins shot 的转弯半径。**必须 >= 1/kappa_max**，否则 shot 产出的弧曲率超限。
   //
-  // 实测教训：早先取 0.3（= v_min/ω_cap），而 `kappa_max = 1.0` 要求半径 >= 1.0。
+  // 教训：早先取 0.3（= v_min/ω_cap），而 `kappa_max = 1.0` 要求半径 >= 1.0。
   // 于是 Dubins 弧的曲率是 3.33 /m，必然违反曲率上限；表现为接缝处航向跳变
   // 0.3849 rad（弦长 0.1148 → `2·asin(0.1148/0.6) = 0.385`，精确吻合 R=0.3 的弧），
   // 归因完全错位成"接缝不连续"。
@@ -397,7 +397,7 @@ struct PlannerParams
   double analytic_min_turn_radius_m{1.0};
   // 只在距目标这么近时才尝试解析连接。
   // **性能关键**：每个扩展节点都做整段直连扫掠会退化成 O(距离/步长) 的位姿表构建，
-  // 实测把 `dense_map` 的单次规划推到 20 s 超时。经典 Hybrid A* 同样只在接近时尝试。
+  // 把 `dense_map` 的单次规划推到 20 s 超时。经典 Hybrid A* 同样只在接近时尝试。
   double analytic_connect_max_dist_m{4.0};
   // 接缝航向容差（rad）。超过即判该路径无效（**不靠平滑掩盖**）。
   // 取 0.15 rad ≈ 8.6°：小于它是"可接受的跟踪误差"，大于它是构造缺陷。
@@ -412,7 +412,7 @@ struct PlannerParams
   int smoothing_passes{3};
   int smoothing_half_window{2};
   // 平滑窗口按**物理长度**标定，不按点数：`smoothing_window_m / resample_spacing_m`。
-  // 实测（`yard` 的 s19 路线，34 m、需绕障）：窗口 0.5 m 时曲率 0.66 /m 虽在限内，
+  // （`yard` 的 s19 路线，34 m、需绕障）：窗口 0.5 m 时曲率 0.66 /m 虽在限内，
   // 但**曲率变化率**过大 ⇒ 角加速度 2.96 rad/s² 超限 2.0。
   // 差速车的转向不能瞬变，所以平滑窗口必须够长（默认 1.0 m ≈ 2 个车长）。
   double smoothing_window_m{1.0};
@@ -422,7 +422,7 @@ struct PlannerParams
   double lambda_smooth{1.0};
   double lambda_clearance{1.0};
   double lambda_curvature{0.5};
-  // 曲率**变化率**代价。只罚「曲率超限」不够：实测 s19 的曲率 0.66 /m 在限内，
+  // 曲率**变化率**代价。只罚「曲率超限」不够： s19 的曲率 0.66 /m 在限内，
   // 但曲率在相邻点间跳变 ⇒ 角加速度 2.96 rad/s² 超限 2.0。
   // 差速车的转向不能瞬变，所以「曲率平滑」与「曲率幅值」必须分别罚。
   double lambda_curvature_rate{2.0};

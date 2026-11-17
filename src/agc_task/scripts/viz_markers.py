@@ -46,10 +46,10 @@ class VizMarkers(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(MarkerArray, '/agc/viz/markers', latched)
         self.create_subscription(TargetTrackArray, '/agc/targets', self.on_targets, 10)
-        # **2026-11-08 用户裁定 Q2/Q7（批次 3）**：障碍框层已整体退役。
+        # ** 用户裁定 **：障碍框层已整体退役。
         # 障碍**只以 `/agc/map` 栅格呈现**（RViz 的 Map display）——"车用的是什么就看到什么"。
         # 为什么删：框是"连通域的轴对齐外接矩形"，不是障碍本身
-        # （实测框面积/真实足迹 1.65×，最差 14×35.5 m、fill=0.30），
+        # （框面积/真实足迹 1.65×，最差 14×35.5 m、fill=0.30），
         # 而且它与栅格是**两份表示**，必须保持同源却永远对不齐。
         self.create_subscription(Odometry, '/agc/ground/odom', self.on_car_odom, 10)
         self.create_subscription(Odometry, '/agc/air/odom', self.on_own_odom, 10)
@@ -57,7 +57,7 @@ class VizMarkers(Node):
         self.car_pose = None
         self.own_pose = None
         # 静态层只在启动后 1 s 发一次（TRANSIENT_LOCAL 会保留给后订阅者），
-        # 之后只发动态层 —— 278 个 marker 每秒重发是纯浪费（2026-10-30 内存复盘）。
+        # 之后只发动态层 —— 278 个 marker 每秒重发是纯浪费。
         self._static_sent = False
         self.create_timer(0.5, self.publish)
         self.get_logger().info('viz_markers 就绪：静态 %d + 动态 %d 组 marker'
@@ -95,7 +95,7 @@ class VizMarkers(Node):
                     ox = float(ob['x']) + px * math.cos(a) - py * math.sin(a)
                     oy = float(ob['y']) + px * math.sin(a) + py * math.cos(a)
                     # **必须带 yaw**：围墙等实体绕 Z 旋转过（yaw=π/2），漏掉朝向就会画成
-                    # 轴对齐 → 长围墙"方向错了"（2026-10-30 实测）。复合体 part yaw 是相对量，
+                    # 轴对齐 → 长围墙"方向错了"。复合体 part yaw 是相对量，
                     # 总朝向 = 实体 yaw + part yaw（与 world_bringup 的注入口径一致）。
                     yaw = float(pt.get('yaw', 0.0)) + (float(ob.get('yaw', 0.0)) if comp else 0.0)
                     m = Marker()
@@ -127,16 +127,16 @@ class VizMarkers(Node):
                     p = Point(); p.x, p.y, p.z = x, y, 0.1
                     m.points.append(p)
                 self.static.markers.append(m)
-        # ---- 2026-11-04（用户裁定）：**删除 8 字参考轨迹 marker** ----
+        # ---- （用户裁定）：**删除 8 字参考轨迹 marker** ----
         # 原实现在此无条件绘制 `rx=15 / ry=9` 的 Gerono 8 字（`ns='figure8'`），
         # 画的是**己方机的参考轨迹**。但反无人机场景的 `trajectory_plugin` 已于
-        # 2026-11-03 改为 `agc_control/HoverTrajectory`（用户裁定「反无人机场景直接禁止
+        # 改为 `agc_control/HoverTrajectory`（用户裁定「反无人机场景直接禁止
         # 使用固定轨迹」，见 docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory），
         # 该插件**不读 `traj.*` 段** ⇒ 8 字**根本不会被执行**。
         #
         # 后果不是"多画了一条线"，而是**误导**：RViz 里那条大 8 字会让人以为
         # 己方机按 8 字飞（契约 的八字），而实际行为是悬停/跟踪。
-        # 用户 2026-11-04 实测看到该 marker 并质询「那玩意不是早就不用了吗」——据此删除。
+        # 用户 看到该 marker 并质询「那玩意不是早就不用了吗」——据此删除。
         #
         # 保留说明：`agc_control/Figure8Trajectory` 插件本身**仍然存在**（流程验证场景
         # 可显式选用，见 ADR-0031 / 场景不变量测试的 `usage=flow_validation` 出口）；
@@ -166,11 +166,11 @@ class VizMarkers(Node):
     def on_own_odom(self, msg):
         self.own_pose = msg.pose.pose
 
-    # ---- 三机外观：真实 mesh（2026-11-08，用户裁定「三机模型太丑」→「去掉字和箭头」）----
+    # ---- 三机外观：真实 mesh（，用户裁定「三机模型太丑」→「去掉字和箭头」）----
     # 用的都是**场景里正在渲染的同一批资产**，不新增第三方资产、不复制外部项目代码：
-    #   车 = 本仓 Husky `base_link.stl`（与 Gazebo 里 agc_car 车体同一份，见第三方资产清单）
-    #   机 = PX4 pin 的 x500 机身 `NXP-HGD-CF.dae`（与 Gazebo 里 x500 机身同一份，BSD）
-    # 两者原生单位都是**米**（实测包围盒：车 0.81×0.57×0.23 m，机身 0.40×0.40×0.28 m）。
+    # 车 = 本仓 Husky `base_link.stl`（与 Gazebo 里 agc_car 车体同一份，见第三方资产清单）
+    # 机 = PX4 pin 的 x500 机身 `NXP-HGD-CF.dae`（与 Gazebo 里 x500 机身同一份，BSD）
+    # 两者原生单位都是**米**（包围盒：车 0.81×0.57×0.23 m，机身 0.40×0.40×0.28 m）。
     GROUND_MESH = 'package://agc_sim/models/agc_car/meshes/base_link.stl'
     UAV_MESH = ('x500_base', 'meshes', 'NXP-HGD-CF.dae')
     # 机身 mesh 在 SDF 里是 `base_link_visual` 的 `<pose>0 0 .025 0 0 3.141592654</pose>`
@@ -264,7 +264,7 @@ class VizMarkers(Node):
             body.color.r, body.color.g, body.color.b, body.color.a = r, g, b, 1.0
 
         # 只有模型一个 marker：箭头 / 文字 / 位置球 / 箭尾点**全部不再画**。
-        # 用户 2026-11-08 裁定「去掉字和箭头就完美了」——那些叠加物把模型盖住了。
+        # 用户 裁定「去掉字和箭头就完美了」——那些叠加物把模型盖住了。
         # 机体位置与朝向由 mesh 的 pose 直接表达，不需要额外图形去"指"。
         return [body]
 

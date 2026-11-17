@@ -173,6 +173,6 @@ def generate_launch_description():
             description='命令源（互斥）：rl（RL 主控，ADR-0004）| baseline（离线对照基线，R8）'
                         '（train / rl_high 已于 2026-11-04 随研究结档清退，'
                         '见 docs/conventions/路线分支治理.md 5.3）'),
-        # 2026-11-04 清退：`shield` 开关已删除——安全层恒定启用。
+        # 清退：`shield` 开关已删除——安全层恒定启用。
         OpaqueFunction(function=_nodes),
     ])
