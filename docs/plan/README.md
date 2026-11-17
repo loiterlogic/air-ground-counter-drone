@@ -31,7 +31,7 @@
 | **工程规范**（目录、命名、口径、分层） | [`docs/conventions/`](../conventions/) | 按主题一份；不复述契约 |
 | **不可变约束 / 坐标系 / 终态 / 接口语义** | [契约真源](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) | 唯一约束来源；下游只引用 |
 | **能力边界 / 已知限制** | [根 README「已知边界」](../../README.md#已知边界当前能力范围) | 解读结果的前提 |
-| **可执行判据** | `tests/` / `src/*/test/` | 结论固化为测试 |
+| **可执行判据** | `scripts/checks/` / `src/*/test/` | 结论固化为测试；入口见 ADR-0052 |
 | **排障知识** | [`docs/conventions/整链排障速查.md`](../conventions/整链排障速查.md) | 按症状可搜 |
 | **实验产物与结论** | `experiments/`，规则见 [ADR-0006](../adr/0006-experiment-artifacts-and-evidence-discipline.md#top) 与 [ADR-0051](../adr/0051-experiment-naming-and-retention.md#top) | campaign README 记问题与结论 |
 | **过程编排史** | git | 不另设归档目录；`git log -- <路径>` 可取回 |
@@ -41,7 +41,7 @@
 <a id="writing"></a>
 ## 3. plan 文件的结构
 
-**至少四段**：
+**建议骨架**（按需扩展，不强制四段；目标与出口判据必须可判定）：
 
 ```markdown
 <a id="goal"></a>
@@ -60,7 +60,7 @@
 ## 4. 纪律
 
 - **一次只推进一个任务链**；独立链并行须用户授权（[协作边界](../../.coordination/README.md#parallel)）。
-- **先学后做**：查参照顺序见 [AGENTS.md](../../AGENTS.md)；允许新解法，不得把未验证假设当结论。
+- **先学后做**：先查同版本可运行实现 → 社区文档 → 外部搜索，再改自己的实现；允许新解法，不得把未验证假设当结论。
 - **未决事项不得静默假设**：挂到对应任务，或进 ADR。
 - **不弱化**：契约红线、独立验收、失败证据留痕（[协作协议](../../.coordination/README.md#protocol)）。
 - **失败如实登记**：`TIMEOUT` 就是失败（[硬约束 hc-4](../adr/0020-package-boundaries-and-runtime-topology.md#hc-4)）。

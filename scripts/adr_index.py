@@ -11,7 +11,7 @@ ADR 是"只追加、不重写"的决策记录，手写索引必然漂移。索�
  * 结论：`## 决策` / `## 背景与决策` / `## Decision` 节的首段（截断到一行），缺失则留空
 
 **不猜状态**：状态就是 `## Status` 里写的原文；脚本不从标题或正文推断
-`accepted`，也不把"暂停"当成"废止"（暂停记在 plan 的方向索引里，不是 ADR 状态）。
+`accepted`，也不把"暂停"当成"废止"（暂停事实由对应 ADR 承载，不改变 Status）。
 
 用法
 ----
@@ -219,7 +219,7 @@ def render(entries: list[dict[str, str]]) -> str:
         "- **自足**：一篇 ADR 让读者直接回答选了什么、为什么、关键数值、边界、代码落点；不写过程叙事。",
         "- **Status 一行**：`accepted` / `deferred` / `superseded by ADR-NNNN` / `proposed`；合并史不写进 Status。",
         "- **取代即压缩**：旧篇只留标题、`Status` 与一句「由 ADR-NNNN 取代」，正文删除；git 承担审计。",
-        "- **引用**：决策只引 `ADR-NNNN` + 稳定锚点；禁止 plan、评审、轮次、章节编号作为决策依据。",
+        "- **引用**：决策只引 `ADR-NNNN` + 稳定锚点；禁止评审、轮次、章节编号或临时文件编号作为决策依据。",
         "- **提案权**：现行规范不得否决技术提案；否决只依据硬约束、安全、证据真实性或用户裁定。",
         "",
         "## 怎么用",
@@ -229,8 +229,7 @@ def render(entries: list[dict[str, str]]) -> str:
         "- **`deferred` 不等于废止**：表示已裁定暂缓，括号里通常写了阻塞原因。",
         "- **`deferred` 项写在正文对应小节**：以 `**deferred**` 显式标注；查暂缓项请搜正文，不要只看本表。",
         "- **暂停的路线其 ADR 仍是 `accepted`**：暂停事实由"
-        "  [ADR-0025](./0025-publishing-boundary-and-retirement.md#top) 承载（原 plan 开关文件已退役），"
-        "  不写进 ADR 状态。",
+        "  [ADR-0025](./0025-publishing-boundary-and-retirement.md#top) 承载，不写进 ADR 状态。",
         "",
         "## 统计",
         "",

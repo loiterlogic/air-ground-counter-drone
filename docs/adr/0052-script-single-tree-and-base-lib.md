@@ -93,6 +93,12 @@ scripts/
 - **代价**：一次大规模 `git mv` 会打断旧路径，需同步更新 ADR、README、`experiments/` 里的命令串；`git log --follow` 可追溯。
 - **验证**：`check_scripts_index.py` 校验索引，`run_smoke.py` 校验 checks 可跑，引用纪律闸门校验路径可解析。
 
+## 代码位置
+
+- 目标树与说明：`scripts/README.md`
+- 基础库：`scripts/lib/`
+- 核查与入口：`scripts/checks/`、`scripts/run/run_smoke.py`
+
 ## 参考
 
 - 文档真源与引用：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)

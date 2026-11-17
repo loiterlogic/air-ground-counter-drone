@@ -35,9 +35,8 @@ experiments/<campaign>/<run_id>/
 
 **禁止**在其它任何位置写实验产物。每次 run 必须落 config 快照 + git commit hash。
 
-> **入库口径已由 [ADR-0025](0025-publishing-boundary-and-retirement.md#top) 取代**：`/experiments/`
-> **整目录**不入库，只有 `experiments/README.md` 例外（本 ADR 早期"放行 `experiments/**/config/`"
-> 的说法作废——`.gitignore` 实测是整目录忽略，`.coordination/` 的实验产物同理）。
+> **入库口径**：`/experiments/` 的产物不入库；只放行 `experiments/README.md` 与各 campaign 的
+> `README.md`（见 [ADR-0051](0051-experiment-naming-and-retention.md#top)）。`.coordination/` 的实验产物同理不入库。
 
 ### (b) run_id 唯一不可覆盖
 
