@@ -7,13 +7,13 @@ accepted（2026-11-02）
 
 ## 背景
 
-地面与空中各有一次「安全层看起来存在、实际不成立」的事故级发现：地面三档距离阈值继承自 40×40 m 小场地旧配置，作业区放大到 80×80 m、车速提到 1.5 m/s 后没有推导依据；末端（GZ `DiffDrive`）对命令中继死亡**没有任何超时保证**；安全层把「触发拍 + 前向扫描 ≤ contact」当成碰撞，正常提前停车被统计成高不可行率；空中安全参考只是**端点**安全而非**轨迹**安全；空中控制权用「发布者计数 > 1」判定，既漏报真实争夺也误报合法静默发布者。这五项都必须给出**可复核口径**，而不是补一句注释。
+地面与空中各有一次「安全层看起来存在、实际不成立」的发现：三档距离阈值继承自小场地旧配置，作业区与车速放大后没有推导依据；末端执行插件对命令中继死亡**没有任何超时保证**；把「触发拍 + 前向扫描 ≤ 接触」当成碰撞，使正常提前停车被统计成高不可行率；空中安全参考只是**端点**安全而非**轨迹**安全；空中控制权用「发布者计数」判定，既漏真实争夺也误报合法的静默发布者。五项都必须给出**可复核口径**，补注释不算。
 
 约束真源见 [#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)与 [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)（**唯一执行口语义**）。
 
 ## 决策
 
-### (a)：顺序是不变量，绝对值是可标定量
+### (a) 顺序是不变量，绝对值是可标定量
 
 契约硬约束 [hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) 保留的是**顺序不变量** `紧急 < 碰撞 < 安全`；三档**绝对值**由地面安全层按实测动力学标定，属契约真源的可标定量。旧值 `0.7 / 0.9 / 2.4 m`（源自旧树无人机避障配置、为小场地慢速设定）**作废**，文档 / 报告不得再引用。
 
@@ -21,9 +21,9 @@ accepted（2026-11-02）
 
 ### (b) 标定口径：Nav2 时间窗 × 速度 + 制动距离
 
-绝对值**不得**由旧值等比放大，按 Nav2 / 工业安全惯例推导（`collision_monitor` 默认 `time_before_collision: 2.0 s`，本项目取 `t_before ∈ [1.2, 2.0] s`）：安全档 = `v_car_max · t_before + 裕度`；碰撞档 = `v_car_max² / (2a) + 车体半长 + 裕度`（`a` = 锁轮制动加速度）；紧急档 = 车体半长 + 固定小裕度；再计**相对接近速度**（闭合上限 ≈ `v_car + v_target`）取包络。
+绝对值**不得**由旧值等比放大，按工业安全惯例推导：安全档 = `v_max · t_before + 裕度`；碰撞档 = `v_max²/(2a) + 车体半长 + 裕度`（`a` = 锁轮制动加速度）；紧急档 = 车体半长 + 固定小裕度；再计**相对接近速度**取包络。
 
-实测标定输入：`v_car_max = 1.5 m/s`、`a ≈ 0.9 m/s²`、`t_before ∈ [1.5, 2.0] s`、车体半长 ≈ `0.5 m`、裕度 `0.3–0.5 m` → 碰撞 ≈ 2.0 m、安全 ≈ 4.0 m、紧急 ≈ 1.0 m。实跑佐证：车自立柱前直行逼近，`cmd_vel 0.80 → 0.24`（`SlowSafety@4 m`）`→ 0.00`（`StopCollision@2 m`），停在柱前未接触。
+标定输入：`v_max = 1.5 m/s`、`a ≈ 0.9 m/s²`、`t_before ∈ [1.5, 2.0] s`、车体半长 ≈ 0.5 m、裕度 0.3–0.5 m ⇒ 碰撞 ≈ 2.0 m、安全 ≈ 4.0 m、紧急 ≈ 1.0 m。实跑佐证：车自立柱前直行逼近，依次经安全档减速、碰撞档停车，停在柱前未接触。
 
 ### (c) 地面平台保形换装（不改驱动内核）
 
@@ -38,13 +38,13 @@ accepted（2026-11-02）
 
 - **感知源用 `scan`（2D `LaserScan`）而非点云**：水平扫描天然不返回地面，避免点云高度带 / 地面滤除的调参脆弱性。
 - **`source_timeout` 由 `5.0 s` 改为 `0.3 s`**（`src/agc_ground/config/ground.yaml` 单一注入）。原值照抄 Nav2 官方示例、未经本车标定：失源盲行尺度可达 `1.5 × 5.0 = 7.5 m`，远超 4 m 安全档。
-- **判据**：总停距 = 盲行 `d_blind = v_max · T` + 制动 `s_brake = v_max²/(2a)` 必须 ≤ 碰撞档 2.0 m，且 `T ≥ 3 ×` 扫描周期（10 Hz → 0.1 s）。取 `T = 0.3 s`：`0.45 + 1.25 = 1.70 m < 2.0 m`（余量 0.30 m），并与 `src/agc_perception/config/perception.yaml` 的 `source_timeout_s: 0.3` 同口径。
-- **语义取证**：本机 Jazzy `nav2_collision_monitor` 的 `Source::getData` 对失效源返回 false 并**封锁机器人**（`source.hpp`：`@return false if an invalid source should block the robot`）—— 源超龄即**停车**，非静默透传；由故障注入实测确认（`experiments/ground-nav-safety/<run_id>/metrics/r008.json`）。
+- **判据**：总停距 = 盲行 `v_max · T` + 制动 `v_max²/(2a)` 必须 ≤ 碰撞档 2.0 m，且 `T ≥ 3 ×` 扫描周期（10 Hz → 0.1 s）。取 `T = 0.3 s`：`0.45 + 1.25 = 1.70 m < 2.0 m`（余量 0.30 m），并与感知侧的源超时同口径。
+- **语义依据**：`nav2_collision_monitor` 对失效源返回 false 并**封锁机器人**——源超龄即**停车**，非静默透传；由故障注入实测确认。
 - **`stop_pub_timeout` 置极大**：使安全层持续发布（含零速），否则 idle 时停发零速会让任务门控的 `cmd_vel` 回环确认**死锁**。
 
 ### (e) 末端失效停车：意图 / 执行分离 + 死区看门狗
 
-执行中继失效已从"中置信度风险"转为**已取证事实**：静态取证（`libgz-sim8-diff-drive-system.so` 无 `timeout` / `deadman` token）与动态取证（`SIGKILL` 中继后 5 s 采样窗内持续运动，位移 7.45 m、末端仍 1.458 m/s）共同确证。做法：在**唯一执行通道内部**（GZ 服务器进程内）建末端失效停车，**双话题 + 死区看门狗**—— 守门人插件 `agc_cmd_deadman`（`gz::sim::System` + `ISystemConfigure` + `ISystemPreUpdate`）成为 `DiffDrive` 命令口的**唯一写入者**：
+执行中继失效是**已取证事实**：静态取证（执行插件无超时 / 死区机制）与动态取证（`SIGKILL` 中继后采样窗内持续运动、末端仍有车速）共同确证。做法：在**唯一执行通道内部**（仿真服务器进程内）建末端失效停车，**双话题 + 死区看门狗**——守门人插件成为命令口的**唯一写入者**：
 
 - ROS 侧话题名**不变**（`/model/agc_car/cmd_vel`），桥把其 gz 侧改桥到**意图话题** `/agc/sim/cmd_intent`；
 - 插件订阅意图；`PreUpdate` 中 **fresh → 转发缓存值，stale → 发零速** 到 `DiffDrive` 默认订阅的 gz `/model/agc_car/cmd_vel`（**不改 SDF 的 `DiffDrive` 主题**）；
@@ -53,9 +53,9 @@ accepted（2026-11-02）
 
 **边界**：插件 SHALL NOT 构成**第二 ROS 命令者**—— 只转发 ROS 已下达的值或归零，**永不自创运动**（无独立目标 / 轨迹 / 控制律），不产生任何 ROS 话题 / 节点；它能作为"保证"的**唯一**原因是位于 GZ 服务器进程内、与物理引擎同生命周期，ROS 侧全部死亡时仍生效。
 
-验收：`SIGKILL` 中继 → 真值停稳 **0.849 s**（上界 2.5 s）、残余位移 **0.729 m**（上界 2.0 m）；正常命令不误触发；重启中继即恢复（`experiments/ground-nav-safety/20261015-w5-r009-0/metrics/r009.json`）。
+验收：`SIGKILL` 中继 → 真值在秒级内停稳、残余位移在米级内；正常命令不误触发；重启中继即恢复。
 
-### (f) 真实碰撞与不可行率的诚实口径（r-027）
+### (f) 真实碰撞与不可行率的诚实口径
 
 历史字段 `shield_infeasible_rate` / `ticks_total` / `ticks_triggered` / `ticks_infeasible` **保留不动**（不静默重算旧历史），新增 `definition_version`（`{"shield_infeasible_rate": "proxy_v1", "collision_truth": "gz_contact_v1", "true_shield_infeasible": "gz_contact_v1"}`）与 `metrics_comparability` 文字，使「同名字段在不同版本下含义不同」**可判定**。
 
@@ -67,9 +67,9 @@ accepted（2026-11-02）
 - **缺数据 → `not_applicable` 掩码**：`{"scan_derived": total_ticks_ == 0 || scan_samples_ == 0, "trigger_derived": trigger_events_ == 0, "collision_truth": contact_topic 参数为空}`。
 - `proxy_v1` 与 `gz_contact_v1` **均不与旧 RL 安全集指标直接对照**（口径 / 分母不同），写入 `metrics_comparability`。
 
-验收 `run_w6_r027.sh` + `check_safety_infeasible_rate.py`：Phase A 负对照（阈值外提前停车 → `collision_count == 0`）、Phase B 正例（spawn 几何重叠 → GZ 真实接触 → `collision_count >= 1` 且 `other` 含 `pole`）、Phase C 核查 (a)…(f)；产物落 `experiments/mission-eval/<run_id>/metrics/r027.json`。
+验收三段：负对照（阈值外提前停车 → `collision_count == 0`）、正例（出生位几何重叠 → 真实接触 → `collision_count >= 1` 且 `other` 含障碍名）、以及口径核查。
 
-### (g) 空中安全屏障：联合复检 + 扫掠复检 + 显式不可行（r-033）
+### (g) 空中安全屏障：联合复检 + 扫掠复检 + 显式不可行
 
 此前参考**不等于**安全轨迹：逐个障碍推参考点再按目标间距后投影（投影不可交换，后投影可重新落入前约束）、只检**端点**无**扫掠**检验、静态表不含车 / 动态障碍、无「不可行」显式输出。现行口径：
 
@@ -79,9 +79,9 @@ accepted（2026-11-02）
 - **余量分层**（`air.yaml` 的 `trajectory_tracker.safety` 段）：修正后半径 = 硬半径 **+** `obstacle_margin`（跟踪误差 / LQR 滞后）**+** `reaction_time_s × max_speed_mps`（反应时间）**+** `reachability_margin`（可达性 / 制动）。绝对值是可标定量（对齐精神）。
 - **二维静态限定模型**：只处理 XY 静态障碍圆盘 + 目标间距圆盘，**不**含车 / 动态障碍状态（记账 `unsupported`），**不**建模三维机体外形 / 载荷外伸 / 网几何。**不得**把二维立柱世界结论外推为三维通用安全。
 - 诊断：`/agc/air/tracking_status` 每 tick 追加 `shield_infeasible` / `shield_reason` / `shield_action`（非 ABI、非命令者）。
-- 验收：四场景台架（两障碍交叠 → `infeasible_joint`；端点安全但连线穿障 → `infeasible_swept`；目标快速闭合致盘冲突 → hold；真值最小净空按**硬半径**计 ≥ 0 且不可行事件计数 ≥ 3），产物落 `experiments/mission-eval/<run_id>/r033/bench.json`。本台架为**逻辑台架**，非整链 / 非 GUI。
+- 验收：四场景台架（两障碍交叠 → `infeasible_joint`；端点安全但连线穿障 → `infeasible_swept`；目标快速闭合致盘冲突 → hold；真值最小净空按**硬半径**计 ≥ 0 且不可行事件计数 ≥ 3）。该台架为**逻辑台架**，非整链 / 非 GUI。
 
-### (h) 空中控制唯一权威：显式许可 + claim/ack 顺序（r-035）
+### (h) 空中控制唯一权威：显式许可 + claim/ack 顺序
 
 以「拓扑数量」当「实际控制权」不能证明唯一命令者（本拍仍发 setpoint、计数含静默 publisher、task_manager 不订阅冲突标志）。现行口径：
 
@@ -99,15 +99,11 @@ accepted（2026-11-02）
 
 (c) 中「Gazebo Fuel 官方 **CC0** 模型」的许可表述系当时**未核实**的断言（来源材料未随资产保留）。上游 Clearpath Husky ROS 资产族（`husky_description` / `husky_gazebo` / `clearpath_gz`）在 ROS Wiki / ROS Index 标 **`BSD`**（要求保留版权 / 许可署名），故第三方 mesh 的**许可**表述不再由本 ADR 断言：来源 / 许可 / 署名 / `sha256` 一律引用[第三方资产与许可](../conventions/第三方资产与许可.md)（许可**分列**，自有包 `Proprietary` **不外推**；未核实前登记为**未决**）。本注不影响保形换装口径、标定、`DiffDrive` 内核等其余决策。
 
-### (j) 空中安全层的**垂直门控**（2026-11-04，用户裁定）
+### (j) 空中安全层的垂直门控
 
 <a id="vertical-gate"></a>
 
-(g) 的圆盘与飞行高度**无关**：每个静态障碍都被当成无限高圆柱。`yard` 实测（真源逐实体）：
-42/42 个障碍**全部低于**地图派生飞行高度 14 m，安全圆盘面积合计 **6398 m²**（作业区 10000 m²，
-占 **64%**）—— 最刺眼的单例是 `wall_n`（顶高 2.56 m）挡出 **17.0 m** 半径的禁飞圆盘。
-⇒ 抬高在控制层**零收益**；本节是其落地项，也是 (g) 尾部「二维屏障的三维保真需另立项」的闭合
-（**只做垂直门控**，不承诺通用三维）。
+(g) 的圆盘与飞行高度**无关**：每个静态障碍都被当成无限高圆柱。实测某图上**全部障碍都低于**地图派生飞行高度，安全圆盘面积却占作业区约六成——最刺眼的单例是一堵矮墙（顶高约 2.6 m）就挡出约 17 m 半径的禁飞圆盘 ⇒ 抬高在控制层**零收益**。本节是其落地项，也是「二维屏障的三维保真需另立项」的部分闭合：**只做垂直门控**，不承诺通用三维。
 
 - **判据（含下降前视）**：障碍 `o` 的圆盘对本机生效 **除非**
   `z_ref − max(−v_z, 0)·reaction_time_s ≥ z_top(o) + c_clear`，
@@ -145,9 +141,9 @@ accepted（2026-11-02）
 - **不**用「发布者计数」判定空中权威；**不**在冲突期仍发 setpoint。
 - **不**以 0 冒充空集合统计（`trigger_events_ == 0` → `null`；缺数据 → `not_applicable`）。
 - **不改**冻结 9 消息 / 服务 ABI、**不改**唯一执行口语义、**不新增**第二 ROS 命令者。
-- **不**再引用旧阈值 `0.7 / 0.9 / 2.4 m` 或「对齐 Nav2 示例 `5.0`」作为现行取值依据。
+- **不**再引用旧阈值或「照抄示例值」作为现行取值依据。
 
-## Considered Options
+**被否方案**：
 
 - **保留旧阈值 `0.7/0.9/2.4`（或等比放大）** —— 被否：新标度下无推导依据，且数值过小。
 - **保持字面绝对值、新值只落 config** —— 被否：契约真源与实现长期不一致（真源说谎）。
@@ -170,22 +166,25 @@ accepted（2026-11-02）
 - **未决 / 后续**：真实安全不可行的判定阈值（裕度门限）、多接触体聚合；空中冲突恢复后是否需重置参考相位。二维屏障的三维保真已由 (j) **只做垂直门控**的方式部分闭合；**仍不做**通用三维安全。
 - **(j) 的代价 / 限制**：垂直门控消除了"顶面在脚下"的虚假圆盘，但**不消除"圆形"带来的浪费**——`wall_n` 的 17.0 m 半径主要来自外接圆包住长薄墙，门控只让它在该高度失效，不解决形状拟合差；改用逐障碍 OBB 属另立项（ADR-0010 边界外）。门控**不**降低安全层介入次数：实测 `s01`（无障碍场景）仍有 `trigger_events=2`，触发源是**目标间距盘**。
 
-## 实施回填
+### (k) SITL 失效安全参数锁定的四条硬口径
 
-以下结论曾写在 `src/agc_task/config/px4_failsafe_lock.yaml` 的注释里，现收敛到此：
+以下四条落在 `px4_failsafe_lock.yaml` 的注释里，现收编为决策：
 
-- **桥时间同步必须关闭**（`UXRCE_DDS_SYNCT=0`）：开启时 uXRCE-DDS 桥把 PX4 时间戳推到
-  墙上时钟尺度，与 gz `/clock` 的仿真时钟映射产生负 / 离奇时间戳（`sec≈−1.7e9`），
-  使下游年龄门失效、`rclcpp::Time` 负值崩溃。仿真以 gz `/clock` 为唯一时间基准。
-- **仿真磁力计必须显式启用**（`SENS_EN_MAGSIM=1`）：PX4 官方 gz `x500` 机型无磁力计传感器，
-  `sensor_mag_sim` 用 GPS 位置 + 世界磁场模型合成，但参数默认 0。关闭时链路无磁力计 →
-  `Compass Sensor 0 missing` / yaw 估计误差 → EKF 不发 `vehicle_odometry` → 目标机永不 ARM。
-  `SYS_HAS_MAG=0` / `EKF2_MAG_TYPE=5` 不是解法（实测 `Ready for takeoff` 降为 0 次）。
-- **"目标没起飞"不得靠感知致盲间接暴露**：量程改为 30.0 m 后，己方机与目标地面高度差
-  14 m 时斜距仍小于量程，地面目标照样产生航迹。只能由 `target_takeoff_guard` 按真值 z 判定。
-- **`px4-rc.params` 由 `scripts/tools/lock_px4_failsafe_params.sh` 生成**，使每次 SITL 启动确定化；
-  取值清单见 `src/agc_task/config/px4_failsafe_lock.yaml`。
+- **桥时间同步必须关闭**（`UXRCE_DDS_SYNCT=0`）：开启时桥把 PX4 时间戳推到墙上时钟尺度，与仿真 `/clock` 的映射产生负 / 离奇时间戳，使下游年龄门失效、甚至构造时间对象时崩溃。仿真以 `/clock` 为唯一时间基准。
+- **仿真磁力计必须显式启用**（`SENS_EN_MAGSIM=1`）：默认机型无磁力计传感器，该参数默认 0。关闭时链路无磁力计 → 偏航估计失效 → EKF 不发里程计 → 目标机永不 ARM。「关掉磁力计相关检查」不是解法。
+- **「目标没起飞」不得靠感知致盲间接暴露**：量程放大后，己方机与地面目标的斜距仍在量程内，地面目标照样产生航迹。只能由起飞守卫按**真值 z** 判定。
+- **参数文件由脚本生成**，使每次 SITL 启动确定化；取值清单见配置真源。
 
+
+## 代码位置
+
+- 三档闸门：`src/agc_ground/config/ground.yaml`（zone 定义，单一注入）
+- 失效停车插件：`src/agc_sim/` 的守门人插件 + `src/agc_sim/config/car.yaml`（`cmd_deadman_timeout_s`）
+- 接触真值与不可行率：`src/agc_task/src/run_logger.cpp`、`src/agc_task/config/scenarios.yaml`
+- 空中安全屏障：`src/agc_air/src/trajectory_tracker.cpp`（联合投影 / 扫掠 / 垂直门控）、`src/agc_air/config/air.yaml`（`safety` 段余量）
+- 垂直门控顶高派生：`src/agc_sim/launch/world_map.py`（`obstacle_z_top`）
+- SITL 锁定：`src/agc_task/config/px4_failsafe_lock.yaml`、`scripts/tools/lock_px4_failsafe_params.sh`
+- 单测：`src/agc_air/test/test_safety_shield_vertical_gate.cpp`、`src/agc_ground/test/`
 
 ## 参考
 
