@@ -27,7 +27,7 @@
 
 ## 统计
 
-- 合计 **52** 篇：`accepted` 51 篇、`deferred` 0 篇、其它 1 篇
+- 合计 **51** 篇：`accepted` 51 篇、`deferred` 0 篇
 
 ## 索引表
 
@@ -42,7 +42,7 @@
 | [0007](./0007-scene-geometry-single-source-and-layout.md) | 场景几何单一真源、布局范式与物理驱动 | accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) | `agc_car` 重设为差速两驱动轮 + 2 caster，挂 `gz::sim::systems::DiffDrive`；`wheel_separation` / `wheel_radius` / `max_wheel_torque` / `max_wheel_accel` 落 `agc_si… |
 | [0008](./0008-air-trajectory-and-tracking-calibration.md) | 空中轨迹与跟踪参数标定 | accepted（2026-11-02） | **「8 字」改为真八字（Gerono）**：`x = cx + rx·sinθ`、`y = cy + ry·sinθ·cosθ`（自交成 ∞），`rx=15`、`ry=9`、 `h=2.5 m`；**全程恒速 `v=2.0 m/s`**（弧长参数化，无加减速）；**删去「角速度 0.1」**。… |
 | [0009](./0009-perception-truth-derived-and-vision-path.md) | 感知口径：真值派生与能力边界（视觉路径已退役） | accepted（2026-11-02） | `air_perception` 以**世界真值**为输入、以**通道模型**产出观测：丢包 / 突发丢失 / 几何门控（量程 + FOV）/ 遮挡 / 高斯噪声与偏置，并给出**已标定** `confidence` 与观测序号 `obs_seq`。 ⚠ **2026-11-04 起该输出无消费者… |
-| [0010](./0010-safety-thresholds-and-failsafe.md) | 安全阈值、末端失效停车与安全屏障 | accepted（2026-11-02） | 硬约束 **** 保留的是**顺序不变量** `紧急 < 碰撞 < 安全`；三档**绝对值**由地面安全层按实测动力学标定，属契约真源的可标定量。旧值 `0.7 / 0.9 / 2.4 m`（源自旧树无人机避障配置、为小场地慢速设定）**作废**，文档 / 报告不得再引用。 |
+| [0010](./0010-safety-thresholds-and-failsafe.md) | 安全阈值、末端失效停车与安全屏障 | accepted（2026-11-02） | 契约硬约束 [hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) 保留的是**顺序不变量** `紧急 < 碰撞 < 安全`；三档**绝对值**由地面安全层按实测动力学标定，属契约真源的可标定量。旧值 `0.7 / 0.9 / 2.… |
 | [0011](./0011-interception-and-fire-control.md) | 拦截口径与火控：发射式网、交战门与在飞生命周期 | accepted（2026-11-02） | **物理捕获**：以发射式网的物理模型判定，终态 `INTERCEPT_CONFIRMED` + `reason_code = CAPTURE_NET`。 **电子干扰**：**行为级等价**—— 对入侵者强制 `RTL` / `LAND` / `HOLD`，或用「停发 Offboard 指令」触… |
 | [0012](./0012-spawn-clearance-and-reset-transaction.md) | 出生净空与场景复位事务 | accepted（2026-11-02） | 拆为两条**独立**语义： |
 | [0013](./0013-ground-planning-path-contract.md) | 地面规划：基线路径、重规划策略与外部规划器契约 | accepted（2026-11-02） | 每次**成功**规划记录绑定三元组，仅在绑定仍有效时继续使用既有路径：**目标身份**（规划时刻 goal，`last_plan_goal_`； 当前 goal 位移 > `replan_displacement_m` → 目标变）、**地图签名**（`last_plan_map_sig_`，见… |
@@ -57,16 +57,15 @@
 | [0022](./0022-research-propositions-and-decision-rule.md) | 科研命题、度量口径与判定规则 | accepted（2026-11-02） | **P1 协同收益（主线）** · **协同程度 α** = {空地协同策略, 非协同（地面单体 / 空中固定航迹）} · 同传感权限 / 速度约束 / 安全层 / 终态 **P2 RL 职责分层（副线）** · **职责分层 β** = {臂 A: c2（RL 直接出 `cmd_vel`）, 臂… |
 | [0023](./0023-adjudication-record-and-exit.md) | 裁定记录与出口闭合 | accepted（2026-11-02） | **E1** · raw / effective **同拍**归因 · 同拍配对 + 干预标注；shield=true 时 `intervened=276/439`、干预时长 13.09 s，shield=false 时 `intervened=0` **E2** · **最小动态火控** · 完… |
 | [0024](./0024-multi-worker-isolation.md) | 多 worker 隔离与扩容准入 | accepted（2026-11-02） | 约束 4 封死了"按 domain 隔离"的常规做法；独立 netns 下每 worker 拥有独立 loopback，于是所有 worker 可**统一使用 `ROS_DOMAIN_ID=0`**（规避非 0 域缺陷）、DDS 发现（`LOCALHOST`）天然不出 netns、PX4 MAVL… |
-| [0025](./0025-publishing-boundary-and-retirement.md) | 发布边界与退役清理 | accepted（2026-11-02） | `.gitignore` 增精确规则；`experiments/` 只放行索引与 campaign README（无机器路径），其余不入库： |
-| [0026](./0026-leader-worker-collaboration-and-batch-authorization.md) | 协作机制：双模型分工与批次授权 | accepted（2026-11-02） | Leader · 不固定（会话内可切） · 讨论、诊断、裁定、派工、独立验收 · `worker` 创建，`send_message` 复用 Worker · 钉死：workbuddy / `deepseek-v4.1-flash` / `max` · 实施、构建、实验、如实回报 · `send_… |
+| [0025](./0025-publishing-boundary-and-retirement.md) | 发布边界：公开仓库只含源码与文档 | accepted（2026-11-02；2026-11-17 修订：`docs/archive/` 退役，改为「历史只由 git 承担」） | 入库：`src/`、`scripts/`、`docs/`、`.agents/`、`.coordination/`（台账，不含逐轮过程物）、`GLOSSARY.md`、`AGENTS.md`、`toolchain/README.md`、模型资产（如 `wheel.stl`）。 |
+| [0026](./0026-leader-worker-collaboration-and-batch-authorization.md) | 协作机制：同进程双模型分工与批次授权 | accepted（2026-11-02） | Leader · 讨论、诊断、裁定、派工、**独立验收** · 创建 Worker，之后 `send_message` 复用 Worker · 实施、构建、实验、如实回报 · 回报时通知 Leader 审查 |
 | [0027](./0027-uxrce-startup-reproducibility.md) | uXRCE 启动可复现性：预热、错峰与种子协议 | accepted（2026-11-02） | 本篇只覆盖**启动可复现性**：进程清场、PX4 启动错峰、可选 warmup、空中就绪门、seed 派生与注入。 它**不**改变估计 odom 契约、**不**替代正式测量门、**不**宣称整链确定性。per-instance seed 派生 只适用于full 组合；standalone `a… |
 | [0028](./0028-dds-discovery-range-and-transport.md) | DDS 发现范围与传输：按 `lo` 能力探测，禁止写死 `LOCALHOST` | accepted（2026-11-04） | DDS 发现范围与传输的**唯一决定点**是 `scripts/demo/dds_transport.py`。 禁止在任何其它位置写死 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。 |
 | [0029](./0029-continuous-validation-layers.md) | 持续验证：三层回归入口与"负例加严"判定 | accepted（2026-11-04） | `scripts/run/run_smoke.py` · 离线冒烟 7 组 · 每次提交 · 否 · ~40 s `scripts/run/run_full_regression.py` · `full` 整链 3 场景 · 定时 · 是 · ~240 s `scripts/run/run_reg… |
 | [0030](./0030-nadir-camera-capability.md) | 机载正下视（nadir）相机能力 | accepted（2026-11-04）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) | 新增机型取值 `gz_agc_x500_nadir`（复用**已有** launch 参数 `px4_sim_model`，**不新增 launch 参数**）。 默认 `gz_x500` 时：不加相机、不注入任何新环境变量、rcS 走原路径 —— 与改动前完全一致。 |
 | [0031](./0031-target-motion-and-speed-regime.md) | 目标无人机运动规则与三主体速度体制 | accepted（2026-11-04） | 本篇同时覆盖**目标无人机运动规则**与**速度调研与运行节奏优化**两项结论； 两者共用 `intruder_driver` 与 `scenarios.yaml` 的同一批参数（目标机速度本身就是 运动规则的一部分），故合并为一条决策。 |
-| [0032](./0032-pending-directions.md) | 待立项的后续方向（占位登记） | proposed（2026-11-06） | 以下 4 项**均未立项**，不得据本篇推定已实现、已批准或已有排期： |
-| [0033](./0033-review-snapshot-retirement.md) | 评审快照目录退役（`docs/reviews/`） | accepted（2026-11-06） | `git rm -r docs/reviews/`，**不留转发文件、不留软链、不迁 `docs/archive/`**。 取回方式写在本篇：`git show d793126:docs/reviews/<路径>`，或 `git log --all -- docs/reviews/`。该目录最后一… |
-| [0034](./0034-paper-direction-resume-and-doc-isolation.md) | 论文方向解禁与私人文档隔离 | accepted（2026-11-07） | 2026-10-29 的「迁移推进与论文优先暂停」中，**「论文优先暂停」部分解除**；论文方向自此**正式立项**， 可作为任务链的合法来源。 [AGENTS.md](../../AGENTS.md) 中该句改为「现行方向已由 [ADR-0034](0034-paper-direction-re… |
+| [0033](./0033-review-snapshot-retirement.md) | 评审快照目录退役（`docs/reviews/`） | accepted（2026-11-06） | **删除** `docs/reviews/`：不留转发文件、不留软链、不迁 `docs/archive/`。取回方式是 `git show d793126:docs/reviews/<路径>` 或 `git log --all -- docs/reviews/`。 **不迁归档的理由**：评审快照… |
+| [0034](./0034-paper-direction-resume-and-doc-isolation.md) | 论文方向解禁与私人文档隔离 | accepted（2026-11-07） | 论文方向**正式立项**，可作为任务链的合法来源。 **迁移推进**不在本次解禁范围内：本条不重启 ROS1 → ROS2 迁移推进（旧树已删除，[ADR-0025](0025-publishing-boundary-and-retirement.md#top)）。 解禁**不等于**放行任意源码… |
 | [0035](./0035-perception-map-representation-and-unknown-policy.md) | 感知地图表示、相机口径与未知空间策略 | accepted（2026-11-09） | 用户裁定原话：**"红框其实没有存在的必要，直接显示栅格，这样最真实，车用的是什么就看到什么"**。 |
 | [0036](./0036-dense-obstacle-map-and-per-map-spawn.md) | 小障碍高密度地图、出生位按地图派生、环带判据门控化 | accepted（2026-11-10） | > ⚠ **布局范式已被 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) 取代**： > 由"六角错排 60×60"改为"**随机撒点 70×70**（固定种子）、最小间距 2.3 m"； > 地面改为 `groun… |
 | [0037](./0037-dense-map-random-layout-and-plain-ground.md) | 高密度图改为随机撒点、间距加宽、地面按地图纯色化 | accepted（2026-11-10） | 范式取自 `refs/Fast-Planner/uav_simulator/map_generator/src/random_forest_sensing.cpp`： `uniform_real_distribution` 均匀撒点 + 与已放置点做距离拒绝采样。**只迁移范式，不抄资产/尺度**… |
