@@ -7,12 +7,9 @@ accepted（2026-11-10）
 
 ## 背景
 
-`dense_map` 的障碍是 box 0.6–1.2 m、cylinder r 0.25–0.40 m，而 `/agc/map` 只有 0.5 m 格。
-ADR-0039 的整改把面积比从 1.801 降到 1.230，但**误覆盖率仍是 0.668**，稳定性 p99 仍有 104。
-两个数字同时指向同一件事：
+`dense_map` 的障碍是 box 0.6–1.2 m、cylinder r 0.25–0.40 m，而 `/agc/map` 只有 0.5 m 格。证据生命周期整改后面积比已明显下降，但**误覆盖率仍高**、稳定性 p99 仍不达标。两个数字同时指向同一件事：
 
-> 剩下的误差不是"地图整体膨胀"，而是**一个 0.5 m 格只能回答 0 或 100，
-> 回答不了"这一格只有 31% 被障碍占据"**。
+> 剩下的误差不是「地图整体膨胀」，而是**一个 0.5 m 格只能回答 0 或 100，回答不了「这一格只有 31% 被障碍占据」**。
 
 具体后果（都是 1–3 格宽的小目标才有的）：
 
@@ -21,8 +18,7 @@ ADR-0039 的整改把面积比从 1.801 降到 1.230，但**误覆盖率仍是 0
 3. 两个相距几格的障碍互相"借格"，边界误差互相叠加；
 4. 观测足迹是连续点集，最终被强制压成离散的二值决策。
 
-`shape_jitter = 0` 已经失去区分能力，也印证了这一点：该指标统计的是 OBB 形状，
-而地图早已主要由 footprint 逐点累积产生 —— **形状稳定不等于足迹稳定**。
+`shape_jitter = 0` 已失去区分能力，也印证了这一点：该指标统计的是框形状，而地图早已由足迹点逐格累积产生——**形状稳定不等于足迹稳定**。
 
 ## 决策
 
@@ -31,15 +27,9 @@ ADR-0039 的整改把面积比从 1.801 降到 1.230，但**误覆盖率仍是 0
 `perception_resolution`（默认 0.25 m）是证据累积与 carving 的分辨率；
 `/agc/map` 的 `resolution`（0.5 m）是**规划消费格式**，由证据层派生。
 
-**为什么是 0.25 而不是 0.20**：`0.5/0.2 = 2.5` 是**非整数倍**。Nav2 的
-`CostmapDownsampler::_downsampling_factor` 是 `unsigned int`、RACER 的 `UniformGrid` 用
-`resolution_[i] *= 0.5` 的循环 —— 两者都只能表达整数倍。非整数倍会让聚合重复计入或漏计，
-且错位量随坐标漂移；那种错误在指标上只表现为"偶发的边界误差"，极难归因。
-0.25 让 2×2 子格与 0.5 m 格**格点严格对齐**，聚合无需重采样。
+**为什么是 0.25 而不是 0.20**：`0.5 / 0.2 = 2.5` 是**非整数倍**。常见的降采样实现（Nav2 的 `_downsampling_factor` 是 `unsigned int`、参照实现用 `resolution *= 0.5` 循环）都只能表达整数倍；非整数倍会让聚合重复计入或漏计，且错位量随坐标漂移，在指标上只表现为「偶发的边界误差」，极难归因。0.25 让 2×2 子格与 0.5 m 格**格点严格对齐**，聚合无需重采样。
 
-**启动期强制校验**：`perception_resolution` 必须是 `resolution` 的整数分之一，
-否则节点**拒绝启动**（抛 `std::runtime_error`）。参数声明必须在校验**之前** ——
-实测踩过：先声明在校验之后，`perception_resolution:=0.2` 会**静默通过**校验并照常启动。
+**启动期强制校验**：`perception_resolution` 必须是 `resolution` 的整数分之一，否则节点**拒绝启动**。参数声明必须在校验**之前**——先声明后校验写反时，非法分辨率会**静默通过**校验并照常启动。
 
 ### (b) 三层语义严格分开，**每层只有一个含义**
 
@@ -49,15 +39,9 @@ ADR-0039 的整改把面积比从 1.801 降到 1.230，但**误覆盖率仍是 0
 | 感知置信度 | `[0,1]` | 生命周期 / 迟滞 | log-odds 概率（`LogOddsGrid::probAt`） |
 | 规划占据 | `{0,100}` | 只服务规划安全 | **max-pool**（任一子格确认占据 ⇒ 粗格占据） |
 
-三者**不得互相冒充**。参照实现里的两个反面教材：
+三者**不得互相冒充**。两个反面教材：把「已知自由」定义成「概率够高且膨胀后为空」，会让「分辨率变更」与「膨胀变更」不可区分；ESDF 由**膨胀后**的 buffer 构建，则安全余量被烘进每一次距离查询。
 
-- ego-planner 把"已知自由"定义成 `occupancy_buffer_[adr] >= clamp_min_log_ && occupancy_buffer_inflate_[adr] == 0`
-  —— 于是"分辨率变更"与"膨胀变更"不可区分；
-- Fast-Planner 的 ESDF 由**膨胀后**的 buffer 构建，安全余量被烘进每一次距离查询。
-
-Nav2 的 `cost_values.hpp` 用数值序（`LETHAL_OBSTACLE=254` > `INSCRIBED_INFLATED=253` > 其余）
-在**单一 master grid** 里保住"占据不被膨胀覆盖"，那是对的；但本仓选择**显式分 buffer**，
-因为 0.5 m 下 1 格障碍的膨胀会吃掉整条通道，混在一个 buffer 里无法诊断。
+用数值序在单一 master grid 里保住「占据不被膨胀覆盖」是可行的；但本仓选择**显式分 buffer**——0.5 m 下 1 格障碍的膨胀会吃掉整条通道，混在一个 buffer 里无法诊断。
 
 ### (c) 规划层派生规则 = 保守四态合并（`planningCellValue`）
 
@@ -80,19 +64,11 @@ Nav2 的 `cost_values.hpp` 用数值序（`LETHAL_OBSTACLE=254` > `INSCRIBED_INF
 `inflation_robot_radius_m`（0.6）与 `inflation_radius_m`（1.0）都是米，
 与 `agc_ground/config/costmap.yaml` 的 `robot_radius` / `inflation_radius` 同值。
 
-**为什么不能用格数**：ego-planner 的 `inf_step = ceil(obstacles_inflation_ / resolution_)`
-在 `0.099/0.1` 下恰好等于 1 格，参数看上去"是米"，实际效果是"一格"。一旦分辨率从 0.1
-换成 0.5，同一参数会静默变成 0.5 m 的余量 —— **2.5 倍**设计意图，且没有任何报错。
-Nav2 的 `InflationLayer::computeCost(distance)` 才是与分辨率无关的写法，本仓按它做。
+**为什么不能用格数**：`inf_step = ceil(radius / resolution)` 这类写法在小分辨率下恰好等于 1 格，参数看上去「是米」，实际效果是「一格」；一旦分辨率变化，同一参数会静默变成另一个物理余量，且没有任何报错。与分辨率无关的写法是 `computeCost(distance)` 式的距离场。
 
-距离场用 **Felzenszwalb 一维平方距离变换**（两轴各一遍，O(N)），取自 Fast-Planner / RACER
-的 `plan_env/src/sdf_map.cpp` 的 `fillESDF` —— 本机唯一零依赖的精确 EDT
-（Nav2 没有 EDT，只有缓存的 `hypot` + 四邻域 BFS；ego-planner 完全没有距离场）。
+距离场用 **Felzenszwalb 一维平方距离变换**（两轴各一遍，O(N)）——本机唯一零依赖的精确 EDT。
 
-**哨兵值**：参照实现用 `numeric_limits<double>::max()`。它在本仓规模下**实测不会**溢出
-（已用 1×1–9×9 全尺寸单/多种子与暴力 O(N³) 对拍确认数值精确），但"靠浮点溢出恰好不发生"
-不该是正确性的前提 —— 一旦 `q²` 与 `DBL_MAX` 同量级，`inf − inf = NaN` 会让包络静默退化。
-改用有界哨兵（`kSeedInf = 1e18`），让该失效模式**不可达**。
+**哨兵值**：用浮点最大值作哨兵时，`inf − inf = NaN` 会让包络静默退化；即便在当前规模下实测不溢出，「靠溢出恰好不发生」不该是正确性的前提。改用有界哨兵（`kSeedInf = 1e18`）让该失效模式**不可达**。
 
 **分辨率下限（如实登记）**：距离场取值是"格心到最近占据格心"的欧氏距离，
 故分辨率 r 下**最小非零距离就是 r**。0.5 m 规划层上只能取 0 / 0.5 / 0.707 / 1.0 …
@@ -107,13 +83,9 @@ Nav2 的 `InflationLayer::computeCost(distance)` 才是与分辨率无关的写�
 `prev_alive` / `prev_confirmed` 必须在拍首**整体快照**，不能在吸收观测时就地覆盖 ——
 同一实例一拍内更新两次会把 prev 覆盖成本拍值，边沿永久丢失。
 
-几何用**指数滑动平均**（α=0.5）而非直接覆盖：单帧拟合的质心会随可见像素集合变化而抖动
-（参照实现里同一物体尺寸跨度实测可达 3 m），直接覆盖等于把单帧噪声 1:1 传导给实例。
-朝向用**最短角差**插值（179° 与 −179° 的中点是 180° 而非 0°）。
+几何用**指数滑动平均**（α=0.5）而非直接覆盖：单帧拟合的质心会随可见像素集合变化而抖动，直接覆盖等于把单帧噪声 1:1 传导给实例。朝向用**最短角差**插值（179° 与 −179° 的中点是 180° 而非 0°）。
 
-**不采用** RACER 的 `frontier_num_` / `frontier_cell_nums_`：那两个字段在参照实现里
-声明后从未被写入，是死字段（活跃判定实际用 `contained_frontier_ids_.empty()`）。
-照抄死字段等于照抄一个不存在的行为。
+**不采用**参照实现里的 `frontier_num_` / `frontier_cell_nums_` 式字段：它们在参照实现中声明后从未被写入（活跃判定实际用另一处判据），照抄等于照抄一个不存在的行为。
 
 ### (f) 评价口径分三层，**几何指标不得在规划层算**
 
@@ -128,20 +100,15 @@ Nav2 的 `InflationLayer::computeCost(distance)` 才是与分辨率无关的写�
 **既有六项判据（`GATES`）保持不动**：它们是预登记的，事后调整等于伪造结论。
 新增的三层指标**只做诊断、不参与 verdict**。
 
-## Considered Options
+## 不做什么
 
-- **只把全局 `resolution` 从 0.5 改成 0.25** —— 被否：`/agc/map` 的消息体积变 4 倍、
-  costmap 全域栅格同步变 4 倍，而规划并不需要那个精度；且"感知精度"与"规划消费格式"
-  仍绑在一起，换规划需求就会连带改感知。
-- **用 0.20 m 证据层** —— 被否：与 0.5 m 非整数倍（2.5×），两个参照实现都表达不了，
-  必须自己发明重采样并承担随坐标漂移的半格错位。
-- **规划层也用占据率过门限** —— 被否：0.5 m 格里只有 25% 被占时，车（半径 0.6 m）
-  照样撞上去；用阈值过滤小障碍是拿规划安全换指标好看。
-- **照抄 ego-planner 的 `inf_step = ceil(radius/res)`** —— 被否：分辨率绑定的写法，
-  换分辨率就静默改变物理余量。
-- **让 `1–99` 对齐 Nav2 的 `trinary_costmap`** —— 被否：ADR-0035 已裁定与 Nav2 解绑；
-  且把"不确定"折成"可通行"是安全方向的错误。改为登记集成风险。
-- **保留 `frontier_num_` 式的死字段** —— 被否：参照实现里它们从未被写入。
+- **不**把全局 `resolution` 从 0.5 改成 0.25 —— 被否：`/agc/map` 消息体积与 costmap 全域栅格都变 4 倍，而规划并不需要那个精度；且「感知精度」与「规划消费格式」仍绑在一起，换规划需求就会连带改感知。
+- **不**用 0.20 m 证据层 —— 被否：与 0.5 m 非整数倍（2.5×），必须自己发明重采样并承担随坐标漂移的半格错位。
+- **不**让规划层也用占据率过门限 —— 被否：0.5 m 格里只有 25% 被占时，车（半径 0.6 m）照样撞上去；用阈值过滤小障碍是拿规划安全换指标好看。
+- **不**照抄 `inf_step = ceil(radius/res)` 式分辨率绑定写法 —— 被否：换分辨率就静默改变物理余量。
+- **不**让 `1–99` 对齐 Nav2 的 `trinary_costmap` —— 被否：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 已裁定与 Nav2 解绑，且把「不确定」折成「可通行」是安全方向的错误；改为登记集成风险。
+- **不**保留声明后从不写入的死字段 —— 被否：照抄死字段等于照抄一个不存在的行为。
+- **不**事后调整 `GATES`：六项判据是预登记的，事后调整等于伪造结论；新增分层指标只做诊断、不参与 verdict。
 
 ## Consequences
 
@@ -203,6 +170,15 @@ Nav2 的 `InflationLayer::computeCost(distance)` 才是与分辨率无关的写�
 `planningSnapshot` 退化为恒等映射。但**分层本身不可静默退化**：
 `test_perception_map_consistency.py` 的 `test_evidence_layer_is_finer_than_planning_layer`
 会在两者相等时报错。
+
+## 代码位置
+
+- 多分辨率栅格：`src/agc_perception/include/agc_perception/multi_res_grid.hpp`、`src/agc_perception/src/map_adapter.cpp`
+- 距离场与膨胀：`src/agc_perception/src/sdf_map.cpp`（`kSeedInf`）、`src/agc_ground/config/costmap.yaml`
+- 实例层：`src/agc_perception/include/agc_perception/instance_tracker.hpp`
+- 规划判据：`src/agc_ground/include/agc_ground/planning_policy.hpp`
+- 分层指标：`scripts/lib/perception_quality.py`
+- 配置：`src/agc_perception/config/perception.yaml`（`perception_resolution`）
 
 ### 防复活闸门
 
