@@ -1,6 +1,6 @@
-// agc_air/agc_lifecycle_node.hpp —— 生命周期节点薄基类（Nav2 吸收点：lifecycle managed node）
+// agc_air/agc_lifecycle_node.hpp —— 生命周期节点薄基类（复用 lifecycle managed node 形态，ADR-0019）
 //
-// 对齐 Nav2 `nav2_util::LifecycleNode` 的用法（ADR-0003 吸收矩阵；口径见 ADR-0019）：
+// 复用 `nav2_util::LifecycleNode` 的用法（实现事实；口径见 ADR-0019）：
 // - 四段语义：`on_configure / on_activate / on_deactivate / on_cleanup`，骨架统一转发；
 // - **可重复资源状态机**：configure **幂等**（声明参数前先 `has_parameter`），cleanup **释放并注销**
 // （`undeclare_parameter`）→ `configure→activate→deactivate→cleanup→configure` 可重复；

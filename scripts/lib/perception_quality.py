@@ -137,7 +137,7 @@ GATES = {
     'shape_jitter_p95_max': 0.25,
     # ---- 稳定性主判据（ADR-0042，**先预登记后测量**）----
     #
-    # temp.md：只统计 occupied 数量差对小目标不公平 ——
+    # ADR-0041 (e)：只统计 occupied 数量差对小目标不公平 ——
     # "1 个障碍从一个格跳到相邻格，数量差可能为 0，但空间位置已经发生了完整变化"。
     # 故主判据换成三条空间量，**全部满足**才算通过。
     #
@@ -222,9 +222,9 @@ def _load_truth():
 
 
 def _load_truth_at(resolution):
-    """按**任意分辨率**把同一份地图几何栅格化成真值（temp.md 方向五①）。
+    """按**任意分辨率**把同一份地图几何栅格化成真值（ADR-0041 (e) ①）。
 
-    **为什么必须能换分辨率**：temp.md 要求"在高分辨率层与高分辨率真值比较"。
+    **为什么必须能换分辨率**：ADR-0041 (e) 要求"在高分辨率层与高分辨率真值比较"。
     改造前真值固定 0.5 m，于是评价只能落在规划层上 —— 那正是"拿膨胀图评价感知"
     的口径错误。这里把**同一份几何真值**按证据层分辨率重新栅格化，
     两边分辨率一致，几何指标才有意义。
@@ -588,7 +588,7 @@ def _evidence_geometry_metrics(frame, truth, reachable=None, resolution=RES,
     """
     from grid_geometry import boundary_distance
 
-    # **几何从真值自身取，不从全局常量取**（temp.md 方向五①）：
+    # **几何从真值自身取，不从全局常量取**（ADR-0041 (e) ①）：
     # 证据层是 0.25 m / 400×400，规划层是 0.5 m / 200×200。写死 `W/H` 会让
     # 证据层的帧在尺寸检查处被静默丢掉（返回 None），几何指标变成"不适用"——
     # 那看起来像"没有数据"，实际是"读错了尺寸"。
@@ -631,7 +631,7 @@ def _evidence_geometry_metrics(frame, truth, reachable=None, resolution=RES,
         'boundary_map_to_truth_p90': (m2t or {}).get('p90'),
         'boundary_truth_to_map_p90': (t2m or {}).get('p90'),
         'boundary_map_to_truth_max': (m2t or {}).get('max'),
-        # ---- temp.md 方向五：几何重建的另外三项 ----
+        # ---- ADR-0041 (e)：几何重建的另外三项 ----
         'hausdorff_m': hd,
         'center_error_p50_m': (oe or {}).get('center_p50'),
         'center_error_p90_m': (oe or {}).get('center_p90'),
@@ -687,7 +687,7 @@ def _planning_usability_metrics(frame, truth, reachable=None, robot_radius_m=0.6
         'missed_danger_ratio': (missed / truth_n) if truth_n else None,
         'over_blocked_cells': over,
         'over_blocked_ratio': (over / occ_n) if occ_n else None,
-        # ---- temp.md 方向五：规划可用性的另外三项 ----
+        # ---- ADR-0041 (e)：规划可用性的另外三项 ----
         'collision_cells': cc['collision_cells'],
         'clearance_min_m': cc['clearance_min_m'],
         'clearance_p05_m': cc['clearance_p05_m'],
@@ -728,7 +728,7 @@ def _instance_centers_by_id(frame, width=None, height=None):
     得出的位移是 1–5 m 的**配对伪影**，而真实障碍根本没动。
 
     实例层给的是**跨帧稳定的 id**（`instance_cell_owner_` 写入 `source_instance_id`），
-    同一个 id 在相邻帧就是同一个障碍 —— 那才是 temp.md 说的"实例中心位移"。
+    同一个 id 在相邻帧就是同一个障碍 —— 那才是 ADR-0041 (e) 说的"实例中心位移"。
 
     返回 `{id: (cx, cy, n_cells)}`；无 `source_instance_id` 时返回空 dict。
     """
@@ -753,7 +753,7 @@ def _instance_centers_by_id(frame, width=None, height=None):
 
 
 def _boundary_jitter_by_id(meta_frames, width=None, height=None, resolution=None):
-    """边界抖动，按**实例 id** 配对后算 —— temp.md 要的"几何 footprint 的边界位移"。
+    """边界抖动，按**实例 id** 配对后算 —— ADR-0041 (e) 要的"几何 footprint 的边界位移"。
 
     **为什么不能用连通域配对**（本轮实测两次踩过）：
       1. 全局 Hausdorff（第一版）→ 两个不同障碍相距 80 m 时报 80 m；
@@ -769,7 +769,7 @@ def _boundary_jitter_by_id(meta_frames, width=None, height=None, resolution=None
 
     **为什么是 p50 而不是 Hausdorff**（本轮实测第三次修正）：
     Hausdorff 取**最远的一个点**，于是"大障碍被切掉一侧"会让它报 5.96 m，
-    而同一障碍其余 99% 的边界只动了 0.25 m（一格）。temp.md 要的是
+    而同一障碍其余 99% 的边界只动了 0.25 m（一格）。ADR-0041 (e) 要的是
     "几何 footprint 的**边界位移**"，那是一个**典型量**，不是最坏点。
     最坏点会永远被少量切碎支配，指标失去区分力 —— 与 `shape_jitter` 失效同一教训。
     最坏值仍保留为诊断（`boundary_jitter_max_m`）。
@@ -823,7 +823,7 @@ def _boundary_jitter_known_region(frames, width=None, height=None, resolution=No
     第一版用"两帧 occupied 集合的双向 Hausdorff"，构造用例显示 ——
     障碍从 A 移到 B（相距 160 格）时它报 **80 m**。但那不是抖动，
     是"两个障碍都在，它们之间很远"。Hausdorff 量的是**集合**的最远点距，
-    而 temp.md 要的是"**同一个**障碍的几何 footprint 边界位移"。
+    而 ADR-0041 (e) 要的是"**同一个**障碍的几何 footprint 边界位移"。
 
     第二版（修正）：
       1. 把两帧 occupied 各自聚成连通域（每个域 ≈ 一个障碍）；
@@ -888,7 +888,7 @@ def _boundary_jitter_known_region(frames, width=None, height=None, resolution=No
 
 
 def _boundary_and_area_stability(frames):
-    """temp.md 方向五要求的另外两项稳定性：
+    """ADR-0041 (e)要求的另外两项稳定性：
       * **边界 Hausdorff 抖动**：相邻两帧 occupied 集合的双向 Hausdorff 距离（米）；
       * **实例面积抖动**：相邻两帧里同一实例（按质心最近配对）的面积相对变化。
 
@@ -970,7 +970,7 @@ def _verdict(spatial, stab, main=None):
     **稳定性主判据自 ADR-0042 起换成三条空间量**（`main`）：
     集合 IoU / 已知区边界抖动 / 实例中心位移。
     理由：`delta_p99` 只数 occupied 数量差 —— 一个障碍整体平移一格时它可能是 0，
-    而空间位置已经完整变化（temp.md 的原始观察）。
+    而空间位置已经完整变化（ADR-0041 (e) 的原始观察）。
     旧的 `delta_p99` 保留为**诊断**，不再进 verdict。
     """
     v = {}
@@ -1058,7 +1058,7 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
     **相机可识别范围内**的指标（用户 2026-11-09 裁定）。
 
     `evidence_frames`：`/agc/map/evidence` 的帧（证据层，分辨率 = `perception_resolution`）。
-    **给了就在它上面算几何重建指标**（temp.md 方向五①「在高分辨率层与高分辨率真值比较」）；
+    **给了就在它上面算几何重建指标**（ADR-0041 (e) ①「在高分辨率层与高分辨率真值比较」）；
     不给则退回在规划层上算，并在输出里明确标注口径 —— 两者**不得混读**。
     """
     truth, per_obstacle = _load_truth()
@@ -1104,7 +1104,7 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
     # 伪造结论。它们的用途是把"剩余误差属于哪一类"变成可读的数字，
     # 而不是让指标"看起来通过"。
     truth_components = _obstacle_components(per_obstacle)
-    # ---- 几何重建：**优先在证据层上算**（temp.md 方向五①）----
+    # ---- 几何重建：**优先在证据层上算**（ADR-0041 (e) ①）----
     #
     # 口径分三种，输出里必须标注是哪一种（否则数字会被跨口径比较）：
     #   * `evidence`：证据层帧 + 同分辨率真值 —— **唯一正确的几何评价口径**；
@@ -1156,7 +1156,7 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
     plan = [m for m in (_planning_usability_metrics(f, truth, reachable)
                         for f in steady_raw) if m is not None]
     inst = _instance_stability(steady_raw, truth)
-    # ---- 栅格可达率（temp.md 方向五"规划成功率"）----
+    # ---- 栅格可达率（ADR-0041 (e)"规划成功率"）----
     #
     # **口径声明（不得省略）**：这是"在这个栅格上从起点到终点存不存在一条
     # 可通行路径"，**不含**动力学可行性、不含路径质量、不含倒车。
@@ -1307,7 +1307,7 @@ def _collect_live(duration_s: float, min_frames: int):
 
     # ---- 证据层（ADR-0042）：几何重建的权威表达 ----
     #
-    # **为什么必须收它**：temp.md 方向五要求"在高分辨率层与高分辨率真值比较"。
+    # **为什么必须收它**：ADR-0041 (e)要求"在高分辨率层与高分辨率真值比较"。
     # 改造前这里只收 `/agc/map`（0.5 m 规划层 + 风险分档 + max-pool），
     # 于是量到的几何精度里混着"安全膨胀有多保守"—— 那正是要修的口径错误。
     # 现在两层分开收，几何指标只在证据层上算。
@@ -1484,7 +1484,7 @@ def main(argv=None):
         st['exit_dist_p90'],
         '%.3f' % st['edge_frac_p50'] if st['edge_frac_p50'] is not None else None))
     # 旧判据自 ADR-0042 起降为**诊断**：它只数 occupied 数量差，对"整体平移一格"
-    # 这类真实抖动不敏感（temp.md 的原始观察）。保留它是因为与历史结论可比。
+    # 这类真实抖动不敏感（ADR-0041 (e) 的原始观察）。保留它是因为与历史结论可比。
     print('  （|Δocc| p99 自 ADR-0042 起为**诊断**：只数数量差，对平移一格不敏感；'
           '主判据见上表三条空间量）')
     # ---- 分层指标（ADR-0040，**不参与判定**）----
@@ -1536,7 +1536,7 @@ def main(argv=None):
               _fmt(g.get('center_error_p90_m'), '%.2f'),
               _fmt(g.get('area_error_ratio_p50'), '%+.2f'),
               _fmt(g.get('area_error_ratio_p90'), '%+.2f')))
-    # ---- 栅格可达率（temp.md 方向五）----
+    # ---- 栅格可达率（ADR-0041 (e)）----
     #
     # **必须带限定语**：这是"栅格上通不通"，不是"车能不能开过去"。
     # 省略限定语会让这个数字被当成端到端规划成功率引用 —— 那是另一件事，

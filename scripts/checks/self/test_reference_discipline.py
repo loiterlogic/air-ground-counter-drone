@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """引用纪律闸门 —— 代码中引用设计决策只允许 ADR。
 
-规范见 docs/conventions/引用与注释纪律.md#rule。
+规范见 docs/conventions/文档与决策载体.md#refs。
 
 三条断言：
   1. **全量不回潮**：代码/配置里**任何**位置（注释、单行字符串、多行 docstring、
@@ -50,7 +50,7 @@ EXCLUDED_MARKERS = (
     # 自足门禁必须**写出**被禁形态（临时计划 / 归档路径）才能拦住它们。
     'scripts/checks/check_adr_self_containment.py',
     'scripts/checks/self/test_guard_bypasses.py',
-    'docs/conventions/引用与注释纪律.md',
+    'docs/conventions/文档与决策载体.md',
     'docs/plan/README.md',
     # 路径配置工具：本文件职责就是声明「扫哪些目录」，其中的 `docs/plan/*.md` /
     # `.coordination/*.md` 是扫描范围的事实陈述，不是引用已退役目录陈述当前行为。
@@ -315,7 +315,7 @@ def test_no_forbidden_references_anywhere():
             for label in labels:
                 problems.append('%s:%d [%s] %s' % (rel, lineno, label, text))
     assert not problems, (
-        '代码/配置里出现禁止的决策引用（docs/conventions/引用与注释纪律.md#rule）：\n  %s\n'
+        '代码/配置里出现禁止的决策引用（docs/conventions/文档与决策载体.md#refs）：\n  %s\n'
         '改法：换成对应 ADR（`ADR-NNNN`）或契约硬约束锚点 `#hc-N`；过程编号直接删。'
         % '\n  '.join(problems[:80]))
 
@@ -347,7 +347,7 @@ def test_no_new_forbidden_references_since_baseline():
         for label in labels:
             problems.append('%s:%d [%s] %s' % (rel, lineno, label, text.strip()[:100]))
     assert not problems, (
-        '新增/改动行出现禁止的决策引用（docs/conventions/引用与注释纪律.md#rule）：\n  %s'
+        '新增/改动行出现禁止的决策引用（docs/conventions/文档与决策载体.md#refs）：\n  %s'
         % '\n  '.join(problems[:60]))
 
 

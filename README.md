@@ -26,7 +26,7 @@
 | 角色 | 职责 | 包 |
 |---|---|---|
 | 空中平台（PX4 四旋翼） | 常开跟踪目标、保持安全间距、自身避障 | `agc_air` |
-| 地面平台（差速 UGV） | 自主规划接近、**自研**安全层（见第 14 条）、RL 主控链路 | `agc_ground` |
+| 地面平台（差速 UGV） | 自主规划接近、**自研**安全层（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）、RL 主控链路 | `agc_ground` |
 | 感知 | 真值派生（目标源：`gt_adapter`，**无几何门控、不分远近**） | `agc_perception` |
 | 任务 | 确定性状态机、终态裁决、指标落盘 | `agc_task` |
 
@@ -54,8 +54,8 @@
 > 演示入口按自身位置定位工作区，仓库可放在任意路径；评测产物与 Git 身份也跟随当前仓库。
 > 已实测克隆到 `/tmp/agc-r10-clone` 后从零构建并跑到终态。`toolchain/` 仍需按上条单独准备。
 
-> **默认演示要等 45–60 秒才开始动**：`backend:=full` 有 PX4 己方 25 s / 入侵者 35 s 错峰
-> （[ADR-0027](docs/adr/0027-uxrce-startup-reproducibility.md#top)）。脚本分段打印进度，
+> **默认演示要等 45–60 秒才开始动**：`backend:=full` 的 PX4 要等 ROS 发现图稳定、己方 odom 新鲜后才启动
+> （就绪门，[ADR-0027](docs/adr/0027-uxrce-startup-reproducibility.md#top) / ADR-0038）。脚本分段打印进度，
 > 不是卡死。快速看效果用 `./run_demo.sh --backend lightweight`（几秒起，无空中链路）。
 
 ## 演示看到什么
@@ -85,7 +85,7 @@
 跑完在 `experiments/demo/<时间戳>/` 落：`timeline.txt`（事件流）、`panel.txt`（面板副本）、
 `terminal_explanation.txt`（**为什么成功/失败**—— 阈值取本 run 实际生效参数，指标只读
 `summary.json`）、`metrics/summary.json`（机器可读指标）。语义见
-[演示可观测性与产物语义](docs/conventions/演示可观测性与产物语义.md#top)。
+[实验产物规范](docs/conventions/实验产物规范.md#top)。
 
 真实运行画面（`full + yard + s04`，**自然运行**、正俯视；观测指向臂 = `track`）：
 
@@ -141,10 +141,10 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 | [`src/agc_rl`](src/agc_rl) | RL 接口（obs / action）+ 策略加载与推理节点 |
 | [`run_demo.sh`](run_demo.sh) | 一键入口：`doctor` / 演示 / `stop` / `status` / `test` / `compare` |
 | [`scripts/`](scripts/README.md#top-tools) | 长期工程工具（批量实验、证据归档、索引核对） |
-| [`tests/`](scripts/README.md) | 验收核查（按风险项编号，多数需整链环境） |
+| [`scripts/checks/`](scripts/README.md#categories) | 验收核查（带退出码；多数需整链环境） |
 | [`docs/plan/`](docs/plan/README.md#plan-index) | **任务计划规则**：临时工作区，写完就删；结论归宿表见该文件 |
 | [`docs/adr/`](docs/adr/README.md#adr-index) | 决策记录（编号 / 标题 / 结论索引） |
-| [`docs/conventions/`](docs/conventions/包边界.md) | 工程规范：包边界、目录命名、排障速查 |
+| [`docs/conventions/`](docs/conventions/) | 工程规范：包边界、目录命名、实验产物、排障速查 |
 
 ## 冒烟测试
 
@@ -196,18 +196,16 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 5. **换用相机机型对跟踪动力学的量化影响未知**：相机内参 / 安装位变化会改变观测噪声与视场，
    进而可能影响跟踪误差分布；本项目只测了 `gz_x500_mono_cam` 一种机型，**未做**跨机型的
    跟踪动力学量化对比。
-6. **`/agc/map` 的障碍覆盖有两个硬边界**（2026-11-08 实测，[ADR-0030](docs/adr/0030-nadir-camera-capability.md#top) 的 nadir 相机）：
+6. **`/agc/map` 的障碍覆盖有两个硬边界**（2026-11-08 实测，[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) 的 nadir 相机）：
    - **保证覆盖半径约 30.5 m**（2026-11-08 扩覆盖，取代原"约 17 m"口径）：
      相机高 14.24 m、HFOV **130°**、**1152×1152 正方形**传感器 ⇒ 地面可见半径
      `H·tan(65°) = 30.5 m`，各向同性。
-     > **原口径为什么偏乐观**：改造前是 640×480（4:3）@100°，实际覆盖是
-     > **33.9 × 25.5 m 的矩形**，垂直半高只有 12.73 m；旧文档写的"半径 17 m"
-     > 是**水平半宽**。改正方形后两个方向一致。
+     > 历史口径的“半径 17 m”是 4:3 画幅的**水平半宽**，不是保证半径；现行按正方形、各向同性表述。
      > **遮挡会让实际可见区小于该圆**：yard 有 10.55 m 高的 `admin_block`，
      > 它身后的地面在 UAV 高度不足时看不到（阴影远边 `H·d/(H−h_b)`）。
      > 自主定高的 **K5** 判据就是为此设的（见飞行高度规范；K4 已被捕获包络占用）。
-   - **最小可测尺寸约 0.24 m 见方**：地面 GSD = `H/f = 5.30 cm/px`（**与改造前相同**），
-     物理门限 `min_obstacle_side_m=0.24` 在 14 m 高度换算成 **20 px**（与改造前口径一致）。
+   - **最小可测尺寸约 0.24 m 见方**：地面 GSD = `H/f = 5.30 cm/px`，
+     物理门限 `min_obstacle_side_m=0.24` 在 14 m 高度换算成 **20 px**。
      **横截面小于它的细杆不进地图**——
      灯杆（0.12 m 见方、9 m 高）、门柱（0.18）、消防栓（0.16）都属此类。
      它们改由**车的 3D 激光**（`/agc/ground/scan_filtered`，z≈0.48 m 水平切面、20 m 量程）
@@ -280,7 +278,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
       **不含动力学**（加减速 / 转弯半径 / 倒车），因此**不得**表述为"规划成功率"。
       反证它不能用"碰撞格=0"冒充：实测 `dense_map` 可达率 **1.000** 的同时有 **974 个碰撞格** ——
       两者同时为真，说明量的不是同一件事。
-    - **几何评价已改为在证据层上做**（temp.md 方向五①）：`perception_quality.py`
+    - **几何评价已改为在证据层上做**（ADR-0041 (e) ①）：`perception_quality.py`
       订阅 `/agc/map/evidence`，用同分辨率真值比较，输出里显式标注口径。
       修掉两处"量错尺子"后同一份数据 `recall` 从 **0.081 → 0.348**（4.3×）：
       ① 分母含照不到的区域（相机只看过 37.5% 作业区）；
@@ -289,7 +287,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
       集合 IoU 三套量都已具备但**仍是诊断量**。改主判据须新任务 + 新预登记，
       不得事后调整（`GATES` 是预登记的）。
     - **逐格元数据已对外**（`/agc/map/cell_meta`，`PerceptionCellMeta` 消息）：
-      `OccupancyGrid.data` 每格只能装一个 int8，装不下 temp.md 要的五元组，
+      `OccupancyGrid.data` 每格只能装一个 int8，装不下 ADR-0042 要的五元组，
       故新开一条话题。实测（`yard`）：占据率非零 11040 格、置信度非零 4094 格、
       完整可见 22719 格、来源实例 4070 格、可见实例 27 个。
     - **稳定性主判据已换尺**（[ADR-0042](docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top) /
@@ -308,11 +306,12 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
     > （`scenario_not_ready` / `odom_invalid`，620 个障碍的加载开销）在启动阶段失败。
     > 同样的代码在 `yard` 上 989 帧正常。这是资源/时序限制，如实登记为未取证。
 
-13. **机载俯视相机（opt-in，2026-11-04）**：`px4_sim_model:=gz_agc_x500_nadir` 时己方机挂一台**正下视**
+13. **机载俯视相机（默认机型）**：`px4_sim_model` 默认 `gz_agc_x500_nadir`，己方机挂一台**正下视**
    相机，桥出 `/agc/air/nadir/image_raw` + `/agc/air/nadir/camera_info`
-   （[ADR-0030](docs/adr/0030-nadir-camera-capability.md#top)）。
-   **仅取证/测绘，无消费者**—— 识别仍靠真值（`gt_adapter`），图像**不**接入任务链；
-   默认 `gz_x500` 行为逐字不变（无相机）。实测 `yard` 14 m 下中心 GSD 5.30 cm/px、画幅 33.9×25.5 m。
+   （[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）。
+   相机帧经 `nadir_projection` → `/agc/obstacles` → `/agc/map`，是感知地图的**障碍来源**；
+   目标识别仍靠真值（`gt_adapter`），RGB 原图不进识别链。`gz_agc_x500` 可显式选（无相机对照）。
+   实测 `yard` 14 m 下中心 GSD 5.30 cm/px、画幅 33.9×25.5 m。
    单目正俯视只能拿 **XY 足迹**，**拿不到高度 Z**（需双视差 + 专门航线）。
 
 14. **地面安全层已自研，但能力边界换了一套**（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）：
@@ -329,7 +328,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    `safety_scenario` 这类只起 `skeleton` 的台架没有 nadir 相机 ⇒ 地图恒空 ⇒ 安全层只能停。
    旧 Nav2 层用激光，所以那些台架以前能跑；现在不能，这是输入契约的必然结果而非缺陷。
    动力学阈值已按真实差速车重标（`a_brake = 3.2754` / `t_react = 0.1841` / `cell_epsilon = 0.3536`），
-   但**横向逃逸能力的主张已收窄**（[ADR-0046](docs/adr/0046-lateral-escape-capability-narrowing.md#top)）：
+   但**横向逃逸能力的主张已收窄**（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）：
    - **能力主张 `max_offset = 0.65 m`**（原 1.0 m）：方法修正后的重复实测（3 批 / 6 轮）
      为 `0.6888–0.8769 m`，原值 `1.0 m` 的余量只有 1.7%；`0.65` 在实测下沿之下留 5.6% 余量，
      是**保守取值**而不是"平均能力"。曾一度取 `0.75 m`，但 6 轮里有 2 轮达不到，故再收窄。
@@ -350,8 +349,9 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 | [任务计划规则](docs/plan/README.md#plan-index) | **临时工作区**：结论归宿表与 plan 最小结构 |
 | [契约真源](docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) | 不可变约束、坐标系、终态语义、接口语义（**唯一**约束来源） |
 | [ADR 索引](docs/adr/README.md#adr-index) | 全部决策的编号 / 标题 / 状态 / 结论 |
-| [包边界](docs/conventions/包边界.md) | 8 包职责与四类依赖方向 |
+| [包边界](docs/conventions/包边界.md) | 8 包职责、四类依赖方向、接口与测试分层 |
 | [FAQ](docs/faq.md#top) | 新人高频 8 条症状与处置 |
+| [实验产物规范](docs/conventions/实验产物规范.md#top) | 实验落点、命名、收录、证据归档与演示语义 |
 | [整链排障速查](docs/conventions/整链排障速查.md#preflight) | 故障判别顺序与处置（面向开发者） |
 | [术语表](GLOSSARY.md) | 项目特有概念与边界 |
 | [协作规则](.coordination/README.md#protocol) | Leader / Worker 交接与批次授权 |

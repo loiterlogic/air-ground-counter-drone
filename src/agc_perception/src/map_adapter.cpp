@@ -28,7 +28,7 @@
 // 只有「收到过 /agc/obstacles 且源静默 ≤ source_max_age_s_」才为 true；
 // 知识不新鲜时照常发布当前栅格（可能开洞），只是 valid=false（不恒 true、不静默陈旧）。
 //
-// 分层语义（ADR-0003 落点）：本节点承载 costmap 的 **static / obstacle** 语义（数据契约）；
+// 分层语义（数据契约）：本节点承载 costmap 的 **static / obstacle** 语义；
 // **inflation / voxel** 层与 costmap 组装归 ****。 **不引入** nav2_map_server /
 // nav2_costmap_2d 运行时进程（仅对齐其数据/格式约定）。相同障碍去重，避免融合噪声引发重规划风暴。
 

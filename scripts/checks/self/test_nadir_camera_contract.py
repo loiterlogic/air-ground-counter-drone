@@ -68,7 +68,7 @@ ROS_SEG_INFO_TOPIC = GZ_SEG_TOPIC + '/camera_info'
 
 PITCH_TOL = 1e-3          # 裁定 1：数值断言容差
 AXIS_Z_TOL = 1e-2         # 裁定 1：语义断言容差
-EXPECTED_PITCH = 1.5708   # 90° 的**下俯量**；SDF 字段值为 +1.5708（ADR-0030）
+EXPECTED_PITCH = 1.5708   # 90° 的**下俯量**；SDF 字段值为 +1.5708（ADR-0035）
 
 
 def _read(p: Path) -> str:
@@ -265,7 +265,7 @@ def test_sdf_topics_match_bridge_verbatim():
 
     entries = _bridge_entries()
     # **2026-11-09 判据反转（用户裁定：退役 RGB 原图桥条目）**：
-    # RGB 流**零订阅者**（ADR-0030 的「不接任务链」一节早已登记），却占 1152² 下 3.80 MB/帧 =
+    # RGB 流**零订阅者**（ADR-0035 的「不接任务链」一节早已登记），却占 1152² 下 3.80 MB/帧 =
     # 感知总带宽的 30%。实测删掉它后 RTF 提升：1152² 0.778→0.853、1536² 0.456→0.567。
     # 故判据从"必须有"反转为"**必须没有**"，防止被"看着少了一条"顺手补回。
     assert (ROS_IMAGE_TOPIC, gz_image) not in entries, (

@@ -17,13 +17,13 @@ accepted（2026-11-02）
 
 ### (a) 顺序是不变量，绝对值是可标定量
 
-契约硬约束 [hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) 保留的是**顺序不变量** `紧急 < 碰撞 < 安全`；三档**绝对值**由地面安全层按实测动力学标定，属契约真源的可标定量。旧值 `0.7 / 0.9 / 2.4 m`（源自旧树无人机避障配置、为小场地慢速设定）**作废**，文档 / 报告不得再引用。
+契约硬约束 [hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) 保留的是**顺序不变量** `紧急 < 碰撞 < 安全`；三档**绝对值**由地面安全层按实测动力学标定，属契约真源的可标定量。文档 / 报告只引用**现行值**。
 
 现行三档：**`紧急 1.0 m < 碰撞 2.0 m < 安全 4.0 m`**，由 `collision_monitor` 的 zone 承载（`StopEmergency@1` / `StopCollision@2` / `SlowSafety@4`），参数单一注入 `src/agc_ground/config/ground.yaml`。
 
 ### (b) 标定口径：Nav2 时间窗 × 速度 + 制动距离
 
-绝对值**不得**由旧值等比放大，按工业安全惯例推导：安全档 = `v_max · t_before + 裕度`；碰撞档 = `v_max²/(2a) + 车体半长 + 裕度`（`a` = 锁轮制动加速度）；紧急档 = 车体半长 + 固定小裕度；再计**相对接近速度**取包络。
+绝对值按工业安全惯例推导：安全档 = `v_max · t_before + 裕度`；碰撞档 = `v_max²/(2a) + 车体半长 + 裕度`（`a` = 锁轮制动加速度）；紧急档 = 车体半长 + 固定小裕度；再计**相对接近速度**取包络。
 
 标定输入：`v_max = 1.5 m/s`、`a ≈ 0.9 m/s²`、`t_before ∈ [1.5, 2.0] s`、车体半长 ≈ 0.5 m、裕度 0.3–0.5 m ⇒ 碰撞 ≈ 2.0 m、安全 ≈ 4.0 m、紧急 ≈ 1.0 m。实跑佐证：车自立柱前直行逼近，依次经安全档减速、碰撞档停车，停在柱前未接触。
 
@@ -59,7 +59,7 @@ accepted（2026-11-02）
 
 ### (f) 真实碰撞与不可行率的诚实口径
 
-历史字段 `shield_infeasible_rate` / `ticks_total` / `ticks_triggered` / `ticks_infeasible` **保留不动**（不静默重算旧历史），新增 `definition_version`（`{"shield_infeasible_rate": "proxy_v1", "collision_truth": "gz_contact_v1", "true_shield_infeasible": "gz_contact_v1"}`）与 `metrics_comparability` 文字，使「同名字段在不同版本下含义不同」**可判定**。
+指标字段 `shield_infeasible_rate` / `ticks_total` / `ticks_triggered` / `ticks_infeasible` **保留字段名**；换口径时必须带 `definition_version`（`{"shield_infeasible_rate": "proxy_v1", "collision_truth": "gz_contact_v1", "true_shield_infeasible": "gz_contact_v1"}`）与 `metrics_comparability` 文字，使「同名字段在不同版本下含义不同」**可判定**，不静默重算。
 
 - **真实碰撞 = GZ 接触真值**：`car/base_link` 加 contact sensor（监测同 link 的 `base_collision`），经世界已加载的 `gz-sim-contact-system` 发布 `gz.msgs.Contacts`，由 `bridge.yaml` 桥为 ROS `/agc/ground/contact`。`run_logger` 逐帧判**车↔非车**接触对（一侧 name 含 `agc_car`、另一侧非空且不含 `agc_car`），**排除世界地面**（`ground_plane`，车体复位瞬间轻微没入地面属建模产物），按**上升沿**去重，记 `collision_count` / `collision_events`（`{t_sim, other, depth, position}`）。
 - **触发事件与干预时长**：`trigger_events` 取 `triggered && !prev_triggered_` 上升沿；`intervention_duration_s` 用**仿真时钟**增量累计（`dt > 0` 才累加）。
@@ -67,7 +67,7 @@ accepted（2026-11-02）
 - **真实安全不可行**：触发期结束（下降沿）时若该期内发生过真实接触 → 计一次；episode 在触发期内结束（无下降沿）且已接触 → `finalize` 补记一次（honest 优先，避免漏报）。`true_shield_infeasible_rate = infeasible_events_total / trigger_events_`；`trigger_events_ == 0` 时输出 **`null`**，**不以 0 冒充**。
 - **零速停于阈值外不计碰撞**：阈值外缓停（`v≈0`、无接触）→ 无 GZ 接触 → `collision_count == 0`。`ticks_infeasible`（触发拍代理）与真实碰撞**分离**，互不冒充。
 - **缺数据 → `not_applicable` 掩码**：`{"scan_derived": total_ticks_ == 0 || scan_samples_ == 0, "trigger_derived": trigger_events_ == 0, "collision_truth": contact_topic 参数为空}`。
-- `proxy_v1` 与 `gz_contact_v1` **均不与旧 RL 安全集指标直接对照**（口径 / 分母不同），写入 `metrics_comparability`。
+- `proxy_v1` 与 `gz_contact_v1` **均不与其它安全集指标直接对照**（口径 / 分母不同），写入 `metrics_comparability`。
 
 验收三段：负对照（阈值外提前停车 → `collision_count == 0`）、正例（出生位几何重叠 → 真实接触 → `collision_count >= 1` 且 `other` 含障碍名）、以及口径核查。
 
@@ -118,8 +118,7 @@ accepted（2026-11-02）
   （与 `height_survey` 同口径）。真源本就含 `z` / `size`，本项是**派生链补一列**，
   **不新增 schema 键、不新增视觉能力**。
 - **平行数组变五个**：`obstacle_{names,x,y,safety_radius,z_top}` 五者等长，启动期**拒绝**
-  不一致。`obstacle_z_top` **整体缺省 = 顶高未知 ⇒ 门控不生效**（保守退化为无限高圆柱，旧行为逐值
-  不变）；**逐项**坏值（0 / 负 / NaN / ±Inf）一律拒绝—— 缺省**不取 0**，否则所有障碍会在正常巡航
+  不一致。`obstacle_z_top` **整体缺省 = 顶高未知 ⇒ 门控不生效**（保守退化为无限高圆柱）；**逐项**坏值（0 / 负 / NaN / ±Inf）一律拒绝—— 缺省**不取 0**，否则所有障碍会在正常巡航
   高度下静默失效。
 - **门控只作用于静态障碍盘**：目标间距盘（`target_min_dist + target_margin`）**始终生效**，
   否则抬高即可无限接近目标，K1 视场与捕获几何随之失效。
@@ -143,18 +142,18 @@ accepted（2026-11-02）
 - **不**用「发布者计数」判定空中权威；**不**在冲突期仍发 setpoint。
 - **不**以 0 冒充空集合统计（`trigger_events_ == 0` → `null`；缺数据 → `not_applicable`）。
 - **不改**冻结 9 消息 / 服务 ABI、**不改**唯一执行口语义、**不新增**第二 ROS 命令者。
-- **不**再引用旧阈值或「照抄示例值」作为现行取值依据。
+- **不**再引用历史阈值或「照抄示例值」作为现行取值依据。
 
 **被否方案**：
 
-- **保留旧阈值 `0.7/0.9/2.4`（或等比放大）** —— 被否：新标度下无推导依据，且数值过小。
+- **保留历史阈值（或等比放大）** —— 被否：新标度下无推导依据，且数值过小。
 - **保持字面绝对值、新值只落 config** —— 被否：契约真源与实现长期不一致（真源说谎）。
 - **换成阿克曼整车 / 整包引入 ROS2 仿真包 / 自建 mesh** —— 均被否：形态不符、违包边界、收益低。
 - **在 `/model/agc_car/cmd_vel` 上自回环守门** —— 被否：插件会把自己的零 / 上次值当心跳，掩盖真实失源。
 - **ROS 侧守门 / 信号处理** —— 不足：验收用 `SIGKILL` 不可捕获，节点自身也可能是故障源。
-- **直接改 `shield_infeasible_rate` 为真实接触口径** —— 被否：破坏历史可比，旧 run 无法解释。
-- **仅用几何（`scan ≤ contact`）当接触真值** —— 被否：几何不产生物理接触，提前停车也会命中（正是 r-027 病灶）。
-- **顺序单遍投影 / 仅检端点 / 无解仍返回投影结果** —— 三条全被否：分别是 r-033 的三个病灶。
+- **直接改 `shield_infeasible_rate` 为真实接触口径** —— 被否：破坏指标可比性。
+- **仅用几何（`scan ≤ contact`）当接触真值** —— 被否：几何不产生物理接触，提前停车也会命中（正是「提前停车被误计为接触」的病灶）。
+- **顺序单遍投影 / 仅检端点 / 无解仍返回投影结果** —— 三条全被否：分别是「单遍投影」「仅检端点」「无解仍返回」的病灶。
 - **冲突时只置标志、仍本拍发 setpoint** —— 被否：即争夺未停的病灶本身。
 - **新增独立「许可仲裁节点」** —— 被否：会引入第二权威源，与唯一执行口语义冲突。
 - **(j) 让障碍"消失"或缩半径来体现高度** —— 被否：那是改几何真源，会让物理世界与安全层不一致。
@@ -190,6 +189,6 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据）、[ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（地面主控与安全层）、[ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 吸收）、[ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算与源时刻）、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期）
+- 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据）、[ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（地面主控与安全层）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）、[ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算与源时刻）、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期）
 - 第三方资产与许可：[`docs/conventions/第三方资产与许可.md`](../conventions/第三方资产与许可.md)
 - 证据：`experiments/ground-nav-safety/`（r008 / r009）、`experiments/mission-eval/<run_id>/metrics/r027.json`

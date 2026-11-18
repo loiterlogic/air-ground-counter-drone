@@ -1,6 +1,6 @@
 // nadir_geometry —— 正下视分割 → 地面 2D 占据的**纯几何判定**（不 include ROS 消息包）
 //
-// 按《测试分层与可测性》：判定逻辑必须能脱离 ROS 单测，输入输出都是普通 struct。
+// 按ADR-0018：判定逻辑必须能脱离 ROS 单测，输入输出都是普通 struct。
 // 节点（nadir_projection.cpp）只负责把 ROS 消息转成这些 struct、调用本头、再发包。
 //
 // 坐标口径：world 为 ENU（+x 东 / +y 北 / +z 上），地面平面 z=0。

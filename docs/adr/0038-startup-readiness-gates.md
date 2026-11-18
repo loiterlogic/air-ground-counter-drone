@@ -96,7 +96,7 @@ air_lifecycle_gate  等 /agc/air/odom 新鲜
       ↳ 而 manager 排在该门之后启动   ⇒ 循环
 ```
 
-**规则**：门的判据必须来自**该门上游**，不能是本门所门控的那条链的产出。空中链路门统一改用 `/fmu/out/vehicle_odometry`——那是 PX4 经 uXRCE **直发**的话题，不经过任何 lifecycle 节点，是「own 参与者已建立且 EKF 在发数据」的**最短可达**证据。lifecycle 服务本身**不**在门里等：manager 自己会 `wait_for_service`（Nav2 范式），等不到就是它该报的错。
+**规则**：门的判据必须来自**该门上游**，不能是本门所门控的那条链的产出。空中链路门统一改用 `/fmu/out/vehicle_odometry`——那是 PX4 经 uXRCE **直发**的话题，不经过任何 lifecycle 节点，是「own 参与者已建立且 EKF 在发数据」的**最短可达**证据。lifecycle 服务本身**不**在门里等：manager 自己会 `wait_for_service`（lifecycle manager 的既有行为），等不到就是它该报的错。
 
 <a id="qos"></a>
 #### (c-3) 探针 QoS 必须取最弱

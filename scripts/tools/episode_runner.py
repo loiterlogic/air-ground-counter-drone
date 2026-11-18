@@ -536,7 +536,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     # （P1 公平性修正）：空中机是否使用目标跟踪参考（''=不覆盖；off=固定航迹臂）
     if air_tracking_ref:
         launch_args.append('air_tracking_ref:=%s' % air_tracking_ref)
-    # P2 v3（ADR-0023）：任务目标是否跟随**感知目标**——两臂同源，避免 A 拿真值固定目标。
+    # P2 v3（ADR-0022）：任务目标是否跟随**感知目标**——两臂同源，避免 A 拿真值固定目标。
     if goal_follow_target:
         launch_args.append('goal_follow_target:=%s' % goal_follow_target)
     # 视觉定位路径已于 2026-11-04 退役：`perception_path` / `vision_detector` /

@@ -10,12 +10,12 @@
 命令源（`command_source`，互斥；同一时刻仅一路下发）：
  * `rl` —— `agc_rl` 的 RL 推理节点（主控，ADR-0004）。RL **不消费** costmap
  （仅订 odom/scan/goal/state，见 `agc_rl.inference_node` / `agc_rl.interface`），
- 故**不**起独立 costmap 进程（按命令源裁剪，[ADR-0003](../../../docs/adr/0003-nav2-paradigm-absorption.md#top)）；
+ 故**不**起独立 costmap 进程（按命令源裁剪，见 ADR-0004）；
  仅安全层 + 唯一执行口中继。
  * `baseline` —— `agc_ground` 的离线对照基线（Nav2 planner 插件 + `agc_control` LQR 插件）；
  基线自持内建 costmap（同一 `config/costmap.yaml` 参数源），故不再单起 costmap 节点。
  * ~~`train`~~ / ~~`rl_high`~~ —— **2026-11-04 已删除**：两者都服务 / 的研究臂，
- 而 已结档（[ADR-0023](../../../docs/adr/0023-adjudication-record-and-exit.md#top)：
+ 而 已结档（[ADR-0022](../../../docs/adr/0022-research-propositions-and-decision-rule.md#top)：
  P1 inconclusive / P2 falsified）。研究复跑须在临时脚本里自带参数文件，
  **不得**在主链保留"外部进程作命令源"的分支。见
  [路线分支治理](../../../docs/conventions/路线分支治理.md#rule) 5.3。
@@ -132,7 +132,7 @@ def _nodes(context, *args, **kwargs):
         managed.append('ground_baseline')
     else:
         # 命令源 = agc_rl 推理节点（include agc_rl 的 launch）。
-        # （ADR-0003）：RL 主控**不消费** costmap → **不**起闲置的独立 `nav2_costmap_2d` 进程；
+        # （ADR-0004）：RL 主控**不消费** costmap → **不**起闲置的独立 `nav2_costmap_2d` 进程；
         # 分层 costmap 仅由离线基线（`command_source=baseline`）自持（见上分支）。
         #
         # （ADR-0048）：`rl` 拓扑起地面全局路径规划器 Hybrid A* on SE(2)。
@@ -152,7 +152,7 @@ def _nodes(context, *args, **kwargs):
             launch_arguments={'use_sim_time': use_sim_time}.items(),
         ))
 
-    # lifecycle 编排：复用 Nav2 lifecycle_manager 统一 configure→activate（ADR-0003 吸收点）
+    # lifecycle 编排：复用 Nav2 lifecycle_manager 统一 configure→activate（ADR-0019）
     if managed:
         actions.append(Node(
             package='nav2_lifecycle_manager', executable='lifecycle_manager',

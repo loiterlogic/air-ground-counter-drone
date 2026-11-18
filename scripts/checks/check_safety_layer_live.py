@@ -257,7 +257,7 @@ def main():
 
     # `d_near`（障碍 1.5 m ⇒ 落在 d_emergency..d_collision 带内）**必须**是 `STOP_EMERGENCY`
     # 或 `STOP_COLLISION`：哪个档由 `cell_epsilon` 膨胀后的净空决定，不是随便哪个 STOP 都行。
-    # 这一条是 [ADR-0046](../../docs/adr/0046-lateral-escape-capability-narrowing.md#top) (e)
+    # 这一条是 [ADR-0045](../../docs/adr/0045-ground-safety-layer-self-owned.md#top) (e)
     # 指定的 `STOP_EMERGENCY` 证据形式（整链"逐渐逼近"里它**不该**自然触发）。
     for key in ('d_near', 'e_close'):
         d = res.get(key, {})

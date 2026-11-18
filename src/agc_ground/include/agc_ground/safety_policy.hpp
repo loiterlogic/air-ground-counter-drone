@@ -1,6 +1,6 @@
 // safety_policy —— 地面安全层的**纯逻辑**判定（不 include ROS 消息包、不依赖仿真）
 //
-// 按《测试分层与可测性》：判定逻辑必须能脱离 ROS 单测。
+// 按ADR-0018：判定逻辑必须能脱离 ROS 单测。
 //
 // 职责边界（ADR-0045）：只对**已生成的速度**做裁剪或归零，不规划、不绕行、不生成目标、
 // 不接管任务状态。判据不是"某区域里有几个点"，而是「**能不能在进入之前停住**」——
@@ -164,7 +164,7 @@ struct SafetyParams
   double slow_min_ratio{1.0};
 
   // —— 逃逸能力标定参数（用于反解 slow_min_ratio 的物理下限）——
-  // `lateral_reach_required_m` = `rl.yaml` 的 `control.max_offset`（ADR-0046 裁定 0.65 m）。
+  // `lateral_reach_required_m` = `rl.yaml` 的 `control.max_offset`（ADR-0045 裁定 0.65 m）。
   // 两处必须同值：不同就是"策略以为能做 A、安全层按 B 校验"的两套能力口径。
   // `lateral_window_s` = 反应窗口 T（ADR-0010：2.0 s，**未**为迁就能力主张而放宽）。
   // `lateral_eff_ratio` = 横移 / 同轮理想圆弧（0.68 / 0.82 / 0.55，取最小值 0.55）。

@@ -1,7 +1,7 @@
 // ground_baseline —— 离线对照基线（R8）
 //
 // 依 ADR-0004：地面主控维持 RL（agc_rl），Nav2 planner/controller 退为**可切换的离线基线**。
-// 本节点复用 Nav2 的 **plugin 抽象**（ADR-0003 吸收点）：
+// 本节点复用 Nav2 的 **plugin 抽象**（实现事实；离线基线见 ADR-0004 / ADR-0013）：
 // * planner = pluginlib 加载 Nav2 `navfn_planner` 插件（真复用 Nav2 planner，非自研）；
 // * controller = pluginlib 加载 `agc_control` 的 LQR 控制器插件（共用实现，未复制，ADR-0004）。
 // 自持内建 costmap（`nav2_costmap_2d::Costmap2DROS`，节点名 `costmap`；参数取 `config/costmap.yaml`

@@ -6,7 +6,7 @@
 // 未知格永不衰减），于是"全图 unknown、规划器随便走"，语义完全落空。
 //
 // 本测试守护的是**我们自己的判据**，不依赖任何 Navfn 私有参数
-// （与 Nav2 解绑：`ADR-0003`）。
+// （与 Nav2 解绑：`ADR-0035`）。
 #include <string>
 
 #include <gtest/gtest.h>

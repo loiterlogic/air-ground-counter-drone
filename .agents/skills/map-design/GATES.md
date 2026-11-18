@@ -104,7 +104,7 @@ min_θ [ ‖p(θ) − anchor(entity)‖ − disk_r(entity) ] ≥ 0
 最长连续可行弧（环形遍历） ≥ 90° （够 standoff 驻留）
 ```
 
-**⚠ 判据口径 = 门控口径（[ADR-0036](../../../docs/adr/0036-dense-obstacle-map-and-per-map-spawn.md#top) (c)，2026-11-10 起）**。
+**⚠ 判据口径 = 门控口径（[ADR-0037](../../../docs/adr/0037-dense-map-random-layout-and-plain-ground.md#top) (c)，2026-11-10 起）**。
 圆盘集**先**按空中安全层的**垂直门控**过滤：`z_gate ≥ z_top(o) + c_clear` 的障碍
 **根本不进圆盘集**（`safety_shield.cpp` 的 `deriveRings` 就这么做的；`z_gate` 平飞时
 = 本图 `own_track_m`，`c_clear` = 本图 `own_clearance_min_m`）。**二维口径**（不门控）
@@ -123,7 +123,7 @@ min_θ [ ‖p(θ) − anchor(entity)‖ − disk_r(entity) ] ≥ 0
 都会自动 100% 通过 ⇒ (i) **从此不能证伪"二维圆盘把空域吃光"**。要回答那个问题，
 读 `two_d_*` 两列，不要用 pass 与否代替。
 
-**环带圆心 = 本图目标位**（出生位自 ADR-0036 (b) 起按地图派生，不再是全局那一组）。
+**环带圆心 = 本图目标位**（出生位自 ADR-0037 (d) 起按地图派生，不再是全局那一组）。
 
 "相对 minimal 新增多少阻塞单元"**只登记、不参与 pass**：中央加了内容后环带受挤压是**预期**
 （但增加多少要实测，不要预设）；判据是"仍存在可行解"，不是"不比 minimal 多"。

@@ -269,7 +269,7 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 | 3 | 基元离散集、`primitive_dt`、走廊阈值、优化权重、动力学上限的**标定** | 回放与真实动力学取证后回填；标定前不得写成永久契约 |
 | 4 | 是否支持倒车 | 后续独立决策 |
 | 5 | 速度剖面是否进入 Path 消息 | 后续独立决策（立项时即列为明确不做） |
-| 6 | 密图的档位语义或间距是否调整（使本车可通行） | 新决策；会动[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) / [ADR-0044](0044-dense-map-second-gap-widening.md#top) |
+| 6 | 密图的档位语义或间距是否调整（使本车可通行） | 新决策；会动[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) |
 | 7 | 多算法共存时如何选择 | 需用户明确允许 + 四项准入（路线分支治理 2.2） |
 
 ## 代码位置
@@ -290,11 +290,11 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 - 安全层：[ADR-0045](0045-ground-safety-layer-self-owned.md#top)（输入契约）、
   [ADR-0047](0047-directional-safety-tier-semantics.md#top)（方向化定档）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（三档顺序不变量）
-- 地图布局：[ADR-0044](0044-dense-map-second-gap-widening.md#top)（`dense_map` 间距 2.645 m）
+- 地图布局：[ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（`dense_map` 间距 2.645 m）
 - 规范：[路线分支治理](../conventions/路线分支治理.md#rule)、
-  [测试分层与可测性](../conventions/测试分层与可测性.md#layers)、
-  [引用与注释纪律](../conventions/引用与注释纪律.md#rule)
+  [包边界 #layers](../conventions/包边界.md#layers)、
+  [文档与决策载体 #refs](../conventions/文档与决策载体.md#refs)
 - 参照实现：`refs/Fast-Planner/fast_planner/path_searching/src/kinodynamic_astar.cpp`（搜索结构）、
   `bspline_opt/src/bspline_optimizer.cpp`（代价项形式）、
-  `bspline/src/non_uniform_bspline.cpp`（时间调整）—— **只迁移结构，不抄代码**
+  `bspline/src/non_uniform_bspline.cpp`（时间调整）—— **只借鉴结构，不抄代码**
 - 术语：`GLOSSARY.md` 的**全局路径规划**、**安全层**、**路径输入缝**

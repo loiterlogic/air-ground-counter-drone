@@ -39,7 +39,7 @@ public:
     half_len_eff_ = half_len + margin;
     half_wid_eff_ = half_wid + margin;
 
-    // 传感器数据：SENSOR_DATA（best-effort）QoS，对齐 Nav2 scan 源与 ros_gz 桥（ADR-0003 吸收点）
+    // 传感器数据：SENSOR_DATA（best-effort）QoS，与 ros_gz 桥一致（实现事实）
     pub_ = create_publisher<sensor_msgs::msg::LaserScan>(out_topic_, rclcpp::SensorDataQoS());
     sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
       in_topic_, rclcpp::SensorDataQoS(),

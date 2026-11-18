@@ -305,7 +305,7 @@ def _geometry_file(world_map):
 def _world_maps():
     """全部已登记地图名 —— 取自 `world_map.WORLD_MAPS` 单一清单。
 
- ADR-0036（2026-11-10）：本文件此前两处写死 `('minimal','yard','open_field')`，
+ ADR-0037（2026-11-10）：本文件此前两处写死 `('minimal','yard','open_field')`，
  新地图（`dense_map`）因此**不受这些不变量守护** —— 一个"加了图但没被任何断言覆盖"
  的静默缺口。改为遍历清单后，新增地图自动纳入。
     """
@@ -864,7 +864,7 @@ def test_flow_validation_scene_may_use_preset_trajectory():
 
 
 # ------------------------------------------------------------------------------
-# ADR-0036：出生位是**地图属性**（`spawn_layout.per_map`）
+# ADR-0037：出生位是**地图属性**（`spawn_layout.per_map`）
 # ------------------------------------------------------------------------------
 def _spawn_layout_raw():
     with open(os.path.join(CONFIG_DIR, 'spawn_layout.yaml')) as f:
@@ -875,7 +875,7 @@ def test_spawn_layout_per_map_covers_every_registered_map_or_falls_back():
     """`per_map` 的每个键必须是**已登记地图**；未登记的地图必须回落顶层（逐值不变）。
 
  守护的 bug 类别（两条，方向相反）：
- ① `per_map` 写了拼错的地图名 → 覆盖静默失效，换图不换出生位（正是 ADR-0036 要消灭的病灶）；
+ ① `per_map` 写了拼错的地图名 → 覆盖静默失效，换图不换出生位（正是 ADR-0037 要消灭的病灶）；
  ② 顶层坐标被顺手改掉 → 三张旧图的出生位与全部历史证据基线一起漂移。
     """
     layout = _spawn_layout_raw()
@@ -1035,9 +1035,9 @@ def test_dense_map_scene_is_registered_and_points_to_dense_map():
         sc = scenarios[s]
         assert str(sc.get('expected_terminal')) == 'MISSION_FAILED', (
             '%s 期望终态应为 MISSION_FAILED（该图不留走廊，车到不了目标）' % s)
-        # 出生位随地图派生（ADR-0036）——场景层不得再覆盖出生位（第二来源）
+        # 出生位随地图派生（ADR-0037）——场景层不得再覆盖出生位（第二来源）
         sr = ((sc.get('params') or {}).get('scenario_reset') or {})
         leaked = {'car_x', 'car_y', 'target_x', 'target_y'} & set(sr)
         assert not leaked, (
-            '%s 覆盖了出生位 %s —— ADR-0036 起出生位随地图派生（spawn_layout.per_map）'
+            '%s 覆盖了出生位 %s —— ADR-0037 起出生位随地图派生（spawn_layout.per_map）'
             % (s, sorted(leaked)))

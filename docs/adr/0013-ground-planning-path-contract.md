@@ -199,7 +199,7 @@ accepted（2026-11-02）
 - 契约真源：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、
   [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、[#params](0020-package-boundaries-and-runtime-topology.md#params)、
   [#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)
-- 相关决策：[ADR-0003](0003-nav2-paradigm-absorption.md#top)（按命令源裁剪）、
+- 相关决策：[ADR-0003](0003-open-source-reference-absorption.md#top)（按命令源裁剪）、
   [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（RL 主控 + 安全层）、
   [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（地图内容身份）、
   [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（不得静默回退的同源纪律）、

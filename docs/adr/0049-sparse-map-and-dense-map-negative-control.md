@@ -12,7 +12,7 @@ accepted（2026-11-14）
 [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) 落地地面全局规划器后，`dense_map` 上暴露了一个**地图与车体几何的矛盾**，且它无法通过调规划器解决：
 
 ```text
-dense_map 最小障碍中心距 = 2.646 m（ADR-0044）
+dense_map 最小障碍中心距 = 2.646 m（ADR-0037）
 ADR-0041 的 99 环每侧 0.6 m ⇒ 每道缝被吃掉 1.2 m
 剩余自由带 0.25–0.85 m，而本车需要 0.93 m（半对角 + margin）
 0.5 m max-pool 再量化掉剩余部分
@@ -39,7 +39,7 @@ ADR-0041 的 99 环每侧 0.6 m ⇒ 每道缝被吃掉 1.2 m
 
 它的价值不是"证明车能过"，而是：
 
-1. **感知压力**：486 个小障碍、面积覆盖 7.2%，压测感知的漏检/误覆盖/稳定性（ADR-0040–0044 的全部指标在这张图上量）；
+1. **感知压力**：486 个小障碍、面积覆盖 7.2%，压测感知的漏检/误覆盖/稳定性（ADR-0035–0043 的全部指标在这张图上量）；
 2. **负例**：证明规划器在**几何不可行**的地图上**正确拒绝**而不是硬凑一条穿障路径。
 
 规划器在 `dense_map` 上失败是**正确行为**，不得记为缺陷。
@@ -116,7 +116,7 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 
 **被否方案**：
 
-- **调 `dense_map` 的间距到 4.0 m** —— 被否：会推翻 ADR-0044（用户 2026-11-12 裁定的 2.645 m），
+- **调 `dense_map` 的间距到 4.0 m** —— 被否：会推翻 ADR-0037（用户 2026-11-12 裁定的 2.645 m），
   且失去高密度感知压力图的用途。一张图不能同时承担"高密度感知"与"可通行规划"。
 - **调 `dense_map` 的 band 语义（`99` 环缩到 0.3 m）** —— 被否：`99` 是 ADR-0041 的安全膨胀，
   缩它会改变安全语义；且会推翻 ADR-0047 的方向化定档结论。
@@ -139,7 +139,7 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 ### 代价 / 限制（如实登记，不得据此宣称能力）
 
 - **`sparse_map` 不是 `dense_map` 的替代**：它的感知压力只有 150 个障碍，
-  不能用于 ADR-0040–0044 的任何感知指标。
+  不能用于 ADR-0035–0043 的任何感知指标。
 - **`sparse_scene` 的整链到达是「实测发生过、但不可稳定复现」**（见 (f)）：同配置多次 run 分别得到
   `TRACKING_SUCCESS` / `MISSION_FAILED` / `IDLE`，差异出在**起步 footprint 是否落在碰撞格**，成因未定位
   ⇒ 单次成功不足以作为回归判据，也**不得**据此说「`sparse_scene` 已可达」。
@@ -164,13 +164,13 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 ## 参考
 
 - 地图几何：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（单一真源）、
-  [ADR-0036](0036-dense-obstacle-map-and-per-map-spawn.md#top)（按地图派生出生位）、
+  [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（按地图派生出生位）、
   [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（随机撒点范式）、
-  [ADR-0044](0044-dense-map-second-gap-widening.md#top)（`dense_map` 间距）
+  [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（`dense_map` 间距）
 - 规划与安全：[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)（风险分档与 `99` 环）、
   [ADR-0047](0047-directional-safety-tier-semantics.md#top)（0.5 m 层分辨不了 < 1.5 m 的缝）、
   [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)（规划器与它的走廊判据）
 - 规范：[路线分支治理](../conventions/路线分支治理.md#rule)、
-  [测试分层与可测性](../conventions/测试分层与可测性.md#layers)
+  [包边界 #layers](../conventions/包边界.md#layers)
 - 生成器：`scripts/tools/maps/gen_sparse_map.py`（本图的作者工具）
 - 核验器：`scripts/checks/check_sparse_map_layout.py`（7 项机械判据）

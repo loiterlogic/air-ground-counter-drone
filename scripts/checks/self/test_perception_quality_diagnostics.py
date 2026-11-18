@@ -263,7 +263,7 @@ def test_evidence_resolution_is_declared_and_matches_config():
 # 修好两处后同一份数据 recall = 0.348（4.3 倍）。
 
 def test_truth_can_be_rasterized_at_arbitrary_resolution():
-    """真值必须能按证据层分辨率重新栅格化（temp.md 方向五①）。"""
+    """真值必须能按证据层分辨率重新栅格化（ADR-0041 (e) ①）。"""
     pq._apply_map_geometry('yard')
     t5, _po5, w5, h5 = pq._load_truth_at(0.5)
     t25, _po25, w25, h25 = pq._load_truth_at(0.25)

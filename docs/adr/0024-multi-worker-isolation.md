@@ -60,7 +60,7 @@ gz 世界：每 worker **独立 gz 进程**（世界名可同名），**不建�
 `main.launch.py` 提供 opt-in 参数 `px4_run_root`：设置后 own（实例 0）/ intruder（实例 1）/ warmup（实例 3）各用
 `-w <root>/<instance_dir>`，各自独占 `dataman`、`parameters*.bson`、`log/`、`eeprom/`；worker 私有 `etc` 副本（含
 `init.d-posix`）由 `lock_px4_failsafe_params.sh` 写入 `px4-rc.params`，共享 build 只读；缺省空值保持既有命令 / cwd /
-行为，历史 run 路径不变。A/B 从同一 canonical `parameters.bson` 初态出发，初态与共享 build 前后 sha256 记入 run `config/`。
+行为，既有 run 路径不变。A/B 从同一 canonical `parameters.bson` 初态出发，初态与共享 build 前后 sha256 记入 run `config/`。
 
 ### (e) 准入指标：改用 active-window 口径
 

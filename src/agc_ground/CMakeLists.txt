@@ -53,7 +53,7 @@ ament_target_dependencies(ground_baseline
 # 地面全局路径规划器（Hybrid A* on SE(2)，ADR-0048）——只发路径，不发速度。
 # 不链接 nav2_*、不含 costmap；Navfn 属离线基线（ground_baseline），与本节点无关。
 # 核心算法在 `include/agc_ground/planner_*.hpp` 等纯头文件里（不 include ROS），
-# 因此可被 gtest 与离线回放直接验证（《测试分层与可测性》）。
+# 因此可被 gtest 与离线回放直接验证（ADR-0018）。
 add_executable(hybrid_astar_se2_planner src/hybrid_astar_se2_planner.cpp)
 target_include_directories(hybrid_astar_se2_planner PRIVATE include)
 ament_target_dependencies(hybrid_astar_se2_planner

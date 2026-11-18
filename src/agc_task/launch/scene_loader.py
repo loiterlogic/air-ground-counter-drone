@@ -306,7 +306,7 @@ def compose_params(base, sc, backend, seed, own_uav=(0.0, 0.0), geometry=None,
     # （R3）：训练视图按 seed 随机化出生位（显式覆盖；缺省 None → 沿用 base / 场景值）。
     if spawn_randomize is not None:
         merged['scenario_reset']['spawn_randomize'] = bool(spawn_randomize)
-    # P2 v3（ADR-0023）：任务目标是否跟随感知目标——显式覆盖场景值（None=不改）。
+    # P2 v3（ADR-0022）：任务目标是否跟随感知目标——显式覆盖场景值（None=不改）。
     if goal_follow_target is not None:
         merged.setdefault('task_manager', {})['goal_follow_target'] = bool(goal_follow_target)
     # 复位就绪门的上界（**地图属性**，与出生位同一论证）：
