@@ -264,7 +264,7 @@ void RunLogger::finalize()
         << ", \"vis_ticks_total\": " << agg_vis_total
         << ", \"vis_ticks_visible\": " << agg_vis_visible
         << ", \"ticks_fire_control_opportunity\": " << agg_vis_opportunity
-        // === （T4，ADR-0023 后续诊断）：窗口级机会 / 包络（**只增不改**）===
+        // === （T4，ADR-0022 后续诊断）：窗口级机会 / 包络（**只增不改**）===
         // first_* 为**相对窗口 enter_s** 的时刻（s）；-1 = 窗口内未发生（输出 null）。
         // envelope_in_* 为**无条件**包络占用（env_ok ∧ envelope_in_，**不**与 visible 取交）；
         // 分母沿用同窗口逐拍计数 agg_vis_total（与 visibility_rate 分母同源）。

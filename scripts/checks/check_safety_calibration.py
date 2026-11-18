@@ -1241,7 +1241,7 @@ def _ensure_driving_permit(n, timeout=120.0):
 def _required_lateral_from_config():
     """从 `agc_rl/config/rl.yaml` 读**被裁定的能力主张**（`control.max_offset`）。
 
-    **不写死 1.0**：能力主张会随裁定变化（ADR-0046 把它收窄过），
+    **不写死 1.0**：能力主张会随裁定变化（ADR-0045 把它收窄过），
     写死会让"配置已改、标定还在验旧值"静默发生。读不到则返回 None（标定端如实标 unknown）。
     """
     import yaml

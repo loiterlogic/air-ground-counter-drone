@@ -198,5 +198,5 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
 - [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）
 - [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与三层闸门）
 - [ADR-0021](0021-gui-headless-equivalence.md#top)（测量门与 P3 待办）
-- [ADR-0023](0023-adjudication-record-and-exit.md#top)（出口闭合）
+- [ADR-0022](0022-research-propositions-and-decision-rule.md#top)（出口闭合）
 - [ADR-0024](0024-multi-worker-isolation.md#top)（多 worker 隔离与扩容准入）

@@ -95,7 +95,7 @@ private:
     long vis_ticks_total{0}, vis_ticks_visible{0}, vis_ticks_opportunity{0};
     double vis_gap_longest_s{0.0}, vis_recovery_last_s{0.0};
     double vis_gap_start_s{-1.0};
-    // （T4，ADR-0023 后续诊断；**只增不改**）：窗口级机会 / 包络诊断。
+    // （T4，ADR-0022 后续诊断；**只增不改**）：窗口级机会 / 包络诊断。
     // 相对时刻一律以**本窗口 enter_s**（既有字段）为起点；-1 = 窗口内未发生。
     double first_fire_control_opportunity_s{-1.0};  // 首次 FCO（visible ∧ envelope_in）相对时刻
     long envelope_in_ticks{0};                      // **无条件**包络占用拍数（env_ok ∧ envelope_in_，不与 visible 取交）

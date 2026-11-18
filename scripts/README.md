@@ -60,7 +60,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`dep_audit.py`](tools/dep_audit.py) | 包依赖审计 | ADR-0020 |
 | [`episode_runner.py`](tools/episode_runner.py) | 批量跑 episode、三层验收判定、run 身份关联、完整性硬门（唯一执行口） | ADR-0006 |
 | [`evidence_archive.py`](tools/evidence_archive.py) | 证据不可变归档 + intake manifest；`--list` 可枚举 | ADR-0006 |
-| [`gen_dense_map.py`](tools/gen_dense_map.py) | 高密度地图 `dense_map` 作者工具，默认拒绝覆盖 | ADR-0036 |
+| [`gen_dense_map.py`](tools/gen_dense_map.py) | 高密度地图 `dense_map` 作者工具，默认拒绝覆盖 | ADR-0037 |
 | [`gui_renderer_evidence.py`](tools/gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe），**无 `__main__`** | ADR-0021 |
 | [`lock_px4_failsafe_params.sh`](tools/lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定 | ADR-0015 |
 | [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | ADR-0006 |
@@ -83,16 +83,16 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 |---|---|---|
 | [`check_action_direction_escape.py`](checks/check_action_direction_escape.py) | 动作方向逃逸链路（节点级，需活图） | ADR-0045 |
 | [`check_adr_self_containment.py`](checks/check_adr_self_containment.py) | ADR 自足：Status 单行、必备小节、无合并史与临时物引用 | ADR-0050 |
-| [`check_config_orphans.py`](checks/check_config_orphans.py) | `src/*/config` 下每个 YAML 都被引用 | ADR-0036 |
+| [`check_config_orphans.py`](checks/check_config_orphans.py) | `src/*/config` 下每个 YAML 都被引用 | ADR-0037 |
 | [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0028 |
-| [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0036 |
+| [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0037 |
 | [`check_doc_counts.py`](checks/check_doc_counts.py) | 文档里的 6 类计数与本文件、ADR、分类实况一致 | ADR-0002 |
 | [`check_entry_syntax.py`](checks/check_entry_syntax.py) | 入口文件可解析（shell `bash -n` + Python 编译） | ADR-0052 |
-| [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名 regex、README 必存在、索引一致 | ADR-0051 |
+| [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名 regex、README 必存在、索引一致 | ADR-0006 |
 | [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
 | [`check_safety_calibration.py`](checks/check_safety_calibration.py) | 地面安全层三档标定台架（分阶段，需仿真） | ADR-0045 |
 | [`check_safety_layer_live.py`](checks/check_safety_layer_live.py) | 安全层节点级三档 + `STOP_EMERGENCY` | ADR-0045 |
-| [`check_safety_tiers_escape.py`](checks/check_safety_tiers_escape.py) | 三档整链逃逸判据 | ADR-0046 |
+| [`check_safety_tiers_escape.py`](checks/check_safety_tiers_escape.py) | 三档整链逃逸判据 | ADR-0045 |
 | [`check_sparse_map_layout.py`](checks/check_sparse_map_layout.py) | 可通行正例地图 7 项机械判据 | ADR-0049 |
 | [`docs/docs_link_check.py`](checks/docs/docs_link_check.py) | 活跃 markdown 本地链接与锚点可解析；代码注释无裸 ADR 路径 | ADR-0002 |
 | [`docs/docs_tooling_check.py`](checks/docs/docs_tooling_check.py) | 上面两个文档工具自身的口径（断链/锚点/索引幂等/漂移检测） | ADR-0002 |

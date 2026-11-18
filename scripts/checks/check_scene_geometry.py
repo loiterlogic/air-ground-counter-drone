@@ -19,10 +19,10 @@
  `safety_radius`）== 配置文件；
  (g) 出生净空：车/目标/己方机 ↔ 每个障碍**足迹**净空 ≥ 物体外伸之和（与
  `scenario_reset.validateCandidate` 同一判据），且作业区边界内缩成立。
- **出生位按地图派生**（ADR-0036 (b)：`spawn_layout.per_map.<map>`），不再用全局那一组；
+ **出生位按地图派生**（ADR-0037 (d)：`spawn_layout.per_map.<map>`），不再用全局那一组；
  (h) 障碍族可见性：每个实体在 z=0.48（地面激光扫描面）处有水平截面（ADR-0009 口径）；
  (i) 空中安全层**存在可行解**：**本图目标**周围 [8,15] m 待机环带上的可行率 / 最大连续阻塞弧。
- **判据 = 门控口径**（ADR-0036 (c)：按 `z_gate ≥ z_top + c_clear` 移除障碍后再算，
+ **判据 = 门控口径**（ADR-0037 (e)：按 `z_gate ≥ z_top + c_clear` 移除障碍后再算，
 与 `safety_shield.cpp` 的 `deriveRings` 同判据）；**二维口径并列登记**在
  `two_d_feasible_pct` / `two_d_max_free_arc_deg`，不参与 pass；
  (j) 回退副本边界：`perception_bringup` 的 `map_file` / `obstacles_file` 缺省仍指向包内副本，
@@ -35,8 +35,8 @@
  (o) `yard` 形状 / 尺寸 / 朝向多样性 + 并集覆盖率 5%–12%（**`yard` 专属**，不套用到别图）；
  (p) 全部地图作业区一致（100×100 / origin −50）；
  (q) 明度带（屋面 L − 地面 L ≥ 0.30，`yard` 专属）；
- (r) **高密度图 `dense_map`**（ADR-0036 (e)）：实体数 / **最近邻中位数** / **最小间距下限**
- （≥2.645 m，ADR-0044）/ 尺寸上限 / 高度上限 / 无复合体 —— "高密度"第一次可判定。
+ (r) **高密度图 `dense_map`**（ADR-0037 (f)）：实体数 / **最近邻中位数** / **最小间距下限**
+ （≥2.645 m，ADR-0037）/ 尺寸上限 / 高度上限 / 无复合体 —— "高密度"第一次可判定。
  覆盖率**不套用** (o) 的 5–12%。
 
 输出 JSON 摘要（stdout）；`--out <path>` 落盘。用法：
@@ -326,9 +326,9 @@ SPAWN_LAYOUT_PATH = os.path.join(ROOT, 'src', 'agc_task', 'config', 'spawn_layou
 
 
 def _spawn_layout(world_map=None):
-    """读出生布局；`world_map` 非空时按 `per_map` 覆盖（ADR-0036，与 `scene_spawn` 同一条路径）。
+    """读出生布局；`world_map` 非空时按 `per_map` 覆盖（ADR-0037，与 `scene_spawn` 同一条路径）。
 
- 为什么核查也要按图取：出生位自 ADR-0036 起是**地图属性**。核查 (g) 若仍用顶层坐标判
+ 为什么核查也要按图取：出生位自 ADR-0037 起是**地图属性**。核查 (g) 若仍用顶层坐标判
  每张图，就会拿"yard 的出生位"去验 dense_map 的布局 —— 假绿或假 FAIL 都是证据失真。
     """
     sys.path.insert(0, os.path.join(ROOT, 'src', 'agc_task', 'launch'))
@@ -643,7 +643,7 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     # F1（2026-10-31）：坐标来自出生布局配置文件（`spawn_layout.yaml`），并追加
     # 「车-目标 / 己方机-目标 / 车-己方机」三组设计距离判据——这是派工单的验收口径，
     # 不再只有"车↔目标 ≥6 m"这一条。
-    # ADR-0036（2026-11-10）：出生位是**地图属性**——按 `per_map.<map>` 取本图生效坐标，
+    # ADR-0037（2026-11-10）：出生位是**地图属性**——按 `per_map.<map>` 取本图生效坐标，
     # 而不是拿顶层（yard 的）坐标去验每一张图。
     _lay = _spawn_layout(map_name)
     car_xy = (float(_lay['car']['x']), float(_lay['car']['y']))
@@ -759,18 +759,18 @@ def main():
             cells = _blocked_cells(obs, ring, world_map_mod)
             if baseline is None:
                 baseline = cells
-            # ADR-0036 (c)：环带判据改为**门控口径**（运行期真实生效的那条）——
+            # ADR-0037 (e)：环带判据改为**门控口径**（运行期真实生效的那条）——
             # 按 `z_gate ≥ z_top + c_clear` 先移除障碍，再算环带；二维口径**并列登记**。
             # 为什么改：`safety_shield.cpp` 的 `deriveRings` 在飞行高度高于障碍顶面时
             # 根本不把这些障碍放进圆盘集，二维口径与运行语义不符（dense_map 上两者相差
-            # 0% ↔ 100%）。改判据须留痕：ADR-0036 (c)。
+            # 0% ↔ 100%）。改判据须留痕：ADR-0037 (e)。
             fa_i = geometry_i.get('flight_altitude') or {}
             gate_z = float(fa_i.get('own_track_m') or 0.0)
             c_clear = float(fa_i.get('own_clearance_min_m') or 0.0)
             alive = [o for o in obs
                      if not (gate_z >= world_map_mod.obstacle_z_top(o) + c_clear)]
             gated_off = len(obs) - len(alive)
-            # 本图出生位（ADR-0036）：环带以**本图目标**为圆心，不是顶层目标位。
+            # 本图出生位（ADR-0037）：环带以**本图目标**为圆心，不是顶层目标位。
             lay_i = _spawn_layout(map_name)
             tgt_x, tgt_y = float(lay_i['target']['x']), float(lay_i['target']['y'])
             # 环带可行率（按 RING 半径的 3600 个角向采样）与最大连续阻塞弧
@@ -829,11 +829,11 @@ def main():
                 'new_blocked_cells_vs_minimal': len(cells - baseline),
                 'blocked_cells': len(cells),
             }
-        # 判据（ADR-0036 (c)，**门控口径**）：**空中安全层在每张地图上均存在可行解**——
+        # 判据（ADR-0037 (e)，**门控口径**）：**空中安全层在每张地图上均存在可行解**——
         # ① 环带可行率 > 0（不是全被膨胀圆盘吃掉）；② 最长连续可行弧 ≥ 90°（够 standoff 驻留）。
         # 能力收窄（如实登记）：改为门控口径后，任何"最高障碍顶 + c_clear ≤ 飞行高度"的地图
         # 都会自动 100% 通过 —— 本断言从此只能抓"有高于飞行高度的障碍挡在环带上"这一种情况。
-        i_res['judged_by'] = 'gated（ADR-0036 (c)：按 z_gate ≥ z_top + c_clear 移除后再算）'
+        i_res['judged_by'] = 'gated（ADR-0037 (e)：按 z_gate ≥ z_top + c_clear 移除后再算）'
         i_res['two_d_registered_only'] = True
         i_res['feasible_solution_exists'] = all(
             v['feasible_pct'] > 0.0 for v in i_res['maps'].values())
@@ -1036,7 +1036,7 @@ def main():
         q_res['pass'] = q_res['gap_ge_0_30'] and q_res['roof_uses_roofpanel']
         res['tests']['q_luma_bands'] = q_res
 
-        # ---- (r) 高密度图（`dense_map`）的可判定口径（ADR-0036 (e)）----
+        # ---- (r) 高密度图（`dense_map`）的可判定口径（ADR-0037 (f)）----
         # 在此之前**没有任何断言**能判"高密度"：(o) 是 `yard` 专属（≤46 实体 / 覆盖率 5–12%），
         # 对它套用会直接把这张图判成"超标"。故为**按图**立一条独立断言，判据是
         # "密度真的够高 + 尺度真的小 + 高度真的低 + 确实不留走廊"四件事，逐条可判。
@@ -1075,7 +1075,7 @@ def main():
                 'nn_median_le_3m': sorted(_nns)[len(_nns) // 2] <= 3.0,
                 'nn_median_m': round(sorted(_nns)[len(_nns) // 2], 3),
                 'nn_min_m': round(min(_nns), 3),
-                # ②' 最小间距**下限** ≥ 2.645 m（ADR-0044 第二轮「再 +15%」：
+                # ②' 最小间距**下限** ≥ 2.645 m（ADR-0037 第二轮「再 +15%」：
                 # 首轮 2.0 × 1.15 = 2.3（ADR-0037）→ 2.3 × 1.15 = 2.645；防止后续改动悄悄把间距压回去）。
                 # 容差 1 mm：yaml 里的坐标是 3 位小数，四舍五入会让实测值微低于名义下限
                 # （实测 2.6455 vs 2.645）——那是表示精度，不是间距被压窄。

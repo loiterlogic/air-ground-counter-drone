@@ -103,7 +103,7 @@ def _resolve(context):
     # （R3）：训练视图开关——显式设置时按 seed 随机化出生位（spawn 流）；缺省 None 不改既有行为。
     # ：`spawn_randomize` 已删除（服务已结档的 训练视图，见路线分支治理 5.3）。
     spawn_randomize = None
-    # P2 v3（ADR-0023）：`goal_follow_target` 覆盖——true = 任务目标跟随**感知目标**
+    # P2 v3（ADR-0022）：`goal_follow_target` 覆盖——true = 任务目标跟随**感知目标**
     # （A 与 B 同源 `/agc/targets`）；空/缺省 = 沿用场景值（不改既有场景语义）。
     _gf = LaunchConfiguration('goal_follow_target').perform(context)
     goal_follow_target = None if _gf in (None, '', 'None') else (str(_gf).lower() in ('1', 'true', 'yes'))
@@ -144,7 +144,7 @@ def _resolve(context):
     # ③ 己方机起飞参考（`own_uav_pose_string(layout)`，同一字符串既作 PX4_GZ_MODEL_POSE 又作 origin_pose）；
     # ④ 出生净空校验坐标（scenario_reset.own_uav_x/y 由 ③ 派生，见 compose_params）。
     # 显式 launch 参数（px4_own_pose）仍可覆盖 ③（保留旧的覆盖能力），但**不再默默取默认值 0,0,0.2**。
-    # ADR-0036：出生位是**地图属性**——按 `info['world_map']`（已解析生效值，非空串）取
+    # ADR-0037：出生位是**地图属性**——按 `info['world_map']`（已解析生效值，非空串）取
     # `spawn_layout.per_map.<map>` 覆盖；未登记的地图回落顶层缺省（minimal/yard/open_field 逐值不变）。
     layout = load_spawn_layout(task_share, world_map=info['world_map'])
     layout_sha256 = spawn_layout_sha256(task_share)
@@ -306,7 +306,7 @@ def _px4_env(ctx, agc_root):
     gz_models = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'models')
     gz_worlds = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds')
 
-    # ---- ADR-0030：机载正下视相机机型（起为**默认**，相机是平台基本能力）----
+    # ---- ADR-0035：机载正下视相机机型（起为**默认**，相机是平台基本能力）----
     # 分割标签 → nadir_projection → /agc/obstacles → /agc/map 是感知地图唯一障碍来源，
     # 故默认机型即带相机，不再是 opt-in。`gz_agc_x500_nadir` 的模型资产在**本仓**
     # `install/agc_sim/share/agc_sim/models/agc_x500_nadir/`，不在 PX4 工具链里
@@ -842,14 +842,14 @@ def generate_launch_description():
     # （R3）：训练视图——按 seed 随机化出生位；缺省空（不改既有 行为）。
     # 清退：`spawn_randomize`（训练视图）已删除。
     # 清退：`shield` 主链开关已删除——**安全层恒定启用**。
-    # 无 shield 消融臂属 研究（ADR-0023 已结档），须在临时脚本里自带参数，
+    # 无 shield 消融臂属 研究（ADR-0022 已结档），须在临时脚本里自带参数，
     # 不得在主链开"关安全层"的口子（演示/验收永远不该关）。
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='',
         description='观测来源覆盖（空=用 backend 能力表值，恒为 gt_adapter；air_fusion 已退役）'))
     # ---- 用户裁定清退的路线分支（见 docs/conventions/路线分支治理.md 5.3）----
     # `observe_yaw_mode` / `air_tracking_ref` / `standoff_safe_max` 三个 launch 参数已删除：
-    # * 前两者服务已结档的 对照实验（ADR-0023: P1 inconclusive / P2 falsified）；
+    # * 前两者服务已结档的 对照实验（ADR-0022: P1 inconclusive / P2 falsified）；
     # * `standoff_safe_max` 是零调用方的死参数。
     # 偏航模式与站距带此后**只由 `air.yaml` 配置文件**决定（不再有 run 级覆盖口）。
     # 研究复跑若需要旧行为，改 `air.yaml` 或研究脚本自带的参数文件，**不得**在主链开回覆盖口。
@@ -867,7 +867,7 @@ def generate_launch_description():
         description='目标运动覆盖：空=场景默认；static|linear|maneuver|epicycle'))
     # 世界 spawn 的门限（**上界，不是延时**：实体一出现就继续）。
     #
-    # **为什么必须能调**：`dense_map` 有数百个障碍（ADR-0037 时 620、ADR-0044 起 486），
+    # **为什么必须能调**：`dense_map` 有数百个障碍（ADR-0037 时 620、ADR-0037 起 486），
     # `create` 服务会连续超时约 50 s 后才恢复应答 ——  620 个障碍下 `agc_car` 在 +68 s 才确认
     # （`yard` 只需 +23 s）。
     # `world_bringup` 自身的默认值是 60 s，而此前 `main.launch.py` **不转发**它，
@@ -963,7 +963,7 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'px4_sim_model', default_value='gz_agc_x500_nadir',
         description='2026-11-08：己方 PX4 机型。**默认 gz_agc_x500_nadir** = 本仓 `agc_x500_nadir`'
-                    '（x500 + 正下视 RGB / 语义分割相机，ADR-0030）。相机是平台基本能力：'
+                    '（x500 + 正下视 RGB / 语义分割相机，ADR-0035）。相机是平台基本能力：'
                     '分割标签 → nadir_projection → /agc/obstacles → /agc/map（感知地图唯一障碍来源），'
                     '故默认即带相机，不再是 opt-in。其余可选：gz_agc_x500（旧默认，纯视觉高亮球、'
                     '无相机，仅用于复现历史 run）；gz_x500（PX4 官方原厂）；gz_x500_mono_cam（前视相机）。'

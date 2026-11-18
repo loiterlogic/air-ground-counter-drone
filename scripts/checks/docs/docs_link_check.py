@@ -34,10 +34,8 @@
 
 历史缺失清单
 ------------
-归档文档（``docs/archive/``）的断链属**历史事实**：
-归档文档反映当时路径，重写会伪造记录（见 ADR-0002 与 ADR-0025）。
-因此历史范围的断链**逐条列名**输出，不计入退出码；``--strict-history`` 可把它
-们也变成失败，用于将来真正清理时的一次性核查。**不提供**"整段忽略"的宽泛开关。
+`.coordination/` 的逐轮过程物属**历史事实**，其断链逐条列名、不计入退出码；
+``--strict-history`` 可把它们也变成失败。**不提供**"整段忽略"的宽泛开关。
 """
 
 from __future__ import annotations
@@ -69,7 +67,6 @@ ACTIVE_GLOBS = (
     ".coordination/*.md",
     ".coordination/roles/*.md",
     # 归档只剩 Runbook 与 ROS1 基线（规格与过程台账已于 2026-11-03 删除）
-    "docs/archive/**/*.md",
     # 项目级技能：技能资源本身也是文档，其相对链接必须可解析
     # （修正：只检查"别人指向技能"会漏掉技能内部的断链）
     ".agents/**/*.md",
@@ -95,7 +92,6 @@ LOCAL_ONLY_PREFIXES = (
 
 # 历史范围：断链只列名，不计入失败。
 HISTORICAL_PREFIXES = (
-    "docs/archive/",
     ".coordination/",
 )
 
@@ -134,7 +130,7 @@ LINE_ANCHOR_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
 #
 # 判据（全部机械可判）：
 #   ① **注释里不得出现裸路径**。规范只允许两种引用形式：`ADR-NNNN` 与
-#      markdown 链接 `[ADR-NNNN](path#anchor)`（见 docs/conventions/引用与注释纪律.md）。
+#      markdown 链接 `[ADR-NNNN](path#anchor)`（见 docs/conventions/文档与决策载体.md）。
 #      裸路径既不合规，又正是"名词被路径替换吞掉"的载体——直接禁掉，不给它复发空间。
 #   ② 出现 ADR 路径时（链接形式或代码串里的依赖/数据路径），
 #      目标文件必须存在；带锚点时锚点必须存在。

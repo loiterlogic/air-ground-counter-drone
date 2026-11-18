@@ -47,7 +47,7 @@ def _validate_per_map(per_map, path):
 def _merge_map_override(layout, world_map, path):
     """把 `spawn_layout.per_map.<world_map>` 的键**深合并一层**到顶层实体段上。
 
- ADR-0036：出生位是**地图属性**（与 `flight_altitude` 同款论证）。顶层段提供**完整缺省**，
+ ADR-0037：出生位是**地图属性**（与 `flight_altitude` 同款论证）。顶层段提供**完整缺省**，
  `per_map.<map>` 只写要覆盖的键 —— 这样 `minimal` / `yard` / `open_field` 三图逐值不变，
  新增地图只需加一段，不必复制整份布局。
 
@@ -78,7 +78,7 @@ def load_spawn_layout(task_share, path=None, world_map=None):
     """读出生布局文件；缺键 / 非数值 / **非有限值（NaN·±Inf）** → `RuntimeError`（拒绝运行）。
 
  `path` 仅供测试注入（缺省即配置文件文件），避免测试为造非法值去改配置文件。
- `world_map` 非空时先按 `spawn_layout.per_map.<world_map>` 覆盖（ADR-0036，见
+ `world_map` 非空时先按 `spawn_layout.per_map.<world_map>` 覆盖（ADR-0037，见
  `_merge_map_override`）；缺省 `None` = 只用顶层布局（历史行为逐值不变）。
 
     为什么必须查 `isfinite`：`float('nan')` / `float('inf')` 都能通过 `float()` 转换，但一旦注入

@@ -9,9 +9,9 @@ accepted（2026-11-02）
 
 ## 背景
 
-空中侧的三个数字（轨迹形状与速度、跟踪间距、高度基准）既是契约硬约束的内容，也是全部空中验收的判据。它们最初来自旧项目经验值，实测后暴露两类问题：
+空中侧的三个数字（轨迹形状与速度、跟踪间距、高度基准）既是契约硬约束的内容，也是全部空中验收的判据。标定后暴露两类问题：
 
-1. **形状名不副实**：名为「8 字」的实为两半圆加两直线，并非真八字；相关角速度与速度由 `ω·r` 反推，描述的正是这个非八字形态。旧项目的距离 / 速度参数也**偏离真实工程量级**（站距过近、目标巡航偏慢），不足以支撑「贴近真实」的仿真。
+1. **形状名不副实**：名为「8 字」的实为两半圆加两直线，并非真八字；相关角速度与速度由 `ω·r` 反推，描述的正是这个非八字形态。经验值的距离 / 速度参数也**偏离真实工程量级**（站距过近、目标巡航偏慢），不足以支撑「贴近真实」的仿真。
 2. **验收口径混用**：恒速验收把**参考 / 机体估计 / 世界真值**三个指标混用；高度语义不统一——接管高度对齐使命令高度成为**相对基准**，而对外公开的参考**未加**该偏移，与生效值的高度基准**静默不同**；既有检查只给 warmup 之后的速度误差 P95，**推不出全程最大误差**；「恒速无加减速」若按字面读成**零向量加速度**，则与曲线运动不相容。
 
 ## 决策
@@ -28,7 +28,7 @@ accepted（2026-11-02）
 - **模式记账**：**基准轨迹试验**（base 模式，无 `tracking_ref` / `target`）单独判 [硬约束 hc-1](0020-package-boundaries-and-runtime-topology.md#hc-1)；**接管瞬态（warmup）/
   自保（shield 介入）/ 目标跟踪（tracking 覆盖八字）** 分模式记账，**不**纳入基准恒速判据。
 - **作业区与间距**：作业区放大到 **80×80 m**（地面栅格不变），车与目标 spawn 分离约 30 m，容纳真八字足迹；**站距安全带 `8/15 m`**（水平），跟踪高度 `2.5 m`，滞回约 1.0 m，最大水平速度 `2.0 m/s`；目标巡航 `1.0 m/s`。
-- **参数溯源原则**：距离 / 速度参数取自**权威参考**而非旧项目——飞控跟随的保距默认 8 m；轻小型旋翼机间水平间隔标准 ≥15 m；Nav2 以**倍数 / 时间窗**表达安全距离（膨胀系数、碰撞前时间 1.2–2.0 s）；室内四旋翼实测速度上限 1.2–2.0 m/s。
+- **参数溯源原则**：距离 / 速度参数取自**权威参考**——飞控跟随的保距默认 8 m；轻小型旋翼机间水平间隔标准 ≥15 m；Nav2 以**倍数 / 时间窗**表达安全距离（膨胀系数、碰撞前时间 1.2–2.0 s）；室内四旋翼实测速度上限 1.2–2.0 m/s。
 
 ### (b) 唯一世界高度语义
 
@@ -74,7 +74,7 @@ accepted（2026-11-02）
 - **保留旧 `fixed_horizontal`（半圆 + 直线）** —— 被否：非真八字，几何上不成立。
 - **保留原数值（`ω=0.1`、`v=0.3`、`r=3`）** —— 被否：尺寸 / 速度不切实际，且与真八字不兼容。
 - **维持小场地 + 按比例缩放参数** —— 被否：用户要求贴近真实间隔，故放大作业区。
-- **沿用旧 `air_follow` 的 `safe_min=2.0`** —— 被否：间距过近，旧项目在此问题突出。
+- **沿用 `air_follow` 的 `safe_min=2.0`** —— 被否：间距过近。
 - **保持现状（公开 `base_ref` 不加 offset，仅文档说明）** —— 被否：对外 `base_ref` 与生效 `effective` 基准静默不同，
   验收仍混淆。
 - **改契约文字为「切向恒速 + 稳态误差容限」** —— 被否：超出本批授权；改为裁定口径 + 证据并如实记录差异。
@@ -93,7 +93,7 @@ accepted（2026-11-02）
 
 ### (f) 量程与站距带的数值来历
 
-- **量程的来历**：旧值 12.0 是手填魔数、无推导记录。按相机能力反算（像素密度、高亮球尺寸、检测器最小像素面积）物理上限约 112.9 m；12 m 对应「辨认」距离而非检测距离，属**量纲错位**。现行值 = 任务下限（开局几何）+ 余量。修正目的是纠正一个从未有过推导的参数，不是放宽约束让测试通过。当前真值链路无几何门控，量程只作配置自洽性验算，不是运行期限制（[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。
+- **量程的来历**：量程 12.0 曾是手填值、无推导记录。按相机能力反算（像素密度、高亮球尺寸、检测器最小像素面积）物理上限约 112.9 m；12 m 对应「辨认」距离而非检测距离，属**量纲错位**。现行值 = 任务下限（开局几何）+ 余量。当前真值链路无几何门控，量程只作配置自洽性验算，不是运行期限制（[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。
 - **站距带上沿与量程无关**：停止点由安全圆盘下界定，量程上界远大于站距带，故站距带不被量程挤压。**不**因量程修正而拉大站距（会削弱「保持安全间距」原意）。
 - **机头指向只有两级覆盖**：场景覆盖 > `air.yaml`；run 级 CLI 覆盖口已清退。
 - **部分容限仍为占位待实测标定**（见 Consequences）。
@@ -106,14 +106,11 @@ accepted（2026-11-02）
 
 ## 参考
 
-- 评审：**验收口径与世界高度**、**恒速物理表述挑战**（评审快照已于 2026-11-06 退役，见 [ADR-0033](0033-review-snapshot-retirement.md#top)）
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、
   [#namespace](0020-package-boundaries-and-runtime-topology.md#namespace)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、
   [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
 - 相关决策：[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（感知口径与机头指向）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（安全阈值与空中单一控制权）、
-  [ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 范式吸收）、
+  [ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）、
   [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期与启动健壮性）
-- Nav2 参照：`nav2_controller/plugins/{simple,position}_goal_checker.hpp`（query vs goal + 位置 / 速度容限分列）、
-  `nav2_util/geometry_utils.hpp`（`euclidean_distance` 二维 / 三维显式）、`nav2_util/odometry_utils.hpp`（`OdomSmoother`）
 - 实现：`trajectory_generators.cpp` / `trajectory_tracker.cpp` / `air.yaml` / `w6_r036_bench.py` / `check_altitude_semantics.py`

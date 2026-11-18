@@ -87,11 +87,11 @@ accepted（2026-11-02）
 
 才判定可交战。余量参数默认 0（预演能擦到就开火），调大 = 更靠近才开火。
 
-**语义变化（必须记住）**：门为真 ⇔ 此刻开火**必然命中**；可交战与命中华从此同源，不再存在「门真但必空」。代价：可交战触发时刻后移（从「刚进射程」变成「瞄准解算成立」），故相关比率与首次时刻的历史值**不可直接跨版本比较**。本门只改**判据**，不改物理参数、不改命中判定、不改 ABI / 话题 / 终态语义。
+**语义变化（必须记住）**：门为真 ⇔ 此刻开火**必然命中**；可交战与命中华从此同源，不再存在「门真但必空」。代价：可交战触发时刻后移（从「刚进射程」变成「瞄准解算成立」），故相关比率与首次时刻**不可跨 `model_id` 混用**。本门只改**判据**，不改物理参数、不改命中判定、不改 ABI / 话题 / 终态语义。
 
 ### (i) 在飞生命周期与发射资格解耦
 
-**缺陷**：原实现把「位姿缺失」与「交战门」的提前返回放在在飞分支之前，节点也在新鲜度失败时直接返回。后果：网在飞期间目标短时越界或输入失效时，**弹道时钟不推进、落地与超时都不结算**，一条射击记录永久无结局（实测出现悬空近百秒、飞行时长与失手距离均畸形的记录）。
+**缺陷防线**：在飞分支必须先于「位姿缺失」与「交战门」的提前返回；否则网在飞期间目标短时越界或输入失效时，**弹道时钟不推进、落地与超时都不结算**，一条射击记录会永久无结局。
 
 现口径：
 
@@ -115,7 +115,7 @@ accepted（2026-11-02）
 - **不**用墙钟（`steady_clock`）做超时兜底（GUI / headless 速率不同会改变结局）。
 - **不**在节点层缓存过期目标位姿继续判命中；**不**把 `SHOT_ABORTED` 并入 `SHOT_MISS`（复位 / 时钟回退不是物理失手，混用会污染命中率与时序统计）。
 - **不**在本篇范围内实现机动目标的自适应提前量（1.5 s 窗口的滞后是已知限制）。
-- **未实现 / 后续**：非协同臂的包络命中提升属臂行为调参而非链路修复；整链诊断与出口闭合见 [ADR-0023](0023-adjudication-record-and-exit.md#top)。
+- **未实现 / 后续**：非协同臂的包络命中提升属臂行为调参而非链路修复；整链诊断与出口闭合见 [ADR-0022](0022-research-propositions-and-decision-rule.md#top)。
 
 **被否方案**：
 
@@ -134,7 +134,7 @@ accepted（2026-11-02）
 ## Consequences
 
 - **正面**：捕获机制物理可复核、包络可标定；每个 `SHOT_FIRED` 有唯一终局，在飞网不再悬挂；`flight_s` 与 `miss_dist_m` 回到物理上界内；交战门与命中同源，`envelope_in` 不再骗人；静止目标假速度消除。
-- **代价 / 限制**：火控与门语义变更前后**数值不可混用**（`model_id` 升 v2 区分；`envelope_in` 类指标须标注生效边界）；历史 run 保留为 pre-fix 证据，**不**回溯改写；下游脚本须容忍 `SHOT_ABORTED`。
+- **代价 / 限制**：火控与门语义变更前后**数值不可混用**（`model_id` 升 v2 区分；`envelope_in` 类指标须标注生效边界）；变更前后 run 以 `model_id` 区分，**不**回溯改写已登记证据；下游脚本须容忍 `SHOT_ABORTED`。
 - **迁移成本**：裁决插件边界、shot 状态机、异步命中 / 失手 / 取消事件的消费与回放验收，属中至高。
 - **回归防线**：`test_target_motion_filter` / `test_dynamic_fire_control` 纳入 `colcon test`；`SHOT_FIRED` 的 `vel` 字段可用于后续日志审计。
 
@@ -152,6 +152,6 @@ accepted（2026-11-02）
 - 干扰授权与确认：[ADR-0015](0015-jam-authorization-and-confirmation.md)
 - episode 身份与事件隔离：[ADR-0016](0016-episode-window-and-sample-validity.md)
 - 整链覆盖与因果记录：[ADR-0018](0018-acceptance-and-coverage-matrix.md)
--裁定记录（含 miss 实测与决策门）：[ADR-0023](0023-adjudication-record-and-exit.md)
+-裁定记录（含 miss 实测与决策门）：[ADR-0022](0022-research-propositions-and-decision-rule.md)
 - 安全阈值与失效停车：[ADR-0010](0010-safety-thresholds-and-failsafe.md)
 - 契约：[终态语义](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)、[参数入口](0020-package-boundaries-and-runtime-topology.md#params)、[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)

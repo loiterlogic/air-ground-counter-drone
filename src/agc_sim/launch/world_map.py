@@ -32,7 +32,7 @@ MAP_GEOMETRY_FILES = {
     'minimal': 'world_geometry.yaml',
     'yard': os.path.join('maps', 'yard.yaml'),
     'open_field': os.path.join('maps', 'open_field.yaml'),
-    # 小障碍高密度能力图（ADR-0036；用户 裁定）：目标居中、车与己方机在西边缘、
+    # 小障碍高密度能力图（ADR-0037；用户 裁定）：目标居中、车与己方机在西边缘、
     # 密集区 60×60 m 六角错排、全部构件 ≤3.0 m、**不留走廊**（跟踪终态不可达是设计意图）。
     'dense_map': os.path.join('maps', 'dense_map.yaml'),
     # 可通行正例图（ADR-0049）：障碍最小中心距 4.0 m（公式下限 3.765 m），

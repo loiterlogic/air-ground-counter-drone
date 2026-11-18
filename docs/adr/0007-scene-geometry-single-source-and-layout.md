@@ -21,13 +21,12 @@ accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-r
 `/agc/ground/cmd_vel`（`TwistStamped`，车体系）经 `agc_ground` 的中继节点转 GZ
 `/model/agc_car/cmd_vel`（`gz.msgs.Twist`，无戳、模型系）。odom 取 DiffDrive 插件输出（带轮速），
 同时保留世界位姿**真值旁路**供感知与评估对照。唯一执行口语义由「唯一写车体位姿者」重述为
-「**唯一命令车体运动者**」，唯一例外是场景复位的位姿写入（受运行期门控）。旧门禁判据
-`drive_backend == kinematic_sim` 作废；新旧对照中车体轨迹数值差异按新基线放宽。
+「**唯一命令车体运动者**」，唯一例外是场景复位的位姿写入（受运行期门控）。现行门禁不使用 `drive_backend == kinematic_sim`；车体轨迹数值按现行基线。
 
 ### (b) 几何单一真源：`world_geometry.yaml`
 静态障碍实体 `id/x/y/z/yaw/size`（+ `color`，仅视觉保真、**非几何**）与作业区
 `resolution/size_x/size_y/origin_x/origin_y` 落在 `agc_sim/config/world_geometry.yaml`；三张图
-（`minimal` = 该文件、`maps/yard.yaml`、`maps/open_field.yaml`）同 schema。几何值逐值与历史一致
+（`minimal` = 该文件、`maps/yard.yaml`、`maps/open_field.yaml`）同 schema。几何值逐值一致
 （`pole_1` @ (0,-6,1.5)、`pole_2` @ (6,6,1.5)，`0.3×0.3×3`）。
 
 ### (c) 按域派生（派生链集中，不内联重复）
@@ -71,13 +70,13 @@ accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-r
 ±50（该默认值**不是**几何真源）。**8 字轨迹不改**：`rx=15 / ry=9 / h=2.5 / v=2.0` 属飞行包线，放大
 的是作业区。`yard` 按现实场站范式整体重做：**功能分区 + 网格对齐 + 道路留白 + 尺寸长尾 + 中央空场
 保留**（中央装卸 / 操纵场坪留给 8 字飞行区），周界为 30–34 m **分段长墙**（段间即门洞）。
-覆盖口径成文为**并集**（并集投影面积 / 作业区面积，目标 5%–12%），旧 `7.36%` 作废；实体数上限由
+覆盖口径成文为**并集**（并集投影面积 / 作业区面积，目标 5%–12%）；实体数上限由
 ≤20 放宽到 ≤32（视觉保真轮再放宽到 40）。视觉保真轮后规模为 36 实体 / 186 图元 / 19 小型件，并集
 覆盖 10.89%（仍在 5%–12%）。
 
 ### (g) 材质与视觉保真（`finish`）
 几何真源新增**可选**字段 `finish` ∈ {`concrete`,`steel`,`paint`,`glass`,`rust`,`asphalt`,`rubber`}
-（逐 part 可覆盖实体级；非法值**拒绝运行**；缺省不写 = 旧行为，保证 `minimal` / `open_field` 与历史
+（逐 part 可覆盖实体级；非法值**拒绝运行**；缺省不写 = 默认行为，保证 `minimal` / `open_field` 与既有
 证据逐字节不漂移）。`world_bringup._material_sdf` 由 `finish` 生成 `<ambient>/<diffuse>/<specular>` +
 `<pbr><metal>`（`sdformat 1.11` 的 `metalness` / `roughness` 是**标量**，不需要贴图）。**材质只进物理
 世界 `<material>`**，不进感知先验 / 占位栅格。地面分层（基层混凝土 + 沥青环路 + 支路 + 中央作业坪，
@@ -101,7 +100,7 @@ flight_altitude:
 `takeoff_controller.takeoff_altitude_m`），时序在 `compose_params` 之后、`apply_spawn_layout` /
 `assertions` 之前。`air.yaml` / `base.yaml` 同名键保留作 standalone / 单测兜底并注明「运行期由
 地图派生覆盖」。网弹道**条件派生**：`target_cruise_m ≤ (v0·sinθ)²/(2g)` 时逐值不变（`minimal` /
-`open_field` 的历史证据基线不被改写），否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
+`open_field` 的既有证据基线不被改写），否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
 时刻 + 0.3 s」重标定（`yard`：`v0=15.81 / θ=85° / timeout=3.51 s`，apex 12.643 m）。
 capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field` 1.0 m、`yard` 2.5 m）。
 四条启动断言并入 `assertions`、误配即拒绝运行：`flight_altitude_derived_matches_source`、
@@ -153,7 +152,7 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
 - **仅用 `hashBytes(data)` 作地图身份** —— 被否：同 `data` 不同几何仍判「未变」。
 - **保留分箱 + 固定 yaw 容差、仅调大阈值** —— 被否：无法证明不欠包，边缘跨格必漏报。
 - **用内容 hash 同时充当更新序号** —— 被否：hash 表内容等价、序号表更新计数，语义不同。
-- **随机撒点 + 手工调朝向做多样性 / 照抄现成仓库资产** —— 被否：前者是伪多样性，后者是室内仓库，可迁移的是分布范式不是资产。
+- **随机撒点 + 手工调朝向做多样性 / 照抄现成仓库资产** —— 被否：前者是伪多样性，后者是室内仓库，可借鉴的是分布范式，不是资产。
 - **把覆盖目标改成「图元和」口径** —— 被否：多图元堆叠被重复计数，不是真实占地。
 - **新建独立高度文件** —— 被否：引入「几何文件 ↔ 高度文件」两处需同步的清单。
 

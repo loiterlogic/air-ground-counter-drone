@@ -26,7 +26,7 @@ ros2 launch agc_sim world_bringup.launch.py # GUI
 ros2 launch agc_sim world_bringup.launch.py gz_args:='-s -r -v 3 <world>' # 无头
 ```
 
-## 桥类型映射与 QoS 标定（Nav2 吸收点：sensor QoS / 类型映射）
+## 桥类型映射与 QoS 标定（ROS 2 传感器 QoS / 类型映射）
 
 | ROS 话题 | GZ 话题 | ROS 类型 | GZ 类型 | 方向 | QoS |
 |---|---|---|---|---|---|

@@ -30,7 +30,7 @@ def _world_maps():
 
  为什么不在本文件里自持白名单：`MAP_GEOMETRY_FILES` 是地图登记的唯一家（核查 (m) 守着
  "消费方不得各写一份文件名表"）。此前这里写死 `('yard','open_field','minimal')`，
- 每加一张图都要改两处，且漂移不会被任何断言抓到（ADR-0036 起 dense_map 暴露了这一点）。
+ 每加一张图都要改两处，且漂移不会被任何断言抓到（ADR-0037 起 dense_map 暴露了这一点）。
  解析失败时**退回**旧白名单并如实报错，不静默放行任意字符串。
     """
     import importlib.util

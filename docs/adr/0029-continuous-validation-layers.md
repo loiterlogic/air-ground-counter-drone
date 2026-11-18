@@ -35,16 +35,16 @@ accepted（2026-11-04）
 - `reason_code == TIMEOUT`；
 - 无任何 `fco_exposure_s > 0`（没有「看见过」的证据）。
 
-**该负例当前无有效承载者，已从矩阵移除。** 原设计用「视场收窄到近零」（`hfov/vfov = 0.1°`）制造「看不见」，目标真值仍在世界里照常发布；该机制依赖感知的几何门控被消费。但融合节点退役后观测话题**无人订阅**，而目标真值发布者**无几何门控、不分远近** ⇒「看不见」**无法构造**。
+**该负例当前无有效承载者，已从矩阵移除。** 「视场收窄到近零」需要感知的几何门控被消费；但观测话题当前无人订阅，而目标真值发布者无几何门控、不分远近 ⇒「看不见」**无法构造**。
 
-> **旧实测记录不再作为负例成立的证据**：那几次实跑确实落到 `MISSION_FAILED(TIMEOUT)`，但那只是时间预算到点，**不是**被感知拒；当时引用的门控诊断出自无人消费的节点——用无消费者的门控当「负例成立」的证据属**错口径**。
+> 实跑到 `MISSION_FAILED(TIMEOUT)` 只是时间预算到点，不是被感知拒；用无人消费的门控当「负例成立」的证据属**错口径**。
 
 恢复需给真值发布者加可致盲开关（`confidence < confidence_min` 或 `drop_prob = 1.0`），属**新决策、未立项**。上面三条加严判据**保留**，作为恢复后的判据模板。
 
 <a id="vision"></a>
 ### (c) 「某臂不要求成功」的判据纪律
 
-视觉定位路径整体退役（[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)），矩阵不再有视觉代价格，因此也不再有「视觉判定口径」。保留的教训对将来任何「某臂不要求成功」的判据都适用：
+矩阵没有视觉代价格，也没有「视觉判定口径」。对将来任何「某臂不要求成功」的判据，保留的纪律是：
 
 **不要求成功的臂，必须给出可判定的事实清单**，否则「没成功」与「没跑起来」无法区分。可复用的三条是：证据可区分 / 代价可测 / 不得假成功。
 
@@ -74,7 +74,7 @@ accepted（2026-11-04）
 ## Consequences
 
 - 三个入口可独立执行，触发时机写入 `scripts/README.md`。
-- 负例判据有**自测**守护（`scripts/checks/self/test_dds_contract_guard.py`），防止断言被悄悄放宽成「只看终态」；视觉路径退役有**防复活闸门**。
+- 负例判据有**自测**守护（`scripts/checks/self/test_dds_contract_guard.py`），防止断言被悄悄放宽成「只看终态」；退役物有**防复活闸门**。
 - **已知未修**：`full` 整链偶发 `air_hover_timeout`（约 1/10，与 GUI / headless、错峰参数均无稳定相关，重跑即过）。根因未定位，已在[整链排障速查](../conventions/整链排障速查.md#invalid-setpoints)登记为 infra 竞态。
 
 ## 代码位置
@@ -89,4 +89,4 @@ accepted（2026-11-04）
 - 验收判定与覆盖矩阵：[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)
 - 脚本单树与门禁：[ADR-0052](0052-script-single-tree-and-base-lib.md#top)
 - PX4 工具链 pin：[ADR-0005](0005-px4-toolchain-and-link.md#top)
-- 感知口径与视觉路径退役：[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)
+- 感知口径与不可见性边界：[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)

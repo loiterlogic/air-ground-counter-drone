@@ -38,7 +38,7 @@ CM_SAFETY_M = 4.0
 CM_COLLISION_M = 2.0
 CM_EMERGENCY_M = 1.0
 
-# 最小间距下限（m）：ADR-0044 第二轮「再 +15%」= ADR-0037 的 2.3 × 1.15 = 2.645。
+# 最小间距下限（m）：ADR-0037 第二轮「再 +15%」= ADR-0037 的 2.3 × 1.15 = 2.645。
 # 这是**验收口径**（用户裁定），改它须回 Leader 裁定并留痕，不得为了让某次布局变绿而放宽。
 MIN_GAP_M = 2.645
 
@@ -128,7 +128,7 @@ def _ring_metrics_gated(obs, wm, ring, target_xy, gate_z, c_clear):
     """**门控口径**的环带指标：先按 `z_gate ≥ z_top + c_clear` 移除障碍，再算环带。
 
  与 `safety_shield.cpp` 的 `deriveRings` 同判据（平飞 ⇒ z_gate = 当前高度）。
- 这条口径是**运行期真实生效**的那条；二维口径保留作登记（ADR-0036 (c)）。
+ 这条口径是**运行期真实生效**的那条；二维口径保留作登记（ADR-0037 (e)）。
     """
     alive = []
     gated = 0
@@ -202,7 +202,7 @@ def _car_reaches_goal(obs, wm, car, goal, stop_m=CM_COLLISION_M):
 
 
 def _density_metrics(obs, wm, wa):
-    """高密度量化（"高密度"此前**没有**任何可判定口径，ADR-0036 (e) 定口径）。"""
+    """高密度量化（"高密度"此前**没有**任何可判定口径，ADR-0037 (f) 定口径）。"""
     parts = [(pt, o) for o in obs for pt in wm.obstacle_parts(o)]
     n = len(obs)
     area = float(wa['size_x']) * float(wa['size_y'])
@@ -272,7 +272,7 @@ def check_map(map_name, sim_share=None, json_out=None):
     c_clear = float(fa['own_clearance_min_m'])
     gate_z = float(fa['own_track_m'])
 
-    # 出生位：按地图派生（ADR-0036），与 main.launch.py 同一条解析路径。
+    # 出生位：按地图派生（ADR-0037），与 main.launch.py 同一条解析路径。
     sys.path.insert(0, os.path.join(task_share, 'launch'))
     import scene_spawn  # noqa: E402
     layout = scene_spawn.load_spawn_layout(task_share, world_map=map_name)
@@ -382,7 +382,7 @@ def check_map(map_name, sim_share=None, json_out=None):
     res['D_laser_visibility'] = {'invisible': invisible[:5], 'n_invisible': len(invisible),
                                 'pass': not invisible}
 
-    # ---- (E) 环带：二维口径 vs **门控口径**（ADR-0036 (c)）----
+    # ---- (E) 环带：二维口径 vs **门控口径**（ADR-0037 (e)）----
     ring_2d = _ring_metrics(obstacles, wm, ring, target)
     ring_gated = _ring_metrics_gated(obstacles, wm, ring, target, gate_z, c_clear)
     res['E_ring'] = {
@@ -418,7 +418,7 @@ def check_map(map_name, sim_share=None, json_out=None):
         'intended_unreachable': True,
     }
 
-    # ---- (I) 高密度量化（ADR-0036 (e) 定的新口径）----
+    # ---- (I) 高密度量化（ADR-0037 (f) 定的新口径）----
     res['I_density'] = _density_metrics(obstacles, wm, wa)
 
     # ---- (J) 高度上限（用户 2026-11-10 裁定「不要超过 3 m」）----
@@ -467,7 +467,7 @@ def check_map(map_name, sim_share=None, json_out=None):
     }
     os.remove(_tmp)
 
-    # ---- (M) 随机性 + 间距下限（ADR-0037 / ADR-0044）----
+    # ---- (M) 随机性 + 间距下限（ADR-0037 / ADR-0037）----
     # 用户要求「随机生成」+「间距加宽约 15%」（2026-11-10，首轮；2026-11-12 再 +15%）。
     # 随机本身不可断言，可断言的是：
     # ① 最小间距 ≥ 2.645 m（第二轮的落点 = 首轮 2.3 × 1.15）；② 位置不是规则栅格。

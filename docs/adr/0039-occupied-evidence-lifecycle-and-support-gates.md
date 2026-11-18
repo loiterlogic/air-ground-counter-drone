@@ -179,7 +179,7 @@ FP 到真值距离的 p50/p90。三档对应三种**不同**根因：
 ## 参考
 
 - 被本篇修订的感知地图口径：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
-- 与 Nav2 解绑的边界：[ADR-0003](0003-nav2-paradigm-absorption.md#top)
+- 与 Nav2 解绑的边界：[ADR-0003](0003-open-source-reference-absorption.md#top)
 - 证据层与规划层分辨率：[ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top)
 
 ### 与证据层分辨率的关系

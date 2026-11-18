@@ -302,7 +302,7 @@ def hausdorff(a_mask, b_mask, width, height, resolution=1.0):
 
 
 def obstacle_errors(map_mask, truth_components, width, height, resolution=1.0):
-    """逐障碍的**中心误差**与**面积误差**（temp.md 方向五：几何重建指标）。
+    """逐障碍的**中心误差**与**面积误差**（ADR-0041 (e)：几何重建指标）。
 
     `truth_components`：真值侧每个障碍的格索引集合列表。
     对每个真值障碍，找地图侧**质心最近**的连通域作为它的匹配：
@@ -355,7 +355,7 @@ def obstacle_errors(map_mask, truth_components, width, height, resolution=1.0):
 
 def collision_and_clearance(risk_values, truth_mask, width, height, resolution=1.0,
                             robot_radius_m=0.6):
-    """规划可用性：**是否碰撞** 与 **安全间隙**（temp.md 方向五）。
+    """规划可用性：**是否碰撞** 与 **安全间隙**（ADR-0041 (e)）。
 
     * `collision_cells`：风险图判为可通行（0）但**真值上是障碍**的格 —— 车开过去会撞。
       这是最危险的一类错误，必须单独报，不能混进"误覆盖率"。

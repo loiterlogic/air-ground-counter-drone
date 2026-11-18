@@ -85,7 +85,7 @@ def _generate(context, *args, **kwargs):
     gz_models = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'models')
     gz_worlds = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds')
 
-    # ---- 本仓己方机型：ADR-0030 正下视相机 +  GUI 高亮，与 main.launch.py 同一口径 ----
+    # ---- 本仓己方机型：ADR-0035 正下视相机 +  GUI 高亮，与 main.launch.py 同一口径 ----
     # 模型资产在**本仓**（install/agc_sim/share/agc_sim/models/{agc_x500_nadir,agc_x500}），
     # 不在 PX4 工具链里；机型解析走 `PX4_SYS_AUTOSTART=4001`（rcS:41-44 优先于按名反查
     # rcS:52-63）→ rcS 仍 source 官方 `4001_gz_x500`，`PX4_SIM_MODEL` 只决定 spawn 给 gz 的
@@ -197,7 +197,7 @@ def _generate(context, *args, **kwargs):
              'standoff_follower'],
         output='screen')
 
-    # lifecycle 编排：**复用 Nav2 `lifecycle_manager`**（ADR-0003 吸收点）。
+    # lifecycle 编排：**复用 Nav2 `lifecycle_manager`**（ADR-0019）。
     # 它先 wait_for_service 等节点就绪，再统一 configure → activate，天然避免"节点未就绪就下发"
     # 与固定延时竞态（原先手写 TimerAction + `ros2 lifecycle set` 重试的做法已废弃）。
     # 被管空中节点已实现 Nav2 bond（topic=`bond`、id=节点名、`bond_heartbeat_period`）→

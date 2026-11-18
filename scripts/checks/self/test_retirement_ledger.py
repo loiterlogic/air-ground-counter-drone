@@ -48,7 +48,7 @@ DELETED_PATHS = (
     'src/agc_perception/config/perception_sensors_dropout.yaml',
     'src/agc_perception/config/perception_sensors_fov.yaml',
     'src/agc_perception/config/perception_sensors_no_target.yaml',
-    # 5.2.3 批次：评审快照目录（ADR-0033）
+    # 评审快照目录
     'docs/reviews',
     # 5.2.4 批次：零引用验收配置（可维护性收敛第三轮）
     # 判定口径：全仓（除自身）零引用，且判据已由 `scripts/checks/check_config_orphans.py` 机械复核。
@@ -77,7 +77,7 @@ BASE_YAML = ROOT / 'src' / 'agc_task' / 'config' / 'base.yaml'
 NO_NAV2_SAFETY_LAYER = {
     # 不再起 Nav2 安全层可执行文件、不再把它交给 lifecycle 编排。
     # 注：`nav2_lifecycle_manager` 仍会为**离线基线**（Nav2 planner 插件）启动 ——
-    # 那是 ADR-0003 吸收点的合法用途，不是安全层；因此只查"安全层节点被托管"这一形态。
+    # 那是 ADR-0019 / ADR-0020 的合法用途，不是安全层；因此只查"安全层节点被托管"这一形态。
     GROUND_LAUNCH: ("executable='collision_monitor'", 'nav2_collision_monitor',
                     "managed.append('collision_monitor')"),
     # 不再有 collision_monitor 参数段（含它的私有参数名）
@@ -197,7 +197,7 @@ def test_retired_review_dir_whitelist_not_revived():
         ('scripts/checks/self/test_reference_discipline.py', 'docs/reviews'),
     ):
         text = _text(ROOT / rel)
-        # ADR-0033 的取回说明只出现在 ADR 里；工具文件出现该 token 即白名单回潮
+        # 退役台账里保留取回说明；工具文件出现该 token 即白名单回潮
         if token in text:
             offenders.append(rel)
     assert not offenders, (

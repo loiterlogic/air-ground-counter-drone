@@ -827,7 +827,7 @@ TEST(SafetyPolicy, SlowRatioUsesCorridorNotIsotropic)
   p.d_safety = 3.0;
   p.d_recover_slow = 1.0;
   p.d_recover_pass = 3.5;
-  // 注意：`slow_min_ratio` 的终值是 1.0（ADR-0046：横移能力贴着要求，
+  // 注意：`slow_min_ratio` 的终值是 1.0（ADR-0045：横移能力贴着要求，
   // 降速会取消逃逸能力 ⇒ 不降速才是诚实终值）。所以本用例要显式取一个**低于 1**
   // 的下限才能观察到插值效果；取 1.0 时 SLOW 恒不降速，插值不可见。
   p.slow_min_ratio = 0.2;

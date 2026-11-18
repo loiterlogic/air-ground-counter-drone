@@ -3,7 +3,7 @@
 // 契约 [唯一执行口]（空中控制权）：起飞阶段归本节点；`/agc/air/release_control` 后交轨迹跟踪器。
 // 流程对齐旧 `drone_launch_controller` 的**行为事实**（先持续发 setpoint 流，再解锁、切 Offboard、爬升），
 // 但链路为全新 uXRCE-DDS 实现（ADR-0005），不继承旧实现。
-// lifecycle managed node（Nav2 吸收点）。
+// 复用 lifecycle managed node 形态（ADR-0019）。
 
 #include <chrono>
 #include <memory>

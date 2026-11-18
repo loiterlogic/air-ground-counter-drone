@@ -11,7 +11,7 @@ accepted（2026-11-02；等价门 deferred，见 (j)）
 
 两件事曾被压在同一条写作里，证据却不可互替：**平台行为对照与冻结**、**修复后科研确证**。前者问「模式差异是否在可接受界限内」，后者须新预注册；用前者的数据回答后者，等于把探索性观察当确证。
 
-同一处还有两个必须定死的口径：**GUI / headless 等价门实际未通过**（n=1 的成功 GUI 重跑差一个量级），而契约允许 headless 只作规模统计、**前提**是完成等价核验；以及本机**没有旧运行时、旧树内也没有旧 run 的 bag / 日志 / metrics**，历史结论是文档固定样例验收而非可重算总体估计 ⇒ **live 新旧对照不可做**。
+同一处还有两个必须定死的口径：**GUI / headless 等价门实际未通过**（n=1 的成功 GUI 重跑差一个量级），而契约允许 headless 只作规模统计、**前提**是完成等价核验；以及当前没有可运行的对照平台与可信的对照 run 产物 ⇒ **live 对照不可做**。
 
 ## 决策
 
@@ -29,7 +29,7 @@ accepted（2026-11-02；等价门 deferred，见 (j)）
 - **出口一：平台行为对照与冻结**：GUI / headless 模式等价（前置）→ 行为事实对照（同场景、同 seed、[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)的容差、终态语义一致）→ 平台冻结。
 - **出口二：修复后科研确证**：在修复后平台上按**新预注册**重新检验科研命题，遵循三态语义与 MME 治理。
 
-本篇只覆盖**出口一**；出口二未进入。历史 pre-fix 结论原样保留并标 `pre-fix`（P1 `inconclusive`、P2 `falsified` / 保留 c2、P2 v2 `confounded`），**不改写任何 verdict**。
+本篇只覆盖**出口一**；出口二未进入。
 
 ### (c) 模式等价：预声明设计、判定规则与执行闸门
 
@@ -67,7 +67,7 @@ accepted（2026-11-02；等价门 deferred，见 (j)）
 <a id="measurement-amendment"></a>
 ### (f) co-primary 集合的现行口径
 
-co-primary = **固定预算任务 FCO、完整任务捕获成功率、超时率**；active FCO / 可见率降为 secondary（见 (i)）。旧计划与既有产物**不回写**；新规格须先实现新记录器，再预声明新设计、界限、n 与成本。历史设计中的 go 规则**不再执行**，headless 规模统计**不授权**。
+co-primary = **固定预算任务 FCO、完整任务捕获成功率、超时率**；active FCO / 可见率降为 secondary（见 (i)）。新规格须先实现新记录器，再预声明新设计、界限、n 与成本；headless 规模统计**不授权**。
 
 <a id="metric"></a>
 ### (g) 固定预算任务 FCO 的度量口径（`mission_fco_fixed_budget_v1`）
@@ -107,26 +107,24 @@ co-primary = **固定预算任务 FCO、完整任务捕获成功率、超时率*
 gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；出口二未进入；本篇整体 **`deferred`**。解除阻塞需要：实现并验证 (g)(h) 的记录器 → 预声明新 seed 网格与 seed 内执行重复的建模方式 → 选择等价界限、缺测规则与多指标推断方法 → 重新规划 n 与成本。旧 n 公式与 pilot 差值门**不因本篇获得新的有效性**。
 
 <a id="freeze"></a>
-### (k) 历史证据对照与条件平台冻结（旧环境不可重建）
+### (k) 平台冻结
 
-不执行 live 新旧对照，只对照**可比行为事实**、明确列出**不可比项**，对新平台做 **conditional freeze**。
+平台状态 = **`conditional` freeze**：契约与可比行为事实冻结；live 对照 = `not_established`。
 
-**可比 / 可冻结（行为事实）**：① `/agc/` 命名空间、`agc_world` 唯一基准、`drone/base_link` / `car/base_link`（禁止裸 `base_link`）；② 单一任务状态机，`TRACKING_SUCCESS` = 「抵近并持续跟踪」，不得表述为「拦截完成」；③ 超时一律算失败，只有显式完成才算成功；④ 每 episode 轨迹相位复位到 t=0、`/use_sim_time=true`；⑤ 评估报告含 `shield_infeasible_rate` / `reset_failure_rate`；⑥ 尝试记账 `attempted = valid_task + infra_failure + aborted`、`valid_task = tracking_success + mission_failure`，固定样例**不代表**总体成功率。
+**冻结范围**：9 消息 / 服务、命名空间、坐标系（`agc_world` ENU）、终态语义、唯一执行口、安全层、[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)。
 
-**不可比 / 不得做数值对照**：① 中间件 / 仿真器 / 飞控不同（旧 Noetic + Gazebo Classic + MAVROS vs 现 Jazzy + GZ Harmonic + uXRCE-DDS + `px4_msgs`）；② 终态集合不同——旧阶段禁用 `INTERCEPT_CONFIRMED`，当前启用（`CAPTURE_NET` / 行为级干扰），旧「成功率」与当前「捕获率」不是同一口径；③ 安全阈值绝对值（旧 `0.7 / 0.9 / 2.4 m` 作废，现 `1.0 / 2.0 / 4.0 m`），顺序不变量可比、绝对值不可比；④ 出生净空旧 `2.4 m` 作废；⑤ RL 栈不同；⑥ 指标只可映射定义、不可对照数值；⑦ 场景集不同；⑧ 历史 ~98–100% 成功率是探索性结果（单策略种子、少量布局、LiDAR 代理碰撞），**不得**与当前正式结果混合汇总。
+**可比行为事实**：① `/agc/` 命名空间、`agc_world` 唯一基准、`drone/base_link` / `car/base_link`（禁止裸 `base_link`）；② 单一任务状态机，`TRACKING_SUCCESS` = 「抵近并持续跟踪」，不得表述为「拦截完成」；③ 超时一律算失败，只有显式完成才算成功；④ 每 episode 轨迹相位复位到 t=0、`/use_sim_time=true`；⑤ 评估报告含 `shield_infeasible_rate` / `reset_failure_rate`；⑥ 尝试记账 `attempted = valid_task + infra_failure + aborted`、`valid_task = tracking_success + mission_failure`，固定样例不代表总体成功率。
 
-**不可比 / 无证据**：本机无旧运行时；旧树无 bag / 日志 / metrics；历史结论是文档固定样例验收而非可重算总体估计；无同物理 / 同中间件控制变量。同源教训是**未证实归因不得当结论**——历史材料缺失时只登记「未证实」，不进入任何结论；高度与坐标系口径必须统一到**世界 ENU** 表达，不允许参考 / 机体估计 / 世界真值三个口径混用（见 [ADR-0008](0008-air-trajectory-and-tracking-calibration.md#top)）。
+`gui_render_backend=auto` 是**部署默认、非冻结条件**——冻结的是**选择逻辑**与「实际 renderer 必须逐 run 记录」这一证据要求。
 
-**冻结**：范围 = 当前契约（9 消息 / 服务、命名空间、坐标系、终态语义、唯一执行口、安全层、[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)）。`gui_render_backend=auto` 是**部署默认、非冻结条件**——会随机器自动选择或回退；冻结的是**选择逻辑**与「实际 renderer 必须逐 run 记录」这一证据要求。冻结状态 **`conditional`**：可比行为事实冻结，**live 新旧 parity = `not_established`**。
-
-**重新开启条件**：若获得可运行旧环境或可信旧 run 产物，另立对照任务按同场景 / 同 seed / 同口径重做。
+**重新开启条件**：若获得可运行对照平台或可信对照 run 产物，另立对照任务按同场景 / 同 seed / 同口径重做。
 
 ## 不做什么
 
 - **不**授权 headless 规模统计；**不**进入出口二；**不**进入在线 RL；保持 `deferred`。
 - **不**把 `not_evaluable_as_specified` 记为平台 fail 或跳过；**不**用「不显著」代替「等价」。
 - **不**在正式结果后回填 / 放宽 δ、n 或窗口长度；**不**删除缺测回合再宣称等价。
-- **不**冒充新旧等价通过；**不**复活 MAVROS；**不**复制旧树代码 / 目录 / 命名；**不**把历史固定样例当总体成功率。
+- **不**冒充对照等价通过；**不**把历史固定样例当总体成功率。
 - **不**以 `auto` 代表 GPU 生效；**不**以批次 `render_backend` 回填逐 run renderer；**不**把 infra 归因于模式或隔离栈。
 - **不**在入口阶段引入 vectorize / 重构包边界；**不**为直接绑定算法或论文成果写隐式 ADR。
 - **直接绑定算法 / 论文成果** —— 被否：主线是系统论文、RL 为手段，会把未定科研问题写成隐式 ADR。
@@ -134,11 +132,11 @@ gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；�
 - **前置以「ADR 已记录」为准** —— 被否：与「实现已改 ≠ 证据已复现」矛盾。
 - **用单次 GUI/headless 对比代替等价检验** —— 被否：n=1 的成功 GUI 已实测不可复现，「不显著」不能顶替等价。
 - **继续硬跑正式等价** —— 被否：修正后 pilot 仍 `feasible=false`，应先做范围裁定。
-- **复活旧环境做 live 对照** —— 被否：本机无旧运行时、旧树无运行产物；范围缩为历史证据对照 + 条件冻结。
+- **以历史固定样例充当对照** —— 被否：无同场景 / 同 seed / 同中间件控制变量；范围缩为条件冻结。
 
 ## Consequences
 
-- **正面**：两个问题不再混用证据；等价判定从「单次对比」升级为预声明等价检验；headless 规模统计有明确授权条件；infra 不再被误读为模式效应；平台冻结有明确的可比 / 不可比清单，避免用异构物理 / 终态差异伪造「迁移等价」。
+- **正面**：两个问题不再混用证据；等价判定从「单次对比」升级为预声明等价检验；headless 规模统计有明确授权条件；infra 不再被误读为模式效应；平台冻结有明确的可比行为事实。
 - **代价 / 限制**：pilot 至少 20 次整链 run，正式等价可能需要更多；GUI 墙钟与环境噪声可能使等价不可判定，需回退到 GUI 验证并记录成本；原始 live 对照目标未达成。
 - **风险**：conditional freeze 容易被误读成「本平台已通过」——相关记录必须显式写 `not_established`。
 - **已知混杂（已处理）**：默认 GUI 曾走 llvmpipe 软件渲染（`gz sim` CPU 267–281% vs headless 22%），强制 D3D12 + X11 后为真实 GPU、RTF 0.80–0.87；Wayland + D3D12 失败，本机 GPU-GUI 只能走 X11。软件渲染 + CPU 争抢是**已确认的性能混杂**，故修正前 pilot 的 `mode` 变量同时混入「渲染后端 + CPU 负载」，其数值不能用于冻结 δ / n，也不能读作语义不等价。
@@ -154,4 +152,4 @@ gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；�
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)
-- 相关决策：[ADR-0024](0024-multi-worker-isolation.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0023](0023-adjudication-record-and-exit.md#top)、[ADR-0027](0027-uxrce-startup-reproducibility.md#top)、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)、[ADR-0025](0025-publishing-boundary-and-retirement.md#top)
+- 相关决策：[ADR-0024](0024-multi-worker-isolation.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0027](0027-uxrce-startup-reproducibility.md#top)、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)、[ADR-0025](0025-publishing-boundary-and-retirement.md#top)

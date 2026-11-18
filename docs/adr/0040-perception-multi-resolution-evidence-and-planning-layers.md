@@ -141,7 +141,7 @@ accepted（2026-11-10）
   | 形状抖动 p95 | 0.000 | ≤0.25 | ✅ |
 
   稳定性 p99 在三次采样中分别为 **79 / 129 / 60**，**方差很大** —— 本轮只报实测值，
-  不宣称该项改善或达标（改造前记录为 104，落在该区间内，**无法据此判定改善**）。
+  不宣称该项改善或达标。
 
 - **分层指标首次取得实跑数字**（同一批 108 帧）：
 
@@ -168,7 +168,7 @@ accepted（2026-11-10）
 
 ### 可回滚
 
-`perception_resolution: 0.5` 即退回改造前行为（证据层与规划层重合），
+`perception_resolution: 0.5` 即证据层与规划层重合（单一分辨率），
 `planningSnapshot` 退化为恒等映射。但**分层本身不可静默退化**：
 `test_perception_map_consistency.py` 的 `test_evidence_layer_is_finer_than_planning_layer`
 会在两者相等时报错。

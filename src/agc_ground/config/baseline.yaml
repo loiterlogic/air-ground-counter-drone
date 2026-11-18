@@ -1,7 +1,7 @@
 # agc_ground 离线对照基线参数——由 ground_bringup.launch.py 单一注入
 #
 # 基线 = Nav2 planner 插件（pluginlib 复用 Nav2 `navfn_planner`）+ `agc_control` 的 LQR 控制器插件
-# （共用实现，未复制，ADR-0004 / ADR-0003 吸收点：planner/controller 的 plugin 抽象）。
+# （共用实现，未复制；离线基线见 ADR-0004 / ADR-0013）。
 # 与 RL 主控（agc_rl）**互斥**：由 ground_bringup 的 `command_source` 单一选择，同一时刻仅一路下发。
 #
 # 内建 costmap：ground_baseline 自持 `nav2_costmap_2d::Costmap2DROS`（节点名 `costmap`），
@@ -38,7 +38,7 @@ ground_baseline:
     stop_on_invalid: True
     # ---- 未知空间策略（2026-11-08 用户裁定 Q9/Q11/Q12/Q21）----
     # **为什么不依赖 Navfn 的 allow_unknown**：它是 Navfn 的私有参数，而项目正与 Nav2
-    # 解绑（ADR-0003）。"未知不可走"由
+    # 解绑（ADR-0035）。"未知不可走"由
     # `include/agc_ground/planning_policy.hpp` 的**端点判定**表达，换规划器仍成立。
     # 起点在未知区 → 明确拒绝（车不能从没看过的地方出发）。
     # 终点在未知区 → 走下面的直连兜底，不直接判失败。

@@ -20,9 +20,9 @@ accepted（2026-11-02）
 ### (b) 本体形态：`toolchain/` 外部依赖 + `px4_msgs` 内联
 
 - **PX4 本体（固件 / SITL）**：作 `toolchain/` 外部依赖，**不入 colcon、不入 git**（`toolchain/COLCON_IGNORE` + `.gitignore` 仅放行 `/toolchain/README.md`），以 **v1.15.4 + 子模块 SHA** pin 住。
-- **`px4_msgs` 内联入库**于 `src/`：接口包必须在工作空间内编译才能被 `ros2 interface show` 与其它包依赖发现（对照：Nav2 是运行时栈，走 apt + `<depend>`，[ADR-0003](0003-nav2-paradigm-absorption.md#top)）。
+- **`px4_msgs` 内联入库**于 `src/`：接口包必须在工作空间内编译才能被 `ros2 interface show` 与其它包依赖发现（对照：外部运行时栈走 apt + `<depend>`；包边界见 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)）。
 - **版本同步**：PX4 版本与 `px4_msgs` 必须同步（v1.15.4 对 `release/1.15`），升级须连同本篇复核。
-- **agent 现行版本 v2.4.3**（对系统 Fast DDS 2.14 / fastcdr 2.2 构建，与 ROS 2 Jazzy 同源）。v2.4.2 是早期适用值，其自建 DDS 2.11 与 ROS 侧跨版本不互通，**不回退**。
+- **agent 现行版本 v2.4.3**（对系统 Fast DDS 2.14 / fastcdr 2.2 构建，与 ROS 2 Jazzy 同源）。版本不兼容的 agent（自建 DDS 2.11）不得使用。
 
 ### (c) `toolchain/README.md` = 唯一入库的可重建 pin 清单
 
@@ -88,6 +88,5 @@ pin 校验只证明「**现值**与记录一致」，**不**证明「空目录�
 ## 参考
 
 - 文档真源分层与引用纪律：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)
-- Nav2 走 apt + `<depend>` 的对照：[ADR-0003](0003-nav2-paradigm-absorption.md#top)
 - 包边界与运行拓扑：[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)
 - uXRCE 启动可复现性：[ADR-0027](0027-uxrce-startup-reproducibility.md#top)

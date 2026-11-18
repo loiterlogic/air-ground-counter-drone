@@ -898,7 +898,7 @@ def test_resolution_parameters_are_declared_before_geometry_validation():
 
 # ---------------------------------------------------------------- ⑨ 方向 2/3/4（ADR-0041）
 def test_geometry_layer_carries_per_point_metadata():
-    """几何层必须是"每个点都有来历"，不是"一批匿名点"（temp.md 方向二）。
+    """几何层必须是"每个点都有来历"，不是"一批匿名点"（ADR-0041 (a)）。
 
     判据落在消息契约与发布形态上：
       ① 消息必须有点级并行数组（实例归属 + 类别）；
@@ -907,7 +907,7 @@ def test_geometry_layer_carries_per_point_metadata():
     """
     msg = _text(ROOT / 'src' / 'agc_msgs' / 'msg' / 'ObstacleFootprintArray.msg')
     assert 'string[] point_instance_id' in msg, (
-        '几何层必须能回答"这个点属于哪个实例"（temp.md 方向二）')
+        '几何层必须能回答"这个点属于哪个实例"（ADR-0041 (a)）')
     assert 'uint8[] point_class' in msg, (
         '几何层必须能回答"这个点是什么（屋顶/墙/边缘/遮挡）"')
 
@@ -970,7 +970,7 @@ def test_instances_are_merged_into_evidence_layer_not_replacing_it():
 
 
 def test_map_outputs_risk_tiers_not_bare_occupancy():
-    """`/agc/map` 必须输出**风险分档**（temp.md 方向四 C，用户指定接入本体）。
+    """`/agc/map` 必须输出**风险分档**（ADR-0041 (c)）。
 
     三张逻辑图的分工：几何占据（证据层）/ 置信度（证据层）/ **规划风险**（/agc/map）。
     若 `/agc/map` 仍是裸占据，那"为了安全而膨胀"就没有任何载体。
@@ -1032,11 +1032,11 @@ def test_instance_stamping_does_not_inflate_area():
 
 # ---------------------------------------------------------------- ⑩ 逐格元数据（ADR-0042）
 def test_cell_meta_message_carries_all_five_quantities():
-    """`OccupancyGrid.data` 装不下 temp.md 要的五个量，必须有独立消息承载。
+    """`OccupancyGrid.data` 装不下 ADR-0042 要的五个量，必须有独立消息承载。
 
     `int8[]` 每格只能装一个数：要么"算不算占据"（0/100），要么"占多少"（0–100），
     不能同时是"占据率 0.31 / 置信度 0.78 / 最近观测 0.2 s / 来源 17 / 可见 false"。
-    这正是 temp.md 指出的表示能力上限本身。
+    这正是 ADR-0042 指出的表示能力上限本身。
     """
     msg = _text(ROOT / 'src' / 'agc_msgs' / 'msg' / 'PerceptionCellMeta.msg')
     for field in ('float32[] occupancy_ratio',      # A 几何占据图

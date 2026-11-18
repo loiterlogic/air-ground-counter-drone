@@ -127,7 +127,7 @@ class GroundPolicyRL(Node):
             % (self.policy.name, policy_path,
                interface.obs_dim(self.num_sectors), interface.N_ACTIONS))
 
-        # 传感器数据用 SENSOR_DATA（best-effort）QoS，对齐 Nav2（ADR-0003 吸收点）
+        # 传感器数据用 SENSOR_DATA（best-effort）QoS（ROS 2 传感器约定；实现事实）
         sensor_qos = QoSProfile(depth=10)
         sensor_qos.reliability = ReliabilityPolicy.BEST_EFFORT
         sensor_qos.durability = DurabilityPolicy.VOLATILE

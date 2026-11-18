@@ -2,11 +2,11 @@
 #
 # 用途：**离线对照基线**（R8 的 Nav2 planner/controller）**自持**
 # （`ground_baseline` 内建 `Costmap2DROS`，节点名 `costmap`）；
-# RL 主控**不消费** costmap（[ADR-0003](../../../docs/adr/0003-nav2-paradigm-absorption.md#top)），
+# RL 主控**不消费** costmap（命令源裁剪见 ADR-0004），
 # 故 `command_source=rl` **不**起独立 costmap 进程；
 # **不作** collision_monitor 的感知源（安全层走 `scan`，见 ground.yaml）。
 #
-# 分层语义（承接 遗留；分层语义映射表见 spec「Nav2 吸收点」）：
+# 分层语义（离线基线自持；实现口径见 ADR-0004 / ADR-0013）：
 # static ← `/agc/map`（OccupancyGrid，latched）
 # obstacle← `/agc/ground/scan_filtered`（2D LaserScan，车顶水平扫描， 自滤后）
 # voxel ← `/agc/sim/car_points`（3D PointCloud2）

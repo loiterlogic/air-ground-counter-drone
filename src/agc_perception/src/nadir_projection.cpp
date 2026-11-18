@@ -12,7 +12,7 @@
 // 有深度后每个像素的 3D 位置直接可测，视差误差归零，并顺带得到障碍高度（写入 size.z）。
 //
 // 为什么不用 TF 查外参：相机固定在 `nadir_cam_link`（相对 base_link z=+0.242、
-// pitch=+1.5708），该 frame_id 在本仓 TF 树里没有发布者（见 ADR-0030）。故外参由
+// pitch=+1.5708），该 frame_id 在本仓 TF 树里没有发布者（见 ADR-0035）。故外参由
 // 「机体 odom 的世界位姿（world→body）」+「相机→机体固定旋转」在本节点内合成，
 // 全部可标定、可单测，不依赖悬空 TF，也不新增 transform broadcaster。
 //

@@ -36,17 +36,17 @@ _Avoid_: 保护层、shield（指标口径另见契约真源）、避障（会�
 _Avoid_: 净空充足（那是距离量，不是制动判据）、无碰撞（那是结果不是判据）
 
 **职责分层（Role Stratification）**:
-P2 的架构自变量：高层只出**决策目标**（拦截点 / 火控窗口 / 局部偏移），由成熟低层控制器执行；与"训练 RL"不同——P2 v1 的对照臂以**规则高层**承载（[ADR-0023](docs/adr/0023-adjudication-record-and-exit.md#top)）。
+P2 的架构自变量：高层只出**决策目标**（拦截点 / 火控窗口 / 局部偏移），由成熟低层控制器执行；与"训练 RL"不同——P2 v1 的对照臂以**规则高层**承载（[ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)）。
 _研究期术语，当前阶段非必读。_
 _Avoid_: 高层 RL（未经训练时）、端到端（含义相反）
 
 **有效火控机会（Fire-Control Opportunity, FCO）**:
-目标**同时**满足「可见（感知新鲜）+ 在网发射可及集内」的拍；其占比是 P1/P2 的主 DV。P1 v1 用 `window_fixed_v1`（自首个 active 拍起 60 s，**含终态后停泊**）；P2 v3 用 **active-window FCO**（仅 `GROUND_APPROACH → 终态`，[ADR-0023](docs/adr/0023-adjudication-record-and-exit.md#top)）。
+目标**同时**满足「可见（感知新鲜）+ 在网发射可及集内」的拍；其占比是 P1/P2 的主 DV。P1 v1 用 `window_fixed_v1`（自首个 active 拍起 60 s，**含终态后停泊**）；P2 v3 用 **active-window FCO**（仅 `GROUND_APPROACH → 终态`，[ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)）。
 _研究期术语，当前阶段非必读。_
 _Avoid_: 开火率、命中率（不同量）
 
 **oracle 目标臂（Oracle-Goal Arm）**:
-任务目标直接取**目标真值坐标**（而非感知输出）的对照臂；须显式标注，不能与感知驱动臂混读为同一自变量（[ADR-0023](docs/adr/0023-adjudication-record-and-exit.md#top)）。
+任务目标直接取**目标真值坐标**（而非感知输出）的对照臂；须显式标注，不能与感知驱动臂混读为同一自变量（[ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)）。
 _研究期术语，当前阶段非必读。_
 _Avoid_: 真值臂（未标注时）、感知臂（含义相反）
 
@@ -121,7 +121,7 @@ _Avoid_: 概率图（占多少与有多可信是两件事）、代价图（那�
 _Avoid_: 置信度（那是 `confidence.hpp` 的声明值，与几何精度不是一回事）、误差椭圆（只描述了形状没描述来源）
 
 **Runbook（步骤文档）**:
-**历史**：迁移期唯一指导执行重构流程的入口文档，已归档为 [`docs/archive/ROS2迁移步骤.md`](./docs/archive/ROS2迁移步骤.md#top)；只编排"当时做什么、如何验收"，不承载约束。当前执行入口是 [当前方向](./docs/plan/README.md#plan-index)。
+**历史**：迁移期唯一指导执行重构流程的入口文档，已随 `docs/archive/` 退役删除（原文从 git 历史取回）；只编排"当时做什么、如何验收"，不承载约束。当前执行入口是 [当前方向](./docs/plan/README.md#plan-index)。
 _Avoid_: 执行入口、执行口（迁移已暂停，Runbook 不再是任一任务的入口）
 
 **workstream**:

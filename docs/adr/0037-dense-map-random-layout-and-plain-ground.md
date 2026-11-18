@@ -1,95 +1,102 @@
 <a id="top"></a>
-# 高密度图改为随机撒点、间距加宽、地面按地图纯色化
+# `dense_map`：能力图定位、随机布局、间距与出生位派生
 
-> **结论**：密图布局改为**固定种子的随机撒点**（推翻既有否决，仅本图生效）；地面按地图纯色化；间距加宽与实体数不能同时靠缩小区域达成。
+> **结论**：`dense_map` 是能力 / 压测图（不顶替演示主地图）；布局为固定种子的随机撒点，最小间距 `2.645 m`、实体数 `486`、撒点区 `70×70 m`；出生位是**地图属性**；环带判据用门控口径。
 
 ## Status
 
 accepted（2026-11-10）
 
-## 背景
-
-`dense_map` 落地后，用户查看 GUI 后提出三条**取向变更**（不是缺陷修复）：地面换纯色、布局改随机撒点、间距加宽约 15%。
-
-第二条与既有决策冲突，必须显式登记：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) 的「不做什么」里明确否决过「随机撒点做多样性」。用户裁定推翻该否决——**仅在本图生效**，不是实现方自行改动。
-
-另一个结构事实：**地面不在任何地图 yaml 里**。沥青环路 / 场坪 / 路缘石 / 车位线 / 排水沟 / 碎石带 / 绿化带共 38 个模型全部内联在共享世界 `src/agc_sim/worlds/agc_world.sdf`，四张地图共用同一份世界。因此「换地面」必须做成**按地图生效**，否则会连 `yard` 的地面一起改掉（`yard` 地面有明度带断言绑着）。
-
 ## 决策
 
-### (a) 布局改为**随机撒点**（局部推翻 ADR-0007 的否决）
+### (a) 定位：能力 / 压测图
 
-范式取自 `refs/Fast-Planner/uav_simulator/map_generator/src/random_forest_sensing.cpp`：
-`uniform_real_distribution` 均匀撒点 + 与已放置点做距离拒绝采样。**只迁移范式，不抄资产/尺度**
-（它是 40×20 m / 100+100 个障碍的室内风格，本项目是 100×100 m 室外场站）。
+`src/agc_sim/config/maps/dense_map.yaml` 在 `world_map.MAP_GEOMETRY_FILES` 登记。用途是承载高密度规划实验、压测安全层在密排小件下的行为。**演示主地图仍是 `yard`**，`s04` 的终态基线不动。
 
-**关键纪律：随机 ≠ 不可复现。** 固定种子 `SEED = 20261110`，同种子同输出。
-证据可复核，是"随机"能被接受的前提。
+场景 `dense_scene`：`world_map: dense_map`，`expected_terminal: MISSION_FAILED` / `TIMEOUT`。本图不留走廊 ⇒ 车辆无法直连到目标 ⇒ 跟踪终态几何上不可达，这是**设计意图**。
 
-**位置与属性同源随机**：尺寸 / 高度 / 朝向 / 配色 / 形状（box / cylinder）全部随机抽取。
+### (b) 布局：固定种子的随机撒点
 
-**推翻的范围必须写死**：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) 的「随机撒点 = 伪多样性」否决**仅在本图上失效**；`minimal` / `yard` / `open_field` 的**结构化布局范式不变**，新图也不得据此援引。
+范式取自 `refs/Fast-Planner/uav_simulator/map_generator/src/random_forest_sensing.cpp`：`uniform_real_distribution` 均匀撒点 + 与已放置点做距离拒绝采样。只借鉴范式，不抄资产 / 尺度。
 
-### (b) 最小间距 **2.3 m**（上一版最近邻 2.0 m × 1.15）
+- 固定种子 `SEED = 20261110`，同种子同输出；随机 ≠ 不可复现。
+- 尺寸 / 高度 / 朝向 / 配色 / 形状（box / cylinder）全部随机抽取。
+- 最小间距 `MIN_GAP = 2.645`（累积两轮 ×1.15），撒点区 `CORE_HALF = 35.0`（`70×70 m`），实体数 `TARGET_OBSTACLES = 486`。
+- 判据是**拒绝采样的下限**（不是均值），并保留「足迹不穿插」的保守外扩 `0.05 m`。
+- 面积是硬约束：`70×70 m` 内 gap=2.645 的容量上限约 490；要同时保住 620 个实体只能扩到 90×90，当前不做。
+- `TARGET_OBSTACLES` 取不到即**报错退出**，不静默少放。
 
-现行最小间距与实体数由 [ADR-0044](0044-dense-map-second-gap-widening.md#top) 承载（第二轮 +15%）。本节只保留那条**面积约束**结论，因为它是重复踩坑的来源：
+### (c) 地面按地图纯色化
 
-`MIN_GAP` 是**拒绝采样的下限**（不是均值）。加宽 15% 后，同样的 60×60 m 区域装不下原有实体数：
+新增地图级可选字段 `ground_style`，取值 `layered`（缺省）/ `plain`：
 
-| 撒点区（gap=2.3 时实测可放） | 容量 |
-|---|---|
-| 60×60 m | **486** |
-| 66×66 m | 583 |
-| **70×70 m** | **620** |
+- `layered` 保留全部地表分层模型（`minimal` / `yard` / `open_field` 不变）；
+- `plain` 在生成世界时按**模型名前缀**剥离地表装饰族（`road_` / `apron_` / `curb_` / `bay_` / `drain_` / `gravel_` / `green_`），只留 `ground_plane` 纯色；非法值拒绝运行。
+- 用文本块剥离而非 XML 重写，避免丢注释、破坏逐字节对比。
+- 纯视觉，不改物理：地表装饰不进障碍几何 / 空中安全层 / 占位栅格。
 
-⇒ 撒点区从 60×60 扩到 **70×70 m**。**「间距加宽」与「密度不变」不能同时靠缩小区域达成**——这是面积约束，不是取舍偏好。
+### (d) 出生位是地图属性
 
-### (c) 地面按地图纯色化：`ground_style: plain`
+某张图上「车从哪出发」是地图事实，写进全局文件就是第二来源。
 
-新增**地图级可选字段** `ground_style`，取值 `layered`（缺省）/ `plain`：
+- 顶层 `car` / `target` / `own_uav` 是完整缺省；`per_map.<map>` 只写要覆盖的键（深合并一层）。
+- 解析单一实现 `load_spawn_layout(world_map=…)`；`per_map` 结构无条件校验，拼错实体段拒绝运行。
+- 未登记的地图回落顶层缺省 ⇒ `minimal` / `yard` / `open_field` 逐值不变。
+- `dense_map` 坐标：车 `(-34,-6)`、目标 `(0,0)`、己方机 `(-34,-2)`；派生任务目标 `(-2.5,0)`。车↔目标 `34.53 m ≥ 30`、己方机↔目标 `34.06 m ≥ 25`、车↔己方机 `4.00 m ∈ [3,8]`。
+- 场景不得覆盖出生位。
 
-- `layered` = 保留全部 38 个地表分层模型（`minimal` / `yard` / `open_field` **逐字不变**）；
-- `plain` = 运行期把**地表装饰族**从生成世界剥离，只留基层 `ground_plane` 纯色。
+### (e) 环带判据用门控口径
 
-实现：`world_bringup._strip_ground_decor()`，按**模型名前缀**判定装饰族
-（`road_` / `apron_` / `curb_` / `bay_` / `drain_` / `gravel_` / `green_`），
-在 `_inject_static_obstacles` 里、注入障碍**之前**做。非法值**拒绝运行**。
+先按 `z_gate ≥ z_top + c_clear` 移除障碍，再算环带可行率与最长连续可行弧；二维口径并列登记在 JSON 的 `two_d_feasible_pct` / `two_d_max_free_arc_deg`，**不参与 pass**。
 
-**为什么用文本块剥离而不是 XML 重写**：base world 有大量注释，XML 往返会丢注释，
-使「生成世界 vs base world」的逐字节对比失效（核查 (b) 与 `none` 世界口径都依赖它）。
+能力收窄（如实登记）：任何「最高障碍顶 + `c_clear` ≤ 飞行高度」的地图都会 100% 通过，判据只能抓「有高于飞行高度的障碍挡在环带上」这一种情况。
 
-**纯视觉，不改任何物理**：地表装饰本就不进障碍几何 / 空中安全层 / 占位栅格（ADR-0009 口径），
-剥离它们不影响碰撞、感知、规划。`ground_plane` 的 200×200 平面碰撞仍在。
+### (f) 「高密度」按图立断言
 
-**为什么用前缀而不是逐个列名**：新增地表件时无需再改判据；前缀族是既有分类的实例（技能 map-design `#visual-vs-obstacle` 的「薄地表模型」一类）。
+| 判据 | 阈值 | 依据 |
+|---|---|---|
+| 实体数 | ≥ 200 | ≥ `yard` 上限（46）的 4 倍 |
+| 最近邻中位数 | ≤ 3.0 m | 「密」是间距属性 |
+| 水平尺寸最大 | ≤ 2.5 m | 「小障碍」 |
+| 顶面高度最大 | ≤ 3.0 m | 用户裁定 |
+| 复合体 | 0 个 | 不做精致建模 |
+
+覆盖率不套用 `yard` 的 5–12%，只要求 > 0。
+
+### (g) 地图白名单只有一份
+
+地图清单一律经 `world_map.MAP_GEOMETRY_FILES` / `WORLD_MAPS` 派生，禁止在入口、测试或核查里再写死一份元组。新图不进清单 = 加了图但没被任何断言覆盖。
+
+> 操作规则正文：[地图设计技能](../../.agents/skills/map-design/SKILL.md)、[实验产物规范](../conventions/实验产物规范.md#top)。
 
 ## 不做什么
 
-- **不改** `minimal` / `yard` / `open_field` 的几何、出生位、高度、**地面**（逐值不变，已核查验证）。
-- **不改** `ground_plane` 本身（纯色 = 它自带的材质；不新增/删除地面碰撞）。
-- **不**把"随机撒点"推广到别的图：ADR-0007 的结构化范式对其余图仍有效。
-- **不**为了随机而放弃可复现：种子固定，拒绝"每次跑都不一样"。
-- **不**为某张图开例外判据：`ground_style` 是**地图级通用字段**，任何图都能用。
+- **不**改 `yard` / `minimal` / `open_field` 的几何、出生位、高度、地面。
+- **不**改 `s04` 的主地图与终态基线；`dense_map` 不顶替演示位。
+- **不**为某张地图开例外判据；判据是全局改，不按图开洞。
+- **不**在场景层覆盖出生位。
+- **不**把 `dense_scene` 的 `MISSION_FAILED` 读成能力缺陷。
+- **不**把二维口径的环带可行率当运行期行为引用。
+- **不**为让车直连而在撒点阶段挖通道，也不把终态改成 `TRACKING_SUCCESS`。
 
 ## Consequences
 
-**正面**：
-- 布局读起来像 Fast-Planner 那种不规则撒点（用户取向），且仍可复现；
-- 间距加宽 15%（最近邻中位数 2.0 → **2.42 m**），"看起来太挤"的问题解决；
-- 地面可纯色化，且**不影响** `yard` 的既有外观与明度带断言；
-- `ground_style` 是通用字段，将来别的图想纯色化不必再改代码。
-
-**代价 / 限制（如实登记）**：
-- **面积约束**：间距加宽后撒点区必须扩大才能保住实体数；若要求「区域不扩大」，实体数必然下降——**不能两者都要**（见 (b)）。
-- **随机撒点的可解释性下降**：规则栅格能一眼看出"成排成列"（现实场站特征），
-  随机撒点**失去**这个现实感。这是用户明确的取向取舍，不是提升。
-- **`plain` 地面失去地表分层信息**：`yard` 的道路/场坪在视觉上区分功能分区；
-  本图纯色后**没有**这类视觉线索（本图也不需要——它不测视觉保真）。
-- **8 字净空仍为负**：随机撒点后最紧实体变化，但结论不变（本图不跑预设轨迹）。
-- **渲染 / 物理开销未实测**：数百个静态模型的真实开销只能由整链实测量。
+- **正面**：新图有独立出生位而不动历史基线；环带判据与运行期语义一致；「高密度」可机械判定；地图清单只有一处；随机布局可复现。
+- **代价 / 限制**：`per_map` 的深合并只有一层；环带判据的证伪能力收窄；实体数从 620 降到 486（区域不变）；`plain` 地面失去地表视觉线索。
+- **验证**：`scripts/checks/check_dense_map_layout.py`、`scripts/checks/check_scene_geometry.py`、`scripts/checks/self/test_scene_config_invariants.py`。
 
 ## 代码位置
 
-- 布局生成：`scripts/tools/gen_dense_map.py`（`SEED`、`MIN_GAP` 拒绝采样）；产物 yaml 即真源
+- 地图真源：`src/agc_sim/config/maps/dense_map.yaml`；清单 `src/agc_sim/launch/world_map.py`
+- 布局生成：`scripts/tools/gen_dense_map.py`（`SEED` / `MIN_GAP` / `CORE_HALF` / `TARGET_OBSTACLES`）
+- 出生位：`src/agc_task/config/spawn_layout.yaml`（`per_map`）、`src/agc_task/launch/scene_spawn.py`（`load_spawn_layout`）
+- 场景：`src/agc_task/config/scenarios.yaml`（`dense_scene`）
 - 地面剥离：`src/agc_sim/launch/world_bringup.launch.py`（`_strip_ground_decor`、`ground_style`）
-- 核查：`scripts/checks/check_dense_map_layout.py`（含地面与随机性判据）、`scripts/checks/check_scene_geometry.py`
+- 门控实现：`src/agc_ground/src/safety_shield.cpp`（`deriveRings`）
+
+## 参考
+
+- 几何单一真源与高度派生：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)
+- 感知地图表示与未知空间策略：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
+- 方向化安全档语义：[ADR-0047](0047-directional-safety-tier-semantics.md#top)
+- 全局路径规划：[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)

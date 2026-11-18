@@ -11,7 +11,7 @@ accepted（2026-11-02）
 
 边界曾经说不清，是因为三件事被当成同一条规则：
 
-1. **语言划分没有论证依据**——「节点包用 C++、RL / 工具用 Python」若只是沿袭旧树，就无法回答某域能不能换语言。
+1. **语言划分没有论证依据**——「节点包用 C++、RL / 工具用 Python」若只按惯例，就无法回答某域能不能换语言。
 2. **依赖类别混成一条规则**——「`agc_msgs` 是唯一公共依赖、其余包不得互相依赖对方的库」照字面会**禁止必要的运行依赖**（如 `agc_task` 在 launch 里起各域包），或促使真实运行依赖被隐藏、未在 manifest 声明。
 3. **多入口重复组装**——多个 launch 各自内联同一份场景配置解析，参数路径分叉、`backend` 未贯穿报告，启动依赖由绝对时间 `TimerAction` 承载 ⇒ 拓扑不是可审查实体。
 
@@ -60,9 +60,7 @@ include directory … which doesn't exist" 警告），而全仓**无** `find_pa
 跨域链接；将来某 helper 若需**真正公共**，须经包边界批准并**同时**安装头文件与正确导出。
 
 ### (d) 单一参数化入口与 backend 能力表
-`agc_task` 顶层入口**统一为** `main.launch.py`（`backend` ∈ `lightweight` | `full`，默认
-`lightweight`）。原 `w6_task_eval.launch.py` / `w6_full.launch.py` **退役**；`skeleton.launch.py`
-**保留**为骨架基座（被 `backend:=lightweight` include）。共享配置解析抽取为单一真源
+`agc_task` 顶层入口**统一为** `main.launch.py`（`backend` ∈ `lightweight` | `full`，默认 `lightweight`）；`skeleton.launch.py` 作为骨架基座被 `backend:=lightweight` include。共享配置解析抽取为单一真源
 `composition.py`（`load_scene` / `carrier_entry` / `coverage_status` / `compose_params` /
 `assertions` / `build_manifest` / `write_temp_params` / `write_manifest`），入口**不复述**解析逻辑；
 约束类信息只引用不复述。
@@ -81,7 +79,7 @@ BACKENDS[backend].air_link`），**不再**逐文件硬编码「轻量栈无空�
 | `lightweight` | `false` / `false` | `gt_adapter` | 仅 `obstacle` / `outcome` |
 | `full` | `true` / `true` | `gt_adapter` ⚠ | 全部 4 轴（含空中链路 4 节点与 `intruder_driver`） |
 
-> **`target_source` 恒为 `gt_adapter`**（`air_fusion` 已退役，[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。
+> **`target_source` 恒为 `gt_adapter`**（`air_fusion` 不参与运行，[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。
 > `perception` 场景轴连同其节点、传感器通道文件与负例场景已整体删除，因此该轴在运行期**没有区分力**
 > （台账见 [路线分支治理](../../docs/conventions/路线分支治理.md#rule)，覆盖矩阵见 [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)）。
 
@@ -107,7 +105,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 - 协同层统一命名空间 `/agc/`。
 - **坐标系基准**：`agc_world`（Gazebo world，ENU：+x 东、+y 北、+z 上；位置 m、速度 m/s、角度 rad）为唯一基准。
 - **机体系命名固定**：`drone/base_link`、`car/base_link`，**禁止裸 `base_link`**。
-  > PX4 SITL 会一次性发布 `map` / `odom` / `base_link_frd` 等历史静态帧；协同层不发布裸 `base_link`。
+  > PX4 SITL 会一次性发布 `map` / `odom` / `base_link_frd` 等静态帧；协同层不发布裸 `base_link`。
 - 含 Header 的协同位置/速度/地图/路径/状态消息 `frame_id=world` 或 Gazebo `world`；
   `/agc/ground/cmd_vel` 用车体系 `TwistStamped`。
 
@@ -130,7 +128,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 `/agc/target/source`、`/agc/obstacles/source`、`/agc/air/takeoff_altitude_m`、`/agc/air/follow/*`、
 `/agc/scenario/dynamic_obstacles`、`/agc/world_file`、`/agc/log/seed`
 
-> `/agc/perception/sensors_file` **不再存在**：`perception` 场景轴退役后其 4 个通道变体无消费者，已整体删除
+> `/agc/perception/sensors_file` **不存在**：`perception` 场景轴已取消，其 4 个通道变体无消费者，已整体删除
 > （[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）。量程 R=30.0 的推导登记在 `air.yaml`
 > 的 `standoff_follower` 注释与[飞行高度规范 K1](../conventions/飞行高度分层与按地图定高.md#where)。
 
@@ -141,12 +139,12 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 
 <a id="messages"></a>
 
-协同层消息（`air_ground_core`，迁移后独立为 `agc_msgs`）共 9 个，**字段与顺序不得变更**：
+协同层消息（`agc_msgs`）共 9 个，**字段与顺序不得变更**：
 
 `AgcTaskState`、`AirObservationArray`、`ObstacleObservation`、`ObstacleTrack`、`ObstacleTrackArray`、
 `SensorObservation`、`TargetObservation`、`TargetTrack`、`TargetTrackArray`
 
-> 迁移后**接口语义不得变更**；其余包的消息 / 服务清单以各包 `msg/` `srv/` 目录为准。
+> **接口语义不得变更**；其余包的消息 / 服务清单以各包 `msg/` `srv/` 目录为准。
 
 <a id="empty-array-semantics"></a>
 
@@ -162,7 +160,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 <a id="hc-1"></a>
 1. 8 字轨迹为**真八字**（Gerono，`rx=15` / `ry=9` / `h=2.5 m`），全程恒速、无加减速（线速度 `v=2.0 m/s`，弧长参数化）。
 <a id="hc-2"></a>
-2. 距离阈值顺序必须满足 紧急 < 碰撞 < 安全。**顺序为不变量**；**绝对值为可标定量**，由地面安全层按 [ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 的 Nav2 时间窗口径、以实测动力学标定为 `1.0 < 2.0 < 4.0 m`（ADR-0010 已实测回填；旧值 `0.7/0.9/2.4 m` **作废**）。
+2. 距离阈值顺序必须满足 紧急 < 碰撞 < 安全。**顺序为不变量**；**绝对值为可标定量**，由地面安全层按 [ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 的 Nav2 时间窗口径、以实测动力学标定为 `1.0 < 2.0 < 4.0 m`。
 <a id="hc-3"></a>
 3. 实证 / 验收**定性、关键场景**使用**非无头（GUI）**并留记录；**规模数值统计**允许 **headless**，但**须经 GUI ↔ headless 等价核验**（同参数 / 同 seed、关键指标一致），且产物**如实标注** `backend` / `mode`；默认仍无头以向后兼容（[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)）。
 <a id="hc-4"></a>
@@ -172,13 +170,13 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 <a id="hc-6"></a>
 6. 安全滤波器参数须用**真实逃逸能力**（如 `lateral_speed = min(max_offset_xy, max_offset_change/dt)`）。
 <a id="hc-7"></a>
-7. 场景生成须保证**出生净空 ≥ 可标定下限**（按安全档 + 实体外伸推导，见 [ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)；旧值 `2.4 m` **作废**）；复位失败最多重试 3 次且不占 episode 预算。
+7. 场景生成须保证**出生净空 ≥ 可标定下限**（按安全档 + 实体外伸推导，见 [ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)）；复位失败最多重试 3 次且不占 episode 预算。
 <a id="hc-8"></a>
 8. 状态机终态为"抵近并持续跟踪"，`SUCCESS` **不得**表述为"拦截完成"。
 <a id="hc-9"></a>
 9. 评估报告须含 `shield_infeasible_rate` 与 `reset_failure_rate`。
 <a id="hc-10"></a>
-10. **无人机对目标的跟踪常开**（非可选；原"跟随默认关闭"作废）：保持**安全间距**（不紧贴），目的为**不丢失目标**；跟踪要求目标新鲜（`ref_max_age_s=0.5`）且 `confidence≥0.5`，过期即冻结。无人机同时负责**自身飞行安全**（自避障）。
+10. **无人机对目标的跟踪常开**（非可选）：保持**安全间距**（不紧贴），目的为**不丢失目标**；跟踪要求目标新鲜（`ref_max_age_s=0.5`）且 `confidence≥0.5`，过期即冻结。无人机同时负责**自身飞行安全**（自避障）。
 
 > **回归挂载**：每条约束挂到"首次使其可验证"的能力项，而不是每个阶段一律重跑。
 > 覆盖与判据归 [ADR-0018](0018-acceptance-and-coverage-matrix.md#top) 与 `scripts/checks/`。
@@ -213,7 +211,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 ## Consequences
 - **正面**：语言选型有据可依；依赖方向图区分「链接」与「运行组合」，真实运行依赖不再被隐藏；
   导出承诺与安装产物一致；拓扑成为单一可审查实体，`backend` 贯穿身份与报告，`intruder_driver`
-  随实际就绪启动（不早于入侵者 PX4 ≈25 s，与旧 35 s 相比**不晚**）。
+  随实际就绪启动（不早于入侵者 PX4 ≈25 s）。
 - **代价 / 限制**：`lightweight` / `full` 除入口身份与就绪改动外**等价**；gz 引擎 spawn 段由就绪门承载
   （[ADR-0038](0038-startup-readiness-gates.md#top)），不再计时。
 - **未决**：`intruder_driver` / `jammer` 是否应归入独立「设备域」——若迁，按类别 ③ 调整 `exec_depend`、
@@ -228,7 +226,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 - 边界核查：`scripts/tools/dep_audit.py`、`scripts/checks/self/test_branch_ledger.py`
 
 ## 参考
-- [ADR-0003](0003-nav2-paradigm-absorption.md#top)（Nav2 范式吸收：模式全覆盖、按命令源裁剪）
+- [ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目：学习矩阵与边界）
 - [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（共享控制库 `agc_control`）
 - [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期可重建与启动健壮性）
 - [ADR-0021](0021-gui-headless-equivalence.md#top)（backend 与 GUI / headless 等价）

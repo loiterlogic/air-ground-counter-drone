@@ -33,7 +33,7 @@
 | **能力边界 / 已知限制** | [根 README「已知边界」](../../README.md#已知边界当前能力范围) | 解读结果的前提 |
 | **可执行判据** | `scripts/checks/` / `src/*/test/` | 结论固化为测试；入口见 ADR-0052 |
 | **排障知识** | [`docs/conventions/整链排障速查.md`](../conventions/整链排障速查.md) | 按症状可搜 |
-| **实验产物与结论** | `experiments/`，规则见 [ADR-0006](../adr/0006-experiment-artifacts-and-evidence-discipline.md#top) 与 [ADR-0051](../adr/0051-experiment-naming-and-retention.md#top) | campaign README 记问题与结论 |
+| **实验产物与结论** | `experiments/`，规则见 [ADR-0006](../adr/0006-experiment-artifacts-and-evidence-discipline.md#top) | campaign README 记问题与结论 |
 | **过程编排史** | git | 不另设归档目录；`git log -- <路径>` 可取回 |
 
 **反例（不得写入任何地方）**：任务内临时 TODO、逐轮汇报、被后续决策推翻的中间结论、「某轮试过但失败」的过程细节——除非它解释了一个仍生效的决策，那写进该 ADR 的 Consequences。

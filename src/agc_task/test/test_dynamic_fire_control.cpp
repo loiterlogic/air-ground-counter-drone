@@ -89,7 +89,7 @@ TerminalScan runFrom(
 }
 }  // namespace
 
-// 红测（ADR-0023(i-1) 最小复现）：发射后目标失效并保持 → 修复前无终局。
+// 红测（ADR-0022(i-1) 最小复现）：发射后目标失效并保持 → 修复前无终局。
 TEST(DynamicFireControlLifecycle, TargetInvalidAfterFireStillSettles)
 {
   agc_task::FireParams p;   // 默认物理参数（v0=6.5, θ=75°, d=1.0, cooldown=2.0, timeout=3.0）

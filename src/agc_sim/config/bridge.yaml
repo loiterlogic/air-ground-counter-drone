@@ -1,7 +1,7 @@
 # ros_gz_bridge 声明式桥配置（-min 最小集）
 #
 # 由 world_bringup.launch.py 经 ros_gz_bridge 的 parameter_bridge 以 config_file 加载。
-# QoS 与类型映射的标定说明见 src/agc_sim/README.md（吸收点：sensor QoS / 类型映射，对齐 Nav2）。
+# QoS 与类型映射的标定说明见 src/agc_sim/README.md（sensor QoS / 类型映射）。
 
 # 仿真时钟（GZ→ROS）
 - ros_topic_name: "/clock"
@@ -87,7 +87,7 @@
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
 
-# 机载**正下视（nadir）**相机（GZ → ROS；ADR-0030）。**默认机型**（`gz_agc_x500_nadir`）自带；
+# 机载**正下视（nadir）**相机（GZ → ROS；ADR-0035）。**默认机型**（`gz_agc_x500_nadir`）自带；
 # 显式换机型（`gz_agc_x500` / `gz_x500` / `gz_x500_mono_cam`）时 gz 侧无这些话题，
 # 桥条目等话题而不影响其它条目。
 #
@@ -117,7 +117,7 @@
 # 判「相机是否真的在发布」必须用 `ros2 topic hz`（≥10 Hz）、累计帧数（≥30）、
 # 或 `gz topic -f -t /agc/air/nadir/image` 看到真实帧；**不得**只看话题列表。
 # **2026-11-09 退役：RGB 原图桥条目（用户裁定）**
-# 这条流**零订阅者**（ADR-0030 的「不接任务链」一节早已登记，`test_no_vision_consumer_of_nadir_image` 静态守护），
+# 这条流**零订阅者**（ADR-0035 的「不接任务链」一节早已登记，`test_no_vision_consumer_of_nadir_image` 静态守护），
 # 却占 1152² 下 3.80 MB/帧 = 总感知带宽的 30%。删掉它不改变任何消费者行为。
 # 需要取证/测绘时**临时**加回即可（gz 侧 /agc/air/nadir/image 仍在，只是不桥到 ROS）。
 # 防复活：本段被删除是**有意的**，不得因为"看着少了一条"而顺手补回。
