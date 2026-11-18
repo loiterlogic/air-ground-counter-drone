@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """main —— 顶层统一入口（ADR-0020；backend 参数化单一入口）。
 
 一条 `ros2 launch` 按 `backend` 组装场景：
@@ -223,7 +224,7 @@ def _compose_lightweight(ctx):
                 # 障碍先验 / 地图几何由**配置文件派生**（不再读 agc_perception 包内副本）
                 'obstacles_file': info['obstacles_file'],
                 'map_file': info['derived_map_file'],
-                # （ADR-0006）：世界模型文件（run_logger 记 sha256）单一注入
+                # （实验产物规范）：世界模型文件（run_logger 记 sha256）单一注入
                 'world_file': info['world_file'],
                 'scene_manifest_file': manifest_path,
                 # ：安全层开关透传（缺省 true；false = 无 shield 对照臂，纯仿真）
@@ -864,7 +865,7 @@ def generate_launch_description():
                     '空=沿用场景值；true=跟随 /agc/targets；false=固定任务目标'))
     ld.add_action(DeclareLaunchArgument(
         'target_motion', default_value='',
-        description='目标运动覆盖：空=场景默认；static|linear|maneuver|epicycle'))
+        description='目标运动覆盖：空=场景默认；static|linear|maneuver|epicycle|irregular'))
     # 世界 spawn 的门限（**上界，不是延时**：实体一出现就继续）。
     #
     # **为什么必须能调**：`dense_map` 有数百个障碍（ADR-0037 时 620、ADR-0037 起 486），

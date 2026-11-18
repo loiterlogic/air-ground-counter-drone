@@ -1,24 +1,5 @@
 """agc_rl 地面 RL 推理节点。
-
-链路位置：`ground_policy_rl → cmd_vel_raw → collision_monitor → 唯一执行口 → ground_drive_relay → GZ`。
-本节点**只**写中间话题 `cmd_vel_raw`（`/agc/ground/cmd_vel_raw`），**SHALL NOT** 直接写契约
-唯一执行口（契约 [唯一执行口](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#execution-port)）。
-
-- 订阅：`/agc/ground/odom`（world 位姿/速度）、`/agc/ground/scan`（2D LaserScan）、`/agc/ground/goal`、
- `/agc/task/state`（仅 `GROUND_APPROACH` 允许驱动）。
-- 输出：`TwistStamped`（车体系）至 `cmd_vel_raw`，定频（默认 20 Hz）。
-- 失效语义：四类必需输入（task 授权 / odom / goal / scan）各持**独立寿命**（`rl.yaml`
- `input_timeout.*` 单一注入），任一过期 / 无效即输出**零速**；`scan` 的「未知」（NaN）与
- 「合法无回波」（`+inf`）区分见 `agc_rl.interface`；**从未收到 / 全 NaN** 的扫描**不**默认无遮挡。
-- 策略由 config `policy_path` 加载（`agc_rl.policy`）；obs/action 语义由 `agc_rl.interface` 冻结。
-- **路径消费（ADR-0013）**：另订 `/agc/ground/path`（`nav_msgs/Path`，`frame_id=world`），
- 经 `agc_rl.path_consumer` 的五类质量门后算出**确定性参考点**，用它替换原来的 goal 航向参考。
- 这是**确定性占位消费者**：路径**不进入** obs（`interface.py` 的 obs/action 空间与冻结口径不变），
-  因此"能沿路径走"**不等于**"训练 RL 已具备路径跟踪能力"（ADR-0013(b)）。
-  路径任一质量门不过 → **清缓存 + 持续零速**，**不得**静默退回 goal-only（ADR-0013(e)）。
-- 语言：Python（RL 域，[ADR-0020](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#top)）。
-
-RL 节点**不写文件**：run 级日志 / 产物归 `agc_run_logger` 与 `experiments/`。
+链路位置：`ground_policy_rl → cmd_vel_raw → collision_monitor → 唯一执行口 → ground_drive_relay → GZ…。 见 ADR-0013、ADR-0020。
 """
 
 import math
@@ -116,6 +97,11 @@ class GroundPolicyRL(Node):
         self.path_goal_tol_m = self.declare_parameter('path.goal_tol_m', 0.3).value
         self.path_goal_consistency_m = self.declare_parameter(
             'path.goal_consistency_m', 1.0).value
+        # 接近模式（ADR-0013 修订）：末端允许离 goal 多远仍算"朝目标推进"。
+        # 0 = 关闭（旧行为：末端必须 ≤ goal_consistency_m）。目标机在高空飞越障碍区时
+        # 目标正下方不可通行，规划器只能推到最近的可通行节点，必须允许"接近未到达"。
+        self.path_approach_allow_m = self.declare_parameter(
+            'path.approach_allow_m', 0.0).value
 
         policy_path = ''
         if self.policy_file:
@@ -271,7 +257,8 @@ class GroundPolicyRL(Node):
             self._log_gate(gate.reason)
             return None
         if not path_consumer.goal_consistent_with_path(
-                self.path, (self.goal_x, self.goal_y), self.path_goal_consistency_m):
+                self.path, (self.goal_x, self.goal_y), self.path_goal_consistency_m,
+                self.path_approach_allow_m):
             self._path_reject_reason = 'goal_mismatch'
             self._log_gate('goal_mismatch')
             return None

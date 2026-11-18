@@ -1,6 +1,6 @@
 # 场景族登记表（R5）——场景轴矩阵 + 期望终态。
 #
-# 轴：目标运动 {static|linear|maneuver|epicycle} × 障碍 {none|static|dynamic}
+# 轴：目标运动 {static|linear|maneuver|epicycle|irregular} × 障碍 {none|static|dynamic}
 # × 结局 {tracking|capture|jam|unreachable|timeout}
 # 由 main.launch.py 读取，与 config/base.yaml 合并（场景覆盖基参）后单一注入（ADR-0020 的 #params）。
 # 说明：
@@ -293,6 +293,25 @@ scenes:
       intruder_driver: {motion: epicycle, speed_mps: 1.0, radius_m: 1.8,
                         drift_amplitude_m: 0.6, drift_period_s: 30.0}
 
+  # ---- ADR-0031（2026-11-18）：确定性多频有界轨迹 `irregular` 的活跃消费者 ----
+  # 为什么需要这个场景：`scenario_carriers.yaml` 的 `target_motion.irregular` 必须有
+  # **当前消费者**，否则是空登记（路线分支治理 准入②）。
+  # 为什么是 tracking 而不是 capture：本场景的变量是**轨迹形状**（表观不规则但确定性），
+  # 捕获仍由 s08 / s13 覆盖；再验一次网弹道会把两个变量混在一起。
+  # 参数：运动参数（频谱）在 `intruder_driver.py` 的 `IRREGULAR_SPECTRUM`，seed 走 base.yaml；
+  # 位移上界 2.10 + goal_tol 0.3 = 2.40 < d_track 3.0；峰值 1.078 ≤ 1.126（火控上界）。
+  # 平均速度约 0.26 m/s（低于 epicycle 的 1.0），这是"有界包络 + 多频不共线"的必然代价，
+  # 见 ADR-0031 (d) 的取舍表。
+  s19_irregular_none_nominal_track:
+    axes: {target_motion: irregular, obstacle: none, outcome: tracking}
+    support_status: supported
+    expected_terminal: TRACKING_SUCCESS
+    world_map: yard
+    params:
+      task_manager: {goal_follow_target: true, goal_x: 12.5, goal_y: -2.0}
+      run_logger: {scenario: "s19_irregular_none_nominal_track"}
+      intruder_driver: {motion: irregular, irregular_seed: 0}
+
   # ---- ADR-0037（2026-11-10）：小障碍高密度能力图 `dense_map` 的消费者 ----
   # 命名（用户 2026-11-10 裁定「就改成 dense_scene 就行，又不是没有注释」）：
   # 本场景 id **不**遵循 `s<NN>_<目标运动>_<障碍>_<结局>_<期望>` 的长式，改用短名
@@ -348,3 +367,37 @@ scenes:
     params:
       run_logger: {scenario: "sparse_scene"}
       intruder_driver: {motion: static}
+
+  # ---- `sparse_survey`（ADR-0031）：**目标机大包络巡游** —— 让车跑遍全图 ----
+  # 为什么需要它：`irregular` / `epicycle` 的默认包络只有 2.1 / 2.4 m，目标机恒在原点
+  # 附近，车也就在原地跟——测不到"车在地图各处运作"。本场景把**同一套 epicycle 公式**
+  # 的半径放大到 24 m，使目标机在大半个 `sparse_map` 上巡游，车必须跟着跑。
+  #
+  # 为什么用 `sparse_map` 而不是 `dense_map`：`dense_map` 对本车**几何不可通行**
+  # （ADR-0049：最小中心距 2.646 m，扣 99 环后剩 0.25–0.85 m，车需 0.93 m）。
+  # 目标机在 12 m 高、障碍 ≤3 m，飞越无碰撞；但**车**要在同一片区域跑，
+  # 只有 `sparse_map`（最小中心距 4.516 m）满足。用 `dense_map` 只会得到必然 TIMEOUT。
+  #
+  # 参数推导（`epicycle`：env = A + r，v_bound = A·ω_c + v）：
+  #   r=24 / A=1.5 / T=60 / v=1.0 ⇒ 包络 **25.5 m**、速度上界 **1.157 m/s** ≤ 火控 1.208。
+  #   `run_region_radius_m` 必须 > 25.5（否则 `_apply_region` 夹平并置 `terminated_`）。
+  #   `t_max_s=240`：单圈 2πr/v = 151 s，240 s 可跑 1.5 圈（覆盖更多方位）。
+  #   `d_track` 约束的是**车↔目标**距离，不限制目标活动范围——跟踪由 `goal_follow_target`
+  #   驱动，车自己追过去。
+  #
+  # 期望终态 `TRACKING_SUCCESS` 是**待验证**的：车能否在全图范围追上 25.5 m 包络的
+  # 目标机，本场景就是用来回答这个问题的。实测未达则如实改回 MISSION_FAILED。
+  sparse_survey:
+    axes: {target_motion: epicycle, obstacle: static, outcome: tracking}
+    support_status: supported
+    expected_terminal: TRACKING_SUCCESS
+    world_map: sparse_map
+    params:
+      run_logger: {scenario: "sparse_survey"}
+      task_manager: {goal_follow_target: true, t_max_s: 240.0}
+      # ADR-0014 起点归零后：圆从**出生点**出发 ⇒ 包络 = 2(A+r) 而非 A+r。
+      # r=12/A=1.5 ⇒ 包络 27 m < run_region 28 m（不被夹），单圈 75 s，
+      # 240 s 跑 3.2 圈。r=24 会让包络变 51 m（超 run_region 28 ⇒ 被夹平）。
+      intruder_driver: {motion: epicycle, speed_mps: 1.0, radius_m: 12.0,
+                        drift_amplitude_m: 1.5, drift_period_s: 60.0,
+                        run_region_radius_m: 28.0}

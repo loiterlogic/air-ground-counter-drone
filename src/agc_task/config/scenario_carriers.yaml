@@ -36,6 +36,14 @@ axes:
       supported: true
       carrier: "intruder_driver (px4_ns=px4_1)"
       requires_air_link: true
+    # ADR-0031（2026-11-18）：**确定性多频有界轨迹**——7 个互不通约正弦分量叠加，
+    # 幅频固定、相位由 `irregular_seed` 派生。同一承载者 / 同一 `_target(t)` 分支，
+    # 只新增轴取值，不新增节点或 launch 参数。
+    # 当前消费者：`s19_irregular_none_nominal_track`（活跃场景，不是仅登记）。
+    irregular:
+      supported: true
+      carrier: "intruder_driver (px4_ns=px4_1)"
+      requires_air_link: true
 
   obstacle:
     none:

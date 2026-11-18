@@ -1,43 +1,5 @@
-// hybrid_astar_se2_planner —— 地面全局路径规划器（Hybrid A* on SE(2)）
-//
-// 职责**只有一件**：把「当前车位 → 任务目标」规划成一条 `/agc/ground/path`
-// （`nav_msgs/Path`，`header.frame_id=world`）。它**不发布任何速度**，因此不是第二命令者。
-//
-// ## 名字为什么这么长
-//
-// 用户裁定：这不会是唯一一种规划算法，所以按**方法特点**命名，
-// 不能叫 `ground_path_planner` —— 那会让它占住「地面主方案」的位置。
-// 名字里的 `hybrid_astar_se2` 说明「这是搜索式、SE(2) 状态空间的那一种」。
-//
-// ## 边界（本单明令，不得放宽）
-//
-// * **不是** Nav2 `planner_server` / `navfn` / costmap；不链接任何 `nav2_*`。
-// * **不发速度**：不发布 `/agc/ground/cmd_vel_raw` / `cmd_vel` / Gazebo 速度话题。
-// * 不订阅 `scan` / 点云 / costmap —— 唯一障碍输入是 `/agc/map`
-// （与安全层同源，[ADR-0045](../../../docs/adr/0045-ground-safety-layer-self-owned.md#top)）。
-// * 不新增 `planner_mode` / `planner_backend` / `path_source` 之类运行时路线开关。
-//
-// ## 失效语义（ADR-0013）
-//
-// 发布侧只负责「不发坏的」，判活在消费侧：
-// * 无 odom / 无 goal / goal 无效 / 任务未授权 → **不发**（不重发旧路径刷新 stamp）；
-// * 规划失败 → **不发**，发诊断；由消费侧的 `path.max_age_s` 过期门把它变成零速
-// （用户裁定 ：不发布退化路径，也不发布空 poses 路径 ——
-// 后者会用新 stamp 掩盖「本条路径已失效」，违反 ADR-0013 的精神）；
-// * 车距 goal ≤ `goal_reached_tol_m` → 发布一条**退化但合法**（2 点同点）的路径，
-// 让消费侧能判「已到位」而不是「路径消失」。
-//
-// ## 执行器为什么是单线程
-//
-// `rclcpp::spin`：回调与定时器天然串行，因此「规划期间地图不被改」由拓扑保证，
-// 不需要深拷贝 4 万格做快照。规划的墙钟预算由 `PlannerParams::search_time_budget_s`
-// 硬约束（超时即 `SEARCH_TIMEOUT` 并返回），不会把地图回调饿死太久。
-// 若将来改多线程执行器，必须在这里补真拷贝 —— 见 ADR-0048 的「执行器」一节。
-//
-// ## 时间语义
-//
-// `header.stamp` 取本节点当前 ROS 时钟（`use_sim_time` 下即 `/clock`），
-// 消费侧用同一时钟算年龄；仿真 reset 造成的时跳会在消费侧被判 STALE。
+// hybrid_astar_se2_planner —— 地面 Hybrid A* on SE(2) 全局规划。
+// 失败不发布、依赖消费侧过期门；见 ADR-0048。
 
 #include <algorithm>
 #include <chrono>
@@ -116,6 +78,12 @@ public:
 
     // ---- 路径 ----
     goal_tol_m_ = declare_parameter<double>("goal_reached_tol_m", 0.3);
+    // ADR-0013：目标点落在阻挡区时的**投影**搜索半径（m）。0 = 关闭投影（严格模式）。
+    // 病灶：`goal_follow_target=true` 时 goal 直接取目标机 XY，而目标机在 12 m 高空飞越
+    // 障碍区——它的正下方常常没有可通行地面，`kGoalCollision` 会让规划器每拍都失败，
+    // 车永远不动（实测 224 s 只走了 8.8 m，终态 TIMEOUT）。
+    // 投影把 goal 挪到最近的**可通行**点，语义是「到目标附近」而不是「到目标正下方」。
+    goal_projection_max_m_ = declare_parameter<double>("goal_projection_max_m", 3.0);
 
     // ---- 规划参数 ----
     params_.footprint_half_length = declare_parameter<double>(
@@ -150,6 +118,46 @@ public:
       "optimization_max_iterations", params_.optimization_max_iterations);
     params_.optimization_time_budget_s = declare_parameter<double>(
       "optimization_time_budget_s", params_.optimization_time_budget_s);
+    params_.optimization_max_step_m = declare_parameter<double>(
+      "optimization_max_step_m", params_.optimization_max_step_m);
+    params_.smoothing_passes = declare_parameter<int>(
+      "smoothing_passes", params_.smoothing_passes);
+    params_.smoothing_window_m = declare_parameter<double>(
+      "smoothing_window_m", params_.smoothing_window_m);
+    params_.seam_heading_tol_rad = declare_parameter<double>(
+      "seam_heading_tol_rad", params_.seam_heading_tol_rad);
+    params_.analytic_min_turn_radius_m = declare_parameter<double>(
+      "analytic_min_turn_radius_m", params_.analytic_min_turn_radius_m);
+    params_.analytic_connect_max_dist_m = declare_parameter<double>(
+      "analytic_connect_max_dist_m", params_.analytic_connect_max_dist_m);
+    params_.analytic_connect_min_budget_s = declare_parameter<double>(
+      "analytic_connect_min_budget_s", params_.analytic_connect_min_budget_s);
+    params_.frontier_min_expansions = declare_parameter<int>(
+      "frontier_min_expansions", params_.frontier_min_expansions);
+    // 运动基元集：曲率档 / 速度档 / 原地旋转角速度档（ADR-0048 (d)）。
+    // **必须能配**：它们是「标定前不得写成永久契约」的那一组数值，藏在代码默认值里
+    // 就等于把标定结果写死，生产配置与离线默认值会静默漂移。
+    params_.v_set = declare_parameter<std::vector<double>>("v_set", params_.v_set);
+    params_.curvature_fractions = declare_parameter<std::vector<double>>(
+      "curvature_fractions", params_.curvature_fractions);
+    params_.omega_set = declare_parameter<std::vector<double>>("omega_set", params_.omega_set);
+    params_.allow_in_place_rotation = declare_parameter<bool>(
+      "allow_in_place_rotation", params_.allow_in_place_rotation);
+    // 代价权重（搜索边代价 + 弹性带代价）。
+    params_.w_time = declare_parameter<double>("w_time", params_.w_time);
+    params_.w_length = declare_parameter<double>("w_length", params_.w_length);
+    params_.w_turn = declare_parameter<double>("w_turn", params_.w_turn);
+    params_.w_clearance = declare_parameter<double>("w_clearance", params_.w_clearance);
+    params_.w_cost = declare_parameter<double>("w_cost", params_.w_cost);
+    params_.lambda_smooth = declare_parameter<double>("lambda_smooth", params_.lambda_smooth);
+    params_.lambda_clearance = declare_parameter<double>(
+      "lambda_clearance", params_.lambda_clearance);
+    params_.lambda_curvature = declare_parameter<double>(
+      "lambda_curvature", params_.lambda_curvature);
+    params_.lambda_curvature_rate = declare_parameter<double>(
+      "lambda_curvature_rate", params_.lambda_curvature_rate);
+    params_.lambda_length = declare_parameter<double>("lambda_length", params_.lambda_length);
+    params_.lambda_heading = declare_parameter<double>("lambda_heading", params_.lambda_heading);
     params_.kappa_max = declare_parameter<double>("kappa_max", params_.kappa_max);
     params_.v_cap = declare_parameter<double>("v_cap", params_.v_cap);
     params_.w_cap = declare_parameter<double>("w_cap", params_.w_cap);
@@ -159,6 +167,9 @@ public:
     params_.w_acc_max = declare_parameter<double>("w_acc_max", params_.w_acc_max);
     params_.direct_link_enabled = declare_parameter<bool>(
       "direct_link_enabled", params_.direct_link_enabled);
+    // 最大接近兜底（ADR-0013）：严格规划失败时返回搜索树里离 goal 最近的可通行节点。
+    params_.best_approach_enabled = declare_parameter<bool>(
+      "best_approach_enabled", params_.best_approach_enabled);
     params_.resample_spacing_m = declare_parameter<double>(
       "resample_spacing_m", params_.resample_spacing_m);
     params_.signature_free_delta_cells = signature_free_delta_cells_;
@@ -246,6 +257,9 @@ private:
     car_y_ = msg->pose.pose.position.y;
     car_yaw_ = planner_ros::yawFromQuat(
       msg->pose.pose.orientation.z, msg->pose.pose.orientation.w);
+    // 当前车速 = 时间参数化的**起点速度**。不接它时 `a_acc_max` 在生产链上
+    // 事实上永不生效（剖面凭空假设从静止起步），加速约束等于没有。
+    car_speed_ = std::max(0.0, msg->twist.twist.linear.x);
     odom_stamp_ = now();
     have_odom_ = true;
   }
@@ -294,6 +308,66 @@ private:
     g.frame = map_frame_;
     g.stamp_s = map_stamp_.seconds();
     return g;
+  }
+
+  // 把 goal 投影到最近的**可通行**位姿（ADR-0013）。
+  //
+  // 为什么需要：`goal_follow_target=true` 时 goal 是目标机 XY，而目标机在 12 m 高空
+  // 飞越障碍区。地面规划器看到 goal 落在障碍 footprint 里就返回 `kGoalCollision`，
+  // 每拍失败、车零速（实测 224 s 只走 8.8 m → TIMEOUT）。语义上「跟到目标附近」
+  // 就够了，不需要「到目标正下方」。
+  //
+  // 做法：以 goal 为圆心按**环形**递增半径取样（每圈 32 个方向，半径步长 = 1 格），
+  // 取第一个 `footprintCollides == false` 的点。环采样保证「最近」在栅格分辨率内成立，
+  // 且比逐格扫描便宜（最坏 3 m / 0.5 m = 6 圈 × 32 = 192 次判定）。
+  // 半径上限 `goal_projection_max_m_`：超限说明目标周围 3 m 内都不可达，
+  // 那是**真不可达**，必须如实失败（不得无限外扩到任意远处）。
+  planner::Pose2D projectGoalToPassable(double gx, double gy) const
+  {
+    planner::Pose2D goal;
+    goal.x = gx;
+    goal.y = gy;
+    goal.yaw = 0.0;
+    if (!(goal_projection_max_m_ > 0.0)) {return goal;}   // 0 = 关闭投影
+    const planner::GridView g = gridView();
+    if (!planner::gridGeometryOk(g)) {return goal;}
+
+    // goal 本身可通行 → 原样返回（绝大多数场景走这条，逐值不变）。
+    if (!planner::footprintCollides(
+        g, goal, params_.footprint_half_length, params_.footprint_half_width,
+        params_.footprint_margin))
+    {
+      return goal;
+    }
+
+    const double step = std::max(g.resolution, 1e-3);
+    const int kDirs = 32;
+    for (double r = step; r <= goal_projection_max_m_ + 1e-9; r += step) {
+      for (int k = 0; k < kDirs; ++k) {
+        const double a = 2.0 * M_PI * static_cast<double>(k) / kDirs;
+        planner::Pose2D cand;
+        cand.x = gx + r * std::cos(a);
+        cand.y = gy + r * std::sin(a);
+        // 朝向取「从候选点指向原 goal」——到点后车头对着目标，与 standoff 语义一致。
+        cand.yaw = std::atan2(gy - cand.y, gx - cand.x);
+        if (!planner::footprintCollides(
+            g, cand, params_.footprint_half_length, params_.footprint_half_width,
+            params_.footprint_margin))
+        {
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 5000,
+            "goal 落在阻挡区（%.2f,%.2f）→ 投影到最近可通行点（%.2f,%.2f），偏移 %.2f m",
+            gx, gy, cand.x, cand.y, r);
+          return cand;
+        }
+      }
+    }
+    // 半径内无可通行点：**不**外扩，交回原 goal 让规划器如实报 kGoalCollision。
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "goal（%.2f,%.2f）周围 %.1f m 内无可通行点 → 不投影，规划将如实失败",
+      gx, gy, goal_projection_max_m_);
+    return goal;
   }
 
   bool needReplan(double now_s)
@@ -384,19 +458,29 @@ private:
     snap.start.x = car_x_;
     snap.start.y = car_y_;
     snap.start.yaw = car_yaw_;
-    snap.goal.x = goal_x_;
-    snap.goal.y = goal_y_;
+    // goal 投影：目标机在高空飞越障碍，其正下方未必可通行。
+    // 这里把 goal 挪到最近的**可通行**格（半径 goal_projection_max_m_ 内），
+    // 使「跟随目标」在地面语义上成立（ADR-0013）。
+    const planner::Pose2D projected = projectGoalToPassable(goal_x_, goal_y_);
+    snap.goal.x = projected.x;
+    snap.goal.y = projected.y;
     snap.goal.yaw = 0.0;   // goal 的 orientation 恒为 w=1.0（未填），不使用它
     snap.goal_valid = have_goal_info_ ? goal_info_valid_ : true;
     snap.authorized = authorized();
     snap.params = params_;
+    snap.start_speed = car_speed_;
     snap.replan_reason = replan_reason_;
 
     const planner::PathResult result = planner_->plan(snap);
     last_plan_s_ = now_s;
 
     if (!result.success) {
-      // **规划失败 → 不发布**。由消费侧 `path.max_age_s` 过期门把它变成零速。
+      // 规划失败 → **不发布**（ADR-0013）。由消费侧 `path.max_age_s` 过期门零速。
+      //
+      // 为什么不再画"粗略直线"：那是**几何上可能穿障**的伪造路径，会把
+      // "规划器失败"伪装成"有路径"，同时污染 `goal_consistency` 语义。
+      // 真正该做的事在**搜索层**：`kBestApproach` 兜底会把车推到离 goal 最近的
+      // **真实可通行节点**（见 kinodynamic_search.hpp），失败时才有真实路径可用。
       have_plan_ = false;
       ++consecutive_failures_;
       publishStatus(&result, replan_reason_);
@@ -421,12 +505,16 @@ private:
     RCLCPP_INFO(
       get_logger(),
       "规划成功 %s：%d 点（搜索 %d）%.1f m，%.0f ms，expanded=%d，"
-      "离障 %.2f m，最大曲率 %.3f，reason=%s",
+      "离障 %.2f m，最大曲率 %.3f，optimization=%s(%d 次, %.0f ms)，reason=%s",
       planner::toString(result.outcome), result.final_path_points,
       result.raw_path_points, result.path_length_m, result.planning_time_s * 1e3,
       result.expanded_nodes,
       std::isfinite(result.clearance_min_m) ? result.clearance_min_m : -1.0,
-      result.max_curvature, replan_reason_.c_str());
+      result.max_curvature,
+      result.optimization_stopped_reason.empty() ? "-" :
+      result.optimization_stopped_reason.c_str(),
+      result.optimization_iterations, result.optimization_time_s * 1e3,
+      replan_reason_.c_str());
   }
 
   // 前置拒绝的原因变化时才打一条（20 Hz 下不刷屏，但转变可见）。
@@ -495,11 +583,24 @@ private:
       json += ",\"path_length_m\":" + std::to_string(result->path_length_m);
       json += ",\"clearance_min_m\":" + std::to_string(result->clearance_min_m);
       json += ",\"max_curvature\":" + std::to_string(result->max_curvature);
+      json += ",\"max_linear_accel\":" + std::to_string(result->max_linear_accel);
+      json += ",\"max_linear_decel\":" + std::to_string(result->max_linear_decel);
+      json += ",\"max_angular_accel\":" + std::to_string(result->max_angular_accel);
+      json += ",\"max_angular_velocity\":" + std::to_string(result->max_angular_velocity);
+      // 优化阶段：是否起跑、耗时、迭代数、**为什么没被采用**（回退必须可观测）。
+      json += ",\"optimization_ran\":" +
+        std::string(result->optimization_ran ? "true" : "false");
+      json += ",\"optimization_time_ms\":" + std::to_string(result->optimization_time_s * 1e3);
+      json += ",\"optimization_iterations\":" +
+        std::to_string(result->optimization_iterations);
+      json += ",\"optimization_stopped_reason\":\"" +
+        escapeJson(result->optimization_stopped_reason) + "\"";
       json += ",\"detail\":\"" + escapeJson(result->detail) + "\"";
     } else {
       json += "\"success\":true,\"failure\":\"none\"";
     }
     json += ",\"replan_reason\":\"" + escapeJson(reason) + "\"";
+    json += ",\"start_speed_mps\":" + std::to_string(car_speed_);
     json += ",\"consecutive_failures\":" + std::to_string(consecutive_failures_);
     json += ",\"map_signature\":\"" +
       planner::blockedSignature(gridView()) + "\"";
@@ -541,6 +642,8 @@ private:
   double replan_period_s_{2.0}, replan_displacement_m_{1.0}, max_path_age_s_{5.0};
   int signature_free_delta_cells_{200};
   double goal_tol_m_{0.3};
+  // goal 投影搜索半径（m）；0 = 关闭。见 projectGoalToPassable 的注释与 ADR-0013。
+  double goal_projection_max_m_{3.0};
 
   // ---- 输入缓存 ----
   std::vector<int8_t> map_data_;
@@ -550,7 +653,7 @@ private:
   rclcpp::Time map_stamp_{0, 0, RCL_ROS_TIME};
   bool have_map_{false};
   bool map_valid_{true}, have_map_valid_{false};
-  double car_x_{0.0}, car_y_{0.0}, car_yaw_{0.0};
+  double car_x_{0.0}, car_y_{0.0}, car_yaw_{0.0}, car_speed_{0.0};
   rclcpp::Time odom_stamp_{0, 0, RCL_ROS_TIME};
   bool have_odom_{false};
   bool odom_valid_{true}, have_odom_valid_{false};

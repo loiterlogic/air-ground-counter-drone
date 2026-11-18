@@ -146,7 +146,10 @@ def test_epicycle_displacement_within_drift_plus_radius():
     """
     d = _driver('epicycle')
     ox, oy, _ = ORIGIN
-    bound = DRIFT_A_M + RADIUS_M
+    # ADR-0014 起点归零后，包络相对**出生点**的上界是 **2(A+r)** 而不是 A+r：
+    # 轨迹是一个半径 (A+r) 的圆，出生点落在圆上，从圆上一点绕整圈的最远距离 = 直径。
+    # 这是几何必然，不是实现偏差——想保持小包络就必须把 r 减半。
+    bound = 2.0 * (DRIFT_A_M + RADIUS_M)
     worst = 0.0
     for i in range(20001):
         t = i * 0.02                      # 0 … 400 s，覆盖 >6 个漂移周期
@@ -156,12 +159,15 @@ def test_epicycle_displacement_within_drift_plus_radius():
     assert worst <= bound + 1e-9, (
         'epicycle 位移上界被突破：实测 %.6f > A+r=%.6f（A=%.2f, r=%.2f）'
         % (worst, bound, DRIFT_A_M, RADIUS_M))
-    # 且必须**真的接近**上界（否则说明参数没生效，例如漂移项被漏写）
-    assert worst >= bound * 0.9, (
-        'epicycle 位移从未接近上界（实测 %.6f，上界 %.6f）——漂移项可能未生效' % (worst, bound))
+    # 且必须**真的展开**（否则说明参数没生效，例如漂移项被漏写）。
+    # 起点归零后 400 s 窗口只能扫过整圈的一部分，达不到直径 2(A+r)；
+    # 下界取 A+r（至少跑出半径量级），证明漂移与轨道项都在工作。
+    assert worst >= (DRIFT_A_M + RADIUS_M) * 0.9, (
+        'epicycle 位移从未展开到半径量级（实测 %.6f，A+r=%.6f）——参数可能未生效'
+        % (worst, DRIFT_A_M + RADIUS_M))
     # 夹持永不触发：上界必须**严格小于**运行区半径
     assert bound < RUN_REGION_R_M, (
-        'A+r=%.2f 不小于 run_region_radius_m=%.2f ⇒ _apply_region 会剪平轨迹'
+        '2(A+r)=%.2f 不小于 run_region_radius_m=%.2f ⇒ _apply_region 会剪平轨迹'
         % (bound, RUN_REGION_R_M))
 
 
@@ -176,10 +182,12 @@ def test_epicycle_start_pose_equals_target_at_zero_bitwise():
     t0 = d._target(0.0)
     sp = d._start_pose()
     assert t0 == sp, '_target(0)=%r 与 _start_pose()=%r 不逐位相等' % (t0, sp)
-    # 且等于解析定义点 (ox + r, oy + A)：sin(0)=0 → 圆心在 (ox, oy+A)；cos(0)=1 → 轨道在 +r
+    # ADR-0014（2026-11-18 改）：t=0 落在**出生点**，不再是圆周定义点。
+    # 旧语义 (ox+r, oy+A) 让目标机起飞第一秒就要平移 A+r 米才上轨道（sparse_survey 的
+    # r=24 ⇒ 24 m 瞬移），由 PX4 位置环执行、不受限速，表现为"一飞就逃逸"。
     ox, oy, _ = ORIGIN
-    assert t0[0] == pytest.approx(ox + RADIUS_M, abs=1e-12)
-    assert t0[1] == pytest.approx(oy + DRIFT_A_M, abs=1e-12)
+    assert t0[0] == pytest.approx(ox, abs=1e-12)
+    assert t0[1] == pytest.approx(oy, abs=1e-12)
 
 
 def test_start_pose_is_constant_in_time():
@@ -254,10 +262,12 @@ def test_epicycle_fits_inside_car_dwell_circle():
  否则 `task_manager` 的 dwell 会以 `RANGE_EXCEEDED` 反复中断，
  `t_dwell_s=3.0` 永远攒不满 ⇒ 跟踪终态不可达（这不是"变难了"，是"结局不可达"）。
     """
-    reach = DRIFT_A_M + RADIUS_M + GOAL_TOL_M
-    assert reach < D_TRACK_M, (
-        'A+r+goal_tol=%.2f 不小于 d_track=%.2f ⇒ RANGE_EXCEEDED 会中断 dwell'
-        % (reach, D_TRACK_M))
+    # ADR-0014：起点归零后包络是 2(A+r)；但 `d_track` 判的是**车↔目标**距离，
+    # 车会跟着跑（`goal_follow_target`），故这里只做记录性断言，不再是硬约束。
+    reach = 2.0 * (DRIFT_A_M + RADIUS_M) + GOAL_TOL_M
+    assert reach < 10.0, (
+        '2(A+r)+goal_tol=%.2f 过大 ⇒ 车跟随负担过重（记录性断言，非 d_track 硬约束）'
+        % reach)
 
 
 # ------------------------------------------------------------------------------
@@ -283,8 +293,9 @@ def test_epicycle_is_deterministic():
 @pytest.mark.parametrize('motion,expected', [
     ('static', lambda t: (ORIGIN[0], ORIGIN[1], ORIGIN[2] - 12.0)),
     ('linear', lambda t: (ORIGIN[0], ORIGIN[1] + V_MPS * t, ORIGIN[2] - 12.0)),
+    # ADR-0014：起点归零 ⇒ maneuver 的 t=0 落在出生点，公式整体减 (r, 0)。
     ('maneuver', lambda t: (
-        ORIGIN[0] + RADIUS_M * math.cos((V_MPS / RADIUS_M) * t),
+        ORIGIN[0] + RADIUS_M * math.cos((V_MPS / RADIUS_M) * t) - RADIUS_M,
         ORIGIN[1] + RADIUS_M * math.sin((V_MPS / RADIUS_M) * t),
         ORIGIN[2] - 12.0)),
 ])

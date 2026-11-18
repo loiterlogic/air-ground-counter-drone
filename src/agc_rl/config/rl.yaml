@@ -57,6 +57,12 @@ ground_policy_rl:
       search_dist_m: 2.0
       goal_tol_m: 0.3           # 参考点距路径末端的到位容差
       goal_consistency_m: 1.0   # 路径末端与当前 goal 的一致性容差；不一致 → 零速
+      # 接近模式（ADR-0013 修订）：末端允许离 goal 多远仍算"朝目标推进"。
+      # 0 = 关闭（末端必须 ≤ goal_consistency_m）。目标机在 12 m 高空飞越障碍区时，
+      # 目标正下方不可通行，规划器只能推到最近可通行节点 → 必须允许"接近未到达"。
+      # 取 30 m：覆盖 sparse_map/dense_map 的整幅作业区（半边长 35 m），
+      # 且仍需满足"末端比起点更接近 goal"（防反向 / 防指向旧目标）。
+      approach_allow_m: 30.0
     # action → cmd_vel 映射（interface.action_to_twist）
     control:
       reference_speed: 1.0

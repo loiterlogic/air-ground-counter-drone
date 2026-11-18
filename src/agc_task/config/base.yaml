@@ -90,6 +90,18 @@ intruder_driver:
     # epicycle 圆心漂移幅度；轨道半径是 radius_m（ADR-0031）。
     drift_amplitude_m: 0.6
     drift_period_s: 30.0
+    # irregular 的相位种子：只平移 7 个分量的相位，不改幅频（安全上界与 seed 无关，ADR-0031）。
+    irregular_seed: 0
+    # 起步闸门（ADR-0014）：等三机就绪（task_state>=GROUND_APPROACH）再按轨迹飞。
+    # 关掉即恢复旧行为（自身起始位姿稳定即飞）——大包络轨迹下会让己方机/车起步即落后。
+    start_gate_on_task_state: true
+    task_state_topic: "/agc/task/state"
+    # 等双方都到巡航高度才起飞；`start_gate_own_alt_m` 由地图 `own_track_m` 派生注入
+    # （standalone 兜底 0 = 不检查己方机，仅按 task_state 判）。
+    start_gate_own_alt_m: 0.0
+    start_gate_alt_tol_m: 1.0
+    own_odom_topic: "/agc/air/odom"
+    start_gate_timeout_s: 120.0
     rate_hz: 20.0
     arm_retry_s: 2.0
     jam_state_topic: "/agc/task/jam_state"

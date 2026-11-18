@@ -1,37 +1,6 @@
-// kinodynamic_search —— Hybrid A* 风格 SE(2) 搜索 + 解析连接 + 有界直连兜底
-//
-// 结构取自 [Fast-Planner 的 `KinodynamicAstar`](../../../refs/Fast-Planner/fast_planner/path_searching/src/kinodynamic_astar.cpp)：
-// OPEN 最小 `f` 弹出、CLOSED/更优 `g` 更新、父节点与基元记录、可达后回溯、每步先试
-// 「解析连接（shot）」再继续扩展。论文里是三维加速度输入 + 五次多项式 shot；
-// 这里是二维差速速度输入 + 圆弧 shot。
-//
-// **不是代码移植**：状态空间、控制输入、启发式、shot 形式全部按差速车重写。
-//
-// ## 三个必须显式写明的设计点
-//
-// ### 1. 离散键必须含航向
-//
-// `key = (x_cell, y_cell, yaw_bin)`。只按 `(x,y)` 合并会错误丢弃「同位置不同航向」的
-// 可行状态 —— 差速车是非完整约束，同一格朝东能走、朝北可能走不了。ADR-0048 明令。
-//
-// ### 2. 两个不同的阻挡集
-//
-// * **footprint 检查**挡 `{kUnknown, kInscribed, kLethal}`（真碰撞风险，含未知）
-// * **走廊判据**只挡 `{kLethal}`（真实障碍；`99` 环在 `dense_map` 上几乎相接）
-//
-// 依据见 `corridorBlocks` 的注释。两者都实现在 `footprint_checker.hpp`。
-//
-// ### 3. 兜底是「前沿 + 直连」而不是「纯直线」
-//
-// 用户裁定：「我要直连目标是为了时刻有终点目标，即使后面一段路是无效的，
-// 但是等无人机再飞一会地图探索出来不就能补上了吗」。
-//
-// 所以兜底必须满足两个条件：
-//   * 路径**末端恒为 goal**（消费侧 `goal_consistency_m` 要求；截断会让消费侧零速）；
-//   * 已知区内的部分仍然**绕障**（纯直线在 `dense_map` 上穿障，ADR-0047 已登记 19/19 失败）。
-//
-// 实现：搜索失败时，从**已扩展节点里**挑「距 goal 最近且其到 goal 的直连段不穿 `kLethal`」
-// 的那个节点作为前沿，再直连过去。未知段如实保留，等重规划补上。
+// kinodynamic_search —— Hybrid A* 风格 SE(2) 搜索 + 解析连接 + 有界直连兜底。
+// footprint 检查**挡 `{kUnknown, kInscribed, kLethal}`（真碰撞风险，含未知）。
+// 见 ADR-0048、ADR-0047。
 
 #ifndef AGC_GROUND__KINODYNAMIC_SEARCH_HPP_
 #define AGC_GROUND__KINODYNAMIC_SEARCH_HPP_
@@ -317,7 +286,9 @@ inline std::vector<Pose2D> dubinsCscShot(
     }
   }
   if (cands.empty()) {return {};}
-  std::sort(
+  // 长度相同也要**确定**：`std::sort` 不稳定，候选顺序变化会让「第一个复核通过
+  // 的候选」在相同输入下不同 —— 用 `stable_sort` 把破平固定为构造顺序。
+  std::stable_sort(
     cands.begin(), cands.end(),
     [](const Cand & a, const Cand & b) {return a.length < b.length;});
 
@@ -601,6 +572,9 @@ public:
     const double step = std::max(p.primitive_max_step_m, g.resolution * 0.25);
 
     int goal_reached_index = -1;
+    // 只有「OPEN 真空」才允许走前沿直连兜底。超时 / 扩展上限是**预算**终结，
+    // 必须保留明确 `PlanFailure`：兜底会再花时间，且会把「没规划完」伪装成成功。
+    bool open_empty = false;
     // 整条路径的最小离障：由所有通过检查的基元与 shot 累计。
     // **早先只在 shot 分支写 `out.clearance_min`**，普通基元回溯的路径从未被赋值，
     // 于是诊断恒为 +inf（序列化成 -1），「离障」这一列在整链日志里等于没有。
@@ -608,6 +582,12 @@ public:
     // 兜底候选：已扩展节点中「到 goal 的直连不穿 lethal」里距 goal 最近者。
     int frontier_index = -1;
     double frontier_dist = std::numeric_limits<double>::infinity();
+    // **最大接近**候选：任何已扩展、且自身可通行的节点里距 goal 最近者。
+    // 与 `frontier_index` 的区别：后者要求「到 goal 的整段直连不穿阻挡」，只在
+    // OPEN 真空时用；本候选**不要求** goal 可达，专供"目标在障碍区正上方"的场景——
+    // 那里 goal 永远不可通行，严格搜索必然失败，但仍应把车推到尽可能近的位置。
+    int best_approach_index = -1;
+    double best_approach_dist = std::numeric_limits<double>::infinity();
 
     while (!open.empty()) {
       // 墙钟预算
@@ -642,14 +622,22 @@ public:
         break;
       }
 
-      // ---- 解析连接：先试直连，再试圆弧 shot ----
+      // ---- 解析连接：只在接近目标时尝试（直连 → 圆弧 shot）----
       //
       // **只在接近目标时尝试**（经典 Hybrid A* 的做法）。早先在**每个**扩展节点上都
       // 做整段直连扫掠：从 38 m 外到 goal 按 0.15 m 采样 = 250+ 个位姿，每位姿一次
       // footprint 检查 + 一次净空查 —— 单节点 ~400 µs，20 s 只能扩展 3 万节点。
       // 这就是 `dense_map` 上 `search_timeout` 的直接原因。
+      //
+      // Dubins shot 同样受**距离门控**：它比直连更贵（4 个词族候选 + 每个都要建
+      // 位姿 + 复核）。早先它不受门控 —— 于是每个节点都白算一次整段 CSC，
+      // 把「只在近邻尝试」的性能决定架空。墙钟余量不足时也不再尝试：
+      // 花完最后一毫秒去构造一个必然没时间复核的 shot 只是浪费。
+      const double now_s = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t0).count();
       const bool try_analytic =
-        d_goal <= p.analytic_connect_max_dist_m;
+        d_goal <= p.analytic_connect_max_dist_m &&
+        now_s < p.search_time_budget_s - p.analytic_connect_min_budget_s;
       if (try_analytic) {
         const std::vector<Pose2D> line = straightPoses(cur.state.pose, goal_pose, step);
         double clr = std::numeric_limits<double>::infinity();
@@ -676,8 +664,7 @@ public:
             return out;
           }
         }
-      }
-      {
+        // 圆弧 shot：CSC 三段相切，接缝按构造连续。
         const std::vector<Pose2D> arc = dubinsCscShot(
           cur.state.pose, goal_pose, p.analytic_min_turn_radius_m, step);
         if (!arc.empty()) {
@@ -718,6 +705,15 @@ public:
           frontier_dist = d_goal;
           frontier_index = ci;
         }
+      }
+
+      // ---- 最大接近候选：任何可通行节点都算，不要求 goal 可达 ----
+      // 只用**已扩展**节点（它们已经过 footprint 检查），并跳过起点本身。
+      if (out.expanded_nodes >= p.frontier_min_expansions &&
+        d_goal < best_approach_dist && ci != 0)
+      {
+        best_approach_index = ci;
+        best_approach_dist = d_goal;
       }
 
       // ---- 普通扩展 ----
@@ -793,19 +789,73 @@ public:
     if (out.failure == PlanFailure::kNone && goal_reached_index < 0) {
       out.failure = PlanFailure::kSearchExhausted;
       out.detail = "open set empty";
+      open_empty = true;
     }
     if (out.failure != PlanFailure::kNone) {
-      if (p.direct_link_enabled && frontier_index >= 0) {
+      if (p.direct_link_enabled && frontier_index >= 0 && open_empty) {
         const SearchNode & fn = nodes_[static_cast<size_t>(frontier_index)];
         std::vector<Pose2D> path = backtrack(frontier_index);
         const std::vector<Pose2D> link = straightPoses(fn.state.pose, in.goal, step);
         if (path.empty()) {path = link;}
         else {path.insert(path.end(), link.begin() + 1, link.end());}
+        normalizeTerminalHeading(&path);
+        // 兜底段也走**同一套接缝口径**：不连续的直连不得作为成功结果发布
+        // （它后面还要过引擎的完整复核；这里先挡住几何构造缺陷，失败原因更准）。
+        const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
+        if (!seam.ok) {
+          out.detail = "seam discontinuity in frontier direct link: " + seam.detail;
+          return out;
+        }
+        // 兜底路径的净空也要可观测：早先这里恒为 +inf（序列化成 -1），
+        // 「离障」一列在整链日志里等于没有。
+        double link_clr = std::numeric_limits<double>::infinity();
+        for (const Pose2D & q : link) {
+          const double c = (in.distance_field != nullptr && in.distance_field->valid()) ?
+            footprintClearanceFromField(
+            *in.distance_field, q, p.footprint_half_length + p.footprint_margin,
+            p.footprint_half_width + p.footprint_margin) :
+            footprintClearance(
+            g, q, p.footprint_half_length, p.footprint_half_width,
+            p.footprint_margin, p.clearance_target_m * 2.0);
+          if (c < link_clr) {link_clr = c;}
+        }
         out.poses = std::move(path);
         out.outcome = PlanOutcome::kDirectLink;
         out.failure = PlanFailure::kNone;
-        out.detail = "frontier direct link (unknown segment expected)";
+        out.clearance_min = std::min(path_clearance_min, link_clr);
+        out.seam_count = seam.seam_count;
+        out.detail = "frontier direct link (open set empty)";
         return out;
+      }
+
+      // ---- 最大接近兜底（ADR-0013）----
+      //
+      // 触发条件：**严格规划失败**（超时 / 扩展耗尽 / goal 不可通行）。
+      // 语义：不假装到达 goal，而是把搜索树里**离 goal 最近的可通行节点**回溯成路径。
+      // 这正是"以尽可能接近目标点的目的做规划"——目标机在高空飞越障碍区时，
+      // 它正下方本来就不可达，继续要求"末端 == goal"只会让车原地冻结。
+      //
+      // 与 `kDirectLink` 的区别：直连会**硬接一段到 goal 的直线**（几何上可能穿障），
+      // 本分支**只回溯真实扩展出来的、已过 footprint 检查的路径**，末端就是那个节点，
+      // 不做任何几何拼接。`out.poses.back()` 因此 ≠ goal，由调用方按"接近"语义处理。
+      if (p.best_approach_enabled && best_approach_index >= 0 &&
+        best_approach_dist < std::numeric_limits<double>::infinity())
+      {
+        std::vector<Pose2D> path = backtrack(best_approach_index);
+        if (path.size() >= 2) {
+          normalizeTerminalHeading(&path);
+          const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
+          if (seam.ok) {
+            out.poses = std::move(path);
+            out.outcome = PlanOutcome::kBestApproach;
+            out.failure = PlanFailure::kNone;
+            out.clearance_min = path_clearance_min;
+            out.seam_count = seam.seam_count;
+            out.detail = "best approach (goal unreachable, returned nearest reachable node)";
+            return out;
+          }
+          out.detail = "seam discontinuity in best approach: " + seam.detail;
+        }
       }
       return out;
     }
