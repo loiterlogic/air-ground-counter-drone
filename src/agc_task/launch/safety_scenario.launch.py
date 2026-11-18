@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """safety_scenario —— 脚本级最小安全场景。
 
 复用 顶层 launch（门控 `/agc/task/start`、`/agc/task/state` 与 `/agc/scenario/reset`），

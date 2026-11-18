@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """world_bringup —— 世界启动编排（世界 + 桥 + spawn 车/目标）。
 
 单一入口，供 顶层 launch include。参数配置文件：

@@ -1,11 +1,11 @@
 <a id="top"></a>
-# 感知地图表示、相机口径与未知空间策略
+# 感知地图：表示、分层与未知空间策略
 
-> **结论**：障碍表示改为**足迹点 + log-odds 逐格累积**（不保留框层），`/agc/map` 输出**量化概率**（`-1`/`0`/`1–99`/`100`）；相机 1152×1152 @130° @10 Hz、正下视 GSD 恒等式决定精度与覆盖；未知区不可走，目标落在未知区时走**直连兜底**。
+> **结论**：障碍表示 = **足迹点 + log-odds 逐格累积**（不保留框层），`/agc/map` 输出**量化概率**（`-1`/`0`/`1–99`/`100`）；证据层 0.25 m、规划层 0.5 m 且整数倍，三层语义分开、规划层保守合并；未知区不可走，目标落未知区走**直连兜底**。
 
 ## Status
 
-accepted（2026-11-09；证据层分辨率由 [ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top) 修订）
+accepted（2026-11-09）
 
 ## 背景
 
@@ -50,8 +50,8 @@ accepted（2026-11-09；证据层分辨率由 [ADR-0040](0040-perception-multi-r
 
 - 正下视透视恒等式 **GSD = 2R/N**（与高度、FOV 都无关）⇒ 给定像素数，「覆盖半径 / 最小可测尺寸」的比值恒定；**FOV 只决定在哪个高度上拿到它**。
 - 选 1152²：`GSD = H/f = 5.30 cm/px`，保持 `min_area_px=20 ↔ 0.24 m` 的精度口径，覆盖半径 **30.5 m**。
-- **为什么不是 2048²**：整链实测 2048² 时 RTF 降到 0.19–0.32、感知链几乎不产出、终态 `INFRA_FAILURE`。且 `GSD = 2R/N` 说明提 N 与扩 R 是同一个旋钮的两端，1152² 已在「精度不变」前提下把覆盖翻倍。
-- **为什么 10 Hz 够**：下游 `/agc/map` 发布 2 Hz、costmap `update_frequency` 5 Hz，10 Hz 已是需求的两倍。
+- **为什么不是 2048²**：`GSD = 2R/N` 说明提 N 与扩 R 是同一个旋钮的两端，1152² 已在「精度不变」前提下把覆盖翻倍；2048² 的精度增益不改变这个恒等式。
+- **为什么 10 Hz 够**：下游 `/agc/map` 发布 2 Hz，10 Hz 已是需求的五倍。
 - **不用鱼眼**：正下视透视的地面与像面平行，GSD 全场均匀；鱼眼反而让边缘 GSD 恶化 `1/cosθ`。
 
 ### (g) 未知空间策略：未知不可走 + 目标在未知区走直连兜底
@@ -60,7 +60,7 @@ accepted（2026-11-09；证据层分辨率由 [ADR-0040](0040-perception-multi-r
 - 判据（纯逻辑，可单测）：`classifyCell(v)` → `v == 0` 为 `kFree`、`v < 0` 为 `kUnknown`、`v ≥ 100` 为 `kOccupied`、`1–99` 为 `kUnknown`。
   - 起点在未知区 → **明确拒绝**（车不能从没看过的地方出发）；
   - 终点在未知区 → 走直连兜底，不直接判失败。
-- 直连兜底三条约束：① 直连段不得穿过**已知占据**格；② 两端必须都在已知自由区；③ 直连段在 costmap 里按可通行处理（否则规划器根本走不出来，兜底失效）。
+- 直连兜底三条约束：① 直连段不得穿过**已知占据**格；② 两端必须都在已知自由区；③ 直连段按可通行处理（否则规划器根本走不出来，兜底失效）。
 
 ### (h) 聚合复杂度 O(N²)，与连通域数解耦
 
@@ -150,6 +150,62 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - **接入感知链**：相机帧经 `nadir_projection` → `/agc/obstacles` → `/agc/map`，是感知地图的障碍来源；分割标签不再是附加取证。判「相机是否真的在发布」必须看频率 / 累计帧数 / 真实像素——话题列表带出只有订阅者的话题，话题存在 ≠ 有帧。
 - **回滚**：显式选 `gz_agc_x500`（无相机）即回到无相机路径；彻底删除 = 删模型资产 + 桥条目 + 条件注入 + 本篇闸门。
 
+<a id="layers"></a>
+### (s) 证据层 0.25 m、规划层 0.5 m，**整数倍 2**
+
+`perception_resolution`（默认 0.25 m）是证据累积与 carving 的分辨率；`/agc/map` 的 `resolution`（0.5 m）是**规划消费格式**，由证据层派生。
+
+**为什么是 0.25 而不是 0.20**：`0.5 / 0.2 = 2.5` 是**非整数倍**。常见降采样实现只能表达整数倍；非整数倍会让聚合重复计入或漏计，错位量随坐标漂移，在指标上只表现为「偶发的边界误差」，极难归因。0.25 让 2×2 子格与 0.5 m 格**格点严格对齐**。
+
+**启动期强制校验**：`perception_resolution` 必须是 `resolution` 的整数分之一，否则节点**拒绝启动**；参数必须在校验**之前**声明——先声明后校验写反时，非法分辨率会静默通过。
+
+### (t) 三层语义严格分开，**每层只有一个含义**
+
+| 层 | 取值 | 用途 | 规则 |
+|---|---|---|---|
+| 几何占据率 | `[0,1]` | 评价 / 可视化 | 粗格内被占据子格的**比例**（分母固定 `factor²`） |
+| 感知置信度 | `[0,1]` | 生命周期 / 迟滞 | log-odds 概率（`LogOddsGrid::probAt`） |
+| 规划占据 | `{0,100}` | 只服务规划安全 | **max-pool**（任一子格确认占据 ⇒ 粗格占据）；风险分档另见 [ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) |
+
+三者**不得互相冒充**。本仓选择**显式分 buffer**：0.5 m 下 1 格障碍的膨胀会吃掉整条通道，混在一个 buffer 里无法诊断。
+
+### (u) 规划层派生 = 保守四态合并
+
+合并优先级：**占据 > 有证据未跨门限 > 未知 > 自由**。
+
+- **占据最高**：任一子格确认占据 ⇒ 整格占据（规划安全优先，宁可放大）。
+- **概率次之**：有子格带证据但未跨门限时报最大值——丢掉它会让「差一点就确认」的区域退化成 unknown。
+- **未知高于自由**：只要还有子格没看过，就不能对规划器承诺「这格确认安全」。
+- **全自由才报 0**。
+
+`/agc/map` 的 `1–99` 是量化占据概率，消费者按自己的阈值判。与 Nav2 默认行为**有意不同**：Nav2 的 `trinary_costmap=true` 会把 `1–99` 折叠成可通行。**集成风险（已登记）**：任何 Nav2 消费者订阅本仓 `/agc/map` 时必须显式设 `trinary_costmap: false`。
+
+### (v) 膨胀按**米**，不按格
+
+`inflation_robot_radius_m`（0.6）与 `inflation_radius_m`（1.0）都是米，与 `agc_ground/config/costmap.yaml` 的 `robot_radius` / `inflation_radius` 同值。
+
+**为什么不能用格数**：`inf_step = ceil(radius / resolution)` 在小分辨率下恰好等于 1 格，参数看上去「是米」，实际效果是「一格」；换分辨率会静默改变物理余量。距离场用 **Felzenszwalb 一维平方距离变换**（两轴各一遍，O(N)）；哨兵用有界值 `kSeedInf = 1e18`，避免 `inf − inf = NaN` 让包络静默退化。
+
+**分辨率下限（如实登记）**：距离场取值是格心到最近占据格心的欧氏距离，故 0.5 m 规划层上最小非零距离就是 0.5 m；需要更细的边界度量时应提高栅格分辨率，**不是**给距离场插值。
+
+### (w) 障碍实例层：两个正交布尔 + 上升沿
+
+`InstanceTracker`：观测点集 → 实例拟合 → 实例级跟踪 → 稳定几何模型。
+
+- `alive`（结构上存在）与 `confirmed`（内容上可信）是**两个正交位**；`justConfirmed()` / `revived()` / `justDied()` 是上升 / 下降沿事件。
+- `prev_alive` / `prev_confirmed` 必须在拍首**整体快照**；同一实例一拍更新两次会把 prev 覆盖成本拍值，边沿永久丢失。
+- 几何用**指数滑动平均**（α=0.5）；朝向用**最短角差**插值（179° 与 −179° 的中点是 180° 而非 0°）。
+- **不采用**参照实现里的 `frontier_num_` 式声明后从不写入的死字段；照抄死字段等于照抄一个不存在的行为。
+- **已知未完成**：实例层尚未接入 `map_adapter` 的在线链路，不得表述为「实例化表示已上线」。
+
+### (x) 评价口径分三层，**几何指标不得在规划层算**
+
+- **几何重建**（对真值几何）：precision / recall / IoU / 双向边界距离（米）/ 实例中心误差；
+- **规划可用性**（规划层）：`missed_danger`（真值障碍被标成可通行——会撞）与 `over_blocked`（规划占据但离真值超过车半径——只是绕远）**分开报**；
+- **实例稳定性**：连通域中心位移（米）+ 集合 IoU。
+
+拿规划膨胀图去和几何真值算 precision/IoU，等于把「为规划安全而做的保守化」记成「感知画错了」。**既有六项判据（`GATES`）保持不动**：它们是预登记的，事后调整等于伪造结论；新增的三层指标**只做诊断、不参与 verdict**。
+
 ## 不做什么
 
 - **不**做物体级跟踪 / 多目标数据关联的语义升级。
@@ -157,6 +213,12 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - **不**做「感知失效回退静态先验」的第二条路：丢包 / 遮挡时地图开洞是**已登记边界**。
 - **不**承诺「墙与屋顶能被完全分离」（见 (d) 方法边界）。
 - **不**承诺 1152² 能走到 `TRACKING_SUCCESS`：实测终态停在 `GROUND_APPROACH` 且被运行时长截断，**不是失败也不是成功**。
+- **不**把全局 `resolution` 从 0.5 改成 0.25 —— 被否：`/agc/map` 消息体积与全域栅格都变 4 倍，而规划并不需要那个精度。
+- **不**用 0.20 m 证据层 —— 被否：与 0.5 m 非整数倍，必须自己发明重采样并承担半格错位。
+- **不**让规划层也用占据率过门限 —— 被否：0.5 m 格里只有 25% 被占时车照样撞上去。
+- **不**照抄 `inf_step = ceil(radius/res)` 式分辨率绑定写法 —— 被否：换分辨率就静默改变物理余量。
+- **不**保留声明后从不写入的死字段 —— 被否：照抄死字段等于照抄一个不存在的行为。
+- **不**事后调整 `GATES`：六项判据是预登记的，新增分层指标只做诊断。
 - **保留框层、只做平滑** —— 被否：框面积 / 真实足迹 1.65× 是表示误差，平滑只能让错的东西更稳定地错。
 - **用 2048² 提精度** —— 被否：(f) 的整链实测。
 - **用 Navfn 的 `allow_unknown=false`** —— 被否：私有参数，且它单独不足以表达「未知区不可走」（`track_unknown_space` 与 `allow_unknown` 会互相抵消）。
@@ -184,11 +246,12 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 
 - 几何单一来源：`src/agc_perception/include/agc_perception/camera_geometry.hpp`、`footprint_geometry.hpp`（`trustedRadius` / `footprintFromCamera` / `footprintPlausible`）
 - 投影与点池：`src/agc_perception/src/nadir_projection.cpp`、`nadir_geometry.hpp`
-- 栅格与地图：`src/agc_perception/src/map_adapter.cpp`、`log_odds_grid.cpp`
+- 栅格与地图：`src/agc_perception/src/map_adapter.cpp`、`src/agc_perception/include/agc_perception/log_odds_grid.hpp`
 - 规划判据：`src/agc_ground/include/agc_ground/planning_policy.hpp`（`classifyCell`）
 - 配置：`src/agc_perception/config/perception.yaml`、`src/agc_sim/models/agc_x500_nadir/model.sdf`
 - 传输：`scripts/demo/dds_transport.py`（`segment_size`）
-- 核查：`scripts/checks/self/test_perception_map_consistency.py`、`test_perception_quality_diagnostics.py`；`src/agc_perception/test/test_nadir_geometry*`、`test_log_odds_grid.cpp`
+- 分层与距离场：`src/agc_perception/include/agc_perception/multi_res_grid.hpp`、`src/agc_perception/src/sdf_map.cpp`、`src/agc_perception/include/agc_perception/obstacle_instances.hpp`
+- 核查：`scripts/checks/self/test_perception_map_consistency.py`、`test_perception_quality_diagnostics.py`；`src/agc_perception/test/test_multi_res_grid.cpp`、`test_obstacle_instances.cpp`、`test_nadir_geometry*`、`test_log_odds_grid.cpp`
 
 ## 参考
 
@@ -197,5 +260,5 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - 感知口径与车体激光可见性边界：[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（其 (c) 的车体激光边界仍有效，与本篇的机载相机不冲突）
 - 规划契约与地图签名口径：[ADR-0013](0013-ground-planning-path-contract.md#top)
 - nadir 相机能力与挂载：见本篇 (r)
-- 证据层分辨率与规划层派生：[ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top)
+- 证据层分辨率与规划层派生：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers)
 - 证据生命周期与支持门：[ADR-0039](0039-occupied-evidence-lifecycle-and-support-gates.md#top)

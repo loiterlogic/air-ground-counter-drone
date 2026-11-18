@@ -18,7 +18,7 @@ accepted（2026-11-02）
 
 - 子会话与 Leader 共享工作区、能读 `AGENTS.md`，但看不到 Leader 的对话历史 ⇒ 派工单必须自包含。
 - 派工必须显式指定 Worker 路由；孙代按 `delegationDepth` 判定，`depth >= 2` 只允许白名单路由。
-- `worker` / `subagent` 立即返回、不阻塞；派工即结束本轮。
+- `worker` / `subagent` 立即返回、不阻塞；派工即结束该次派工。
 
 ### (b) 授权单元 = 唤醒次数，不是轮次
 

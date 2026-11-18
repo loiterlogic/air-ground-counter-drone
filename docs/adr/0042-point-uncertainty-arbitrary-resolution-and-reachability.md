@@ -154,7 +154,7 @@ accepted（2026-11-11）
 
 ## 参考
 
-- 多分辨率与规划层派生：[ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top)
+- 多分辨率与规划层派生：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers)
 - 元数据、实例层与风险图：[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)
 - 稳定性分位数选择：[ADR-0043](0043-instance-drift-percentile-and-stability-criteria.md#top)
 - 证据生命周期与相关性误差纪律：[ADR-0039](0039-occupied-evidence-lifecycle-and-support-gates.md#top)

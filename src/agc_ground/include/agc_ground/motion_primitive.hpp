@@ -1,39 +1,5 @@
-// motion_primitive —— 差速车的运动基元生成与解析积分（纯逻辑，不 include ROS）
-//
-// 运动模型（ADR-0048）：
-//
-// ```text
-// x_dot   = v cos(yaw)
-// y_dot   = v sin(yaw)
-// yaw_dot = omega
-// ```
-//
-// 这是 [Fast-Planner](../../../refs/Fast-Planner/fast_planner/path_searching/src/kinodynamic_astar.cpp)
-// 的 `stateTransit` 在二维差速车上的重建模：论文里是四旋翼的三维状态 + 加速度输入，
-// 这里是 SE(2) 位姿 + 线/角速度输入。**不是代码移植**，是同一套「离散控制输入 → 解析
-// 状态转移 → 逐采样点碰撞检查」的结构。
-//
-// ## 为什么用解析积分而不是欧拉步进
-//
-// 论文的实现就是解析的（`stateTransit` 直接给闭式解）。差速车的闭式解更简单：
-//
-// * `omega == 0`：直线，`p(t) = p0 + v*t*(cos yaw0, sin yaw0)`，`yaw = yaw0`
-// * `omega != 0`：圆弧，半径 `R = v/omega`，圆心在车体左侧 `R` 处
-//
-// 用解析解的价值：**采样点严格落在真实轨迹上**。欧拉步进在 `omega=2.0` 时
-// （`dt=0.333`，`yaw` 转过 0.67 rad ≈ 38°）会把弧线算成折线，累计误差可达
-// 数十厘米 —— 而车宽只有 0.571 m，这个误差足以让碰撞检查结论反向。
-//
-// ## 为什么不倒车
-//
-// 第一版 `v >= 0`。ADR-0048：「倒车必须等控制链和验收口径确认后再加入，
-// 不通过隐式参数开关在同一主链保留两套实现」。倒车留待后续独立决策。
-//
-// ## 为什么允许原地旋转
-//
-// `v == 0, omega != 0` 是差速车的**真实能力**，也是非完整约束下通过窄通道的必要手段。
-// ADR-0048 说的是「默认只搜索前进基元」，原地旋转不是「后退」。
-// 安全层对纯旋转有专门处理（只限速、不判停，见 `tierFromGeometry` 的 `pure_rotation` 分支）。
+// motion_primitive —— 差速车运动基元生成与解析积分（纯逻辑）。
+// 见 ADR-0048。
 
 #ifndef AGC_GROUND__MOTION_PRIMITIVE_HPP_
 #define AGC_GROUND__MOTION_PRIMITIVE_HPP_

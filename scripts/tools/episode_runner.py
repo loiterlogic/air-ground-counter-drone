@@ -4,7 +4,7 @@
 对每个 `(scene, seed)`：起 `main.launch.py backend:=lightweight scene:=<scene> seed:=<seed>` → 调
 `/agc/task/start` → 追踪 `/agc/task/state` 至终态或超时 → SIGINT 拆除（令 run_logger 落
 `summary.json`）。汇总每回合 `metrics/summary.json` 为 campaign 报告（含 两指标），
-落 `experiments/<campaign>/<run_id>/`（ADR-0006）。
+落 `experiments/<campaign>/<run_id>/`（实验产物规范）。
 
 `task_manager` 只做单 episode；批量由本 runner 驱动。
 
@@ -898,7 +898,7 @@ def main():
         'rtf_mean': (sum(rtfs) / len(rtfs)) if rtfs else None,
         'wall_watchdog_s': wall_watchdog_s,
         'episodes': episodes,
-        # （ADR-0006）：campaign 报告**引用**每个 episode run 的不可变产物（run_id + config/）。
+        # （实验产物规范）：campaign 报告**引用**每个 episode run 的不可变产物（run_id + config/）。
         'run_references': [
             {'scene': e['scene'], 'seed': e['seed'], 'run_id': e.get('run_id'),
              'run_dir': os.path.join('experiments', 'w6-task-eval', str(e.get('run_id'))),

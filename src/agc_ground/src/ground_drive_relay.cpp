@@ -1,13 +1,5 @@
-// ground_drive_relay —— 地面执行中继
-//
-// 契约唯一命令口 /agc/ground/cmd_vel（TwistStamped，车体系）→ GZ /model/agc_car/cmd_vel
-// （geometry_msgs/Twist，无戳、模型系），经 ros_gz 桥下行。本节点是**唯一**命令车体运动者。
-// 看门狗：上游超时（默认 0.3 s）发零速。
-//
-// （评审风险）：接收年龄改为**单调钟**（与 ROS 时钟完全解耦，时钟冻结/回拨不影响超时发零）；
-// 并对 Header（frame_id / 采样年龄 / stamp 倒退）与值（有限性 / 模型上限）做前置校验，
-// 非法 / 陈旧命令一律**拒收**（不更新已接受值），避免用旧/非法值覆盖。末端（GZ DiffDrive）失效停车
-// 机制**不在本节点**，由后续子任务负责。
+// ground_drive_relay —— 地面执行中继。
+// 契约唯一命令口 /agc/ground/cmd_vel（TwistStamped，车体系）→ GZ /model/agc_car/cmd_vel。
 
 #include <algorithm>
 #include <chrono>

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """scene_px4 —— `backend:=full` 的空中链路参数拼装与 PX4 进程编排（ADR-0027）。
 
 口径：`main.launch.py` 只做"读 launch 参数 → 调本模块 → 组装 launch actions"；

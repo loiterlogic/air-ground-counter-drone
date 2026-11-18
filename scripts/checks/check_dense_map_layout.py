@@ -44,7 +44,6 @@ MIN_GAP_M = 2.645
 
 # 8 字轨迹参数：权威值在 `agc_air/config/air.yaml` 的 `trajectory_tracker.traj`
 # （本图不跑预设轨迹，但净空仍要算出来如实登记）。
-FIG8_KEYS = ('rx', 'ry', 'center_x', 'center_y')
 
 
 def _load_yaml(path):
@@ -157,27 +156,6 @@ def _spawn_clearance(obs, wm, points):
                     - C._footprint_extent(o, wm))
         out[name] = {'clearance_m': round(best, 3), 'nearest': worst['id']}
     return out
-
-
-def _fig8_clearance(obs, wm, ring, traj):
-    """8 字轨迹对**安全层膨胀圆盘**的最小净空（技能 GATES.md (1)，正式核查**没有**此断言）。
-
- x(θ) = cx + rx·sinθ；y(θ) = cy + ry·sinθ·cosθ
- 判据：min_θ [‖p(θ) − anchor‖ − disk_r] ≥ 0
-    """
-    rx, ry = float(traj['rx']), float(traj['ry'])
-    cx, cy = float(traj['center_x']), float(traj['center_y'])
-    worst = (float('inf'), None)
-    steps = 7200
-    for k in range(steps):
-        th = 2.0 * math.pi * k / steps
-        px = cx + rx * math.sin(th)
-        py = cy + ry * math.sin(th) * math.cos(th)
-        for o in obs:
-            d = math.hypot(px - float(o['x']), py - float(o['y'])) - _disk_r(o, wm, ring)
-            if d < worst[0]:
-                worst = (d, o['id'])
-    return {'min_clearance_m': round(worst[0], 3), 'tightest': worst[1]}
 
 
 def _car_reaches_goal(obs, wm, car, goal, stop_m=CM_COLLISION_M):
@@ -392,14 +370,6 @@ def check_map(map_name, sim_share=None, json_out=None):
         'c_clear_m': c_clear,
         # pass 判据 = **门控口径**（运行期真实生效的那条）；二维口径只登记。
         'pass': ring_gated['feasible_pct'] > 0.0 and ring_gated['max_free_arc_deg'] >= 90.0,
-    }
-
-    # ---- (F) 8 字净空（技能 GATES.md (1)；正式核查**没有**此断言）----
-    fig8 = _fig8_clearance(obstacles, wm, ring, traj)
-    res['F_fig8_clearance'] = {
-        **fig8, 'traj': {k: traj[k] for k in FIG8_KEYS},
-        # 负值只登记、不判 FAIL（技能明确：负值是设计信号，不是失败判决）。
-        'note': '负值 = 名义参考轨迹压到静态膨胀圆盘；本图不跑预设轨迹，只登记',
     }
 
     # ---- (G) 覆盖率（并集口径，复刻正式核查 (o) 的算法）----

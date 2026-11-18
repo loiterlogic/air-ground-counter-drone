@@ -1,8 +1,6 @@
-// agc_control/lqr_controller.cpp —— LQR 控制器插件实现
-//
-// （数值模型暴露与配置合法性启动校验；见 ADR-0009）：
-// ① 精确离散化（Bd 补上位置 0.5·dt² 项）；② DARE 收敛 / 残差 / 有限性检查，失败即抛错；
-// ③ 关键正数 / 有限性 / 权重可行域**集中校验**，非法配置**拒绝**（不静默兜底）。
+// agc_control/lqr_controller.cpp —— LQR 控制器插件实现。
+// ① 精确离散化（Bd 补上位置 0.5·dt² 项）；② DARE 收敛 / 残差 / 有限性检查，失败即抛错。
+// 见 ADR-0009。
 
 #include "agc_control/lqr_controller.hpp"
 

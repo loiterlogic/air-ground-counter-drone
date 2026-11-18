@@ -19,7 +19,7 @@
 
 * **固定 seed** → 结果可复现；不把某一次抽样的具体倍数当回归判据（那是脆弱判据）。
 * 每个数字都标出它属于哪一列，**禁止**跨口径混用比值。
-* 产物落 `experiments/<campaign>/<run_id>/metrics/alpha_beta_mc.json`（ADR-0006）。
+* 产物落 `experiments/<campaign>/<run_id>/metrics/alpha_beta_mc.json`（实验产物规范）。
 
 用法：
   python3 scripts/tracking/alpha_beta_mc.py \
@@ -80,7 +80,7 @@ def sigma_v_alpha_beta(sigma_p, cfg):
 
 def main():
     ap = argparse.ArgumentParser(description='N4 σ_v 对照（差分 vs α-β）')
-    ap.add_argument('--out', required=True, help='产物 JSON 路径（ADR-0006 落点）')
+    ap.add_argument('--out', required=True, help='产物 JSON 路径（实验产物规范 落点）')
     ap.add_argument('--sigma-w', type=float, default=DEFAULTS['sigma_w_mps2'])
     ap.add_argument('--dt', type=float, default=DEFAULTS['dt_s'])
     ap.add_argument('--diff-window', type=float, default=DEFAULTS['diff_window_s'])

@@ -91,7 +91,9 @@ omega = kappa * v                     （按构造满足 |omega| <= kappa_max * 
 | 基元生成 | 只按弧长采样 | `v=0` 时弧长 0 ⇒ 只采 1 点 | 按**转角**采样（每 0.1 rad 一点） |
 | 搜索回溯 | 只取节点终点位姿 | 一次 0.666 rad 旋转只剩 1 点 | 节点存 `edge_poses`，回溯展开 |
 | 弧长重采样 | 按弧长等距取点 | 弧长≈0 ⇒ **整个跨过**旋转 | 旋转段原样保留，不参与重采样 |
-| 平滑 | 移动平均 | 同位置点被平均成一点 ⇒ 旋转消失 | 旋转段不参与平滑 |
+| 平滑 | 移动平均 | 同位置点被平均成一点 ⇒ 旋转消失 | 旋转点**钉住**（不移动），且不进他人平均窗口 |
+| 去重 | 一刀切删重合点 | 旋转段被删成 1 点 | 位置重合但航向不同 = 旋转，**保留** |
+| 末端航向归一 | 逐点覆盖成切线 | 旋转末点航向被改写 | 零位移段的航向**不动** |
 
 **典型失效**：回溯只取终点位姿时，一次旋转在路径里只剩 1 个点，航向变化全挤到接缝，表现为「接缝不连续」——而据此归因会完全错位。
 
@@ -119,9 +121,15 @@ CSC 的三段**都相切**：弧末切线 == 直线方向 == 收尾弧入口切�
 
 ### (f) 解析连接：直线 → 圆弧 shot，且**只在接近目标时尝试**
 
-`analytic_connect_max_dist_m = 4.0`。
+`analytic_connect_max_dist_m = 4.0`。**直连与 Dubins shot 都受这一门控**（shot 比直连更贵：
+4 个词族候选、每个都要建位姿 + 几何复核）。门控之外再加**墙钟余量门**：
+剩余预算 < `analytic_connect_min_budget_s`（0.05 s）就不再尝试 —— 构造一个必然没时间
+复核的 shot 只是把超时提前。
 
 **这一条是性能决定性的**：若在每个扩展节点上都做整段直连扫掠，单节点开销会高到墙钟预算内只够扩展数万节点——这正是密图上 `search_timeout` 的直接原因。经典做法同样只在接近目标时尝试。
+
+**候选排序必须确定**：`stable_sort` 按长度排序（长度相同按构造顺序），
+否则「第一个复核通过的候选」会在相同输入下漂移。
 
 ### (g) 兜底 = 「已知区前沿 + 直连 goal」，且直连段**必须不碰不可压档**
 
@@ -133,6 +141,11 @@ CSC 的三段**都相切**：弧末切线 == 直线方向 == 收尾弧入口切�
 第 2 条是实施中抓到的缺陷：兜底若只挡真占据，产出的路径**必然**在最终复核被拒（复核含未知），表现为「搜索说成功、引擎说校验失败」——整条路径作废。
 
 「未知段等重规划补上」由 (h) 的重规划判据承载，**不**由「允许发布穿未知的路径」承载。
+
+**兜底只在 `OPEN 真空`（可达区真的搜遍）时启用**。超时与扩展上限是**预算终结**，
+必须保留明确 `PlanFailure`：兜底要再花时间（必然超出墙钟预算），且会把「没规划完」
+伪装成成功。兜底路径与搜索 / 优化路径走**同一套**末段切线、接缝、footprint、走廊、
+曲率与动力学复核；复核不过即整次失败（不发布、不刷新旧路径戳）。
 
 ### (h) 重规划：**双判据**（阻挡签名 + 自由面积）
 
@@ -149,15 +162,25 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 
 ### (i) 平滑是**路径构造的一部分**，不是优化的可选项
 
-`resampleByArcLength → smoothPathMovingAverage(3 遍 × 窗口 2) → resampleByArcLength`
+```text
+resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcLengthGuarded
+平滑遍数 smoothing_passes = 3；窗口按**物理长度** smoothing_window_m = 1.0 m 换算成点数
+（点数 = window_m / resample_spacing_m），改采样间距不改变平滑强度
+```
 
 **为什么**：回溯路径是分段圆弧拼接，曲率在基元边界跳变，算出的角加速度会远超上限。这不是判据太严，而是**路径本身不可执行**：真实差速车的转向不能瞬变。若不平滑，搜索路径永远过不了动力学复核，与「优化失败回退到搜索原始路径」的设想直接矛盾。
 
 **平滑后必须再重采样一次**：移动平均把内部点挪动、端点固定，于是首尾附近弧长间隔变得极不均匀；时间参数化的 `dt` 正比于 `ds`，`ds` 一不均匀算出的角加速度就被放大数倍。这一步是「平滑」与「时间参数化」之间的必要衔接。
 
+**重采样本身也带碰撞守卫**：它在原折线上插值取点，弦切内角 —— 绕障拐角的内侧会被
+切进障碍（`sparse_map` 车位 `(-34,-6)` → 目标 `(-2.5,0)` 的绕障路线就是这样作废的：
+搜索与平滑都通过，最终复核报 `footprint collision`）。守卫口径与最终复核**完全一致**
+（同一个 `footprintCollides`）：撞了就加密一倍重来（更短弦 ⇒ 更贴近原折线），仍不行则
+保留已复核过的折线 —— 不新增判据，只是不用一个会造出碰撞的采样替代已验证的路径。
+
 ### (j) 最终复核顺序**固定**：footprint → 走廊 → 曲率 → 时间参数化
 
-任一失败即整次规划失败，**不使用上一轮旧路径**。
+任一失败即整次规划失败，**不使用上一次规划的旧路径**。
 
 优化后路径复核失败时先**回退到本次搜索的原始路径**（该路径已在优化前验证过）；
 原始路径也不合格才整次失败。`PathResult::outcome` 如实写 `kSearchPath` /
@@ -195,6 +218,28 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 
 结果写进 `PathResult::speed_profile`（诊断），不写进 `/agc/ground/path`。
 
+**两点路径是合法路径**：短直连与兜底末段都可能只有两点，曲率与速度传播对 `n = 2`
+都有定义，因此只有 `n < 2`（不成其为路径）才失败。
+
+**原地旋转不是「零弧长可以忽略」**：纯旋转段 `ds ≈ 0`，弧长参数化对它没有定义
+（`dt = 2ds/(v+v0) = 0`）。判据是物理的 ——
+
+```text
+位置不变 ⇒ 平移速度必须为 0（差速车不能原地平移）⇒ v_limit[两端] = 0
+旋转时间 = rotationTime(|Δθ|)      三角/梯形剖面，取自 w_cap 与 w_acc_max
+连续旋转按**一段**聚合（不是每 0.1 rad 重新起步，否则时间虚高约 3 倍）
+峰值角速度计入 max_angular_velocity，角加速度峰值计入 max_angular_accel
+```
+
+把两端速度钉到 0 之后，前向 / 后向传播自然要求「转之前刹停、转之后再加速」——
+这是**加强**约束：刹不住即真实的 `a_brake_max` 越限，而不是被静默放行。
+**起点速度取 odom 的当前车速**（`snap.start_speed`），否则 `a_acc_max` 在生产链上
+事实上永不生效（剖面凭空假设从静止起步）。
+
+**边界如实登记**：路径首段若要原地旋转，剖面只能把首点速度钳到 0（路径之前没有
+可用的制动距离）。本链保证的是**路径内**的制动 / 加速可行性；「当前车速能否在开始
+旋转前停住」属执行侧前视跟踪的职责，不由本判据宣称。
+
 ### (o) 诊断话题：`std_msgs/String` + JSON + `transient_local`
 
 `/agc/ground/planner_status`，与 `/agc/ground/safety_status` 同款。不新增消息 ABI。
@@ -202,6 +247,48 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 ### (p) 参数落在 `ground.yaml` 的节点本地段，单一注入
 
 不新增 `#params` 契约条目。标定前不得写成永久契约。
+
+**「单一注入」是可核对的**：节点 `declare_parameter` 的名字集合与 `ground.yaml`
+该段的键集合**必须一一对应**，向量参数（`v_set` / `curvature_fractions` / `omega_set`）
+必须按 `std::vector<double>` 声明。两侧任何一侧多一行都是静默失效：多声明 = 生产跑代码
+默认值（配置改了却不生效），多配置 = 那行是摆设。核对由
+`scripts/checks/self/test_planner_param_mapping.py` 静态执行（纯文本解析，不启 ROS）。
+
+暴露的标定量：运动基元三档（速度 / 曲率比例 / 原地旋转角速度）与 `allow_in_place_rotation`、
+`primitive_dt` / `primitive_max_step_m`、搜索预算与节点上限、代价权重（`w_*`）、解析连接
+半径 / 距离门 / 余量门、接缝容差、平滑遍数与**物理**窗口、弹性带权重（`lambda_*`）、
+信任域上限 `optimization_max_step_m`、走廊与动力学上限。
+
+**删掉的三项（不留死参数）**：`goal_heading_tolerance_rad`（终端航向 = 末段切线，
+再有一个航向容差就是第二条互相矛盾的到达口径）、`bspline_interval`（弹性带没有节点向量）、
+`smoothing_half_window`（窗口按物理长度定，点数由它换算 —— 两处都配会互相打架）。
+
+### (q) 优化器：碰撞守卫、信任域与**可观测的退出**
+
+弹性带是**质量改善**，不是安全证明。三条纪律：
+
+1. **碰撞不入中间态**：距离场只给代价（贴障短缺的平方），不构成硬约束。因此每轮候选位移
+   都必须过 footprint 碰撞守卫（与最终复核同一个函数），撞了就拒绝该步 —— 不接受
+   「代价更低但会撞」的构型，也不用「先撞再回退」当探测手段。
+2. **每轮候选位移有上限** `optimization_max_step_m = 0.25`（信任域）：单步过大时点会被
+   甩到障碍另一侧，线搜索只剩「全接受 / 全回退」两种结果。
+3. **退出必须可观测**：`stopped_reason ∈ {time_budget, no_improvement, no_gradient,
+   max_iterations, collision_guard, input_too_short}`，并进 `PathResult`
+   （`optimization_ran` / `optimization_time_s` / `optimization_iterations` /
+   `optimization_stopped_reason`）与 `planner_status` JSON。
+
+**`kOptimizedPath` 只在代价真的下降时写**：零次迭代或代价不变不算优化成功 —— 否则
+「优化被放弃」这条事实会被一个空操作掩盖。未采用时 `outcome` **保持搜索层的结论**
+（`kSearchPath` / `kDirectLink`，不一律写成搜索路径），`detail` 记录原因，
+路径回退到**本次搜索路径**（它在优化前已通过完整复核）。
+
+**离障代价要可导**：EDT 的查表值按格量化，格内是常量 —— 数值梯度在格内几乎处处为 0，
+离障项一步也推不动（表现为 `stopped_reason` 恒为 `no_improvement`）。优化器的代价项因此用
+`DistanceField2D::smoothDistanceAt`（双线性插值，非自由格按贴障 0 参与插值）；
+**硬判据与搜索代价仍用格值**，不受影响。
+
+**数值梯度按局部项增量求值**：改变第 `i` 个点只影响 `i-2..i+2` 的局部项，单轮成本是
+`O(N)` 次 `O(1)` 求值，而不是 `O(N)` 次 `O(N)` 全量求值。
 
 ## 不做什么
 
@@ -229,7 +316,8 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 - **pluginlib 加载** —— 被否：单实现时是未使用的选择机制，构成事实上的路线分支。
 - **多线程执行器 + 真快照** —— 暂不采用：当前 tick 频率下单线程预算已够，并发正确性更贵。
 - **NLopt 做优化（Fast-Planner 的做法）** —— 被否：本机无 nlopt，引入新外部依赖需独立决策；
-  二维问题 `2N` 个变量、梯度可解析，手写 Armijo 线搜索足够。
+  二维问题 `2N` 个变量，梯度按局部项增量做中心差分（单轮 `O(N)` 次 `O(1)` 求值），
+  手写 Armijo 线搜索 + 信任域足够。
 - **优化用真三次 B 样条** —— 暂不采用：立项时允许「或等价弹性带」；弹性带控制点即路径点，
   梯度可解析、无需节点向量、固定首尾天然成立。
 - **规划失败时发布退化 2 点同点路径** —— 被否：消费侧会当「已到位」处理，语义上变成「宣布到达」。
@@ -242,8 +330,26 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 
 ### 正面
 
-- 第一条**可单测、可回放、可取证的**地面全局规划链落地：53 项 gtest 覆盖立项时的 13 类判据，
-  11 项真实地图核查（`check_planner_real_map.py`）跑**生产二进制**。
+- 第一条**可单测、可回放、可取证的**地面全局规划链落地：93 项 gtest 覆盖 25 类判据
+  （含时间参数化边界、旋转跨阶段生命周期、搜索预算、优化器守卫与分层回归）。
+- 真实地图回放跑**生产二进制**（`planner_replay`）：输入由
+  `scripts/tools/planner_replay_grid.py` 按 ADR-0041 分档从场景几何合成。
+
+  | 地图 | 结果 | outcome | 点数（搜索/最终） | 长度 | 扩展节点 | 耗时 | 最小净空 | 最大曲率 |
+  |---|---|---|---|---|---|---|---|---|
+  | `sparse_map` | 成功 | `optimized_path` | 289 / 136 | 33.556 m | 18943 | 1.66 s | 0.500 m | 0.212 /m |
+  | `yard` | 成功 | `optimized_path` | 223 / 112 | 27.663 m | 5782 | 0.54 s | >2.4 m（扫描上限） | 0.001 /m |
+  | `dense_map` | **显式失败** | — | — | — | ≈3.5 万（墙钟截断） | 3.00 s | — | `search_timeout` |
+
+  动力学峰值（时间参数化诊断，均由 `planner_replay` 打印）：`sparse_map` 线加速度
+  0.800 m/s²（= `a_acc_max`）、制动 0、角加速度 0.766 rad/s²、角速度 0.318 rad/s；
+  `yard` 0.800 / 0 / 0.001 / 0.002。
+
+  同输入连续两跑在路径点、失败枚举、扩展节点与诊断字段上一致。**边界**：墙钟超时的
+  「扩展节点数」本身就取决于机器负载（超时的定义就是「到点为止做了多少事」），
+  确定性判据只覆盖**自然结束**的规划（`kSearchExhausted` / 成功 / 参数类失败）。
+- 搜索热路径吞吐从 ~1.2 千节点/秒提到 ~1.1 万节点/秒（探针表按 `(hl, hw, 分辨率)` 缓存 +
+  Dubins shot 受距离门控），语义不变。
 - 「规划成功」有了**可判定**的含义：footprint 无碰撞 + 走廊满足 + 曲率/动力学可行，
   四道闸顺序固定、失败原因单一可归因。
 - 探索推进第一次能**触发**重规划（自由面积判据），这使「未知段等地图补上」从愿望变成机制。
@@ -275,10 +381,13 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 ## 代码位置
 
 - 节点与算法：`src/agc_ground/src/hybrid_astar_se2_planner.cpp`、`src/agc_ground/include/agc_ground/` 下 9 个纯头文件（搜索 / 基元 / Dubins / 弧长重采样 / 平滑 / 时间参数化 / 校验 / 工厂）
-- 参数：`src/agc_ground/config/ground.yaml`（规划器节点本地段，单一注入）
-- 诊断：`/agc/ground/planner_status`（字符串 JSON，transient_local）
-- 单测：`src/agc_ground/test/`（53 项，含 `evaluateDubinsPath` 直接验证）
-- 核查：`scripts/checks/check_planner_real_map.py`（真实地图跑生产二进制）
+- 参数：`src/agc_ground/config/ground.yaml`（规划器节点本地段，单一注入；映射由
+  `scripts/checks/self/test_planner_param_mapping.py` 静态核对）
+- 诊断：`/agc/ground/planner_status`（字符串 JSON，transient_local；含失败枚举、
+  outcome、耗时、扩展节点、净空、曲率、优化是否起跑/为何回退、起点速度）
+- 单测：`src/agc_ground/test/`（93 项，含 `evaluateDubinsPath` 直接验证）
+- 回放：`install/agc_ground/lib/agc_ground/planner_replay`（生产二进制）+ 输入合成
+  `scripts/tools/planner_replay_grid.py`（`--map sparse_map|yard|dense_map|minimal`）
 - 退役台账：`scripts/checks/self/test_retirement_ledger.py`（`DELETED_PATHS`）
 
 ## 参考
@@ -286,7 +395,7 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 - 路径契约：[ADR-0013](0013-ground-planning-path-contract.md#top)（话题 / 质量门 / 绑定语义）
 - 地图语义：[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)（风险分档）、
   [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（未知空间策略）、
-  [ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top)（0.25 / 0.5 m 分层）
+  [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers)（0.25 / 0.5 m 分层）
 - 安全层：[ADR-0045](0045-ground-safety-layer-self-owned.md#top)（输入契约）、
   [ADR-0047](0047-directional-safety-tier-semantics.md#top)（方向化定档）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（三档顺序不变量）
@@ -297,4 +406,3 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 - 参照实现：`refs/Fast-Planner/fast_planner/path_searching/src/kinodynamic_astar.cpp`（搜索结构）、
   `bspline_opt/src/bspline_optimizer.cpp`（代价项形式）、
   `bspline/src/non_uniform_bspline.cpp`（时间调整）—— **只借鉴结构，不抄代码**
-- 术语：`GLOSSARY.md` 的**全局路径规划**、**安全层**、**路径输入缝**

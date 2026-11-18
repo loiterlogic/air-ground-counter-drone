@@ -1,26 +1,5 @@
 """RL 接口契约（已冻结）。
-
-本模块是 `agc_rl` 的**接口配置文件**：观测（obs）空间与动作（action）空间的唯一冻结定义。
-节点（`inference_node`）与策略（`policy`）**只**经本模块构造 obs / 解释 action，
-不得各自另立维度或语义（契约 [参数入口](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#params)：由 config 单一注入）。
-
-对齐旧行为事实（旧树归档 `reference/` 已于 2026-10-31 退役，见 `docs/adr/0025-publishing-boundary-and-retirement.md`；
-以下保留当时的对齐来源记录，只对齐 WHAT、不复制代码）：
-`reference/old_ros1/src/rl_ground_avoidance/scripts/ground_env.py` 的
-`get_observation()`（`num_sectors + 2 + 1 + N_ACTIONS` 维）与 `ACTION_NAMES`（5 离散动作）。
-本项目为 ROS2 + 真实物理重写：obs 的扇区改为**由 `/agc/ground/scan` 实时激光**解析（旧树用虚拟激光），
-action 改为在节点内直接映射为 `cmd_vel`（RL 直接出 `cmd_vel`，见 ADR-0004）。
-
-obs 维度（总 `obs_dim = num_sectors + 3 + n_actions`）：
- [0, num_sectors) 扇区最小量程归一（range / lidar_max_range，clamp [0,1]，1.0 = 无遮挡；
-NaN / 未知 → 0.0 保守按遮挡，+inf 合法无回波 → 无遮挡）
- [num_sectors + 0] 车体 world x / pose_norm_m，clamp [-2, 2]
- [num_sectors + 1] 车体 world y / pose_norm_m，clamp [-2, 2]
-  [num_sectors + 2]         到目标距离归一（min(dist / track_norm_m, 1)）
- [num_sectors + 3, ...) 上一动作 one-hot（n_actions 维）
-
-action 空间：`n_actions = 5` 离散
- 0 沿原路径 · 1 左移 · 2 右移 · 3 左移并加速 · 4 右移并加速
+本模块是 `agc_rl` 的**接口配置文件**：观测（obs）空间与动作（action）空间的唯一冻结定义。 见 ADR-0004。
 """
 
 import math

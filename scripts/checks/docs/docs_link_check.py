@@ -29,7 +29,7 @@
  ``file:line`` 的取证记录，指向本机源码树或发行版安装树，不是文档导航。
  单列为"证据引用"计数，不判为断链（重写即伪造历史证据，见 ADR-0002）。
  * **``experiments/`` 内的指向**同样是证据引用：该目录按 ADR-0025 本地保留、不入库，
- 大归档按 ADR-0006 移入 ``experiments/_archive/``。文档只能记录"当时的 run 在哪里"，
+ 大归档按 实验产物规范 移入 ``experiments/_archive/``。文档只能记录"当时的 run 在哪里"，
  不能因为本机清理过就判文档错误。计入证据引用，不判为断链。
 
 历史缺失清单
@@ -55,7 +55,6 @@ from pathlib import Path
 # 活跃文档：当前配置文件 / 入口 / 索引。断链即失败。
 ACTIVE_GLOBS = (
     "AGENTS.md",
-    "GLOSSARY.md",
     "docs/*.md",
     "docs/adr/*.md",
     "docs/conventions/*.md",
@@ -74,13 +73,14 @@ ACTIVE_GLOBS = (
     # 注意：toolchain/ 是外部仓库（不入库、内容不受本仓约束），已由 EXCLUDED_PARTS 排除，
     # 不会因这组 glob 被误扫。
     "docs/**/README.md",
+    "docs/archive/**/*.md",   # 历史证据：断链只列名、不计失败
 )
 
 # 本机保留、**不纳入 git** 的目标前缀（`.gitignore` 精确忽略）。
 # 指向这些路径的链接在**本地完整检出**里有效，但在公开 clone 里必然缺失：
 # 单独归类，既不判断链，也不声称公开 clone 可导航。
 LOCAL_ONLY_PREFIXES = (
-    "experiments/",          # 实验产物与证据（ADR-0025 / ADR-0006）
+    "experiments/",          # 实验产物与证据（ADR-0025 / 实验产物规范）
     "reference/",            # 旧树归档（只读）
     "toolchain/",            # 外部工具链（仅 README 入库）
     # 协作台账逐轮过程物（2026-11-06 起不入库，见 .gitignore）：
@@ -93,6 +93,7 @@ LOCAL_ONLY_PREFIXES = (
 # 历史范围：断链只列名，不计入失败。
 HISTORICAL_PREFIXES = (
     ".coordination/",
+    "docs/archive/",
 )
 
 # 永不扫描（生成物 / 外部树 / 实验证据）。
@@ -479,7 +480,7 @@ def run(root: Path, strict_history: bool, extra_globs: list[str] | None = None) 
                     stats.evidence += 1
                     continue
                 if "experiments/" in raw_target:
-                    # 实验产物本地保留（ADR-0025）/ 大归档（ADR-0006），是证据不是导航
+                    # 实验产物本地保留（ADR-0025）/ 大归档（实验产物规范），是证据不是导航
                     stats.evidence += 1
                     continue
                 if is_template_placeholder(raw_target):

@@ -77,11 +77,8 @@ preflight 同时报残留，两条信息互相打架。实现约束：
 `/dev/shm/fastrtps_*` **不**由 runner 自动清（无法保证机器上无其它 DDS 系统，自动删段有误伤风险），仍为
 **人工 ops 前置**。段数随 run 数大致线性增长（单 run 约余 100 段，累积数百段曾致 SHM 端口初始化失败）。
 
-### (d) PX4 错峰（主修复）
-own PX4 默认延时 **12 s → 25 s**，intruder **25 s → 35 s**：25 s 避开启动发现风暴，own 作为该 agent
-的**首个** participant 创建耗时实测 694–704 ms（< 1 s）；35 s 与 own 错峰 10 s，避免两个 agent 同时
-创建 participant（25/25 同时启动实测 own+intruder 双双 `create entities failed`）。launch 参数
-`own_px4_delay_s` / `intruder_px4_delay_s` 保留，供 A/B 与回退。
+### (d) PX4 错峰（已降级为可选下限）
+两个 uXRCE participant 不得**并发创建**。现行手段是就绪门（[ADR-0038](0038-startup-readiness-gates.md#top)）：己方 PX4 等 `/agc/sim/entities_ready`，入侵者 PX4 等己方 `/agc/air/odom` 新鲜。launch 参数 `own_px4_delay_s` / `intruder_px4_delay_s` 默认 **0**，设非零只为极端负载回退。
 
 > **现行手段是就绪门，不是固定错峰**（[ADR-0038](0038-startup-readiness-gates.md#top)）：约束不变（两个 uXRCE
 > 参与者不得并发创建），但「等前者真的开始发数据」比「错开 10 秒」准确——己方 PX4 等 `/agc/sim/entities_ready`，
@@ -119,8 +116,7 @@ uint32 seed：实例 0 = own、实例 1 = intruder、实例 3 = 可选 warmup；
 Box-Muller 流，**不用** libc 的进程全局 `rand`：变量未设 = 确定性 standalone 种子，值非法则**拒绝模块
 启动**；GPS 噪声模型与其配置幅度不变。同一主种子经显式 `perception_bringup` launch 参数传给
 `air_perception`，**只有** `air_perception` 收该参数（无关节点不得收到未声明参数）。
-（2026-11-06：`air_perception` 已退役，该 seed 通道随之删除；主种子仍经 `scenario_reset.spawn_seed` /
-`run_logger.seed` 两个强类型 `int` 参数进入整链。）
+（`air_perception` 已退役，该 seed 通道不存在；主种子仍经 `scenario_reset.spawn_seed` / `run_logger.seed` 两个强类型 `int` 参数进入整链。）
 
 ### (i) 时间源加固：仿真唯一时间源 + 生产者侧校验
 三层处置（**生产者修复为主，消费端只做纵深防御**）：
@@ -195,7 +191,7 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
 
 ## 参考
 - [ADR-0005](0005-px4-toolchain-and-link.md#top)（PX4 工具链与 uXRCE-DDS 链路）
-- [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）
+- [实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）
 - [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与三层闸门）
 - [ADR-0021](0021-gui-headless-equivalence.md#top)（测量门与 P3 待办）
 - [ADR-0022](0022-research-propositions-and-decision-rule.md#top)（出口闭合）

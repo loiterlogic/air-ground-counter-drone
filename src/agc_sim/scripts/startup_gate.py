@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """startup_gate —— 启动期就绪门（ADR-0038）：等**可观测判据**，不猜秒数。
 
 ## 为什么需要它

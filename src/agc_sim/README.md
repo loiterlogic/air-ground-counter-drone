@@ -80,7 +80,7 @@ SceneBroadcaster → Sensors`），与 Nav2 官方 `tb3_sandbox` 写法一致。
 ## 物理与驱动
 
 - 物理引擎 `dart`（GZ Sim 8/Harmonic 不支持 ODE）；`max_step_size=0.004`、`real_time_update_rate=250`，对齐旧树步长行为。
-- 地面车为**真实物理**驱动（`gz-sim-diff-drive-system`，见 `docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top`）；桥仅传命令，位姿由引擎产生。
+- 地面车为**真实物理**驱动（`gz-sim-diff-drive-system`，见 `docs/adr/0007-scene-geometry-single-source-and-layout.md#top`）；桥仅传命令，位姿由引擎产生。
 - `set_pose` 为唯一允许写模型位姿的通道（供场景复位；须运行期门控）。
 
 ## 只读旧树边界
@@ -89,7 +89,7 @@ SceneBroadcaster → Sensors`），与 Nav2 官方 `tb3_sandbox` 写法一致。
 
 ## 打补丁（回退）
 
-为供空中链路挂入本世界，`agc_sim` 做最小补丁（[ADR-0008](../../docs/adr/0008-air-trajectory-and-tracking-calibration.md#top)）：
+为供空中链路挂入本世界，`agc_sim` 做最小补丁（[ADR-0008](../../docs/adr/0008-air-height-datum.md#top)）：
 
 - `agc_world.sdf` 补 PX4 必需系统插件（`Contact`/`Imu`/`AirPressure`/`ApplyLinkWrench`/`NavSat`）+ `spherical_coordinates`，插件顺序对齐 PX4 官方 `Tools/simulation/gz/worlds/default.sdf`。
 - 作业区放大到 **80×80 m**：`agc_car` / `intruder_uav` spawn 分离 **~30 m**（`car.yaml` / `target.yaml`）；`pole_1`(0,-6) / `pole_2`(6,6) 重排入作业区（供自避障验证）。

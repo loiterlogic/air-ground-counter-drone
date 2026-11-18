@@ -1,20 +1,5 @@
-// 地面规划器纯算法单测（ADR-0048）
-//
-// 不启 ROS、不启仿真：所有输入都是普通 struct。判据按 ADR-0048 的 13 项组织：
-//
-//  1. 栅格坐标转换、边界、frame、分辨率和地图快照
-//  2. `0/-1/1..99/100` 分类及未知拒绝
-//  3. 矩形 footprint 在直行、转弯、原地旋转中的碰撞
-//  4. 运动基元解析积分和采样密度
-//  5. 同一离散 key 的剪枝
-//  6. 启发式单调性和搜索回溯
-//  7. 直连成功、直连穿障失败、目标航向不满足失败
-//  8. 单障碍绕行和无解地图
-//  9. 距离场、离障代价和平滑代价
-// 10. 优化后穿障被最终复核拒绝
-// 11. 曲率、速度、角速度、加速度约束
-// 12. 规划超时、节点上限、地图失效、目标失效的失败分类
-// 13. 相同输入、seed 和参数下路径与诊断可复现
+// 地面规划器纯算法单测（ADR-0048）。
+// 1. 栅格坐标转换、边界、frame、分辨率和地图快照。
 
 #include <gtest/gtest.h>
 
@@ -1544,6 +1529,709 @@ TEST(PlannerCorridor, InscribedBandDoesNotCountAsCorridorBlocker)
   const double c = corridorClearance(
     g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin, 6.0, 1.0);
   EXPECT_LT(c, 0.0) << "99 不应计入走廊净空（dense_map 上会把规划变成无解）";
+}
+
+
+// ---------------------------------------------------------------------------------
+// 14. 时间参数化边界：两点路径 / 原地旋转 / 起始速度非零
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+
+// 一条沿 +x、按 `n` 点等距的直线路径（航向 = 段方向，末点 = 末段切线）。
+std::vector<Pose2D> makeStraightPath(int n, double spacing)
+{
+  std::vector<Pose2D> v;
+  for (int i = 0; i < n; ++i) {
+    Pose2D q;
+    q.x = static_cast<double>(i) * spacing;
+    q.y = 0.0;
+    q.yaw = 0.0;
+    v.push_back(q);
+  }
+  return v;
+}
+
+// 原地旋转路径：位置恒为 (0,0)，航向按 `step` 递增。
+std::vector<Pose2D> makeRotationPath(int n, double step)
+{
+  std::vector<Pose2D> v;
+  for (int i = 0; i < n; ++i) {
+    Pose2D q;
+    q.x = 0.0;
+    q.y = 0.0;
+    q.yaw = static_cast<double>(i) * step;
+    v.push_back(q);
+  }
+  return v;
+}
+
+double yawChange(const std::vector<Pose2D> & v, size_t i)
+{
+  return normalizeAngle(v[i].yaw - v[i - 1].yaw);
+}
+
+}  // namespace
+
+TEST(PlannerTimeParam, TwoPointStraightPathIsFeasible)
+{
+  // 早先 `size() < 3` 直接失败 —— 两点直线是**合法路径**（短直连 / 兜底末段），
+  // 却被误报成 DYNAMICS_INFEASIBLE。
+  const std::vector<Pose2D> poses = makeStraightPath(2, 1.0);
+  PlannerParams p;
+  const TimeParamResult tp = parameterizeTime(poses, p);
+  EXPECT_TRUE(tp.feasible) << tp.reason;
+  EXPECT_EQ(tp.profile.size(), 2u);
+  EXPECT_GT(tp.total_time_s, 0.0);
+  EXPECT_GT(tp.max_linear_velocity, 0.0);
+}
+
+TEST(PlannerTimeParam, SinglePointIsInfeasibleWithExplicitReason)
+{
+  std::vector<Pose2D> poses(1);
+  PlannerParams p;
+  const TimeParamResult tp = parameterizeTime(poses, p);
+  EXPECT_FALSE(tp.feasible);
+  EXPECT_FALSE(tp.reason.empty());
+}
+
+TEST(PlannerTimeParam, PureRotationHasZeroLinearSpeedButRealAngularMotion)
+{
+  // 旋转段的位置不变 ⇒ 平移速度必须为 0；但角速度**不是 0** ——
+  // 朴素实现会把 κ=0 代进 v=κv 得到 ω=0，等于宣称「不需要转」。
+  const std::vector<Pose2D> poses = makeRotationPath(9, 0.1);   // 0.8 rad
+  PlannerParams p;
+  TimeParamResult tp = parameterizeTime(poses, p);
+  EXPECT_TRUE(tp.feasible) << tp.reason;
+  for (const SpeedProfilePoint & sp : tp.profile) {
+    EXPECT_NEAR(sp.v, 0.0, 1e-9) << "原地旋转没有平移速度";
+  }
+  EXPECT_GT(tp.max_angular_velocity, 0.0) << "旋转的角速度需求被抹掉了";
+  EXPECT_LE(tp.max_angular_velocity, p.w_cap + 1e-9);
+  // 0.8 rad 按 w_cap=2 / w_acc=2 的三角剖面：t = 2√(0.8/2) ≈ 1.265 s
+  EXPECT_NEAR(tp.total_time_s, rotationTime(0.8, p), 1e-6);
+  EXPECT_GT(tp.total_time_s, 1.0);
+}
+
+TEST(PlannerTimeParam, RotationThenStraightBrakesToZeroAtRotation)
+{
+  // 纯旋转前后的速度必须是 0：差速车不能一边原地转一边前进。
+  std::vector<Pose2D> poses = makeRotationPath(6, 0.1);   // 0 → 0.5 rad
+  const std::vector<Pose2D> straight = makeStraightPath(12, 0.25);
+  for (size_t i = 1; i < straight.size(); ++i) {
+    Pose2D q = straight[i];
+    q.x = 3.0 + straight[i].x;   // 旋转结束点之后接一段直线
+    poses.push_back(q);
+  }
+  PlannerParams p;
+  const TimeParamResult tp = parameterizeTime(poses, p);
+  EXPECT_TRUE(tp.feasible) << tp.reason;
+  for (size_t i = 0; i < poses.size(); ++i) {
+    const bool rot_endpoint = (i + 1 < poses.size() &&
+      std::hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y) < 1e-3) ||
+      (i > 0 && std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y) < 1e-3);
+    if (rot_endpoint) {
+      EXPECT_NEAR(tp.profile[i].v, 0.0, 1e-9) << "旋转点 i=" << i << " 应要求停车";
+    }
+  }
+}
+
+TEST(PlannerTimeParam, NonZeroStartSpeedDrivesTheForwardPass)
+{
+  // 起点速度 = 当前车速（不是该点上限）。两点路径也必须走这条口径：
+  // 早先两点直接失败，于是 `a_acc_max` 在**短路径**上永远不生效。
+  const std::vector<Pose2D> poses = makeStraightPath(2, 1.0);
+  PlannerParams p;
+  const TimeParamResult slow = parameterizeTime(poses, p, 0.0);
+  const TimeParamResult fast = parameterizeTime(poses, p, 1.4);
+  ASSERT_TRUE(slow.feasible) << slow.reason;
+  ASSERT_TRUE(fast.feasible) << fast.reason;
+  EXPECT_NEAR(slow.profile.front().v, 0.0, 1e-9);
+  EXPECT_GT(fast.profile.front().v, slow.profile.front().v);
+  // 高速起步在同样 1 m 内到不了同样末速（加速能力有限）
+  EXPECT_GT(slow.total_time_s, 0.0);
+  // 加速度复核仍在：两点段从 1.4 起步不可能在 1 m 内加速到 1.5 还被判超限
+  EXPECT_LE(fast.max_linear_accel, p.a_acc_max + 1e-3);
+}
+
+TEST(PlannerTimeParam, AngularAccelLimitStillBindsForRotation)
+{
+  // 「不弱化」的可验证含义：把 w_acc_max 调到很小，同样的旋转必须更久，
+  // 而不是因为「旋转不计入剖面」而毫无变化。
+  const std::vector<Pose2D> poses = makeRotationPath(9, 0.1);
+  PlannerParams p;
+  const TimeParamResult base = parameterizeTime(poses, p);
+  PlannerParams slow = p;
+  slow.w_acc_max = 0.2;
+  const TimeParamResult with_slow_ramp = parameterizeTime(poses, slow);
+  ASSERT_TRUE(base.feasible) << base.reason;
+  ASSERT_TRUE(with_slow_ramp.feasible) << with_slow_ramp.reason;
+  EXPECT_GT(with_slow_ramp.total_time_s, base.total_time_s)
+    << "角加速度上限必须改变旋转所需时间";
+}
+
+// ---------------------------------------------------------------------------------
+// 15. 旋转段跨阶段生命周期：基元 → 重采样 → 平滑 → 去重 → 末端航向归一
+// ---------------------------------------------------------------------------------
+
+TEST(PlannerRotationLifecycle, PrimitiveRecordsEverySampledHeading)
+{
+  PlannerParams p;
+  MotionState st;
+  st.pose.x = 0.0;
+  st.pose.y = 0.0;
+  st.pose.yaw = 0.0;
+  Control c;
+  c.v = 0.0;
+  c.omega = 2.0;
+  const Primitive prim = makePrimitive(st, c, 0.4, 0.15);
+  ASSERT_GE(prim.sampled_poses.size(), 3u);
+  // 位置不变、航向单调变化，且总转角 = ω·t
+  for (size_t i = 1; i < prim.sampled_poses.size(); ++i) {
+    EXPECT_NEAR(prim.sampled_poses[i].x, 0.0, 1e-9);
+    EXPECT_NEAR(prim.sampled_poses[i].y, 0.0, 1e-9);
+    EXPECT_GT(yawChange(prim.sampled_poses, i), 0.0);
+  }
+  const double total = prim.sampled_poses.back().yaw - prim.sampled_poses.front().yaw;
+  EXPECT_NEAR(total, c.omega * prim.duration, 1e-6);
+}
+
+TEST(PlannerRotationLifecycle, SmoothingDoesNotCollapseRotation)
+{
+  // 移动平均会把「同位置不同航向」的一串点平均成同一个位置的一个点 ——
+  // 一次 0.8 rad 的旋转被抹掉，航向变化全挤到接缝。ADR-0048 (d2) 的裁定：
+  // 旋转段不参与平滑。
+  std::vector<Pose2D> in = makeRotationPath(9, 0.1);
+  // 旋转结束后沿**末航向**直行 —— 物理一致的接续（否则那 0.8 rad 会被
+  // 末端航向归一化正确地判成接缝跳变，而不是「旋转被吞掉」）。
+  const double cs = std::cos(0.8), sn = std::sin(0.8);
+  for (int i = 1; i <= 10; ++i) {
+    Pose2D q;
+    q.x = 0.25 * static_cast<double>(i) * cs;
+    q.y = 0.25 * static_cast<double>(i) * sn;
+    q.yaw = 0.8;
+    in.push_back(q);
+  }
+  const std::vector<Pose2D> out = smoothPathMovingAverage(in, 3, 4);
+  ASSERT_EQ(out.size(), in.size());
+  int rot = 0;
+  for (size_t i = 0; i + 1 < out.size(); ++i) {
+    if (std::hypot(out[i + 1].x - out[i].x, out[i + 1].y - out[i].y) < 1e-3) {++rot;}
+  }
+  EXPECT_GE(rot, 8) << "旋转段被平滑塌缩（rot=" << rot << "）";
+  EXPECT_NEAR(out[8].yaw, 0.8, 1e-6) << "旋转末点的航向是语义，不得被切线覆盖";
+  EXPECT_NEAR(std::hypot(out[8].x, out[8].y), 0.0, 1e-9) << "旋转点位置不得被移动";
+}
+
+TEST(PlannerRotationLifecycle, RotationSurvivesTheWholePipeline)
+{
+  // 跨阶段回放：基元展开 → 弧长重采样 → 平滑 → 去重 → 末端航向归一。
+  // 判据：旋转段仍在、位置不变、总转角不被吞掉。
+  PlannerParams p;
+  MotionState st;
+  Control c;
+  c.v = 0.0;
+  c.omega = 1.0;
+  const Primitive prim = makePrimitive(st, c, 0.8, 0.15);
+  std::vector<Pose2D> poses = prim.sampled_poses;
+  const double rot_total = prim.sampled_poses.back().yaw - prim.sampled_poses.front().yaw;
+  const double cs = std::cos(rot_total), sn = std::sin(rot_total);
+  for (int i = 1; i <= 20; ++i) {
+    Pose2D q;
+    q.x = 0.25 * static_cast<double>(i) * cs;
+    q.y = 0.25 * static_cast<double>(i) * sn;
+    q.yaw = rot_total;
+    poses.push_back(q);
+  }
+
+  std::vector<Pose2D> path = resampleByArcLength(poses, p.resample_spacing_m);
+  path = smoothPathMovingAverage(path, p.smoothing_passes, 4);
+  path = resampleByArcLength(path, p.resample_spacing_m);
+  path = removeDuplicates(path);
+  KinodynamicSearch::normalizeTerminalHeading(&path);
+
+  // 旋转段的累计转角（逐点航向差之和，只统计零位移段）
+  double rot = 0.0;
+  int rot_points = 0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    if (std::hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y) < 1e-3) {
+      rot += yawChange(path, i);
+      ++rot_points;
+    }
+  }
+  EXPECT_GE(rot_points, 6) << "旋转段的采样点被吞掉";
+  EXPECT_NEAR(rot, rot_total, 5e-2) << "旋转总转角在管道里丢失了";
+  // 旋转之后必须还能直行（位置单调推进）
+  EXPECT_GT(path.back().x, path.front().x);
+}
+
+TEST(PlannerRotationLifecycle, RemoveDuplicatesKeepsRotatingDuplicates)
+{
+  // 位置重合但航向不同 = 原地旋转，**不是**冗余点；只有「位置与航向都相同」
+  // 与「末尾重复点」才该删。
+  std::vector<Pose2D> in = makeRotationPath(5, 0.2);
+  Pose2D same = in.back();
+  in.push_back(same);          // 末尾重复（数值冗余）
+  const std::vector<Pose2D> out = removeDuplicates(in);
+  EXPECT_EQ(out.size(), 5u);
+}
+
+TEST(PlannerRotationLifecycle, RotationCollisionScanCoversTheWholeSweep)
+{
+  // 旋转要扫过整个车体：只查起点 / 终点会漏掉中间擦碰的角。
+  Grid grid;
+  // 障碍放在「旋转 90° 后车头所指」的位置，起点朝向时还不碰。
+  grid.setWorld(0.9, 0.0, 100);
+  const GridView g = grid.view();
+  PlannerParams p;
+  std::vector<Pose2D> poses = makeRotationPath(9, M_PI / 2.0 / 8.0);
+  poses[0].yaw = 0.0;
+  double clr = 0.0;
+  const bool hit = sweepCollides(
+    g, poses, p.footprint_half_length, p.footprint_half_width, p.footprint_margin, 6.0, &clr);
+  EXPECT_TRUE(hit) << "旋转扫掠必须检查每个采样位姿";
+}
+
+// ---------------------------------------------------------------------------------
+// 16. 搜索预算 / 解析连接 / 兜底：失败必须显式
+// ---------------------------------------------------------------------------------
+
+TEST(PlannerSearchBudget, TimeoutNeverFallsBackToDirectLink)
+{
+  // 墙钟超时是**预算终结**，不是「地图不可达」—— 不得用前沿直连把它伪装成成功。
+  Grid grid;
+  auto snap = makeSnapshot(grid, -3.0, -3.0, 3.0, 3.0);
+  snap.params.search_time_budget_s = 1e-6;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  EXPECT_FALSE(r.success);
+  EXPECT_EQ(r.failure, PlanFailure::kSearchTimeout);
+  EXPECT_TRUE(r.poses.empty()) << "超时不得发布兜底路径";
+}
+
+TEST(PlannerSearchBudget, NodeLimitIsExplicitSearchExhausted)
+{
+  Grid grid;
+  auto snap = makeSnapshot(grid, -3.0, -3.0, 3.0, 3.0);
+  snap.params.max_expanded_nodes = 1;
+  snap.params.search_time_budget_s = 30.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  EXPECT_FALSE(r.success);
+  EXPECT_EQ(r.failure, PlanFailure::kSearchExhausted);
+  EXPECT_FALSE(r.detail.empty());
+}
+
+TEST(PlannerSearchBudget, AnalyticConnectOnlyNearGoalStillReachesFarGoal)
+{
+  // 解析连接被距离门控后，远处目标必须靠**搜索**到达（而不是从起点一发 Dubins）。
+  Grid grid;
+  auto snap = makeSnapshot(grid, -2.0, -2.0, 1.8, 1.8);
+  snap.params.search_time_budget_s = 10.0;
+  snap.params.optimization_enabled = false;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  ASSERT_TRUE(r.success) << planner::toString(r.failure) << " " << r.detail;
+  EXPECT_GT(r.expanded_nodes, 1) << "远处目标不应由一次解析连接解决";
+  EXPECT_NEAR(r.poses.back().x, 1.8, 0.4);
+  EXPECT_NEAR(r.poses.back().y, 1.8, 0.4);
+}
+
+TEST(PlannerSearchBudget, FrontierFallbackFiresOnlyWhenOpenSetEmpties)
+{
+  // 一格宽的门（0.5 m）：格子级的直连检查能过（那一行是自由格），但车体过不去。
+  // 搜索把可达区搜遍后 **OPEN 真空** ⇒ 走「前沿 + 直连 goal」兜底，
+  // 并如实把 outcome 写成 `kDirectLink`（不是伪装成搜索路径）。
+  Grid grid;
+  for (int iy = 0; iy < kDim; ++iy) {
+    if (iy == 8) {continue;}
+    grid.setCell(8, iy, 100);
+  }
+  const GridView g = grid.view();
+  PlannerParams p;
+  p.search_time_budget_s = 10.0;
+  SearchInput si;
+  si.grid = g;
+  si.start.x = -3.0;
+  si.start.y = 0.0;
+  si.start.yaw = 0.0;
+  si.goal.x = 3.0;
+  si.goal.y = 0.0;
+  si.params = p;
+  KinodynamicSearch search;
+  const SearchOutput so = search.search(si);
+  ASSERT_EQ(so.failure, PlanFailure::kNone) << so.detail;
+  EXPECT_EQ(so.outcome, PlanOutcome::kDirectLink);
+  EXPECT_NE(so.detail.find("open set empty"), std::string::npos) << so.detail;
+  ASSERT_GE(so.poses.size(), 2u);
+  // 兜底路径的净空必须可观测（否则诊断里「离障」一列等于没有）
+  EXPECT_TRUE(std::isfinite(so.clearance_min)) << so.clearance_min;
+}
+
+TEST(PlannerSearchBudget, FrontierDirectLinkStillGoesThroughFinalValidation)
+{
+  // 兜底是「前沿 + 直连 goal」，但直连段**必须过发布侧同一套复核**：
+  // 门比车窄时，格子级的直连检查能过、footprint 复核不能过 ⇒ 必须显式失败，
+  // 不得发布一条穿障的「成功」路径。
+  Grid grid;
+  for (int iy = 0; iy < kDim; ++iy) {
+    if (iy == 8) {continue;}   // 一格宽的门（0.5 m，车过不去）
+    grid.setCell(8, iy, 100);
+  }
+  auto snap = makeSnapshot(grid, -3.0, 0.0, 3.0, 0.0);
+  snap.params.search_time_budget_s = 10.0;
+  snap.params.optimization_enabled = false;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  if (r.success) {
+    for (const Pose2D & q : r.poses) {
+      EXPECT_FALSE(
+        footprintCollides(
+          snap.grid, q, snap.params.footprint_half_length,
+          snap.params.footprint_half_width, snap.params.footprint_margin))
+        << "发布了 footprint 碰撞的路径点 (" << q.x << "," << q.y << ")";
+    }
+  } else {
+    EXPECT_NE(r.failure, PlanFailure::kNone);
+  }
+}
+
+// ---------------------------------------------------------------------------------
+// 17. 弹性带优化：碰撞守卫 / 位移上限 / 可观测退出 / 距离场代价下降
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+
+bool anyFootprintCollision(
+  const GridView & g, const std::vector<Pose2D> & poses, const PlannerParams & p)
+{
+  for (const Pose2D & q : poses) {
+    if (footprintCollides(g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 用**生产搜索路径**做优化器输入：它本来就过复核，无碰撞是既有保证。
+std::vector<Pose2D> searchPathOn(const Grid & grid, PlannerParams p, bool * ok)
+{
+  auto snap = makeSnapshot(grid, -3.0, -1.0, 3.0, -1.0);
+  p.optimization_enabled = false;
+  p.search_time_budget_s = 10.0;
+  snap.params = p;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  if (ok != nullptr) {*ok = r.success;}
+  return r.poses;
+}
+
+}  // namespace
+
+TEST(PlannerOptimization, NeverAcceptsACollidingConfiguration)
+{
+  Grid grid;
+  grid.setCell(8, 8, 100);
+  grid.setCell(8, 9, 100);
+  grid.setCell(9, 8, 100);
+  grid.setCell(9, 9, 100);
+  PlannerParams p;
+  bool ok = false;
+  const std::vector<Pose2D> in = searchPathOn(grid, p, &ok);
+  ASSERT_TRUE(ok);
+  const GridView g = grid.view();
+  ASSERT_FALSE(anyFootprintCollision(g, in, p)) << "输入本身必须已复核通过";
+  DistanceField2D df;
+  df.build(g);
+  ASSERT_TRUE(df.valid());
+  SplineOptimizer2D opt;
+  const auto res = opt.optimize(
+    in, df, g, p, [&](const Pose2D & q) {
+      return footprintCollides(
+        g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
+    });
+  EXPECT_FALSE(anyFootprintCollision(g, res.poses, p))
+    << "优化接受了碰撞构型（stopped=" << res.stopped_reason << "）";
+  EXPECT_FALSE(res.stopped_reason.empty()) << "退出原因必须可观测";
+}
+
+TEST(PlannerOptimization, PerIterationDisplacementRespectsTheStepLimit)
+{
+  // 信任域：每轮每点位移 ≤ optimization_max_step_m，于是总位移 ≤ 迭代数 × 上限。
+  Grid grid;
+  const GridView g = grid.view();
+  DistanceField2D df;
+  df.build(g);
+
+  std::vector<Pose2D> in;
+  for (int i = 0; i <= 30; ++i) {
+    Pose2D q;
+    q.x = -3.0 + 0.2 * static_cast<double>(i);
+    q.y = 0.6 * std::sin(0.4 * static_cast<double>(i));
+    q.yaw = 0.0;
+    in.push_back(q);
+  }
+  for (size_t i = 0; i + 1 < in.size(); ++i) {
+    in[i].yaw = std::atan2(in[i + 1].y - in[i].y, in[i + 1].x - in[i].x);
+  }
+
+  PlannerParams p;
+  p.optimization_max_step_m = 0.01;
+  p.optimization_max_iterations = 3;
+  SplineOptimizer2D opt;
+  const auto res = opt.optimize(in, df, g, p, nullptr);
+  ASSERT_GE(res.poses.size(), 3u) << res.stopped_reason;
+  ASSERT_EQ(res.poses.size(), res.initial_poses.size());
+  for (size_t i = 0; i < res.poses.size(); ++i) {
+    const double moved = std::hypot(
+      res.poses[i].x - res.initial_poses[i].x, res.poses[i].y - res.initial_poses[i].y);
+    EXPECT_LE(moved, res.iterations * p.optimization_max_step_m + 1e-6)
+      << "单轮位移超过信任域上限（点 " << i << " 移动了 " << moved << " m）";
+  }
+}
+
+TEST(PlannerOptimization, TimeBudgetExitIsObservable)
+{
+  Grid grid;
+  const GridView g = grid.view();
+  PlannerParams p;
+  p.optimization_time_budget_s = 0.0;
+  DistanceField2D df;
+  df.build(g);
+  SplineOptimizer2D opt;
+  std::vector<Pose2D> in;
+  for (int i = 0; i <= 20; ++i) {
+    Pose2D q;
+    q.x = -2.5 + 0.25 * static_cast<double>(i);
+    q.y = 0.4 * std::sin(0.4 * static_cast<double>(i));
+    in.push_back(q);
+  }
+  const auto res = opt.optimize(in, df, g, p, nullptr);
+  EXPECT_TRUE(res.timed_out);
+  EXPECT_EQ(res.stopped_reason, "time_budget");
+  EXPECT_EQ(res.iterations, 0);
+  EXPECT_FALSE(res.ok) << "零迭代不能算优化成功";
+}
+
+TEST(PlannerLayered, DefaultWeightsStillLowerTheTotalCost)
+{
+  // 分层判据②：优化层必须**可观测地降低总代价**，而不是只看端到端成功。
+  // 场景：贴墙 + 带折角的折线（折角处曲率超限、离障短缺）。
+  Grid grid;
+  for (int ix = 0; ix < kDim; ++ix) {
+    grid.setCell(ix, 3, 100);    // 墙：y ∈ [-2.5, -2.0)
+    grid.setCell(ix, 12, 100);   // 墙：y ∈ [2.0, 2.5)
+  }
+  const GridView g = grid.view();
+  PlannerParams p;
+  p.clearance_target_m = 1.6;
+  DistanceField2D df;
+  df.build(g);
+
+  std::vector<Pose2D> in;
+  for (int i = 0; i <= 24; ++i) {
+    const double x = -2.4 + 0.2 * static_cast<double>(i);
+    Pose2D q;
+    q.x = x;
+    q.y = -0.4 + (x > 0.0 ? -0.2 * x : 0.0);   // 折角
+    q.yaw = 0.0;
+    in.push_back(q);
+  }
+  for (size_t i = 0; i + 1 < in.size(); ++i) {
+    in[i].yaw = std::atan2(in[i + 1].y - in[i].y, in[i + 1].x - in[i].x);
+  }
+  ASSERT_FALSE(anyFootprintCollision(g, in, p)) << "输入必须无碰撞";
+  SplineOptimizer2D opt;
+  const auto res = opt.optimize(in, df, g, p, [&](const Pose2D & q) {
+      return footprintCollides(
+        g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
+    });
+  ASSERT_TRUE(res.ok) << res.stopped_reason;
+  EXPECT_LT(res.final_cost, res.initial_cost) << "优化没有降低代价";
+  EXPECT_FALSE(anyFootprintCollision(g, res.poses, p)) << "优化后不得撞";
+}
+
+TEST(PlannerLayered, DistanceFieldTermIsDifferentiableAndPushesAway)
+{
+  // 距离场代价项必须对位置**连续可导**：EDT 的按格量化会让数值梯度在格内恒为 0，
+  // 于是离障项一步也推不动（实测 `stopped_reason` 恒为 `no_improvement`）。
+  // 把离障项设为唯一代价时，优化必须把路径推离障碍。
+  Grid grid;
+  for (int ix = 0; ix < kDim; ++ix) {
+    grid.setCell(ix, 3, 100);
+    grid.setCell(ix, 12, 100);
+  }
+  const GridView g = grid.view();
+  PlannerParams p;
+  p.lambda_smooth = 0.0;
+  p.lambda_curvature = 0.0;
+  p.lambda_curvature_rate = 0.0;
+  p.lambda_length = 0.0;
+  p.lambda_heading = 0.0;
+  p.lambda_clearance = 1.0;
+  p.clearance_target_m = 2.2;
+  DistanceField2D df;
+  df.build(g);
+
+  std::vector<Pose2D> in;
+  for (int i = 0; i <= 24; ++i) {
+    const double x = -2.4 + 0.2 * static_cast<double>(i);
+    Pose2D q;
+    q.x = x;
+    q.y = -0.75 * std::cos(M_PI * x / 5.0);
+    q.yaw = 0.0;
+    in.push_back(q);
+  }
+  for (size_t i = 0; i + 1 < in.size(); ++i) {
+    in[i].yaw = std::atan2(in[i + 1].y - in[i].y, in[i + 1].x - in[i].x);
+  }
+  const auto minSmoothClearance = [&](const std::vector<Pose2D> & v) {
+      double m = std::numeric_limits<double>::infinity();
+      for (size_t i = 1; i + 1 < v.size(); ++i) {
+        m = std::min(m, df.smoothDistanceAt(v[i].x, v[i].y));
+      }
+      return m;
+    };
+  const double before = minSmoothClearance(in);
+  SplineOptimizer2D opt;
+  const auto res = opt.optimize(in, df, g, p, nullptr);
+  ASSERT_TRUE(res.ok) << res.stopped_reason;
+  EXPECT_LT(res.final_cost, res.initial_cost);
+  EXPECT_GT(minSmoothClearance(res.poses), before);
+}
+
+TEST(PlannerOptimization, EngineReportsWhyOptimizationWasNotUsed)
+{
+  // 「优化被放弃」必须是可观测事实（ADR-0048 (j)）：outcome 如实写 kSearchPath，
+  // 且 detail / 诊断字段说明原因。
+  Grid grid;
+  auto snap = makeSnapshot(grid, -2.0, -2.0, 2.0, 2.0);
+  snap.params.optimization_time_budget_s = 0.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  ASSERT_TRUE(r.success) << planner::toString(r.failure) << " " << r.detail;
+  EXPECT_EQ(r.outcome, PlanOutcome::kSearchPath);
+  EXPECT_TRUE(r.optimization_ran);
+  EXPECT_EQ(r.optimization_stopped_reason, "time_budget");
+  EXPECT_NE(r.detail.find("optimization"), std::string::npos) << r.detail;
+}
+
+// ---------------------------------------------------------------------------------
+// 18. 确定性：路径点、失败枚举、扩展节点与诊断字段一致
+// ---------------------------------------------------------------------------------
+
+TEST(PlannerDeterminism, RepeatedRunsAgreeOnEveryField)
+{
+  Grid grid;
+  for (int iy = 0; iy < kDim; ++iy) {
+    if (iy == 7 || iy == 8) {continue;}
+    grid.setCell(8, iy, 100);
+  }
+  auto snap = makeSnapshot(grid, -3.0, 0.0, 3.0, 0.0);
+  snap.params.search_time_budget_s = 10.0;
+  auto planner = createPlanner();
+  const PathResult a = planner->plan(snap);
+  const PathResult b = planner->plan(snap);
+  ASSERT_EQ(a.success, b.success);
+  EXPECT_EQ(a.failure, b.failure);
+  EXPECT_EQ(a.outcome, b.outcome);
+  EXPECT_EQ(a.expanded_nodes, b.expanded_nodes);
+  EXPECT_EQ(a.raw_path_points, b.raw_path_points);
+  EXPECT_EQ(a.final_path_points, b.final_path_points);
+  EXPECT_EQ(a.detail, b.detail);
+  EXPECT_EQ(a.optimization_stopped_reason, b.optimization_stopped_reason);
+  ASSERT_EQ(a.poses.size(), b.poses.size());
+  for (size_t i = 0; i < a.poses.size(); ++i) {
+    EXPECT_DOUBLE_EQ(a.poses[i].x, b.poses[i].x);
+    EXPECT_DOUBLE_EQ(a.poses[i].y, b.poses[i].y);
+    EXPECT_DOUBLE_EQ(a.poses[i].yaw, b.poses[i].yaw);
+  }
+}
+
+// ---------------------------------------------------------------------------------
+// 19. 分层回归：搜索可行性 / 距离场代价 / 优化后几何 / 时间参数化 分别验证
+// ---------------------------------------------------------------------------------
+
+TEST(PlannerLayered, SearchLayerIsFeasibleWithoutOptimization)
+{
+  // 第①层：搜索单独可过 footprint 复核（关掉平滑之外的其它阶段仍然成立）。
+  Grid grid;
+  grid.setCell(8, 8, 100);
+  grid.setCell(8, 9, 100);
+  grid.setCell(9, 8, 100);
+  grid.setCell(9, 9, 100);
+  auto snap = makeSnapshot(grid, -3.0, -1.0, 3.0, -1.0);
+  snap.params.optimization_enabled = false;
+  snap.params.search_time_budget_s = 10.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  ASSERT_TRUE(r.success) << planner::toString(r.failure) << " " << r.detail;
+  EXPECT_EQ(r.outcome, PlanOutcome::kSearchPath);
+  EXPECT_FALSE(anyFootprintCollision(snap.grid, r.poses, snap.params));
+}
+
+TEST(PlannerLayered, OptimizationLayerImprovesGeometryWithoutBreakingIt)
+{
+  // 第③层：优化后仍无碰撞、仍满足曲率与动力学（优化不是安全证明）。
+  Grid grid;
+  for (int ix = 5; ix <= 7; ++ix) {grid.setCell(ix, 6, 100);}
+  auto snap = makeSnapshot(grid, -2.0, -2.0, 2.0, -2.6);
+  snap.params.search_time_budget_s = 10.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  ASSERT_TRUE(r.success) << planner::toString(r.failure) << " " << r.detail;
+  EXPECT_FALSE(anyFootprintCollision(snap.grid, r.poses, snap.params));
+  EXPECT_LE(r.max_curvature, snap.params.kappa_max * 1.5);
+}
+
+TEST(PlannerLayered, TimeParameterizationLayerIsValidatedSeparately)
+{
+  // 第④层：几何完全可行（空图上无碰撞、无走廊阻挡），但动力学不可行 ——
+  // 失败必须**单一归因**到曲率，而不是被几何闸先拦掉。
+  std::vector<Pose2D> poses;
+  for (int i = 0; i <= 10; ++i) {
+    Pose2D q;
+    q.x = -2.0 + 0.2 * static_cast<double>(i);
+    q.y = 0.0;
+    q.yaw = 0.0;
+    poses.push_back(q);
+  }
+  // 0.2 m 内转 90°：κ = 7.85 /m，远超 kappa_max = 1.0
+  for (int i = 1; i <= 6; ++i) {
+    Pose2D q;
+    q.x = 0.0;
+    q.y = 0.2 * static_cast<double>(i);
+    q.yaw = 0.5 * M_PI * static_cast<double>(i) / 6.0;
+    poses.push_back(q);
+  }
+  for (size_t i = 0; i + 1 < poses.size(); ++i) {
+    const double ds = std::hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y);
+    if (ds > 1e-6) {
+      poses[i].yaw = std::atan2(poses[i + 1].y - poses[i].y, poses[i + 1].x - poses[i].x);
+    }
+  }
+
+  Grid grid;   // 全自由：几何层必然通过
+  const GridView g = grid.view();
+  PlannerParams p;
+  double clr = 0.0;
+  EXPECT_FALSE(
+    sweepCollides(
+      g, poses, p.footprint_half_length, p.footprint_half_width, p.footprint_margin,
+      6.0, &clr)) << "几何层应先通过";
+  for (size_t i = 0; i + 1 < poses.size(); ++i) {
+    const double ds = std::hypot(poses[i + 1].x - poses[i].x, poses[i + 1].y - poses[i].y);
+    if (ds < 1e-6) {continue;}
+    const double cc = corridorClearance(
+      g, poses[i], p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin, p.corridor_max_scan_m, 1.0);
+    EXPECT_TRUE(cc < 0.0 || cc >= p.corridor_clearance_m) << "走廊层应通过（空图）";
+  }
+  const TimeParamResult tp = parameterizeTime(poses, p);
+  EXPECT_FALSE(tp.feasible);
+  EXPECT_NE(tp.reason.find("curvature"), std::string::npos) << tp.reason;
 }
 
 }  // namespace

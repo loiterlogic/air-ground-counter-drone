@@ -1,29 +1,5 @@
-// inflation_field —— 规划层的**米制**安全膨胀（纯逻辑，不 include ROS）
-//
-// **为什么单独成文件、为什么必须按米**：
-//
-// 参照实现的两种做法，只有一种能用在本仓：
-//   * ego-planner 用 `inf_step = ceil(obstacles_inflation_ / resolution_)`，
-// 配置 `obstacles_inflation=0.099` / `resolution=0.1` ⇒ `inf_step = 1` 格。
-// 它**恰好**等于一格，所以参数看上去"是米"，实际效果是"一格"。一旦分辨率
-// 从 0.1 换成 0.5，同一个参数会静默变成 0.5 m 的余量 —— **2.5 倍**的设计意图，
-// 而且没有任何报错。
-//   * Nav2 的 `InflationLayer::computeCost(distance)` 是 `f(距离, inscribed_radius)`，
-// 与分辨率无关（`distance * resolution_` 才是米）。**这才是能换分辨率的写法。**
-//
-// 本仓的规划层分辨率将来还会变（0.5 m 只是当前消费格式），因此膨胀必须写成
-// **米**：先把"离最近占据格多远（米）"算出来，再按米阈值判风险。
-//
-// 距离场用 **Felzenszwalb 一维平方距离变换**（沿两轴各一遍，O(N)）。
-// 该算法取自 Fast-Planner `plan_env/src/sdf_map.cpp` 的 `fillESDF`（RACER 有一份
-// 逐字相同的副本），是本机唯一**零依赖**的精确欧氏距离变换实现：
-//   * Nav2 没有 EDT（`inflation_layer` 用缓存的 `hypot` + 四邻域 BFS 传播）；
-//   * ego-planner 完全没有距离场（只有占据 + 膨胀两个 buffer）。
-//
-// **分辨率下限（如实登记，不得外推）**：距离场的取值是"格心到最近占据格心"的
-// 欧氏距离，因此在分辨率 r 下**最小非零距离就是 r**。0.5 m 规划层上，距离只能取
-// 0 / 0.5 / 0.707 / 1.0 …，没有亚格余量。需要更细的边界度量时，应提高栅格分辨率
-// 或在连续几何上直接算，**不是**给这个距离场插值。
+// inflation_field —— 规划层的**米制**安全膨胀（纯逻辑，不 include ROS）。
+// 本仓的规划层分辨率将来还会变（0.5 m 只是当前消费格式），因此膨胀必须写成。
 
 #ifndef AGC_PERCEPTION__INFLATION_FIELD_HPP_
 #define AGC_PERCEPTION__INFLATION_FIELD_HPP_

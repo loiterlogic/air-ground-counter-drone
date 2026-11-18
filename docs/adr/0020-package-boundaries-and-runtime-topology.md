@@ -56,7 +56,7 @@ include directory … which doesn't exist" 警告），而全仓**无** `find_pa
 裁定：`agc_air_lib` 为**纯内部实现**，`agc_air` **不**对外承诺公共接口—— 移除上述导出与
 `$<INSTALL_INTERFACE:include>`、不安装 `include/`（对齐「内部 / 仅 launch 包零导出」）。共享通用控制
 继续以 `agc_control`（`INTERFACE` + 安装 `include/` + `ament_export_*`）为**唯一**公共库家
-（见 [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)）。**未**为修 export 新建任何
+（见 [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)）。**未**为修 export 新建任何
 跨域链接；将来某 helper 若需**真正公共**，须经包边界批准并**同时**安装头文件与正确导出。
 
 ### (d) 单一参数化入口与 backend 能力表
@@ -158,9 +158,9 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 <a id="hard-constraints"></a>
 
 <a id="hc-1"></a>
-1. 8 字轨迹为**真八字**（Gerono，`rx=15` / `ry=9` / `h=2.5 m`），全程恒速、无加减速（线速度 `v=2.0 m/s`，弧长参数化）。
+1. 反无人机场景的己方机参考**必须由任务 / 感知驱动**（`tracking` / `hold`），**不得**回落到任何预设轨迹（`base`）；预设轨迹只用于流程验证 / 回归场景（[飞行高度分层 #no-fixed-trajectory](../conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory)）。
 <a id="hc-2"></a>
-2. 距离阈值顺序必须满足 紧急 < 碰撞 < 安全。**顺序为不变量**；**绝对值为可标定量**，由地面安全层按 [ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 的 Nav2 时间窗口径、以实测动力学标定为 `1.0 < 2.0 < 4.0 m`。
+2. 距离阈值顺序必须满足 紧急 < 碰撞 < 安全。**顺序为不变量**；**绝对值为可标定量**，由地面安全层按 [ADR-0045](0045-ground-safety-layer-self-owned.md#top) 的制动距离口径、以实测动力学标定，现行值见 `ground.yaml`（[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)）。
 <a id="hc-3"></a>
 3. 实证 / 验收**定性、关键场景**使用**非无头（GUI）**并留记录；**规模数值统计**允许 **headless**，但**须经 GUI ↔ headless 等价核验**（同参数 / 同 seed、关键指标一致），且产物**如实标注** `backend` / `mode`；默认仍无头以向后兼容（[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)）。
 <a id="hc-4"></a>
@@ -227,7 +227,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 
 ## 参考
 - [ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目：学习矩阵与边界）
-- [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（共享控制库 `agc_control`）
+- [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（共享控制库 `agc_control`）
 - [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期可重建与启动健壮性）
 - [ADR-0021](0021-gui-headless-equivalence.md#top)（backend 与 GUI / headless 等价）
 - 规范真源：[包边界](../conventions/包边界.md)、[目录与命名规范](../conventions/目录与命名规范.md#10-产物分类与生命周期)

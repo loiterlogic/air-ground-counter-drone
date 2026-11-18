@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """perception_bringup —— 感知一键启动。
 
 由上层 launch（air_bringup / m0_skeleton）**include**；参数配置文件 `config/perception.yaml`。

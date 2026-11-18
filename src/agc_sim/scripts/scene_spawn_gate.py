@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """scene_spawn_gate —— 世界就绪门 + 车/目标的**事务式**创建（ADR-0038）。
 
 ## 为什么需要它

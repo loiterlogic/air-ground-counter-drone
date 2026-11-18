@@ -5,7 +5,7 @@
 
 1. **图与配置文件漂移**：旧图把 `agc_sim → agc_msgs` 画成①消息依赖，而 `src/agc_sim/package.xml`
  与源码里**都没有** `agc_msgs`（它只经 ros_gz 桥发标准消息）。读者会据此以为仿真是接口层消费者。
-2. **②库链接被放宽**：`agc_control` 是 [ADR-0004](../../../docs/adr/0004-ground-control-rl-primary-and-nav2-safety.md#top)
+2. **②库链接被放宽**：`agc_control` 是 [ADR-0004](../../../docs/adr/0004-ground-control-stack-and-shared-control-lib.md#top)
  允许的**唯一**共享库例外；出现第二条库链接边即边界被悄悄改。
 3. **`agc_msgs` 不再是叶依赖**：它若有①出边，依赖图成环或分层失效。
 4. **`agc_task → 域包`被画成②**：[ADR-0020](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#top)

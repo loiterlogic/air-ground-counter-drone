@@ -21,7 +21,7 @@ accepted（2026-11-10）
 
 - 固定种子 `SEED = 20261110`，同种子同输出；随机 ≠ 不可复现。
 - 尺寸 / 高度 / 朝向 / 配色 / 形状（box / cylinder）全部随机抽取。
-- 最小间距 `MIN_GAP = 2.645`（累积两轮 ×1.15），撒点区 `CORE_HALF = 35.0`（`70×70 m`），实体数 `TARGET_OBSTACLES = 486`。
+- 最小间距 `MIN_GAP = 2.645`，撒点区 `CORE_HALF = 35.0`（`70×70 m`），实体数 `TARGET_OBSTACLES = 486`。
 - 判据是**拒绝采样的下限**（不是均值），并保留「足迹不穿插」的保守外扩 `0.05 m`。
 - 面积是硬约束：`70×70 m` 内 gap=2.645 的容量上限约 490；要同时保住 620 个实体只能扩到 90×90，当前不做。
 - `TARGET_OBSTACLES` 取不到即**报错退出**，不静默少放。
@@ -42,7 +42,7 @@ accepted（2026-11-10）
 - 顶层 `car` / `target` / `own_uav` 是完整缺省；`per_map.<map>` 只写要覆盖的键（深合并一层）。
 - 解析单一实现 `load_spawn_layout(world_map=…)`；`per_map` 结构无条件校验，拼错实体段拒绝运行。
 - 未登记的地图回落顶层缺省 ⇒ `minimal` / `yard` / `open_field` 逐值不变。
-- `dense_map` 坐标：车 `(-34,-6)`、目标 `(0,0)`、己方机 `(-34,-2)`；派生任务目标 `(-2.5,0)`。车↔目标 `34.53 m ≥ 30`、己方机↔目标 `34.06 m ≥ 25`、车↔己方机 `4.00 m ∈ [3,8]`。
+- `dense_map` 坐标：车 `(-40,-6)`、目标 `(0,0)`、己方机 `(-40,-2)`；派生任务目标 `(-2.5,0)`。车↔目标 `40.45 m ≥ 30`、己方机↔目标 `40.05 m ≥ 25`、车↔己方机 `4.00 m ∈ [3,8]`。
 - 场景不得覆盖出生位。
 
 ### (e) 环带判据用门控口径
@@ -92,7 +92,7 @@ accepted（2026-11-10）
 - 出生位：`src/agc_task/config/spawn_layout.yaml`（`per_map`）、`src/agc_task/launch/scene_spawn.py`（`load_spawn_layout`）
 - 场景：`src/agc_task/config/scenarios.yaml`（`dense_scene`）
 - 地面剥离：`src/agc_sim/launch/world_bringup.launch.py`（`_strip_ground_decor`、`ground_style`）
-- 门控实现：`src/agc_ground/src/safety_shield.cpp`（`deriveRings`）
+- 门控实现：`src/agc_ground/include/agc_ground/safety_policy.hpp`
 
 ## 参考
 

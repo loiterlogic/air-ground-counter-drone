@@ -5,13 +5,13 @@
 
 ## Status
 
-accepted（2026-11-02）；部分 superseded by [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
+accepted（2026-11-02）
 
 ## 背景
 
-同一几何事实一度存在**五份独立副本**：物理世界、空中安全列表、感知障碍先验、感知地图栅格、出生校验默认值。无单一真源、无版本哈希 ⇒ 移动一根立柱可能只改某一域，造成「地图安全但物理碰撞」。
+同一几何事实**不得存在多份副本**（物理世界、安全列表、感知先验、地图栅格、出生校验默认值）；无单一真源、无版本哈希 ⇒ 移动一根立柱可能只改某一域，造成「地图安全但物理碰撞」。
 
-车体一度用运动学积分写位姿（无质量 / 惯性 / 轮速约束），动力学不可信，而硬约束的「真实逃逸能力」要求安全层有真实对标对象。作业区放大后，靠「手工堆出来的多样性」不像现实场站，且规格写了「障碍覆盖 5%–12%」却**没有任何检查在算它**。飞行高度也曾散在三个互不相干的键里（碰巧都是同一个值），改一个不带动另两个，于是出现「两机比楼低 8 m」。
+车体位姿必须由 GZ 物理引擎产生（运动学积分会把车写成穿墙 / 悬空）（无质量 / 惯性 / 轮速约束），动力学不可信，而硬约束的「真实逃逸能力」要求安全层有真实对标对象。作业区放大后，靠「手工堆出来的多样性」不像现实场站，且规格写了「障碍覆盖 5%–12%」却**没有任何检查在算它**。飞行高度也曾散在三个互不相干的键里（碰巧都是同一个值），改一个不带动另两个，于是出现「两机比楼低 8 m」。
 
 ## 决策
 
@@ -137,6 +137,8 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
 
 **已知边界（如实登记）**：核查口径 (g)（`_obb_clearance − footprint_radius`）对 yard 两侧 30–34 m 分段围墙极为保守（footprint 取实体水平外接圆 ≈ 半长 15 m），故该口径下最小裕度 3.19 m；**真实几何净空**（点到图元表面距离）同点位为 car 8.85 / target 10.36 / own 8.34 m，仍 > 0。
 
+> 地图内容表示（框层 / 栅格 / 相机）由 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 定义；本篇只保留场景几何真源、布局范式与物理驱动。
+
 ## 不做什么（边界）
 - **不**让各域运行时直读物理世界几何（会静默引入真值优势、破坏感知通道建模口径）。
 - **不**把真源放 `air.yaml` / `base.yaml` 内（会加剧「谁是真源」的歧义）。
@@ -181,8 +183,8 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
 - 核查：`scripts/checks/check_scene_geometry.py`、`scripts/checks/check_dense_map_layout.py`
 
 ## 参考
-- [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（地面控制栈：RL 主控 / Nav2 安全层）
+- [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（地面控制栈：RL 主控 / Nav2 安全层）
 - [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（感知真值派生与视觉路径）
 - [ADR-0011](0011-interception-and-fire-control.md#top)（网弹道与交战包络）
 - [ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（出生净空：用派生几何）
-- [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）
+- [实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）

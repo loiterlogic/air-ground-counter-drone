@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """scene_spawn —— 出生布局：配置文件读取、校验与四处派生（ADR-0007）。
 
 出生布局坐标的**配置文件**是 `agc_task/config/spawn_layout.yaml`。为什么需要它：

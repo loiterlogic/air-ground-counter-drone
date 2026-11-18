@@ -1,44 +1,6 @@
-// run_logger —— run 产物落盘（加厚 /）
-//
-// 按 ADR-0006 落 experiments/<campaign>/<run_id>/{config,metrics}：
-// * config/：参数快照 + git commit hash
-// * metrics/summary.json：见下 finalize。
-// 两指标（ADR-0020 的 #hard-constraints）：
-// * shield_infeasible_rate —— **重定义**：安全层触发（collision_monitor STOP/SLOWDOWN）
-// 且"触发时不可行"（前向扫描 ≤ contact_dist_m，或 TTC < ttc_min_s）的事件占比 =
-// infeasible_ticks / triggered_ticks（无触发时记 0）。与旧义（RL 安全集为空）**不可对照**。
-// * reset_failure_rate —— 本 episode 复位重试耗尽（>3）或复位服务调用失败 → 1.0，否则 0.0
-// （跨 episode 的比率由评估 runner 汇总）。
-//
-// （ADR-0010）—— 安全不可行率**诚实口径**与**真实接触证据**：
-// 本节点同时输出**两套口径**并显式标注，互不冒充：
-// ① **proxy_v1**（历史口径，保留字段不动）：`shield_infeasible_rate` / `ticks_*` ——
-// 「安全层触发且前向扫描 ≤ contact_dist_m」的**触发拍代理**，**不要求**实际接触 / 制动失败。
-// ② **gz_contact_v1**（新增真实口径）：以 GZ contact sensor（车模 base_collision ↔ 其它碰撞体）
-// 为「真实碰撞」的**真值**，另记 `collision_count` / `collision_events` / `trigger_events` /
-// `intervention_duration_s` / `stopping_margin_*` / `true_shield_infeasible(_rate)`。
-// 真实碰撞 = 「车↔非车」接触对，且**排除世界地面**（base_collision 复位瞬间没入 ground_plane
-// 属建模产物，非障碍 / 实体碰撞）。
-// 除旧字段外，额外输出 `definition_version` 与 `metrics_comparability`：**proxy_v1 与 gz_contact_v1
-// 均不与旧 RL 安全集指标直接对照**。零速停于阈值外 → 无 GZ 接触 → `collision_count==0`（天然满足，
-// **不**用 scan≤contact 去推导 collision）。缺数据段以 `not_applicable` 掩码如实标注，**不**以 0 冒充。
-// 新增订阅 / 参数（`contact_topic` / `a_brake_mps2`）均为**诊断类**，非 ROS 命令者；**不改**冻结 9 消息 ABI。
-//
-// 修订（，ADR-0016「修订」节）—— scan 有效样本掩码 `scan_frame_fresh_v2`：
-// v1 把 `scan_fresh` 与「前向锥**有有限回波**」绑定 → **无障碍物场景**（如 s01/s08）前向锥全 inf，
-// 整窗被误判为「无效 scan」（ `ticks_invalid_scan = ticks_total`）、净空 `null`。修订后：
-// * `scan_fresh` = **收到过 scan 帧**且未超龄（回波有无与数据可得性分离）；
-// * 净空 = 有限回波取最小值；**无回波**记入 `clearance_no_return_ticks`（= 范围内无遮挡），
-// `command_attribution.not_applicable.clearance` 只看「是否有新鲜帧」；
-// * 口径版本入 `definition_version`（`scan_valid_mask` / `command_attribution` → `raw_effective_v2`），
-// `metrics_comparability` 显式标注与 v1 **不可逐值对照**。
-//
-// 修订二（，ADR-0016「修订二」节）—— 窗口有效样本掩码 `window_valid_v2`（action 档）：
-// v1 要求 `collision_monitor_state` **逐拍新鲜**（≤ `action_max_age_s`）。实证：Nav2 的 `state_topic`
-// 是**边沿（动作变化）发布**、**非心跳**——动作长期不变时不发（full 无障碍场景整窗 **0 条**），
-// 于是整窗被判「无效 action」（`ticks_invalid_action = ticks_total`、`ticks_valid = 0`）。
-// 修订后：action 档 = 「**状态已知**（曾收到过 state，其值即当前动作）**且安全层存活**（唯一执行口
-// `/agc/ground/cmd_vel` 新鲜）」；口径版本 `shield_infeasible_rate_window → window_valid_v2`。
+// run_logger —— run 产物落盘与运行身份（config / metrics / summary）。
+// 身份字段不得静默缺省；格式见 实验产物规范。
+// 见 ADR-0016、ADR-0018。
 
 #include <algorithm>
 #include <array>
@@ -214,7 +176,7 @@ using agc_task::jsonString;
     // 即唯一执行口 `/agc/ground/cmd_vel`（collision_monitor 的 `cmd_vel_out`）最近一次到达的年龄。
     scan_max_age_s_ = declare_parameter<double>("scan_max_age_s", 0.5);
     action_max_age_s_ = declare_parameter<double>("action_max_age_s", 0.5);
-    // （ADR-0006）：episode 身份话题（std_msgs/Int32，transient_local；task_manager start 成功后发布）。
+    // （实验产物规范）：episode 身份话题（std_msgs/Int32，transient_local；task_manager start 成功后发布）。
     const auto episode_topic = declare_parameter<std::string>("episode_topic", "/agc/task/episode");
     // 世界模型文件（sha256 记入 config/toolchain_world.json；空 = 不记）。
     world_file_ = declare_parameter<std::string>("world_file", "");
@@ -231,7 +193,7 @@ using agc_task::jsonString;
     fs::create_directories(fs::path(experiments_root_) / campaign_, ec);
     if (ec || !fs::create_directory(run_dir_, ec) || ec) {
       RCLCPP_ERROR(get_logger(),
-        "拒绝写入已有 run 目录（run_id 必须唯一、不可覆盖；ADR-0006）：%s", run_dir_.c_str());
+        "拒绝写入已有 run 目录（run_id 必须唯一、不可覆盖；实验产物规范）：%s", run_dir_.c_str());
       dir_ok_ = false;
       return;
     }
@@ -308,7 +270,7 @@ using agc_task::jsonString;
     reset_failed_sub_ = create_subscription<std_msgs::msg::Bool>(
       reset_failed_topic, rclcpp::QoS(1).transient_local(),
       [this](std_msgs::msg::Bool::SharedPtr m) {reset_failed_ = m->data;});
-    // （ADR-0006）：episode 身份贯穿日志 / config / summary（非命令者，诊断类）。
+    // （实验产物规范）：episode 身份贯穿日志 / config / summary（非命令者，诊断类）。
     episode_sub_ = create_subscription<std_msgs::msg::Int32>(
       episode_topic, rclcpp::QoS(1).transient_local(),
       [this](std_msgs::msg::Int32::SharedPtr m) {
@@ -822,7 +784,7 @@ void RunLogger::writeConfig()
     std::ofstream commit(run_dir_ / "config" / "git_commit.txt");
     commit << git_commit_ << "\n";
     // 把本题的 scene_manifest（声明轴 / 承载者 / 实际生效参数）与合并后参数文件
-    // 拷入 run 的 config/（ADR-0006 唯一落点），使「用的是哪套栈 / 声明轴 / 实际参数」可复核。
+    // 拷入 run 的 config/（实验产物规范 唯一落点），使「用的是哪套栈 / 声明轴 / 实际参数」可复核。
     copyIntoConfig(scene_manifest_file_, "scene_manifest.json");
     copyIntoConfig(params_file_in_, "params_applied.yaml");
     writeEpisodePlaceholder();
@@ -884,12 +846,12 @@ void RunLogger::copyIntoConfig(const std::string & src, const std::string & dst_
     if (src.empty()) {return;}
     std::error_code ec;
     if (!fs::exists(src, ec)) {
-      RCLCPP_WARN(get_logger(), "源文件不存在，跳过拷贝 %s（ADR-0006）", src.c_str());
+      RCLCPP_WARN(get_logger(), "源文件不存在，跳过拷贝 %s（实验产物规范）", src.c_str());
       return;
     }
     fs::copy_file(src, run_dir_ / "config" / dst_name, fs::copy_options::overwrite_existing, ec);
     if (ec) {
-      RCLCPP_WARN(get_logger(), "拷贝 %s → config/%s 失败：%s（ADR-0006）",
+      RCLCPP_WARN(get_logger(), "拷贝 %s → config/%s 失败：%s（实验产物规范）",
         src.c_str(), dst_name.c_str(), ec.message().c_str());
     }
   }

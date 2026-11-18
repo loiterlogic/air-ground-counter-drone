@@ -1,20 +1,6 @@
-// ground_odom_adapter —— 地面 odom 归一（加固 ； 源时刻分离 + 复位 epoch 速度历史）
-//
-// 位姿来源：** 真值旁路**（`/agc/gt/agc_car`，gz 物理引擎产生的世界真值）。
-// 归一为 world 系 `/agc/ground/odom`（`world`→`car/base_link`）+ TF + `/agc/ground/odom_valid`
-// + 诊断 `/agc/ground/odom_diag`。
-//
-// （口径见 ADR-0017 的 #top）修复三项时间口径缺口：
-// * **源采样时刻 = 发布时刻**：`Header.stamp` 采用 `gt` 样本自带 `Header.stamp`，且**仅在有新样本时**
-// 发布 odom / TF；**不**用 `now` 冒充测量时刻（本实现**无静默外推**——TF 连续性由「源率 = odom 率」
-// 承载，无新样本时停发并由 `valid=false` 显式表达，符合 tf2「缺变换即显式错误」惯例）。
-// * **负年龄 / 时钟回拨 → 显式无效**：`age = now − 源采样时刻`，**不钳 0**；`age < 0` 记 `clock_anomaly`，
-// `age > odom_max_age_s_` 记 `stale`，二者均 `valid=false`。
-// * **速度历史按 reset epoch 清空**：订阅 `/agc/scenario/reset_epoch`（Int32，transient_local）；epoch 变化
-// → 清 `history_`；另有**位置跳变守卫**（teleport 不连续）双保险。重建 ≥2 个新样本前速度输出 0。
-//
-// twist 仍按 ROS Odometry 约定表达在 child frame：world 速度短窗差分后旋转到车体系。
+// ground_odom_adapter —— 地面 odom 归一（加固 ； 源时刻分离 + 复位 epoch 速度历史）。
 // ADR-0020 的 #namespace：机体系固定 car/base_link（禁止裸 base_link）。
+// 见 ADR-0017、ADR-0020。
 
 #include <algorithm>
 #include <cmath>

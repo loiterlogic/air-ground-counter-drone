@@ -1,27 +1,5 @@
 """Gymnasium 兼容的环境适配层。
-
-**无 gymnasium 依赖**：实现 Gymnasium v0.26+ 约定的最小 API（`reset` / `step` / `close`），
-`reset() -> (obs, info)`；`step(action) -> (obs, reward, terminated, truncated, info)`。
-
-`terminated / truncated / info` 由**单一判定来源**生成 —— `agc_rl.termination`
-（**与评估 adapter `scripts/tools/episode_runner.py` 共用**，判据是：评估摘要与训练 adapter
-的 end / reason 一致）：
-
- * **任务终态**（`/agc/task/state` ∈ `TERMINALS`）→ `terminated=True`（**含超时失败**，契约 ）；
- * **外部截断**（墙钟看门狗 / 训练 horizon / 无终态）→ `truncated=True`（须 bootstrap）；
- * `INFRA_FAILURE` → `terminated=True` 且 `info.classification='infra'`（**不吞**入成功率，ADR-0018）。
-
-架构（与 [ADR-0021](../../../docs/adr/0021-gui-headless-equivalence.md#top) 决定一致）：
- * 环境 = **外部命令源**：本适配层独占发布 `/agc/ground/cmd_vel_raw`；由 `main.launch.py`
- `command_source:=train` 保证图内**不**另起 rl / baseline 发布者（安全层仍是唯一 shield）。
- * 链路与 `rl` 同构：`适配层 → cmd_vel_raw → collision_monitor → cmd_vel → 中继 → GZ`。
- * 步进模型 = **异步实时**（复用现栈，RTF≈1）：`step` 边界 = 仿真时钟推进 `control_dt_s`；
- **不承诺** bitwise 物理一致（R3 边界，成文）。
- * 仿真栈须**由 runner 预先拉起**（spawn 由 `scenario_reset` 按注入的 spawn seed 生成）；
- `reset` 只做任务起始事务（`/agc/task/start` → 相位 t=0 → 新鲜门禁），**不**重建世界。
-
-**奖励**：属 （spec 明确本段不产出奖励）；本层返回占位 `0.0` 并在 `info.reward_defined=False`
-如实标注 —— **不**以占位值冒充奖励设计。
+`command_source:=train` 保证图内**不**另起 rl / baseline 发布者（安全层仍是唯一 shield）。 见 ADR-0018、ADR-0021。
 """
 
 import math
@@ -72,7 +50,7 @@ _W7_DEFAULTS = {'obs_version': 2, 'control_dt_s': 0.1, 'max_steps': 0,
 
 
 def _load_share_yaml():
-    """读 `agc_rl` share 的 `config/rl.yaml` + `config/rl_platform.yaml`（**单一来源**，。
+    """读 `agc_rl` share 的 `config/rl.yaml` + `config/rl_platform.yaml`（**单一来源**）。
 
  返回 `(rl_ros_parameters | None, w7 | None)`；未安装 / 缺失 → `(None, None)`（回落内置默认）。
     """

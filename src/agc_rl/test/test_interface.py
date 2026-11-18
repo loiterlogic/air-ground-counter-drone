@@ -1,9 +1,5 @@
 """判据：`interface.action_to_twist` 符号（ROS 约定）与量纲一致 / 量程解耦。
-
-判据（spec「车体系动作方向与量纲一致性」）：
- * 符号：`left` / `left_fast` → 正 `angular.z`（左转）；`right` / `right_fast` → 负（右转）；
- 航向项（`k_heading·heading_err`）与横向项（`k_lateral·lateral`）同号（统一左 / 右约定）。
- * 量纲：净空与偏移同为**米**；同一真实净空下 `lidar_max_range` 10 → 20，动作强度**不变**（解耦）。
+符号：`left` / `left_fast` → 正 `angular.z`（左转）；`right` / `right_fast` → 负（右转）。
 """
 
 import pytest

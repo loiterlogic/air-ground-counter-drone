@@ -59,7 +59,7 @@ episode 结束判定**收敛到唯一函数** `classify_episode_outcome(...)`：
 
 目标新鲜 = 年龄落在窗口内**且**置信度 ≥ 最低置信度（默认 0.5 s / 0.5，对齐契约）。**低置信度的持续消息** → 目标视为过期 / 冻结（**不**仅凭「消息新鲜」继续跟踪）。
 
-### (h) 已获模式 + 显式 hold，不静默回落基础轨迹（r-032）
+### (h) 已获模式 + 显式 hold，不静默回落预设轨迹
 
 跟踪节点记录**是否已获目标**（首次成功采用参考时置位，并记最后有效参考）。参考来源三分：
 
@@ -75,7 +75,7 @@ episode 结束判定**收敛到唯一函数** `classify_episode_outcome(...)`：
 
 诊断：跟踪状态话题每拍发 JSON（含获标 / 冻结 / 来源 / 新鲜度 / 偏移是否应用与限幅 / 安全层是否介入），非 ABI、非命令者。
 
-### (j) 地面 odom：源采样时刻 = 发布时刻（仅新样本发布，不静默外推，r-039）
+### (j) 地面 odom：源采样时刻 = 发布时刻（仅新样本发布，不静默外推）
 
 - 记录**源样本时刻**；仅当**有新样本**时才发布里程计 / TF，消息时间戳 = 源样本时刻。
 - **不用当前时刻冒充测量时刻**；**不引入**任何静默外推。TF 连续性由「源率 = 里程计率」承载；无新样本时**停发**里程计 / TF 并以有效性标志显式表达（与「缺变换即显式错误」的惯例一致）。
@@ -107,7 +107,7 @@ episode 结束判定**收敛到唯一函数** `classify_episode_outcome(...)`：
 - **新增带时间字段的冻结 9 消息承载 RTF** —— 被否：违 ABI 与唯一执行口语义；RTF / 起止仅落 run 产物即可。
 - **继续用接收 `now` 判参考年龄** —— 被否：旧包重放会"变新鲜"，源时间语义丢失。
 - **目标门继续 1 s 且不检 confidence** —— 被否：与契约（0.5 s + confidence）不一致。
-- **获后失参考仍回落基础八字** —— 被否：正是「获后故障退回八字」的病灶。
+- **获后失参考仍回落预设轨迹** —— 被否：正是「获后故障退回预设轨迹」的病灶。
 - **offset 永久叠加** —— 被否：会掩盖真实安全约束、追逐旧目标。
 - **地面 odom 用显式速度外推到当前时刻** —— 被否：把缓存位置重新包装成当前测量，`age` 又趋 0。
 - **只订阅 `/agc/scenario/reset` 服务调用清历史** —— 被否：缺可靠时序。
@@ -130,5 +130,5 @@ episode 结束判定**收敛到唯一函数** `classify_episode_outcome(...)`：
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics) / [#namespace](0020-package-boundaries-and-runtime-topology.md#namespace) / [#params](0020-package-boundaries-and-runtime-topology.md#params) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
-- 相关决策：[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与覆盖矩阵）、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态锁存）、[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（复位事务）、[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（真值派生感知）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）
+- 相关决策：[实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与覆盖矩阵）、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态锁存）、[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（复位事务）、[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（真值派生感知）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）
 

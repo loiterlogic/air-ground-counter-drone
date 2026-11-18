@@ -1,16 +1,5 @@
 """obs / action 版本化机制。
-
-引入 `obs_version`、归一化统计与 checkpoint 元数据；**旧版本可回放**。
-
-原则：
- * **不**静默改冻结接口（契约 [#messages](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#messages)）；观测语义变更须
- **新版本号**（旧版本 `v1` 的定义**永久保留**，不原地改）；
- * obs **维度扩展**（目标方位 / 相对速度 / 观测年龄）依 的策略职责裁定 —— 本模块只落**机制**、
- **留位**（`register` 可追加新版本），**不**在本段定扩展维度；
- * 动作语义**沿用** [ADR-0004](../../../docs/adr/0004-ground-control-rl-primary-and-nav2-safety.md#top)
- 已修约定（符号 / 量纲），**不**回退。
-
-`v1` = 冻结的观测（`agc_rl.interface.build_observation`）——本模块**引用**该配置文件构造，**不**复制其定义。
+引入 `obs_version`、归一化统计与 checkpoint 元数据；**旧版本可回放**。 见 ADR-0004。
 """
 
 import datetime
@@ -29,7 +18,7 @@ ACTION_KIND = 'discrete'
 
 
 class ActionSpaceDescriptor:
-    """离散动作空间描述（沿用 [ADR-0004](../../../docs/adr/0004-ground-control-rl-primary-and-nav2-safety.md#top)）。"""
+    """离散动作空间描述（沿用 [ADR-0004](../../../docs/adr/0004-ground-control-stack-and-shared-control-lib.md#top)）。"""
 
     def __init__(self, n_actions=interface.N_ACTIONS, names=None):
         self.kind = ACTION_KIND

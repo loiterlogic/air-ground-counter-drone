@@ -10,7 +10,7 @@
  纪律与 [`scripts/tools/episode_runner.py`](../tools/episode_runner.py) 的 `_reap_process_group` 同源：
  **只**回收本 run 的进程组（`start_new_session=True`），不按裸名匹配、不杀其它会话。
  3. **人话错误** —— 统一的 `[run_demo] 错误：…` + 建议行，绝不把 Python 栈丢给使用者。
- 4. **证据落点** —— `experiments/demo/<timestamp>/`（ADR-0006 campaign=demo）。
+ 4. **证据落点** —— `experiments/demo/<timestamp>/`（实验产物规范 campaign=demo）。
 
 不做：不 source 环境（由 `run_demo.sh` 负责）、不写 `/agc/ground/cmd_vel`、不写模型位姿
 （[唯一执行口](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#execution-port)）。
@@ -102,7 +102,7 @@ def now_iso():
 
 
 def stamp_dir():
-    """`YYYYmmdd-HHMMSS`（本地时区）——演示产物目录名（ADR-0006 的 <timestamp>）。"""
+    """`YYYYmmdd-HHMMSS`（本地时区）——演示产物目录名（实验产物规范 的 <timestamp>）。"""
     return time.strftime('%Y%m%d-%H%M%S', time.localtime())
 
 

@@ -353,7 +353,7 @@ def test_footprints_replace_boxes_as_the_map_input():
     assert 'onFootprints' in adapter, '必须有足迹点消费回调'
     # 逐点落格的关键形态：点坐标直接除格宽取格，不经过任何包络。
     #
-    # **ADR-0040 起格宽是证据层分辨率**（`fres`），不是规划层的 `res_` ——
+    # **ADR-0035 起格宽是证据层分辨率**（`fres`），不是规划层的 `res_` ——
     # 0.5 m 只是规划消费格式，证据累积在 0.25 m 上。因此这里断言**意图**
     # （逐点 floor 取整）而不是某个变量名：变量名会随分层调整而变，
     # "不得先求包络再栅格化"才是要守的性质。
@@ -361,7 +361,7 @@ def test_footprints_replace_boxes_as_the_map_input():
         '足迹点必须逐点落格，并使用统一 worldToGrid 几何函数')
     assert 'worldToGrid(p.y, oy_, fres)' in adapter, (
         'y 方向同样必须逐点使用统一落格函数')
-    # 落格用的格宽必须是**证据层**分辨率（ADR-0040）：若仍是规划层的 res_，
+    # 落格用的格宽必须是**证据层**分辨率（ADR-0035）：若仍是规划层的 res_，
     # 说明证据层没有真的变细，0.5 m 的分辨率上限原样回来了。
     assert 'const double fres = perception_resolution_;' in adapter, (
         '逐点落格必须用证据层分辨率（perception_resolution_），'

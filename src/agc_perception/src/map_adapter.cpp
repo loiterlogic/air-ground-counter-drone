@@ -1,36 +1,5 @@
-// map_adapter —— 场景地图适配器（修订）
-//
-// 发布 /agc/map（nav_msgs/OccupancyGrid，world 系，latched）：
-// 0 = free / 100 = occupied / 1–99 = 量化占据概率 / -1 = unknown（ADR-0035 (c)）。
-// 另发布 /agc/map/version_hash（std_msgs/String，latched）、/agc/map/update_seq（std_msgs/UInt64，latched）
-// 与 /agc/map/valid（Bool，latched）。
-//
-// 地图内容身份与单调更新序号（评审风险 ；见 ADR-0007）：
-// * **内容身份 hash**（agc/map/version_hash 的内容）= FNV-1a(frame_id, 障碍源版本, 场景版本,
-// resolution, width, height, origin_x, origin_y, data) —— **不只** data 字节串：相同 data 在
-// 不同几何 / 源版本下身份**不同**（消除「同 data 可代表不同地图」）。
-// * **单调更新序号** update_seq_（agc/map/update_seq）：初始 0，**仅**在实质重建（栅格内容或身份
-// 改变）时 +1；与内容 hash **分别**可查询（诊断，非 ABI）。
-// * **等价判定**按**真实 raster**：把候选有效障碍集合**实际栅格化**，与当前栅格**逐字节比较**；
-// 相等即内容等价（不重建、不发布、序号不变），不同即采用 + 序号递增。真实 raster 相等是
-// **精确等价**、天然**不欠包**（边缘跨格必被捕获），**弃用**原 `sameObstacles` 的分辨率分箱 +
-// 固定 0.1 yaw 容差（不保证边缘跨格后栅格相同）。
-//
-// 障碍内容（感知地图模式）：/agc/map 内容**完全来自** `/agc/obstacle_footprints`
-// 的足迹点经 log-odds 累积的证据（ADR-0035 (b)），不加载静态先验，不设两源回退分支。
-// * 静态先验与动态轨集合（`static_prior_` / `live_` / `unknown_idx_`）已**整体退役**：
-// 它们在改成 log-odds 累积后不再决定任何栅格内容，只余诊断计数。
-// * 证据单位 = **每格每帧一次**（同一格在同一帧内最多一次 hit、一次 miss）：
-// 否则证据强度取决于像素采样密度而不是时序观测，边缘格会在门限两侧反复翻转。
-// * 空数组 = 本拍无新观测（契约），仍刷新源时效。
-//
-// /agc/map/valid = geometry_ok_ && knowledge_current：
-// 只有「收到过 /agc/obstacles 且源静默 ≤ source_max_age_s_」才为 true；
-// 知识不新鲜时照常发布当前栅格（可能开洞），只是 valid=false（不恒 true、不静默陈旧）。
-//
-// 分层语义（数据契约）：本节点承载 costmap 的 **static / obstacle** 语义；
-// **inflation / voxel** 层与 costmap 组装归 ****。 **不引入** nav2_map_server /
-// nav2_costmap_2d 运行时进程（仅对齐其数据/格式约定）。相同障碍去重，避免融合噪声引发重规划风暴。
+// map_adapter —— 感知地图适配：证据层 → 规划层派生与发布。
+// 见 ADR-0035。
 
 #include <yaml-cpp/yaml.h>
 
@@ -134,7 +103,7 @@ public:
     cell_meta_pub_ = create_publisher<agc_msgs::msg::PerceptionCellMeta>(
       cell_meta_topic_, latched);
 
-    // ---- 多分辨率：证据层 / 规划层（ADR-0040）----
+    // ---- 多分辨率：证据层 / 规划层（ADR-0035）----
     // **为什么要分两层**：`dense_map` 的障碍是 box 0.6–1.2 m、cylinder r 0.25–0.40 m，
     // 而 `/agc/map` 只有 0.5 m 格 ⇒ 一个小圆柱只覆盖 1–2 格，边界点稍微偏移就让
     // 相邻格被占据。面积比已从 1.801 降到 1.230，误覆盖率却仍是 0.668 —— 剩余误差
@@ -176,7 +145,7 @@ public:
     }
     // ---- 规划风险图（ADR-0041，temp.md 方向四 C）----
     // `/agc/map` 输出风险分档而不是裸占据：几何占据 + 米制膨胀共同决定通行性。
-    // 关掉它（false）就退回 ADR-0040 的裸占据输出 —— 仅用于对照，主链默认开启。
+    // 关掉它（false）就退回 ADR-0035 的裸占据输出 —— 仅用于对照，主链默认开启。
     // 逐点不确定度门控（ADR-0042）：σ 超过 ratio×格宽的点不进 hit 证据。
     // 0 = 关闭（退回"所有点一视同仁"的旧口径，仅用于对照）。
     sigma_reject_ratio_ = declare_parameter<double>("sigma_reject_ratio", 0.5);
@@ -350,7 +319,7 @@ private:
     if (!std::isfinite(sy_) || sy_ <= 0.0) {bad << "size_y=" << sy_ << " ";}
     if (!std::isfinite(ox_)) {bad << "origin_x=" << ox_ << " ";}
     if (!std::isfinite(oy_)) {bad << "origin_y=" << oy_ << " ";}
-    // **多分辨率整数倍**（ADR-0040）：证据层分辨率必须是规划层的整数分之一。
+    // **多分辨率整数倍**（ADR-0035）：证据层分辨率必须是规划层的整数分之一。
     // 非整数倍（如 0.5/0.2 = 2.5）会让聚合重复计入或漏计，且错位随坐标漂移 ——
     // 那种错误在指标上只表现为"偶发边界误差"，极难归因。宁可拒绝启动。
     if (std::isfinite(res_) && res_ > 0.0 && std::isfinite(perception_resolution_) &&
@@ -415,7 +384,7 @@ private:
     // 同帧互斥就失效了）。`markStale` 仍在本帧末尾调用 —— 它用同一个 frame_idx。
     accum_.beginFrame(++frame_idx_);
 
-    // **证据层尺寸**（ADR-0040）：hit/carve/衰减全部在证据分辨率上记账，
+    // **证据层尺寸**（ADR-0035）：hit/carve/衰减全部在证据分辨率上记账，
     // 规划层的尺寸只在 `rebuild` 里出现。
     if (!perceptionGeometry()) {return;}
     const int width = perception_geo_.fine_width;
@@ -954,7 +923,7 @@ private:
     }
     last_trusted_r_ = user_max;
 
-    // **证据层格坐标**（ADR-0040）：射线在证据层上遍历，负证据落在证据格上。
+    // **证据层格坐标**（ADR-0035）：射线在证据层上遍历，负证据落在证据格上。
     const double fres = perception_resolution_;
     const int cx = agc_perception::worldToGrid(cam_gx, ox_, fres);
     const int cy = agc_perception::worldToGrid(cam_gy, oy_, fres);
@@ -1165,7 +1134,7 @@ private:
   // 累积层的惰性初始化（两个订阅者共用；尺寸必须从**几何参数**算，
   // 不能用 grid_.width/height —— 首帧时它还是 0，会建成 0×0 空层）。
   //
-  // **ADR-0040 起累积层建在证据分辨率上**（`perception_geo_`），不再是规划分辨率：
+  // **ADR-0035 起累积层建在证据分辨率上**（`perception_geo_`），不再是规划分辨率：
   // 0.5 m 只是规划消费格式，不再同时承担感知表达。
   void ensureAccum()
   {
@@ -1262,7 +1231,7 @@ private:
       // **不是**稳定性 p99 的手段 —— `perception_quality.py` 把 1–99 一律算 unknown，
       // 只有 99/中间值 ↔ 100 的跨门限翻转才影响该指标。
       //
-      // **ADR-0040**：量化在**证据层**做（在派生之前）。理由：deadband 的作用是
+      // **ADR-0035**：量化在**证据层**做（在派生之前）。理由：deadband 的作用是
       // 减少"同一概率附近来回微调"引起的消息更新；若放到派生之后，证据层的
       // 微调会先改变 max-pool 结果、再被量化，等于让量化无法抑制它。
       const int step = std::max(1, std::min(99, publish_deadband_));
@@ -1287,7 +1256,7 @@ private:
       // 评价必须能在它上面做，而不是永远只看 0.5 m 的派生结果。
       // 拷贝到成员缓冲（不 move）：下面派生还要读它。
       evidence_snapshot_ = fine;
-      // **派生规划层**（ADR-0040）：max-pool + 保守四态合并，尺寸回到 0.5 m。
+      // **派生规划层**（ADR-0035）：max-pool + 保守四态合并，尺寸回到 0.5 m。
       std::vector<int8_t> occupied_grid =
         agc_perception::planningSnapshot(perception_geo_, fine);
       // ---- 规划风险图（ADR-0041，temp.md 方向四 C）----
@@ -1688,7 +1657,7 @@ private:
   double rate_hz_{2.0};
   double source_max_age_s_{1.0};
   double res_{0.5}, sx_{0.0}, sy_{0.0}, ox_{0.0}, oy_{0.0};
-  // ---- 多分辨率（ADR-0040）----
+  // ---- 多分辨率（ADR-0035）----
   // `res_` 是**规划层**分辨率（= 地图文件的 `resolution`，`/agc/map` 的
   // `info.resolution`，契约不变）。`perception_resolution_` 是**证据层**分辨率，
   // 累积与 carving 全部在它上面做；规划层由它派生。

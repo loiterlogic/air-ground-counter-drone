@@ -86,7 +86,7 @@ capture 场景里里程碑若先锁存终态，状态即离开接近态、交火
 
 <a id="terminal-semantics"></a>
 
-- 阶段划分：**阶段 A = 跟踪**；**阶段 B = 拦截**（本轮启用阶段 B）。
+- 阶段划分：**阶段 A = 跟踪**；**阶段 B = 拦截**。
 - 地面任务**跟踪**终态统一为 `TRACKING_SUCCESS`（"抵近并持续跟踪"）；**不得**表述为"拦截完成"。
 - **拦截达成**终态为 **`INTERCEPT_CONFIRMED`**（阶段 B 启用，见
   [ADR-0011](0011-interception-and-fire-control.md#top)），由 `reason_code` 区分方式：

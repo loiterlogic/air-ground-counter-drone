@@ -11,17 +11,17 @@ accepted（2026-11-02）
 
 ### (a) 入库范围
 
-`src/`、`scripts/`、`docs/`、`.agents/`、`.coordination/`（规则与当前交接状态）、`GLOSSARY.md`、`AGENTS.md`、`toolchain/README.md`、模型资产（如 `wheel.stl`）。
+`src/`、`scripts/`、`docs/`、`.agents/`、`.coordination/`（规则与当前交接状态）、`AGENTS.md`、`toolchain/README.md`、模型资产（如 `wheel.stl`）。
 
 ### (b) 实验产物只留本机
 
 - `experiments/*` 只放行 `experiments/README.md` 与各 campaign 的 `README.md`。
-- `config/`、`metrics/`、`bag/`、`log/`、`figures/`、`_archive/` 不入 git；证据靠 manifest 与本地归档复核（[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)）。
+- `config/`、`metrics/`、`bag/`、`log/`、`figures/`、`_archive/` 不入 git；证据靠 manifest 与本地归档复核（[实验产物规范](../conventions/实验产物规范.md#top)）。
 - 理由：run 产物含机器指纹与绝对路径，体积大、二进制不可 diff。
 
 ### (c) 不入库的其它内容
 
-- 编辑器工作流（`.trae/`）、本机参考树（`reference/`、`refs/`）、`docs/paper/`、`docs/temp/`、`scripts/temp/`。
+- 编辑器工作流（`.trae/`）、本机参考树（`reference/`、`refs/`）、`docs/temp/`、`scripts/temp/`。
 - 私人材料与逐轮过程物；`.gitignore` 用精确规则排除，不得 `git add -f` 静默提交。
 
 ### (d) 退役物只删除
@@ -55,5 +55,5 @@ accepted（2026-11-02）
 ## 参考
 
 - 操作规则：[目录与命名规范 #publishing](../conventions/目录与命名规范.md#publishing)
-- 实验产物：[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)
+- 实验产物：[实验产物规范](../conventions/实验产物规范.md#top)
 - 文档载体：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)

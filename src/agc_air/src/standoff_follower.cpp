@@ -1,9 +1,5 @@
-// standoff_follower —— 对目标**常开** standoff 跟踪
-//
-// 契约 [硬约束] ：无人机对目标的跟踪**常开**（非可选），保持安全间距（不紧贴），
-// 目的是不丢失目标；目标须在时间窗内新鲜且 confidence 达标，**过期即冻结**。
-// 行为对齐旧 `air_follow` 的**距离带策略**（WHAT）；实现为全新重写（HOW 不继承）。
-// 输出 `/agc/air/tracking_ref`，**覆盖**基础轨迹参考（由 trajectory_tracker 执行覆盖）。
+// standoff_follower —— 对目标**常开** standoff 跟踪。
+// 契约 [硬约束] ：无人机对目标的跟踪**常开**（非可选），保持安全间距（不紧贴）。
 
 #include <algorithm>
 #include <chrono>

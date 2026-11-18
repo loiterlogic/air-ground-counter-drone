@@ -1,7 +1,5 @@
-// agc_control/trajectory_generators.cpp —— 轨迹生成器插件实现
-//
-// 恒速保证：周期轨迹按弧长参数化——先建 s(θ) 表（梯形积分），再对给定 s 反解 θ，
-// 使 |dp/dt| ≡ speed（真八字全程恒速、无加减速）。
+// agc_control/trajectory_generators.cpp —— 轨迹生成器插件实现。
+// 恒速保证：周期轨迹按弧长参数化——先建 s(θ) 表（梯形积分），再对给定 s 反解 θ。
 
 #include "agc_control/trajectory_generators.hpp"
 
@@ -185,30 +183,6 @@ Eigen::Vector3d HelicalTrajectory::d2p_dtheta2(double th) const
   return {-radius_ * std::cos(th), -radius_ * std::sin(th), 0.0};
 }
 
-// ---------------------------------------------------------------- 真八字（Gerono）
-
-void Figure8Trajectory::configure(ParamReader & params)
-{
-  rx_ = params.getDouble("rx", 15.0);
-  ry_ = params.getDouble("ry", 9.0);
-  ParametricTrajectory::configure(params);
-}
-
-// x = cx + rx·sinθ；y = cy + ry·sinθ·cosθ（= (ry/2)·sin2θ）
-Eigen::Vector3d Figure8Trajectory::position(double th) const
-{
-  return {center_.x() + rx_ * std::sin(th),
-    center_.y() + ry_ * std::sin(th) * std::cos(th), height_};
-}
-Eigen::Vector3d Figure8Trajectory::dp_dtheta(double th) const
-{
-  return {rx_ * std::cos(th), ry_ * std::cos(2.0 * th), 0.0};
-}
-Eigen::Vector3d Figure8Trajectory::d2p_dtheta2(double th) const
-{
-  return {-rx_ * std::sin(th), -2.0 * ry_ * std::sin(2.0 * th), 0.0};
-}
-
 // ---------------------------------------------------------------- 悬停
 
 void HoverTrajectory::configure(ParamReader & p)
@@ -271,6 +245,5 @@ Reference StepTrajectory::sample(double t) const
 PLUGINLIB_EXPORT_CLASS(agc_control::LinearTrajectory, agc_control::TrajectoryGenerator)
 PLUGINLIB_EXPORT_CLASS(agc_control::CircularTrajectory, agc_control::TrajectoryGenerator)
 PLUGINLIB_EXPORT_CLASS(agc_control::HelicalTrajectory, agc_control::TrajectoryGenerator)
-PLUGINLIB_EXPORT_CLASS(agc_control::Figure8Trajectory, agc_control::TrajectoryGenerator)
 PLUGINLIB_EXPORT_CLASS(agc_control::HoverTrajectory, agc_control::TrajectoryGenerator)
 PLUGINLIB_EXPORT_CLASS(agc_control::StepTrajectory, agc_control::TrajectoryGenerator)

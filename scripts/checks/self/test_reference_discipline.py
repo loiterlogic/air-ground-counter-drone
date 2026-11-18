@@ -87,7 +87,7 @@ FORBIDDEN = (
     # ADR 引用只认现行编号：对应 ADR 文件存在即可解析；
     # 旧体系编号与合并关系由 git 回答，不保留映射表（ADR-0050）。
     # 「真源」：**代码/配置里禁**（是口语指代）。文档里的「契约真源」「单一真源」是
-    # 项目专有名词（GLOSSARY 定义），不是口语，故不在此列。
+    # 项目专有名词，不是口语，故不在此列。
     (r'真源', '「真源」'),
 )
 
@@ -98,7 +98,7 @@ DOC_FORBIDDEN = tuple(
 # 允许的契约条目引用形式：契约没有 ADR 时，用硬约束锚点而非 C1/C10。
 CONTRACT_ANCHOR_RE = re.compile(r'docs/adr/0020-[a-z-]+\.md#hc-\d+|#hc-\d+')
 
-# 数据标识豁免：`experiments/` 下的批次目录名是产物落点（ADR-0006），不是决策引用。
+# 数据标识豁免：`experiments/` 下的批次目录名是产物落点（实验产物规范），不是决策引用。
 DATA_PATH_RE = re.compile(r"experiments/|'experiments'|\"experiments\"")
 # 路径形态豁免：`task/<ID>/round-N/` 这类**目录名**是文件系统事实，不是"轮次编号引用"。
 # 判据：`round-N` 后紧跟 `/`（目录分隔）或出现在 `(...)` 链接目标里。
@@ -255,7 +255,7 @@ def _iter_scannable_files():
                 rel = p.relative_to(ROOT).as_posix()
                 if _scannable(rel):
                     files.append(rel)
-    for rel in ('run_demo.sh', '.gitignore', 'AGENTS.md', 'GLOSSARY.md', 'README.md'):
+    for rel in ('run_demo.sh', '.gitignore', 'AGENTS.md', 'README.md'):
         if (ROOT / rel).is_file() and _scannable(rel):
             files.append(rel)
     # 协作台账：2026-11-07 起纳入零容忍（原为豁免区）。
@@ -381,7 +381,7 @@ def test_adr_references_resolve():
     files = []
     for base in ('src', 'scripts', 'lib', 'docs'):
         files += [p for p in (ROOT / base).rglob('*') if p.is_file() and not _is_excluded(p)]
-    files += [ROOT / 'AGENTS.md', ROOT / 'GLOSSARY.md', ROOT / 'README.md', ROOT / 'run_demo.sh',
+    files += [ROOT / 'AGENTS.md', ROOT / 'README.md', ROOT / 'run_demo.sh',
               ROOT / '.gitignore']
     for p in files:
         try:

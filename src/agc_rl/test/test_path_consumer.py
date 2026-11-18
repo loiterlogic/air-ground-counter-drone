@@ -1,13 +1,5 @@
 """G2 判据：路径消费的五类质量门、限界最近点与前视参考（golden tests）。
-
-判据对应 [ADR-0013 (k)(l)](../../../docs/adr/0013-ground-planning-path-contract.md#top) 与
-[ADR-0013](../../../docs/adr/0013-ground-planning-path-contract.md#top) (c)：
-
-* 五类质量门（从未收到 / 空 / 单点 / 帧不一致 / 过期）各自独立拒绝，不得合并成一句"无效"；
-* 过期用**源 stamp 与仿真时钟之差**判定，`age < 0`（stamp 在未来，reset 时跳）也拒绝；
-* 限界最近点在**折返路径**上不得选到后段；
-* 前视参考沿弧长前进，不越过末端；
-* 路径末端与 goal 不一致时**不得**判为可跟踪（禁止隐性 goal-only）。
+五类质量门（从未收到 / 空 / 单点 / 帧不一致 / 过期）各自独立拒绝，不得合并成一句"无效"。 见 ADR-0013。
 """
 
 from agc_rl import path_consumer as pc

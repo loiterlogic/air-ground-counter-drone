@@ -1,7 +1,5 @@
-// nadir_geometry 纯几何单测（L2，不启 ROS / 不启仿真）
-//
-// 覆盖：像素→地面平面求交、机体姿态（yaw / roll / pitch）对投影的影响、
-// 朝上射线失效、连通域→OBB 聚合、以及内参与 PinholeCameraModel 的一致性口径。
+// nadir_geometry 纯几何单测（L2，不启 ROS / 不启仿真）。
+// 覆盖：像素→地面平面求交、机体姿态（yaw / roll / pitch）对投影的影响、。
 
 #include <cmath>
 #include <cstdio>

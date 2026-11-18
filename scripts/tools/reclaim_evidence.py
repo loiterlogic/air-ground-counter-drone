@@ -9,7 +9,7 @@ experiments 4.2 G / 2 100+ run 目录、log 7.1 G / 430+ 目录。`scripts/tools
 
 本脚本把策略变成**可执行判据**：哪些可回收、哪些**不可删**、怎么复核。
 
-## 判定规则（ADR-0006 的产物保留策略，逐条可判定）
+## 判定规则（实验产物规范 的产物保留策略，逐条可判定）
 
 一个 run 目录**可回收**，当且仅当它命中以下任一规则，**且**不命中任何「不可删」条件：
 
@@ -23,7 +23,7 @@ experiments 4.2 G / 2 100+ run 目录、log 7.1 G / 430+ 目录。`scripts/tools
 
 **不可删清单**（任何规则都不得越过）：
 
-1. **被文档引用**：`docs/`、`README.md`、`AGENTS.md`、`GLOSSARY.md`、`tests/`、`scripts/`
+1. **被文档引用**：`docs/`、`README.md`、`AGENTS.md`、`tests/`、`scripts/`
    里出现过该 run 路径（`experiments/<campaign>/<run_id>`）→ 证据链的一部分，删了即断链。
 2. **在不可删 campaign 里**：`experiments/_archive/`（不可变归档）、`w6-task-eval/`（验收证据）。
 3. **带完整证据链**：同时有 `metrics/summary.json` **和** `config/scene_manifest.json`
@@ -46,7 +46,7 @@ python3 scripts/tools/reclaim_evidence.py --json OUT.json # 把清单落盘（�
 * **默认 dry-run**：不加 `--apply` 一个文件都不删（`--dry-run` 与缺省等价，可显式写）。
 * **先算后删**：先完整算出清单与总大小并打印，`--apply` 才执行；删除按目录粒度、逐条打印。
 * **不猜**：读不到的 `result.json` / 缺字段 → 归入"未完成"，与显式 `failed` 同列（如实标注）。
-* **不碰归档**：`experiments/_archive/` 是 ADR-0006 的不可变归档，永不回收。
+* **不碰归档**：`experiments/_archive/` 是 实验产物规范 的不可变归档，永不回收。
 """
 
 import argparse
@@ -68,7 +68,7 @@ AUTHORIZED_CAMPAIGNS = ('demo', 'w7-rl-b')
 PROTECTED_CAMPAIGNS = ('_archive', 'w6-task-eval')
 
 # 文档 / 代码里出现 run 路径即视为「被引用」→ 不可删（不可删清单第 1 条）。
-REFERENCE_ROOTS = ('docs', 'tests', 'scripts', 'src', 'README.md', 'AGENTS.md', 'GLOSSARY.md')
+REFERENCE_ROOTS = ('docs', 'tests', 'scripts', 'src', 'README.md', 'AGENTS.md')
 
 def _size(path):
     """目录 / 文件字节数（读不到按 0，不因单个坏链接中断整轮）。"""

@@ -33,7 +33,7 @@ accepted（2026-11-02）
 
 ### (e) 启动期 lifecycle 预热与 bond 时序
 
-**根因两层**：① Nav2 lifecycle manager 的 `change_state` 走 `nav2_util::ServiceClient`，默认**无限超时**，本机 DDS 发现存在「首个服务调用超时」特性 → manager 在节点服务尚未完成发现时发起 configure 会**永久阻塞**，后续 activate 永不发生；② 节点侧在 **configure** 就建 bond 并开始 4 s 心跳超时，而 manager 只在 **activate** 才建其侧 bond，configure→activate 间隔 > 4 s（manager 卡住时必然如此）即触发 broken → `on_bond_broken` 失效停机。
+本机 DDS 发现存在「首个服务调用超时」特性；lifecycle manager 的 `change_state` 默认无限超时，会在节点服务尚未完成发现时永久阻塞，后续 activate 永不发生。
 
 现口径：
 

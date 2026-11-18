@@ -1,14 +1,5 @@
 """场景配置不变量（ADR-0014）——纯配置层测试，不启仿真。
-
-守护的 bug 类别：**配置自相矛盾导致结局永不可达**。
-实例：`capture_adjudicator.interception_authorized: true`（授权开火）但
-`task_manager.tracking_milestone_is_terminal` 仍为 `true` → 跟踪里程碑先进终态，
-交火窗口（GROUND_APPROACH）被关闭 → `INTERCEPT_CONFIRMED/CAPTURE_NET` **永不发生**
-（实测 s08 协同臂 20/20 落 `TRACKING_SUCCESS`、`pass=false`）。
-
-测试对象是配置文件文件（`config/scenarios.yaml` + `config/base.yaml`），
-与 `main.launch.py` 的 `assertions()` 共用同一判据（此处做**全场景**静态扫描，
-启动时只校验当前场景）。
+守护的 bug 类别：**配置自相矛盾导致结局永不可达**；见 ADR-0014。
 """
 
 import os
@@ -749,14 +740,14 @@ def test_flight_altitude_assertions_pass_for_all_scenes():
 #
 # 背景：`docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory` 在
 # 17:12 就写死了硬规则（用户原话「各种无人机固定轨迹是用来确定之前流程的，反无人机场景
-# 直接禁止使用」），但**从未落地**：`air.yaml` 仍是 `Figure8Trajectory`，
+# 直接禁止使用」），但**从未落地**：`air.yaml` 曾默认选预设运动轨迹（该插件已退役），
 # `scenarios.yaml` 零覆盖，且没有任何测试守护。
-# 后果：已退役的 `air_fusion` 路径长期靠「八字偶然扫进量程」看见目标（占空比 42%），
+# 后果：已退役的 `air_fusion` 路径长期靠「预设轨迹偶然扫进量程」看见目标（占空比 42%），
 # 把一条**已被否决**的机制当成了主线依赖。
 #
 # 本测试把该规则变成可执行判据。**注意它的适用边界**（写在这里以免误读）：
 # * 规则针对**反无人机（counter-UAV）场景**的己方机参考来源；
-# * `Figure8Trajectory` 等预设轨迹**插件本身保留**（流程验证 / 回归基线仍可用），
+# * 预设轨迹插件（linear / circular / helical / step）**保留**（流程验证 / 回归基线仍可用），
 # 禁止的是「在反无人机场景里把它选为参考来源」；
 # * 用户已裁定搜索能力取消、主线转真值目标指示 ——
 # 因此本测试的**要求方向**是「显式声明」，不是「必须用 Hover」。
@@ -779,7 +770,7 @@ _COUNTER_UAV_SCENE_PREFIX = 's'
 def _is_counter_uav_scene(scene_id, scene_cfg):
     """反无人机场景判定：`sNN_*` 命名族 + 未被显式标注为流程验证。
 
- 规范 规范：「新增流程验证场景（需要八字/圆周等预设轨迹做基线）：可以选预设插件，
+ 规范：「新增流程验证场景（需要圆周等预设轨迹做基线）：可以选预设插件，
  但**场景名与产物必须标注**其用途是流程验证」。
  ⇒ 显式标注位 = `params.run_logger.usage` 或场景级 `usage` 字段，值为 `flow_validation`。
     """
@@ -804,8 +795,8 @@ def test_counter_uav_scenes_declare_non_motion_trajectory():
     """反无人机场景必须**显式声明**一个"不产生运动"的兜底轨迹插件。
 
  为什么这条重要（实测证据，不是理论洁癖）：
- `Figure8Trajectory` 作为兜底时，一旦 `tracking_ref` 超时 0.5 s，飞机会按八字飞走。
- 在 `air_fusion` 路径下这曾表现为「八字偶然扫进量程 → 看见一帧 → 长期 TIMEOUT」，
+ 此前用预设运动轨迹作兜底时，一旦 `tracking_ref` 超时 0.5 s，飞机会按预设轨迹飞走。
+ 在 `air_fusion` 路径下这曾表现为「预设轨迹偶然扫进量程 → 看见一帧 → 长期 TIMEOUT」，
  把任务成败绑在一个**已被用户否决**的机制上（`20261103-n1-stag70` 三次全败）。
     """
     scenarios, _base = _load()
@@ -853,13 +844,13 @@ def test_flow_validation_scene_may_use_preset_trajectory():
     # 构造一个显式标注为流程验证的合成场景，验证判定函数确实放行
     fake = {'usage': 'flow_validation',
             'params': {'trajectory_tracker': {'trajectory_plugin':
-                'agc_control/Figure8Trajectory'}}}
-    assert not _is_counter_uav_scene('s99_figure8_flow', fake), (
+                'agc_control/CircularTrajectory'}}}
+    assert not _is_counter_uav_scene('s99_preset_flow', fake), (
         '显式 usage=flow_validation 的场景应被排除在反无人机规则之外')
     # 同一场景去掉标注后必须重新落入规则范围
     fake2 = dict(fake)
     fake2.pop('usage')
-    assert _is_counter_uav_scene('s99_figure8_flow', fake2), (
+    assert _is_counter_uav_scene('s99_preset_flow', fake2), (
         '去掉 usage 标注后必须重新受规则约束（否则标注就成了万能豁免）')
 
 

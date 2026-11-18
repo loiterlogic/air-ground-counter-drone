@@ -1,16 +1,6 @@
-// agc_control/lqr_controller.hpp —— LQR 控制器插件（pluginlib）
-//
+// agc_control/lqr_controller.hpp —— LQR 控制器插件（pluginlib）。
 // 被控对象取位置环等效双积分器：ẍ = u（u 为加速度指令）。
-// 误差状态 x = [e_p; e_v]（参考 − 实际），误差动态 ẋ = A x + B(ẍ_ref − u)。
-// 增益由**离散代数 Riccati 方程（DARE）**迭代求解，u = ẍ_ref + K·x（ref.acc 即前馈）。
-// 与执行器解耦：输出为世界系加速度，air / ground 各自转执行量（ADR-0004）。
-//
-// （数值模型暴露与配置合法性启动校验，见 ADR-0009）：
-// - **精确离散化**：Ad = I + A·dt + 0.5·A²·dt²（本 A 幂零 → 高阶项为零 → 恰为精确）；
-// Bd = [[0.5·dt²·I],[dt·I]]（补上位置的 0.5·dt² 项，**精确**）；
-// - DARE 迭代记录**残差**与**收敛性**，未收敛 / 非有限增益 → **抛错**（配置失败，**不**静默使用）；
-// - `q_pos/q_vel/r/dt/tol/max_iter` **集中校验**（非正 / 非有限一律**拒绝**，**不**静默兜底）；
-// - 只读诊断（`converged` / `residual` / `iterations` / `dt` / `appliedFrequencyHz`）**非** ABI。
+// 见 ADR-0004、ADR-0009。
 
 #pragma once
 

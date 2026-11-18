@@ -40,8 +40,7 @@ DDS 发现范围与传输的**唯一决定点**是 `scripts/demo/dds_transport.p
 
 显式覆盖：`AGC_DDS_TRANSPORT_POLICY=auto|localhost-udp|subnet-shm|subnet-udp`。
 
-调用方：`run_demo.sh`、`scripts/demo/start.py`、`scripts/demo/doctor.py`、
-`scripts/tools/episode_runner.py`、`scripts/run/run_smoke.py`、`src/agc_task/test/test_run_logger_mission_fco.py`。
+调用方清单与各入口的环境变量注入点见 [整链排障速查](../conventions/整链排障速查.md#top)，本篇不复述。
 
 <a id="no-trial"></a>
 ### (b) 判据不得靠"试发一条"

@@ -50,7 +50,7 @@ ADR-0041 的 99 环每侧 0.6 m ⇒ 每道缝被吃掉 1.2 m
 （固定种子 `20261114`，产物 yaml 是唯一来源）。
 
 与 `dense_map` 的**唯一变量是障碍密度**：同 100×100 m 作业区、同目标 `(0,0)`、
-同出生位 `车 (-34,-6) / 己方机 (-34,-2)`、同构件尺寸与高度档。
+同出生位 `车 (-40,-6) / 己方机 (-40,-2)`、同构件尺寸与高度档。
 
 ### (c) 最小中心距**按公式推导**，不靠"看着挺空"
 
@@ -83,28 +83,11 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 
 两者的 `expected_terminal` 当前都是 `MISSION_FAILED / TIMEOUT`。
 
-### (f) 整链实测结果与**不可复现**的如实登记
+### (f) 整链实测登记与**不可复现**的如实说明
 
-`sparse_scene`（`backend:=full`，GUI）曾到达 **`TRACKING_SUCCESS`**：车从 34.2 m 推进到 2.9 m，`collision_count = 0`，规划成功 53 次（31.6–33.9 m 路径），安全层有 `SLOW` / `STOP_COLLISION` 转换但**未绕过**。
+`sparse_scene`（`backend:=full`，GUI）曾到达 `TRACKING_SUCCESS`：车从 34.2 m 推进到 2.9 m、`collision_count = 0`、规划成功 53 次。**但同配置多次 run 出现 `TRACKING_SUCCESS` / `MISSION_FAILED` / `IDLE` 三种结果**，差异定位到起步 footprint 是否落在碰撞格（`start_collision` ⇒ 规划器正确拒绝）；同 seed 下起步状态为何不同**尚无足够证据定因**。
 
-**但同配置的多次 run 得到 `TRACKING_SUCCESS` / `MISSION_FAILED` / `IDLE` 三种结果**，因此单次成功**不足以**作为回归判据。差异定位到**起步 footprint 是否落在碰撞格**：
-
-| 核对项 | 失败 run | 成功 run |
-|---|---|---|
-| 参数快照 / `t_max_s` / `d_track_m` / 地图 / commit / seed | **逐字节相同** | **逐字节相同** |
-| 规划成功次数 | 4 | 53 |
-| 主要失败原因 | `start_collision`（起始 footprint 落在碰撞格）× 35、`goal_not_free`、`odom_valid_false` | `odom_stale`、`start_not_free` |
-
-规划器按「起点即碰撞」**正确拒绝**（1 ms 返回），于是一次都规划不出来，车推进不了 ⇒ 攒不满 dwell ⇒ 到时限判 `TIMEOUT`。**`TIMEOUT` 是下游症状，不是病因。**
-
-至于两次起步状态为何不同（同 seed、同出生位），**当前证据不足以定因**：失败 run 的 `odom_valid_ratio` 更低，提示起步阶段地图 / 里程计新鲜度更差、起点格被邻域膨胀覆盖的窗口更长。**这属未定位项，不得写成「已知原因」，也不得用「重跑一次就好」掩盖。**
-
-**如实解读（不得夸大）**：
-
-- 这一轮证明了「规划器 → 路径话题 → 既有消费者 → 车」整链**真的跑通了**，且车**实际绕过障碍**到达跟踪圈；
-- **不得**据此宣称 `dense_map` 也能过（两者几何不同，`dense_map` 仍是负例）；
-- **不得**据此宣称感知能力提升：`sparse_map` 只有 150 个障碍，感知压力远低于 `dense_map`；
-- `sparse_scene` 的 `expected_terminal` 仍是 `MISSION_FAILED`，与实测终态**不一致**，属**待裁定项**（未决 #1）。
+**如实解读**：整链「规划器 → 路径 → 消费者 → 车」确实跑通；**不得**据此宣称 `dense_map` 也能过（负例不变），也**不得**据此宣称感知能力提升。单次成功不作回归判据。
 
 ## 不做什么
 

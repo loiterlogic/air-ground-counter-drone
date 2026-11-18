@@ -1,59 +1,5 @@
-// path_time_parameterizer —— 弧长时间参数化与动力学复核（纯逻辑，不 include ROS）
-//
-// 结构对应 [Fast-Planner 的 `NonUniformBspline::reallocateTime`](../../../refs/Fast-Planner/fast_planner/bspline/src/non_uniform_bspline.cpp)：
-// 论文按控制点速度/加速度超限**拉伸节点向量**（改时间分配），本文件按弧长**传播速度上限**
-// （改速度剖面）。两者回答同一个问题：「这条几何路径能不能被这台车按动力学跑出来」。
-//
-// **不是代码移植**：论文处理四旋翼 snap/thrust 与非均匀 B 样条节点；这里处理差速车的
-// 曲率、线/角速度、线/角加速度。
-//
-// ## 第一版只做诊断，不进消息
-//
-// ADR-0048：「时间参数化第一版作为规划内部结果和诊断，不立即扩展消息 ABI」；
-// ADR-0048 又把「速度剖面进入 Path 消息」列为**明确不做**。
-//
-// 但它是**硬判据**：得不到可行剖面就返回 `kDynamicsInfeasible`，整次规划失败。
-// 结果写进 `PathResult::speed_profile`（诊断），不写进 `/agc/ground/path`。
-//
-// ## 速度上限的**四条**来源
-//
-// ```text
-// v_i <= v_cap （车体线速度上限）
-// v_i <= sqrt(a_lat_max / |kappa_i|) （横向加速度，过弯）
-// v_i <= w_cap / |kappa_i| （角速度上限，omega = kappa * v）
-// v_i <= 角加速度反解上限 （见下，**弯前提前减速**的来源）
-// ```
-//
-// ### 第四条为什么必须有
-//
-// 角加速度不是独立量，它由两部分合成：
-//
-// ```text
-// omega = v * kappa
-// domega/dt = (dv/dt) * kappa  +  v^2 * (dkappa/ds)
-//              └─ 加减速项 ─┘        └─ 曲率变化项 ─┘
-// ```
-//
-// 只做事后检查（`|dw|/dt > w_acc_max` 就判失败）会让**本来可通过降速救回**的路径
-// 被判死：降速使 `dt` 变大、`domega/dt` 变小。（`yard` s19）：
-// 曲率 0.334 /m 完全合规、线速度/加速度全合规，唯独角加速度 3.01 > 2.0，
-// 而按 `v^2 * dkappa/ds` 反解出的速度上限能把它压下去。
-//
-// 反解（忽略加减速项，保守）：`v^2 * |dkappa/ds| <= w_acc_max`
-// ⇒ `v <= sqrt(w_acc_max / |dkappa/ds|)`。
-// `dkappa/ds` 用相邻点的曲率差除以弧长估计。
-//
-// 第三条与第二条形式相似但语义不同：第二条来自「不能侧翻/打滑」，第三条来自
-// 「转向机构转不了那么快」。两者都必须有，取更严的那个。
-//
-// ## 前向/后向传播
-//
-// ```text
-// v_forward[i+1] = min(v_limit[i+1], sqrt(v_forward[i]^2 + 2*a_acc*ds))
-// v_backward[i]  = min(v_forward[i],  sqrt(v_backward[i+1]^2 + 2*a_brake*ds))
-// ```
-//
-// 前向保证加速能力，后向保证**能刹住**。只做前向会让车冲到弯道里才发现转不过来。
+// path_time_parameterizer —— 弧长时间参数化与动力学复核（纯逻辑）。
+// 时间参数化只做诊断、不进消息 ABI；见 ADR-0048。
 
 #ifndef AGC_GROUND__PATH_TIME_PARAMETERIZER_HPP_
 #define AGC_GROUND__PATH_TIME_PARAMETERIZER_HPP_
@@ -97,7 +43,53 @@ struct TimeParamResult
   double total_time_s{0.0};
 };
 
+// 原地旋转段的判定阈值（米 / 弧度）。
+// 位移 < 1e-3 m 视为「位置不变」；转角 < 1e-3 rad 视为数值噪声（不值得停车）。
+constexpr double kRotationDsEps = 1e-3;
+constexpr double kRotationDthetaEps = 1e-3;
+
+// 段是否是**原地旋转**：位置不变但航向变化。
+inline bool isRotationSegment(
+  double ds, double dtheta, double ds_eps = kRotationDsEps,
+  double dtheta_eps = kRotationDthetaEps)
+{
+  return ds < ds_eps && std::fabs(dtheta) >= dtheta_eps;
+}
+
+// 原地旋转 `angle` 所需的最短时间（梯形 / 三角角速度剖面）。
+//
+// 约束是 `|ω| <= w_cap` 与 `|dω/dt| <= w_acc_max`。加速到 `ω_c = min(w_cap, √(a·θ))`：
+// 转角够大 ⇒ 梯形（`θ/ω_c + ω_c/a`），不够 ⇒ 三角（`2√(θ/a)`）。
+// 时间按构造取自同一组上限，因此**旋转本身不会**造出超限的角加速度。
+inline double rotationTime(double angle, const PlannerParams & p)
+{
+  const double ang = std::fabs(angle);
+  const double a = std::max(p.w_acc_max, 1e-9);
+  const double w = std::max(p.w_cap, 1e-9);
+  if (ang >= w * w / a) {return ang / w + w / a;}
+  return 2.0 * std::sqrt(ang / a);
+}
+
+// 旋转剖面里实际达到的角速度峰值（诊断用）。
+inline double rotationPeakOmega(double angle, const PlannerParams & p)
+{
+  const double ang = std::fabs(angle);
+  const double a = std::max(p.w_acc_max, 1e-9);
+  return std::min(std::max(p.w_cap, 1e-9), std::sqrt(ang * a));
+}
+
 // 对一条位姿序列做弧长采样 + 速度传播 + 动力学复核。
+//
+// ## 原地旋转段不是「零弧长可以忽略」
+//
+// 纯旋转段的 `ds ≈ 0`，弧长参数化对它没有定义（`dt = 2ds/(v+v0) = 0`）。
+// 朴素处理会把它算成「曲率 0、速度上限 v_cap」，于是**旋转被当成不存在的运动**：
+// 剖面里 `v=0`、`ω=κv=0`，看不出任何角速度需求。
+//
+// 本函数的判据是物理的：位置不变 ⇒ 平移速度**必须为 0**（差速车不能原地平移），
+// 旋转时间由 `rotationTime()` 按 `w_cap` / `w_acc_max` 给出并计入总时长，
+// 旋转峰值角速度计入 `max_angular_velocity`。把两端 `v_limit` 钉到 0 之后，
+// 前向 / 后向传播会自然要求「转之前刹停、转之后再加速」—— 这是**加强**约束。
 //
 // `start_speed` 是**当前车速**（从 odom 来）。它不是一个可选的装饰：
 // 起点速度若被当成「该点上限」，剖面就会凭空假设车已经全速在跑 ——
@@ -108,7 +100,10 @@ inline TimeParamResult parameterizeTime(
   const std::vector<Pose2D> & poses, const PlannerParams & p, double start_speed = 0.0)
 {
   TimeParamResult res;
-  if (poses.size() < 3) {
+  // **两点路径也必须能参数化**：早先 `size() < 3` 直接失败 —— 两点直线是合法路径
+  // （短直连 / 兜底末段都可能只有两点），却被误报成 `DYNAMICS_INFEASIBLE`。
+  // 曲率与速度传播对 `n = 2` 都有定义，只有 `n < 2`（不成其为路径）才该失败。
+  if (poses.size() < 2) {
     res.reason = "path too short for time parameterization";
     return res;
   }
@@ -116,11 +111,15 @@ inline TimeParamResult parameterizeTime(
   // ---- ① 曲率（与最终复核共用同一个函数，避免两套口径）----
   const std::vector<double> kappa = computeCurvature(poses);
 
-  // ---- ② 弧长与逐点速度上限 ----
+  // ---- ② 弧长、逐段转角与**原地旋转段标记** ----
   const size_t n = poses.size();
   std::vector<double> ds(n, 0.0);   // ds[i] = 从 i-1 到 i 的弧长
+  std::vector<double> dth(n, 0.0);  // dth[i] = 该段的航向变化
+  std::vector<char> rot(n, 0);      // rot[i] = 该段是原地旋转
   for (size_t i = 1; i < n; ++i) {
     ds[i] = std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y);
+    dth[i] = normalizeAngle(poses[i].yaw - poses[i - 1].yaw);
+    rot[i] = isRotationSegment(ds[i], dth[i]) ? 1 : 0;
   }
 
   const double eps = 1e-6;
@@ -135,6 +134,25 @@ inline TimeParamResult parameterizeTime(
     const double v_rot = p.w_cap / kk;
     v_limit[i] = std::min({p.v_cap, v_lat, v_rot});
     if (!std::isfinite(v_limit[i]) || v_limit[i] < 0.0) {v_limit[i] = 0.0;}
+  }
+  // **旋转段两端速度必须是 0**：位置不变 ⇒ 没有平移。钉住之后，前后向传播
+  // 会要求「转之前刹停」，刹不住就是真实的 `a_brake_max` 越限。
+  for (size_t i = 1; i < n; ++i) {
+    if (rot[i]) {
+      v_limit[i - 1] = 0.0;
+      v_limit[i] = 0.0;
+    }
+  }
+  // 旋转段按**连续段**聚合：一次连续旋转只加速一次，而不是每 0.1 rad 都重新起步
+  // （按段计会把 0.8 rad 的旋转算成 8 次 0.1 rad 的起停，时间虚高 3 倍）。
+  // `rot_run_angle[i]` 只在**连续旋转的末段**上写值。
+  std::vector<double> rot_run_angle(n, 0.0);
+  {
+    double acc = 0.0;
+    for (size_t i = 1; i < n; ++i) {
+      acc = rot[i] ? (acc + dth[i]) : 0.0;
+      if (i + 1 == n || !rot[i + 1]) {rot_run_angle[i] = acc;}
+    }
   }
 
   // ---- ④ 角加速度反解的速度上限（**弯前提前减速**的来源）----
@@ -185,6 +203,15 @@ inline TimeParamResult parameterizeTime(
     sp.v = v;
     sp.kappa = kappa[i];
     res.profile.push_back(sp);
+
+    // **原地旋转**：位置不变、航向变化 —— 时间与角速度来自旋转剖面，不来自弧长。
+    // 梯形 / 三角剖面按构造用满 `w_acc_max`，如实记入角加速度峰值。
+    if (i > 0 && std::fabs(rot_run_angle[i]) >= kRotationDthetaEps) {
+      const double ang = std::fabs(rot_run_angle[i]);
+      total_t += rotationTime(ang, p);
+      max_w = std::max(max_w, rotationPeakOmega(ang, p));
+      max_wa = std::max(max_wa, p.w_acc_max);
+    }
 
     if (i > 0 && ds[i] > 1e-9) {
       // **匀加速运动学**：v² = v0² + 2·a·s  ⇒  a = (v² − v0²) / (2·s)。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""实验目录布局核查：命名、README、空目录与索引一致（ADR-0006）。
+"""实验目录布局核查：命名、README、空目录与索引一致（实验产物规范）。
 
 只读；不修改 experiments/。退出码：0 通过，1 有违规。
 """
@@ -49,6 +49,9 @@ def readme_problems(path):
     bad = ['缺 %s' % h for h in REQUIRED if h not in text]
     if not ADR_LINK.search(text):
         bad.append('README 未链接任何 ADR')
+    m = re.search(r'## 结论\s*(.*?)(?=\n## |\Z)', text, re.S)
+    if m and not re.search(r'\d', m.group(1)):
+        bad.append('## 结论 无数字（保留标准：带数字的结论）')
     return bad
 
 
@@ -91,8 +94,12 @@ def main():
     problems = []
     dirs = campaigns()
     by_name = dict(dirs)
+    static = '--static' in sys.argv
     for name, path in dirs:
-        for msg in name_problems(name) + readme_problems(path) + empty_problems(path):
+        msgs = name_problems(name) + readme_problems(path)
+        if not static:
+            msgs += empty_problems(path)
+        for msg in msgs:
             problems.append('%s: %s' % (name, msg))
 
     table = indexed_campaigns()
@@ -111,7 +118,8 @@ def main():
         for p in problems:
             print('  ' + p)
         return 1
-    print('PASS：%d 个 campaign 命名/README/目录与索引一致' % len(dirs))
+    mode = '静态（跳过本地 run 目录）' if static else '完整'
+    print('PASS：%d 个 campaign 命名/README/结论/索引一致（%s）' % (len(dirs), mode))
     return 0
 
 

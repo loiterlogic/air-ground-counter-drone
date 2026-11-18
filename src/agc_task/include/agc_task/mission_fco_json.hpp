@@ -1,11 +1,5 @@
-// mission_fco_json.hpp —— ADR-0021 `mission_fco_fixed_budget_v1` 的证据 JSON 序列化
-//
-// 从 `run_logger.cpp` 拆出（原文件 1,664 行）。本单元只做**序列化**：
-// 输入是 `MissionFcoFixedBudget` 的配置与记录，输出是 summary / ledger 里的 JSON 片段。
-// **不持有状态**——没有成员、没有缓存，纯函数（`mission_fco_fixed_budget.hpp` 仍是
+// mission_fco_json.hpp —— ADR-0021 `mission_fco_fixed_budget_v1` 的证据 JSON 序列化。
 // 积分器与记录的唯一出处，本文件不复制任何字段语义）。
-//
-// 口径与判据见 `ADR-0021 的 #metric`；本文件只实现，不复述条文。
 
 #ifndef AGC_TASK_MISSION_FCO_JSON_HPP_
 #define AGC_TASK_MISSION_FCO_JSON_HPP_

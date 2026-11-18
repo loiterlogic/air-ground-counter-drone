@@ -1,12 +1,5 @@
-// json_value.hpp —— JSON **标量值**的序列化（无 ROS 依赖、可单测）
-//
-// 为什么单独成文件：`run_logger` 的 summary / mission_fco 证据全靠手工拼 JSON，
+// json_value.hpp —— JSON **标量值**的序列化（无 ROS 依赖、可单测）。
 // 原先三个 `static` 帮助函数埋在 1674 行的节点类里，无法在不启 ROS 的情况下验证。
-// 这里只做"把一个值写成合法 JSON 标量"这一件事：
-// * 字符串按 RFC 8259 转义（含控制字符）——原实现只转义 `\` 与 `"`，
-// 遇到换行会写出跨行字符串，JSON 解析器直接报错；
-// * 非有限浮点写 `null`（JSON 没有 NaN/Inf），不加引号；
-// * 浮点用 17 位有效数字（double 的最小往返精度），与 `epoch_seconds.hpp` 同口径。
 
 #pragma once
 

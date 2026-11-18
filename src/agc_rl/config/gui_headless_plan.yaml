@@ -113,7 +113,7 @@ w8_gui_headless_plan:
     no_auto_retry: true
     new_run_id_per_attempt: true
     artifacts: [metrics/arms.json, metrics/summary.json, log/, config/]
-    archive: "按 ADR-0006 归档到 experiments/_archive/w8-parity/"
+    archive: "按 实验产物规范 归档到 experiments/_archive/w8-parity/"
 
   cost:
     record_per_attempt: [wall_elapsed_s, rtf, started_at, ended_at]

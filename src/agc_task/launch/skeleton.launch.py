@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """skeleton —— 最小端到端闭环顶层 launch。
 
 一条命令起全链：include agc_sim 的世界+桥，再起 odom 适配、地面执行链、
@@ -125,7 +126,7 @@ def generate_launch_description():
                  # scene_manifest（声明轴 + 承载者 + 实际生效参数）与合并后参数文件
                  # 经 run_logger 拷入 run 的 config/（缺省空 = 不拷贝，不影响既有调用方）
                  {'scene_manifest_file': LaunchConfiguration('scene_manifest_file'),
-                  # （ADR-0006）：世界模型文件 → run_logger 记 sha256（工具链身份）
+                  # （实验产物规范）：世界模型文件 → run_logger 记 sha256（工具链身份）
                   'world_file': LaunchConfiguration('world_file'),
                   'params_file': LaunchConfiguration('params_file'),
                   # ：安全层开关（字符串承载→节点内解析）——false 时 action 新鲜度门不适用

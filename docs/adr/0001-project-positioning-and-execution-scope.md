@@ -66,9 +66,8 @@ accepted（2026-11-02）
 
 - 包边界与硬约束：`src/` 下各包 `package.xml`；约束正文 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#hard-constraints)
 - 验收环境入口：`run_demo.sh`、`src/agc_sim/launch/`、`src/agc_air/launch/air_bringup.launch.py`
-- 实验产物：`experiments/`（规则见 [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)）
+- 实验产物：`experiments/`（规则见 [实验产物规范](../conventions/实验产物规范.md#top)）
 
 ## 参考
 
 - 契约真源：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)
-- 术语口径：[GLOSSARY](../../GLOSSARY.md)
