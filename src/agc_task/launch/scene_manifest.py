@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """scene_manifest —— manifest 构建与产物落盘。
 
 manifest 身份与入口名一致：`launch='main.launch.py'` + 实际 `backend` + `nodes`（展开节点）

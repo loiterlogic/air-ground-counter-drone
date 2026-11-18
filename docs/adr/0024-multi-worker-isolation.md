@@ -23,7 +23,7 @@ accepted（2026-11-02）
 
 ### (a) 隔离单元 = 每 worker 一个 rootless user+net namespace，而非 ROS domain
 
-约束 4 封死了"按 domain 隔离"的常规做法；独立 netns 下每 worker 拥有独立 loopback，于是所有 worker 可**统一使用
+硬约束禁止按 ROS domain 隔离；独立 netns 下每 worker 拥有独立 loopback，于是所有 worker 可**统一使用
 `ROS_DOMAIN_ID=0`**（规避非 0 域缺陷）、DDS 发现（`LOCALHOST`）天然不出 netns、PX4 MAVLink / agent UDP 端口在各 netns
 内互不冲突。实测：`unshare -Urn`（rootless user+net namespace）可用、`ip link set lo up` 在 namespace 内成功；本机
 **没有** docker / podman，`unshare -n` 单独使用被拒绝（Operation not permitted）。
@@ -97,25 +97,6 @@ run 后不修改、偏离单独登记。条件：A 普通单 worker ×3；B 隔�
 > **deferred**：本篇的**并行扩容本身**至今仍处于 deferred—— 原因是 A/B 门未通过（1 次 `INFRA_FAILURE`），不是隔离方案
 > 不可行。若未来重试，须先满足本条全部门、并重新预声明容差。
 
-## 证据摘要
-
-- **A/B 隔离对照**（`experiments/rl-training/` 下 `20261025-w7-rl-b-repeat-ab`）：A 3/3 `INTERCEPT_CONFIRMED`
-  （active FCO 0.1606 / 0.0435 / 0.0318，可见率 0.9869 / 0.9896 / 0.9825，窗口 enter 30.37 / 32.16 / 29.41 s）；
-  B1/B2 `INTERCEPT_CONFIRMED`，**B3 `INFRA_FAILURE`（`cmd_vel_loopback_missing`）**。
-  - **隔离通过**：B 3/3 共享 build 的 `dataman` / `parameters*.bson` / `px4-rc.params` 与 `log/` 前后不变；私有
-    `instance_0/1` 各有 `dataman` / `parameters*.bson` / `.ulg`；A/B 参数初态 sha256 一致。
-  - **A/B 门不通过**：B3 使硬不变量失败且 infra 1 > 0。按预声明计划**不启动 P 两 worker 重试**，**显式保留单 worker**；
-    B3 按协议保留、不用后续成功替代。隔离本身（PX4 可写文件）通过；n=3 不足以区分隔离栈与主机噪声。
-- **同 seed 散布的时间线解释**：历史 3 次 active FCO 0.0053–0.2158 由 `env_occ|visible` 0.0054–0.2199 解释
-  （active 可见率稳定 0.981–0.992），归因 **physical_scatter**。[硬约束 hc-4](0020-package-boundaries-and-runtime-topology.md#hc-4)
-  的 worker 0 active 窗口晚至 56.24 s 归因 **startup_state**：release / start 墙钟晚约 30.7 s，start OK 仿真时刻仅差
-  0.97 s；同期 own PX4 有 44 次 `invalid setpoints / Failsafe: blind land`。该证据只说明时间线因果链，**不证明**并行负载因果。
-- **两 worker 试验**（`20261025-w7-rl-b-c4-trial3`）：两 worker 终态均 `INTERCEPT_CONFIRMED`、各 1 发命中、infra 0，
-  run_id 各自唯一、私有 `/tmp` 使 `/tmp/px4_lock-0` 不再冲突、`GZ_PARTITION` 独立、node list 无对方节点。**但 DV 未通过**
-  （worker 0 legacy 口径低于串行包络下界）——按 (f) 回退保留单 worker；口径勘误见 (e)，不回溯改判。
-- **输入吞吐**：整链 headless 单 run 墙钟约 100–130 s。GUI / headless 数值等价由 [ADR-0021](0021-gui-headless-equivalence.md#top)
-  承接；`cmd_vel_loopback_missing` 作为**独立 infra 项**登记，不归因于 GUI / headless 或隔离栈。
-
 ## 不做什么（边界）
 
 - **不**启动全量批跑；当前显式接受单 worker，不等待并行扩容。
@@ -156,7 +137,7 @@ run 后不修改、偏离单独登记。条件：A 普通单 worker ×3；B 隔�
   [#namespace](0020-package-boundaries-and-runtime-topology.md#namespace)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)
 - 相关决策：[ADR-0027](0027-uxrce-startup-reproducibility.md#top)（uXRCE 预热与错峰）、
   [ADR-0005](0005-px4-toolchain-and-link.md#top)（PX4 工具链 pin）、
-  [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与 run 身份）、
+  [实验产物规范](../conventions/实验产物规范.md#top)（产物与 run 身份）、
   [ADR-0016](0016-episode-window-and-sample-validity.md#top)（episode 窗口指标）、
   [ADR-0021](0021-gui-headless-equivalence.md#top)（输入与等价门）
 - 证据：`experiments/rl-training/20261025-w7-rl-b-repeat-ab/ab_series.json`（A/B 环境与参数初态）、

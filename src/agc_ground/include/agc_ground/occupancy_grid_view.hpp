@@ -1,40 +1,5 @@
-// occupancy_grid_view —— 规划器的**只读地图视图**与地图签名（纯逻辑，不 include ROS）
-//
-// 职责只有两件：
-//   1. 把 `/agc/map` 的 `data/width/height/resolution/origin/frame` 包成一个只读视图，
-// 提供世界↔栅格的确定性转换与边界判定；
-//   2. 算出**地图签名**，供重规划判据使用（双判据，见下）。
-//
-// ## 为什么快照不需要拷贝
-//
-// 规划节点是**单线程** `rclcpp::spin`：回调与定时器天然串行，规划期间地图回调根本不会执行。
-// 因此「快照」的语义由「不跨 tick 持有指针」承载，而不是靠深拷贝 4 万格。
-// 这一点必须写清楚，否则后来者会以为漏了 `= map_msg->data` 的拷贝。
-// （若将来改多线程执行器，必须在这里补真拷贝 —— 见 ADR-0048 的「执行器」一节。）
-//
-// ## 地图签名为什么是**双判据**
-//
-// [ADR-0013](../../../../docs/adr/0013-ground-planning-path-contract.md#top) (b) 的签名口径是
-// 「只计 lethal 格」。但那套口径服务的是 costmap 的 `static_layer`，且它有一个**盲点**：
-// 未知格被探索成自由格时，lethal 集**完全不变**，签名不动 → 永不触发重规划。
-//
-// （`dense_map`，UAV 已知半径 10 → 28.28 m 六步推进）：
-//
-// ```text
-// known_r=10.0 → free= 2999  blocked=1448  unknown=35553
-// known_r=28.3 → free=13092  blocked=1448  unknown=25460
-// ```
-//
-// `blocked` 从头到尾 **1448 → 1448 不变**，而 `free` 涨了 10,093 格。
-// 也就是说：只计阻挡格时，「等地图探索出来就能补上」这件事**永远不会被触发**。
-//
-// 所以本文件同时给出两个量：
-//   * `blocked_signature` —— 只计阻挡档（`kInscribed` + `kLethal`）的 FNV-1a 哈希；
-//   * `free_cell_count`  —— 已知自由（`kFree`）的格数。
-//
-// 重规划判据 = 「阻挡签名变」**或**「自由格数变化超过阈值」。后者才感知探索推进。
-// 阈值取 200 格：探索步进的自由格增量是 +1876 / +2153 / +2228 / +2403 / +1433，
-// 而 `publish_deadband=5` 的量化噪声每帧只动几十格 —— 两者差一个数量级，判别力充足。
+// occupancy_grid_view —— 规划器只读地图视图与地图签名（纯逻辑）。
+// 见 ADR-0048。
 
 #ifndef AGC_GROUND__OCCUPANCY_GRID_VIEW_HPP_
 #define AGC_GROUND__OCCUPANCY_GRID_VIEW_HPP_

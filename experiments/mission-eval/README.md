@@ -7,7 +7,7 @@
 
 ## 相关决策
 
-[ADR-0018](../docs/adr/0018-acceptance-and-coverage-matrix.md#top)（验收判定与整链覆盖矩阵）；产物与证据 [ADR-0006](../docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top)。
+[ADR-0018](../docs/adr/0018-acceptance-and-coverage-matrix.md#top)（验收判定与整链覆盖矩阵）；产物与证据 [实验产物规范](../../docs/conventions/实验产物规范.md#top)。
 
 ## 运行
 
@@ -36,4 +36,4 @@
 
 ## 保留理由
 
-满足 ADR-0051(c)：被 accepted ADR-0018 引用；有覆盖矩阵与结构化 metrics；结论可复核；run 数量大但按问题归档。
+满足 五条收录标准：被 accepted ADR-0018 引用；有覆盖矩阵与结构化 metrics；结论可复核；run 数量大但按问题归档。

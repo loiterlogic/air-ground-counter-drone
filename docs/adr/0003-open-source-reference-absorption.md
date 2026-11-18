@@ -5,13 +5,13 @@
 
 ## Status
 
-accepted（2026-11-18；取代 2026-11-02 的 Nav2 范式吸收）
+accepted（2026-11-18）
 
 ## 背景
 
-此前把 Nav2 当作范式来源，验收矩阵围绕 costmap 分层、planner / controller server、行为树展开。这套范式解决的是**通用 ROS 2 导航集成**，不覆盖本项目真正需要的方法：科研级 UAV 轨迹优化、多机协同规划、快速仿真平台、RL 训练视图与安全约束基准。继续以 Nav2 为范式，会把学习目标降级成通用工程模板，也容易用「类名 / 节点数」冒充吸收。
+Nav2 不再是范式来源：它解决的是**通用 ROS 2 导航集成**，不覆盖本项目需要的方法（科研级 UAV 轨迹优化、多机协同规划、快速仿真平台、RL 训练视图与安全约束基准）；继续以它作范式会把学习目标降级成通用工程模板。
 
-现改为参照本机只读的外部开源项目（不入库、不构建、不复制）。它们来自活跃的科研小组与工程团队，覆盖本仓的空地协同、轨迹规划、仿真平台与 RL 训练。
+现参照本机只读的外部开源项目（不入库、不构建、不复制），它们覆盖本仓的空地协同、轨迹规划、仿真平台与 RL 训练。
 
 ## 决策
 
@@ -36,7 +36,7 @@ accepted（2026-11-18；取代 2026-11-02 的 Nav2 范式吸收）
 | 能力域 | 参照 | 吸收什么 | 落点 |
 |---|---|---|---|
 | 仿真与平台 | aerial-autonomy-stack、crazyswarm2 | ROS 2 Jazzy + Gazebo Harmonic 工程、faster-than-real-time、多实例、启动 / 生命周期 | [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)、[ADR-0038](0038-startup-readiness-gates.md#top) |
-| 空中轨迹与规划 | Fast-Planner、EGO-Planner、GCOPTER | B-spline / MINCO 轨迹表示、拓扑路径、ESDF-free 梯度、滚动时域重规划 | [ADR-0008](0008-air-trajectory-and-tracking-calibration.md#top)、[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) |
+| 路径搜索与轨迹优化 | Fast-Planner、EGO-Planner、GCOPTER | B-spline / MINCO 轨迹表示、拓扑路径、ESDF-free 梯度、滚动时域重规划 | [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) |
 | 多机协同与任务 | RACER、EGO-Planner-Swarm | 去中心化协同、通信受限协调、任务分配 | [ADR-0001](0001-project-positioning-and-execution-scope.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top) |
 | 地图与感知 | Fast-Planner（map generator）、EGO-Planner | 栅格 / ESDF / 随机地图生成范式、传感器假设 | [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)、[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) |
 | RL 训练与安全 | OmniDrones、safe-control-gym | 训练视图、Gymnasium 接口、并行环境、安全约束基准 | [ADR-0021](0021-gui-headless-equivalence.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top) |
@@ -56,7 +56,7 @@ accepted（2026-11-18；取代 2026-11-02 的 Nav2 范式吸收）
 
 Nav2 不再是**范式来源**，也不再作为「吸收矩阵」的对照。既有 nav2 组件只保留为**离线基线 / 生命周期工具**：
 
-- 离线对照基线（Navfn planner + 自持 costmap）与 `nav2_lifecycle_manager` 属实现事实，分别由 [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top) 约束；
+- 离线对照基线（Navfn planner + 自持 costmap）与 `nav2_lifecycle_manager` 属实现事实，分别由 [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top) 约束；
 - 不再以 Nav2 的 costmap / planner / controller / 行为树作为新能力的默认范式；
 - 不再新增 nav2 组件，除非对应 ADR 明确证明它是当前唯一可行实现。
 
@@ -86,5 +86,4 @@ Nav2 不再是**范式来源**，也不再作为「吸收矩阵」的对照。�
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 相关决策：[ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)、[ADR-0038](0038-startup-readiness-gates.md#top)、[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)
-- 术语：`GLOSSARY.md` 的「选择性吸收」
+- 相关决策：[ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)、[ADR-0038](0038-startup-readiness-gates.md#top)、[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)

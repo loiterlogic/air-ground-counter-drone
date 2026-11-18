@@ -19,30 +19,13 @@ accepted（2026-11-02）
 
 契约硬约束 [hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) 保留的是**顺序不变量** `紧急 < 碰撞 < 安全`；三档**绝对值**由地面安全层按实测动力学标定，属契约真源的可标定量。文档 / 报告只引用**现行值**。
 
-现行三档：**`紧急 1.0 m < 碰撞 2.0 m < 安全 4.0 m`**，由 `collision_monitor` 的 zone 承载（`StopEmergency@1` / `StopCollision@2` / `SlowSafety@4`），参数单一注入 `src/agc_ground/config/ground.yaml`。
-
-### (b) 标定口径：Nav2 时间窗 × 速度 + 制动距离
-
-绝对值按工业安全惯例推导：安全档 = `v_max · t_before + 裕度`；碰撞档 = `v_max²/(2a) + 车体半长 + 裕度`（`a` = 锁轮制动加速度）；紧急档 = 车体半长 + 固定小裕度；再计**相对接近速度**取包络。
-
-标定输入：`v_max = 1.5 m/s`、`a ≈ 0.9 m/s²`、`t_before ∈ [1.5, 2.0] s`、车体半长 ≈ 0.5 m、裕度 0.3–0.5 m ⇒ 碰撞 ≈ 2.0 m、安全 ≈ 4.0 m、紧急 ≈ 1.0 m。实跑佐证：车自立柱前直行逼近，依次经安全档减速、碰撞档停车，停在柱前未接触。
+现行三档：**`紧急 1.0 m < 碰撞 2.0 m < 安全 4.0 m`**，由自研 `ground_safety_filter` 的 `d_emergency` / `d_collision` / `d_safety` 承载（[ADR-0045](0045-ground-safety-layer-self-owned.md#top)），参数单一注入 `src/agc_ground/config/ground.yaml`。
 
 ### (c) 地面平台保形换装（不改驱动内核）
 
 地面平台改为**差速轮式 UGV（Husky 级尺度）**，模型取自 Gazebo Fuel 官方模型，**保形换装**：只替换**视觉 mesh + 碰撞体**，并按新尺度回填质量 / 惯量 / 几何；**保留** `DiffDrive` 真实物理内核（不改阿克曼、不动执行口语义）。保留的不变量：`car/base_link`、`car/lidar_link` 及话题 `/agc/car_lidar`、`car/capture_net`（2 m 网面）+ `car/jammer`、GZ `DiffDrive`、桥入 `/model/agc_car/cmd_vel`、桥出 `/agc/sim/ground_odom_raw`、`src/agc_sim/config/car.yaml` 为**唯一**参数源。
 
 配套模型修正：2 m 捕获网面原竖在车头正前方、遮挡 `gpu_lidar`（正前方恒返回 0.50 m，安全层"看不见"障碍）→ 网面抬至 `x 0.55 / z 1.60`（网面下沿 base z 0.60 > 雷达 z 0.48），既解开遮挡又贴合目标机 ~2 m 高度。
-
-### (d) 安全层感知源：`scan` + 标定过的 `source_timeout`
-
-<a id="source"></a>
-<a id="source_timeout-calibration"></a>
-
-- **感知源用 `scan`（2D `LaserScan`）而非点云**：水平扫描天然不返回地面，避免点云高度带 / 地面滤除的调参脆弱性。
-- **`source_timeout` 由 `5.0 s` 改为 `0.3 s`**（`src/agc_ground/config/ground.yaml` 单一注入）。原值照抄 Nav2 官方示例、未经本车标定：失源盲行尺度可达 `1.5 × 5.0 = 7.5 m`，远超 4 m 安全档。
-- **判据**：总停距 = 盲行 `v_max · T` + 制动 `v_max²/(2a)` 必须 ≤ 碰撞档 2.0 m，且 `T ≥ 3 ×` 扫描周期（10 Hz → 0.1 s）。取 `T = 0.3 s`：`0.45 + 1.25 = 1.70 m < 2.0 m`（余量 0.30 m），并与感知侧的源超时同口径。
-- **语义依据**：`nav2_collision_monitor` 对失效源返回 false 并**封锁机器人**——源超龄即**停车**，非静默透传；由故障注入实测确认。
-- **`stop_pub_timeout` 置极大**：使安全层持续发布（含零速），否则 idle 时停发零速会让任务门控的 `cmd_vel` 回环确认**死锁**。
 
 ### (e) 末端失效停车：意图 / 执行分离 + 死区看门狗
 
@@ -63,7 +46,7 @@ accepted（2026-11-02）
 
 - **真实碰撞 = GZ 接触真值**：`car/base_link` 加 contact sensor（监测同 link 的 `base_collision`），经世界已加载的 `gz-sim-contact-system` 发布 `gz.msgs.Contacts`，由 `bridge.yaml` 桥为 ROS `/agc/ground/contact`。`run_logger` 逐帧判**车↔非车**接触对（一侧 name 含 `agc_car`、另一侧非空且不含 `agc_car`），**排除世界地面**（`ground_plane`，车体复位瞬间轻微没入地面属建模产物），按**上升沿**去重，记 `collision_count` / `collision_events`（`{t_sim, other, depth, position}`）。
 - **触发事件与干预时长**：`trigger_events` 取 `triggered && !prev_triggered_` 上升沿；`intervention_duration_s` 用**仿真时钟**增量累计（`dt > 0` 才累加）。
-- **剩余停车裕度**：`margin = scan_min_forward − brake_d`（`brake_d = v²/(2·a_brake)`，`a_brake` 取 (b) 实测），维护 `stopping_margin_min_m` / `stopping_margin_negative_ticks`；无 `scan` 的触发拍记 `ticks_triggered_no_scan` 且不计入裕度。
+- **剩余停车裕度**：`margin = scan_min_forward − brake_d`（`brake_d = v²/(2·a_brake)`，`a_brake` 取 [ADR-0045](0045-ground-safety-layer-self-owned.md#top) 实测），维护 `stopping_margin_min_m` / `stopping_margin_negative_ticks`；无 `scan` 的触发拍记 `ticks_triggered_no_scan` 且不计入裕度。
 - **真实安全不可行**：触发期结束（下降沿）时若该期内发生过真实接触 → 计一次；episode 在触发期内结束（无下降沿）且已接触 → `finalize` 补记一次（honest 优先，避免漏报）。`true_shield_infeasible_rate = infeasible_events_total / trigger_events_`；`trigger_events_ == 0` 时输出 **`null`**，**不以 0 冒充**。
 - **零速停于阈值外不计碰撞**：阈值外缓停（`v≈0`、无接触）→ 无 GZ 接触 → `collision_count == 0`。`ticks_infeasible`（触发拍代理）与真实碰撞**分离**，互不冒充。
 - **缺数据 → `not_applicable` 掩码**：`{"scan_derived": total_ticks_ == 0 || scan_samples_ == 0, "trigger_derived": trigger_events_ == 0, "collision_truth": contact_topic 参数为空}`。
@@ -73,7 +56,7 @@ accepted（2026-11-02）
 
 ### (g) 空中安全屏障：联合复检 + 扫掠复检 + 显式不可行
 
-此前参考**不等于**安全轨迹：逐个障碍推参考点再按目标间距后投影（投影不可交换，后投影可重新落入前约束）、只检**端点**无**扫掠**检验、静态表不含车 / 动态障碍、无「不可行」显式输出。现行口径：
+参考**不等于**安全轨迹：只检端点、无扫掠、静态表不含车 / 动态障碍、无显式不可行，都会把「已给出参考」误当成「已证明安全」。现行口径：
 
 - **联合约束集**：静态障碍约束与目标间距约束建为**同一条**约束集（XY 圆盘，修正后半径 = 硬半径 + 余量）。`apply` 三步：候选端点不可行时做**联合投影**（对所有违约盘反复径向推出，直至**同时**满足或耗尽迭代预算）→ **终检**（端点满足全部约束 **且** 当前位置→候选的直线段不穿约束，`feasibleXY` ∧ `sweptClear`）→ 通过则采用（`reason="adjusted_obstacle"` / `"adjusted_target"`，(j) 起按**触发圆盘**归因），否则显式不可行。
 - **扫掠复检**：对每个**起点在外**的约束盘，检验当前位置→参考端点的**线段最短距离** ≥ 修正后半径；起点已在盘内的约束跳过（属「自当前位置逃出」，由不可行路径处理）。端点安全但连线穿障 → `reason="infeasible_swept"`。
@@ -99,7 +82,7 @@ accepted（2026-11-02）
 
 <a id="third-party-license-note"></a>
 
-(c) 中「Gazebo Fuel 官方 **CC0** 模型」的许可表述系当时**未核实**的断言（来源材料未随资产保留）。上游 Clearpath Husky ROS 资产族（`husky_description` / `husky_gazebo` / `clearpath_gz`）在 ROS Wiki / ROS Index 标 **`BSD`**（要求保留版权 / 许可署名），故第三方 mesh 的**许可**表述不再由本 ADR 断言：来源 / 许可 / 署名 / `sha256` 一律引用[第三方资产与许可](../conventions/第三方资产与许可.md)（许可**分列**，自有包 `Proprietary` **不外推**；未核实前登记为**未决**）。本注不影响保形换装口径、标定、`DiffDrive` 内核等其余决策。
+(c) 中第三方模型资产（Clearpath Husky 资产族等）的**许可**不由本 ADR 断言：来源 / 许可 / 署名 / `sha256` 一律引用[第三方资产与许可](../conventions/第三方资产与许可.md)（许可**分列**，自有包 `Proprietary` **不外推**；未核实前登记为**未决**）。本注不影响保形换装口径、标定、`DiffDrive` 内核等其余决策。
 
 ### (j) 空中安全层的垂直门控
 
@@ -189,6 +172,6 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据）、[ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（地面主控与安全层）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）、[ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算与源时刻）、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期）
+- 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[实验产物规范](../conventions/实验产物规范.md#top)（产物与证据）、[ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（地面主控与安全层）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）、[ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算与源时刻）、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期）
 - 第三方资产与许可：[`docs/conventions/第三方资产与许可.md`](../conventions/第三方资产与许可.md)
 - 证据：`experiments/ground-nav-safety/`（r008 / r009）、`experiments/mission-eval/<run_id>/metrics/r027.json`

@@ -34,4 +34,4 @@
 
 ## 保留理由
 
-满足 ADR-0051(c)：被 accepted ADR-0021 引用；有 `metrics/probe.json`；结论带判定与散布事实；可复现。
+满足 五条收录标准：被 accepted ADR-0021 引用；有 `metrics/probe.json`；结论带判定与散布事实；可复现。

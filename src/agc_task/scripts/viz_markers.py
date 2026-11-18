@@ -11,7 +11,7 @@ OccupancyGrid / Path / LaserScan / MarkerArray 是原生支持。分工：
   车用本仓 Husky 车体 mesh、机用 PX4 x500 机身 mesh，与 Gazebo 场景同一批资产；
   **不画箭头、不画文字、不画位置球**——2026-11-08 用户裁定「去掉字和箭头」。
   三机靠**辨识色**区分：车绿 / 己方机蓝 / 目标红）
- （**不含 8 字轨迹**——反无人机场景不用预设轨迹，2026-11-04 用户裁定删除）
+
 
 发布的 marker 全部**由配置文件派生**（经 `agc_sim/launch/world_map.py` 单一清单），
 不手写坐标；`/agc/viz/markers` 只读不参与任何决策。
@@ -127,20 +127,7 @@ class VizMarkers(Node):
                     p = Point(); p.x, p.y, p.z = x, y, 0.1
                     m.points.append(p)
                 self.static.markers.append(m)
-        # ---- （用户裁定）：**删除 8 字参考轨迹 marker** ----
-        # 原实现在此无条件绘制 `rx=15 / ry=9` 的 Gerono 8 字（`ns='figure8'`），
-        # 画的是**己方机的参考轨迹**。但反无人机场景的 `trajectory_plugin` 已于
-        # 改为 `agc_control/HoverTrajectory`（用户裁定「反无人机场景直接禁止
-        # 使用固定轨迹」，见 docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory），
-        # 该插件**不读 `traj.*` 段** ⇒ 8 字**根本不会被执行**。
-        #
-        # 后果不是"多画了一条线"，而是**误导**：RViz 里那条大 8 字会让人以为
-        # 己方机按 8 字飞（契约 的八字），而实际行为是悬停/跟踪。
-        # 用户 看到该 marker 并质询「那玩意不是早就不用了吗」——据此删除。
-        #
-        # 保留说明：`agc_control/Figure8Trajectory` 插件本身**仍然存在**（流程验证场景
-        # 可显式选用，见 ADR-0031 / 场景不变量测试的 `usage=flow_validation` 出口）；
-        # 本篇只删**演示叠加层**里对它的无条件绘制，不删插件、不改 契约值。
+        # 预设轨迹参考 marker 不存在：反无人机场景不用预设轨迹（见飞行高度分层 #no-fixed-trajectory）。
 
     def _world_map(self):
         try:

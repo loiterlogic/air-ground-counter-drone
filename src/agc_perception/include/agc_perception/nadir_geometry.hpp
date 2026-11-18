@@ -1,12 +1,6 @@
-// nadir_geometry —— 正下视分割 → 地面 2D 占据的**纯几何判定**（不 include ROS 消息包）
-//
+// nadir_geometry —— 正下视分割 → 地面 2D 占据的**纯几何判定**（不 include ROS 消息包）。
 // 按ADR-0018：判定逻辑必须能脱离 ROS 单测，输入输出都是普通 struct。
-// 节点（nadir_projection.cpp）只负责把 ROS 消息转成这些 struct、调用本头、再发包。
-//
-// 坐标口径：world 为 ENU（+x 东 / +y 北 / +z 上），地面平面 z=0。
-// 相机固定在机体上方 kCamMountZ 处（nadir_cam_joint z=+0.242，机体 14m → 相机 14.242m），
-// 光轴经 pitch=+90° 指向机体 −Z（正下视）。
-// 轴映射由 gz GUI 标定，见 pixelToGround 注释：不可再叠加 R_y(+90°)。
+// 见 ADR-0018。
 
 #ifndef AGC_PERCEPTION__NADIR_GEOMETRY_HPP_
 #define AGC_PERCEPTION__NADIR_GEOMETRY_HPP_

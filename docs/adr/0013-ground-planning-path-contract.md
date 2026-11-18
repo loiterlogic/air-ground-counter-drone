@@ -1,21 +1,15 @@
 <a id="top"></a>
-# 地面规划：基线路径、重规划策略与外部规划器契约
+# 地面路径契约：绑定、失效停车与路径输入缝
 
 > **结论**：路径绑定三元组（目标 / 地图签名 / 时限）决定重规划；失效即零速、不得沿用旧路径；质量门自研且禁止隐式回退到 goal-only。
 
 ## Status
 
-accepted（2026-11-02）
+accepted（2026-11-18）
 
 ## 背景
 
-地面侧有两条并存的路径来源：离线对照基线（Nav2 规划插件 + 自持 costmap + LQR 跟随）与 RL 主控下的独立规划器；两者共用同一消费接口 `/agc/ground/path`。三类病灶曾让「路径还对不对」无法从产物判定：
-
-1. **规划失败不停车**：只打 warning、不清旧路径，车辆继续驶向旧目标；
-2. **失联伪装成有效**：目标失联时仍发新时间戳的固定点 goal；
-3. **伪触发重规划**：地图签名把未知格 / 膨胀环 / 移动目标的传感器层标记都算作「地图变化」，每回合二十余次。
-
-本篇定的就是判定口径本身。
+地面侧有两条路径来源：离线对照基线（Nav2 规划插件 + 自持 costmap + LQR 跟随）与主链的 Hybrid A* 规划器（[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)）；两者共用消费接口 `/agc/ground/path`。本篇定路径有效性、失效停车、目标保持与路径输入缝的判定口径；主链的重规划判据见 ADR-0048 (h)。
 
 ## 决策
 
@@ -26,7 +20,7 @@ accepted（2026-11-02）
 **有效时限**（`max_path_age_s`；超时 → 强制重规划）。`needReplan` 判定顺序固定为 **目标变 → 地图变 → 超时 → 周期
 `replan_period_s`**，任一失效即立即重规划，并受 `kReplanGuardS = 0.2 s` 限流防止同 tick 抖动；无变化时仅按周期刷新。
 
-### (b) 地图签名口径：只计 `static_layer` 的 `LETHAL_OBSTACLE`
+### (b) 基线臂地图签名：只计 `static_layer` 的 `LETHAL_OBSTACLE`（只有基线臂用）
 
 签名 = 对 `static_layer` 自身的**尺寸 + 原点 + `cost == 254`（`LETHAL_OBSTACLE`）栅格索引**做 **FNV-1a 64 位**哈希。
 
@@ -79,10 +73,8 @@ accepted（2026-11-02）
 
 ### (h) 外部规划器契约：`/agc/ground/path`
 
-- 话题 `/agc/ground/path`，类型 `nav_msgs/Path`，`header.frame_id = world`（Gazebo world 的 ENU 基准）；整条路径
-  一次性发布，新消息**整体替换**旧路径，不做增量拼接、不做分段订阅。
-- **这是本项目自定义数据接口，不是 Nav2 原生入口**：Nav2 控制器的路径输入是 action 的 goal 负载，`controller_server` 只有一个与限速相关的订阅；`planner_server` 的 plan 主题虽存在，但用途是可视化、**不驱动控制器**。
-- 代价一并登记：主题**没有 action result / error_code**，路径生命周期、失败分类、质量门三件事全由 AGC 自己定义。
+- 话题 `/agc/ground/path`，类型 `nav_msgs/Path`，`header.frame_id = world`（Gazebo world 的 ENU 基准）；整条路径一次性发布，新消息**整体替换**旧路径，不做增量拼接、不做分段订阅。
+- **本项目自定义数据接口**，不是 Nav2 原生入口：没有 action result / error_code，路径生命周期、失败分类、质量门全由 AGC 自己定义。
 
 ### (i) 五类质量门、失效语义与路径 / goal 关系（禁止隐式回退）
 
@@ -94,7 +86,7 @@ accepted（2026-11-02）
 
 ### (j) 启动边界：命令源完全缺失时安全层不会兜底
 
-`collision_monitor` 的 `process` **只由命令回调触发**，没有独立定时触发；源超时的清零发生在 `process` **内部**。因此**启动后从未发出过命令时它一条速度消息都不发**。现有的「长时间保持发布」参数只保证「**收到过**命令后持续发零速」，**不覆盖「从没收到」**。
+自研安全层**只由命令回调触发**，没有独立定时触发；源超时的清零发生在回调内部。因此**启动后从未发出过命令时它一条速度消息都不发**。
 
 要求：消费者在启动后无路径时**仍须持续输出零速**并记录安全链的实际输出；三种情形须分别有行为证据——① 启动后无路径；② 运行中路径源消失；③ 收到路径但路径失效。**不得**靠「反正有安全层兜底」。
 
@@ -112,8 +104,7 @@ accepted（2026-11-02）
 - 裁剪语义（自 MPPI / RPP 的已验证做法提炼，非照搬）：① 限界找最近点（按弧长截出搜索窗口，避免折返时选到后段）；
   ② 前视窗口（只在"最近点 → 前视距离"内取参考，前视距离是"局部策略看多远"的唯一参数）；③ 帧变换在消费端做，且
   **路径点的 `header.stamp` 不被信任**，以当前车体位姿时刻为准；④ 至少 2 点；⑤ 空结果必须显式失败，不能返回空
-  序列让下游自己猜。Nav2 的"按 costmap 边界截断"在 `command_source=rl` 下**不适用**（不起 costmap），改用弧长 /
-  前视距离截断。
+  序列让下游自己猜。按 costmap 边界截断在本仓**不适用**（不起 costmap），改用弧长 / 前视距离截断。
 
 ### (l) 地面侧职责分层与当前占位实现事实
 
@@ -122,34 +113,17 @@ accepted（2026-11-02）
 - 占位规划器（几何直连）**已退役**（[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)）。现行发布方是 SE(2) 上的 Hybrid A* 规划器（四阶段链），仍非 Navfn / 非 planner server / 无 costmap、只发路径不发速度；无授权 / 无目标 / 过期 / **规划失败**时**不发**（**不重发旧路径刷新时间戳**）。
 - 消费方是 `agc_rl` 侧的**确定性占位消费者**（五类质量门 + 限界最近点 + 前视参考），**只替换航向参考**，不改变
   `interface.py` 的 obs / action 空间。运行图证据：`path` 唯一发布者是该规划器、唯一订阅者是 `ground_policy_rl`。
-- **本组决策不等于"外部节点到货即可零改动直接替换"**：四项未决未填，上述参数只属当前占位阶段。
+- 主链重规划判据见 [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)(h)；本节只约束基线臂与路径消费方。
 
 <a id="ruling-r1-r3"></a>
 ### (n) 两条方向裁定
 
-**外部独立节点（终局）**：全局路径规划**最终由外部独立节点提供**——交付形态是**独立 ROS 节点**（**不是**本仓内部实现、**不是** Nav2 插件）。本仓须预留可替换接入缝，使该节点到货后能在**不改任务层、不改 9 消息 ABI、不改唯一执行口**的前提下接入。**阶段做法**：先用简单占位规划跑通「规划器 → 路径 → 车」这段接口，不追求路径质量。**「到货即可零改动替换」是明确被否定的表述**——(m) 四项未决未确认前，本篇只约束当前阶段。
-
-**空地数据流**：空中只把**处理后的数据**（障碍物分布 / 全局 map）交给地面，**全局路径由地面车自己规划**。[ADR-0001](0001-project-positioning-and-execution-scope.md#top) 对「把规划抬到空中」的否决继续有效，数据流沿用其「感知 → 融合 → 全局 map → 地面规划消费」骨架。
-
-两者**不矛盾**：「车自己规划」= 今天的实现；「外部独立节点」= 后续替换目标。
-
-<a id="open"></a>
-### (m) 未决项（外部提供方确认前不得视为已定）
-
-| # | 未决内容 | 谁确认 |
-|---|---|---|
-| 1 | **世界表示**：外部节点消费什么—— 今天规划可用的只有 `z≈0.48 m` 单平面激光与 `/agc/map` 三态栅格 | 外部节点提供方 + 用户 |
-| 2 | **最终消息类型与坐标系**：是否仍为 `nav_msgs/Path` + `frame_id=world`，或改为其它类型 / 帧 | 外部节点提供方 |
-| 3 | **重规划触发语义**：如何与 (a)(f) 的位移阈值 / 绑定失效口径对齐 | 外部节点提供方 + Leader |
-| 4 | **最终 fail-stop 行为**：路径失效 / 规划失败时外部节点与本仓各承担什么 | 外部节点提供方 + 用户 |
-
-四项确认前：(a)–(g)、(j) 是仓内现行口径；(h)(i)(k)(l) 中与占位链路绑定的部分只约束**当前占位阶段**，不构成外部
-节点契约。
+**空地数据流**：空中只把**处理后的数据**（感知障碍分布 / 全局 map）交给地面，**全局路径由地面车自己规划**。[ADR-0001](0001-project-positioning-and-execution-scope.md#top) 对「把规划抬到空中」的否决继续有效，数据流沿用其「感知 → 地图 → 地面规划消费」骨架。**外部规划器方向已废**，主链是自研 Hybrid A*（[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)）。
 
 ### (o) 当前生效参数与验证
 
 - **基线**（`baseline.yaml`）：重规划位移阈值、路径最大年龄、重规划周期、`stop_on_invalid`（默认 `true`）、目标信息话题。
-- **RL 主控链路**（`rl.yaml` + `ground.yaml`）：路径最大年龄、前视距离、搜索距离、目标容差、目标一致性、路径点间距、发布频率、重规划周期与位移阈值；`path.enabled` 默认 `true`（`false` 为显式对照，产物须标注）。
+- **策略链路**（`rl.yaml` + `ground.yaml`）：路径最大年龄、前视距离、搜索距离、目标容差、目标一致性、路径点间距、发布频率；`path.enabled` 默认 `true`（`false` 为显式对照，产物须标注）。
 - 契约参数入口**未新增**条目；具体数值以配置文件为唯一来源，本篇不复述。
 
 验证：绑定 / 增障重规划 / 不可达停车由 `check_baseline_path_replan.py` 覆盖；伪触发审计确认未知格翻转与移动目标标记迁移不再触发重规划，而真实增障仍恰好触发一次。
@@ -157,7 +131,7 @@ accepted（2026-11-02）
 ## 不做什么（边界）
 
 - 不改冻结 9 消息 / 服务 ABI；不改 `/agc/ground/goal` 的类型与语义；不变**唯一执行口语义**；**不新增第二 ROS 命令者**（契约 [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)）。
-- 不引入 `bt_navigator` / 行为树；不改 Nav2 planner 插件本体；不改控制律 / 安全层 / 终态语义。
+- **不**引入 `bt_navigator` / 行为树；**不**把 Nav2 planner / controller 拉回在线主控；**不**改控制律 / 安全层 / 终态语义。
 - 不把占位规划器写成"Nav2 原生 Path 订阅"；也不因"自定义"就认为方案不成立。
 - 不做"按目标位置排除 lethal 格"、不直接过滤目标点云、不对 voxel 层做去抖、不改用 `/agc/map` 内容身份（属另一
   原因，须另立决策）。
@@ -200,9 +174,8 @@ accepted（2026-11-02）
   [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、[#params](0020-package-boundaries-and-runtime-topology.md#params)、
   [#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)
 - 相关决策：[ADR-0003](0003-open-source-reference-absorption.md#top)（按命令源裁剪）、
-  [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)（RL 主控 + 安全层）、
+  [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（RL 主控 + 安全层）、
   [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（地图内容身份）、
   [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（不得静默回退的同源纪律）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（安全阈值与安全层）、
   [ADR-0001](0001-project-positioning-and-execution-scope.md#top)（地面自主规划）
-- 术语：`GLOSSARY.md` 的**局部避障**、**安全层**、**全局路径规划**、**路径输入缝**

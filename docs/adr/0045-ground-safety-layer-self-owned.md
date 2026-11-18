@@ -52,9 +52,13 @@ Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（
 
 <a id="verdict"></a>
 
-1. **输入闸**：逐项验新鲜度、坐标系、几何一致性、许可、参数合法性。任一不过 → **零速**，且**每一拍都发**（不允许「不发」）。
-2. **可停性闸**：以当前命令速度为初值算制动距离 `s_brake = v·T_react + v²/(2a)`，把「车体 footprint 沿本拍速度方向扫掠到 `s_brake` 终点」覆盖的格集取出并按 (b) 分类。判据是**能停住**：扫掠区内只允许出现**已知自由**。
-3. **定档**：按「车体外缘到最近阻挡 / 未知格的距离」落档（顺序不变量沿用[安全阈值决策](0010-safety-thresholds-and-failsafe.md#top)）：
+判定顺序固定为 **输入闸 → 可停性闸 → 定档**，**不可交换**：
+
+- **输入闸**：逐项验新鲜度、坐标系、几何一致性、许可、参数合法性；任一不过即零速，且每一拍都发。
+- **可停性闸**：以当前命令速度为初值算制动距离 `s_brake = v·T_react + v²/(2a)`，把「车体 footprint 沿本拍速度方向扫掠到 `s_brake` 终点」覆盖的格集取出分类；扫掠区内只允许出现**已知自由**。
+- **定档**：按车体外缘到最近阻挡 / 未知格的距离落档（顺序不变量沿用 [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)）。
+
+逐项判据（新鲜度门槛、坐标系、扫掠实现、距离带）以 [地面安全层判定与标定 #1.3](../conventions/地面安全层判定与标定.md#13-判定顺序不可交换) 为操作正文。
 
 | 档 | 条件（结构） | 输出 |
 |---|---|---|
@@ -73,7 +77,24 @@ Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（
 <a id="fail-states"></a>
 
 - 节点运行即按固定周期（与命令源同量级，20 Hz）**无条件发布**速度命令：没有可用输入时发零速。这直接消灭「启动静默」缺口。
-- 状态机为**显式枚举**（不是隐式布尔）：`STARTUP` / `NO_COMMAND` / `NO_PERMIT` / `BODY_INVALID` / `MAP_MISSING` / `MAP_STALE` / `MAP_INVALID` / `CLOCK_ANOMALY` / `PARAM_INVALID` / `BUDGET_EXCEEDED` / `PASS` / `SLOW` / `STOP_COLLISION` / `STOP_EMERGENCY`。任一非 `PASS` / `SLOW` 状态 → 零速。
+- 状态机为**显式枚举**（不是隐式布尔），代码常数须与下表逐项一致。任一非 `PASS` / `SLOW` 状态 → 零速。
+
+| 状态 | 含义 | 输出 | 可自动恢复 |
+|---|---|---|---|
+| `STARTUP` | 已运行但尚未收到任何必需输入 | 零速 | 是 |
+| `NO_COMMAND` | 原始速度意图从未收到，或超过命令超时 | 零速 | 是 |
+| `NO_PERMIT` | 任务状态不在驱动许可集合内，或许可过期 | 零速 | 是 |
+| `BODY_INVALID` | 车体状态缺失 / 超龄 / 负年龄 / `odom_valid=false` / 四元数非法 | 零速 | 是 |
+| `MAP_MISSING` | 从未收到过地图 | 零速 | 是 |
+| `MAP_STALE` | 地图年龄超过地图超时 | 零速 | 是 |
+| `MAP_INVALID` | 地图 `valid=false`，或几何 / 坐标系不一致 | 零速 | 是 |
+| `CLOCK_ANOMALY` | 任一输入 `stamp` 在本地时钟的未来 | 零速 | 是 |
+| `PARAM_INVALID` | 启动期参数校验失败 | 零速并**拒绝启动** | 否 |
+| `BUDGET_EXCEEDED` | 单拍判定超时 / 扫掠格数超上限 | 零速 | 是 |
+| `STOP_EMERGENCY` | footprint 与阻挡格相交，或 `d < d_emergency` | 零速 | 是（带迟滞） |
+| `STOP_COLLISION` | `d_emergency ≤ d < d_collision` | 零速 | 是（带迟滞） |
+| `SLOW` | `d_collision ≤ d < d_safety`，或扫掠区含 `1–98` | 裁剪后的速度 | 是 |
+| `PASS` | `d ≥ d_safety` 且扫掠区全为已知自由 | 原命令（限幅后） | — |
 - **时钟异常不算新鲜**：时间戳在未来（年龄为负）一律判无效，**不**把年龄钳到 0。
 - **恢复必须带迟滞**：`STOP* → PASS` 要求连续 N 拍满足**更高**的净空门槛；`SLOW → PASS` 同理。禁止瞬时恢复。
 - **计算预算**：单拍判定超预算 → `BUDGET_EXCEEDED` + 零速。扫掠格数设硬上限，超限按「未知」处理（fail-closed），不得静默截断成「没发现障碍」。
@@ -191,6 +212,6 @@ Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 上游表示：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top) / [ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) / [ADR-0042](0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)
-- 安全口径：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top) / [ADR-0004](0004-ground-control-rl-primary-and-nav2-safety.md#top)
+- 上游表示：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers) / [ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) / [ADR-0042](0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)
+- 安全口径：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top) / [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)
 - 规范：[地面安全层判定与标定](../conventions/地面安全层判定与标定.md#top)、[包边界 #testable](../conventions/包边界.md#testable)、[路线分支治理](../conventions/路线分支治理.md#rule)

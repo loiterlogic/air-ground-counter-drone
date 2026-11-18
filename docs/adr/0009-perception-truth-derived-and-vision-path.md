@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 感知口径：真值派生与能力边界
 
-> **结论**：感知一律是**真值派生 + 通道模型**（不是真实视觉 / 雷达）；真值目标指示带**六类不确定性**，且**置信度与精度必须解耦**、速度必须走 α-β 滤波器；传感器可见性只覆盖 `z≈0.48 m` 单水平面；**不做**从像素反推目标位置的视觉定位路径。
+> **结论**：目标指示一律是**真值派生 + 通道模型**（不是真实视觉 / 雷达检测）；真值目标指示带**六类不确定性**，且**置信度与精度必须解耦**、速度必须走 α-β 滤波器；障碍地图由正下视分割链提供（[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)）；**不做**从像素反推目标位置的视觉目标定位路径。
 
 ## Status
 
@@ -16,7 +16,7 @@ accepted（2026-11-02）
 ### (a) 感知 = 真值派生仿真
 
 - 通道模型对**世界真值**加：丢包 / 突发丢失 / 几何门控（量程 + FOV）/ 遮挡 / 高斯噪声与偏置，并给出已标定 `confidence` 与观测序号。通道定义与噪声模型由单一参数注入，节点不得覆写。
-- **不做**真实视觉 / 雷达检测算法；感知**不**消费点云（点云属地面 costmap 输入）。
+- **不做**真实视觉 / 雷达检测算法（障碍分割属 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 的相机链，不是目标检测）；感知**不**消费点云。
 - **表述纪律**：文档 / 报告 / 论文**不得**把本感知表述为「真实视觉 / 雷达检测」或「目标识别」；涉及跟踪精度的指标必须限定为**仿真口径**。
 
 ### (a2) 真值目标指示的不确定性模型
@@ -76,19 +76,16 @@ accepted（2026-11-02）
 <a id="b"></a>
 ### (b) 不做视觉目标定位
 
-项目不做目标识别 / 追踪，目标位置**始终由真值给出**，因此不存在「从像素反推位置」的感知路径。
+项目不做**目标**识别 / 追踪，目标位置**始终由真值给出**，因此不存在「从像素反推目标位置」的感知路径。障碍感知是另一条链（[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)），不在本节范围。
 
 - **不**引入视觉检测 / 反投影链路；**不**为视觉保留可选分支或参数入口。
 - 产物 schema 里的 `perception_path` / `detector_backend` / `vision_model` / `vision_plane` 字段**保留、值固定**（`truth` / `none` / 空 / `applied=false`）：这些是对外产物 schema，删键会让新旧 run 不可直接对比。保留不表示存在可选路径。
-- 将来若要「正俯视相机 → 障碍物分布识别」，那是另一条需求（障碍几何，不是单目标定位），须重新决策、不得复用任何视觉目标定位代码。
+- 「正俯视相机 → 障碍物分布」是独立链（[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)），不提供目标定位；不得复用为本节的视觉目标定位。
 - 空中跟踪误差取证工具保留——它与视觉无关，是跟踪误差指标的依赖。
 
-### (c) 传感器高度与障碍族可见性边界
+### (c) 障碍可见性归感知地图
 
-- **传感器高度**：`car/lidar_link` **`z=0.48 m`**（车顶水平面）。模型为 3D 激光，但安全层 / costmap 消费的过滤后扫描**等价于 `z≈0.48 m` 的 2D 水平面** → 安全层可见性 = **单一平面**。
-- **可见性边界（如实）**：① **低障碍**（顶面低于扫描面）→ 不可见；② **悬空**结构（在扫描面之上且非扫掠高度）→ 不可见；③ **薄障碍**（细柱 / 薄板）→ 受束间距限制（距离 `D` 处相邻束间距约 `0.01745·D m`，安全档用 `min_points=2`）；④ 自体遮挡 / 自滤后仅未被车体遮挡的方向可见。
-- **收窄声明**：「立柱世界坐标达标」只对「在 `z≈0.48 m` 处有足够水平截面且进入光束」的障碍族成立，**不得外推**为任意障碍的通用保证。
-- **参照依据**：同版本 Nav2 的 `scan` 源**没有**高度带参数（只有点云源才有）→ 用 scan 即隐含「只覆盖扫描平面那一层」；失效源是**封锁机器人**而非静默透传。落点为本篇 + 模型的注释登记（**不改物理**）。
+安全层不再消费 `scan`：唯一障碍输入是 `/agc/map`（[ADR-0045](0045-ground-safety-layer-self-owned.md#top)）。车体激光（`/agc/ground/scan_filtered`）只服务离线基线 / 诊断；障碍可见性由正下视分割链的覆盖半径、遮挡与最小可测尺寸定义，见 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 的相机与地图口径。
 
 ### (d) 载荷外伸与碰撞口径显式分层
 
@@ -130,7 +127,7 @@ accepted（2026-11-02）
 
 - **指向来源 = 既有感知航迹缝**，复用节点已有订阅与状态；**不新增**消息、话题或 ABI；**不创建、不读取**真值指向订阅（真值订阅仍只在 oracle 分支、由模式守卫）。
 - **新鲜门**复用既有口径，并**额外**拒绝非有限航迹。
-- **冷启动不自锁**：无新鲜航迹时**不**退回 `velocity`、**不**用真值播种，而是执行**确定性偏航搜索**：以固定角速度扫过对称扇区、到边界折返（三角波）；基准是**接管瞬间的机头朝向**（不是目标方位）；相位只由接管后经过时间决定 ⇒ 同起点必得同一朝向。**只改偏航**：平移仍由硬约束轨迹给出，搜索分支**不触碰**轨迹、高度偏移或参考位置。
+- **冷启动不自锁**：无新鲜航迹时**不**退回 `velocity`、**不**用真值播种，而是执行**确定性偏航搜索**：以固定角速度扫过对称扇区、到边界折返（三角波）；基准是**接管瞬间的机头朝向**（不是目标方位）；相位只由接管后经过时间决定 ⇒ 同起点必得同一朝向。**只改偏航**：平移仍由参考给出，搜索分支**不触碰**参考、高度偏移或位置。
 - **失效与复位**：航迹为空 / 过期 / 低可信 / 非有限 → 视为无新鲜航迹，回到确定性搜索，**不**无限期沿用旧航迹；相位复位与接管同时重置搜索基准与日志锁。
 - **证据口径**：搜索是**开环扫掠**，不保证任一时刻对准目标（只能「扫到就看见」），幅度外仍可能长时间不可见——属**有意取舍**。
 
@@ -171,5 +168,5 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、[#params](0020-package-boundaries-and-runtime-topology.md#params)、[#messages](0020-package-boundaries-and-runtime-topology.md#messages)
-- 相关决策：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)、[ADR-0011](0011-interception-and-fire-control.md#top)、[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)、[ADR-0008](0008-air-trajectory-and-tracking-calibration.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)、[ADR-0003](0003-open-source-reference-absorption.md#top)
+- 相关决策：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)、[ADR-0011](0011-interception-and-fire-control.md#top)、[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)、[ADR-0003](0003-open-source-reference-absorption.md#top)
 - 机载相机侧的地图表示（与本篇的车体激光口径不冲突）：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)

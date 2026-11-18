@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """air_bringup —— 空中链路一键启动。
 
 一条 `ros2 launch` 起：agc_world（唯一 gz server，经 agc_sim/world_bringup）+ uXRCE-DDS Agent
@@ -265,7 +266,7 @@ def generate_launch_description():
                               description='是否自动 configure/activate 空中节点'),
         DeclareLaunchArgument('target_source', default_value='gt_adapter',
                               description='契约 /agc/target/source（目标源）：'
-                                          'gt_adapter | none（air_fusion 已退役；none 用于单独录制八字轨迹）'),
+                                          'gt_adapter | none（air_fusion 已退役；none 用于无目标源的流程验证）'),
         DeclareLaunchArgument('seed', default_value='0',
                               description='实验随机种子（注入 PX4 GPS 仿真；原 air_perception 已于 2026-11-06 退役）'),
         # 地图（配置文件选择）；缺省 minimal = 既有行为（几何逐值不变）。

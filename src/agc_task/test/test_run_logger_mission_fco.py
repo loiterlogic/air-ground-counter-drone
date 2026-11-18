@@ -1,9 +1,7 @@
-"""R2 node-level test for the production run_logger FCO recorder.
-
-Drives the real `run_logger` executable over synthetic /clock + state + target +
-envelope + odom messages (no GZ/PX4). The run directory is hermetic unless
-AGC_TEST_EXPERIMENTS_ROOT is set by the evidence run.
+"""R2 node-level test for the production run_logger FCO recorder.。
+Drives the real `run_logger` executable over synthetic /clock + state + target +。
 """
+
 import json
 import os
 import signal

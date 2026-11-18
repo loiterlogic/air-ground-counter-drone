@@ -11,10 +11,10 @@
 3. **跨路径取回验证**：归档解包到**另一路径**（临时目录）逐文件哈希比对，证明「**可取回**」，
  结果落 `experiments/_archive/<campaign>/<run_id>.retrieval.json`。
 
-决策配置文件：[ADR-0006](../../docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top)；
-产物纪律 [ADR-0006](../../docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top)；
-运行身份 [ADR-0006](../../docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top)。
- 证据丢失事实**只引用** [ADR-0006](../../docs/adr/0006-experiment-artifacts-and-evidence-discipline.md#top)，
+决策配置文件：[实验产物规范](../../docs/conventions/实验产物规范.md#top)；
+产物纪律 [实验产物规范](../../docs/conventions/实验产物规范.md#top)；
+运行身份 [实验产物规范](../../docs/conventions/实验产物规范.md#top)。
+ 证据丢失事实**只引用** [实验产物规范](../../docs/conventions/实验产物规范.md#top)，
 本脚本**不**伪造 / **不**重建 / **不**冒充复核已丢失原件。
 
 用法::
@@ -45,7 +45,7 @@ MANIFEST_REL = os.path.join('config', 'evidence_manifest.json')
 GENERATOR = 'scripts/tools/evidence_archive.py'
 GENERATOR_VERSION = '1.0.0'
 MANIFEST_VERSION = 1
-RETENTION = '长期保留（≥ 平台对照冻结）；本地不可变归档（ADR-0006）'
+RETENTION = '长期保留（≥ 平台对照冻结）；本地不可变归档（实验产物规范）'
 
 KNOWN_TYPES = ('config', 'metrics', 'log', 'bag', 'figures')
 

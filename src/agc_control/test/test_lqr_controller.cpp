@@ -79,10 +79,10 @@ TEST_F(LqrControllerTest, HoverConvergesWithFeedforward)
   EXPECT_LT(s.vel.norm(), 0.05);
 }
 
-TEST_F(LqrControllerTest, TracksFigure8WithSmallError)
+TEST_F(LqrControllerTest, TracksCircularWithSmallError)
 {
   // 控制器 + 轨迹插件联调：仿真积分双积分器，评估跟踪误差 P95
-  agc_control::Figure8Trajectory traj;
+  agc_control::CircularTrajectory traj;
   traj.configure(*reader_);
   LqrController c;
   c.configure(*reader_);
@@ -102,5 +102,5 @@ TEST_F(LqrControllerTest, TracksFigure8WithSmallError)
   }
   std::sort(errs.begin(), errs.end());
   const double p95 = errs[static_cast<size_t>(0.95 * errs.size())];
-  EXPECT_LT(p95, 0.15) << "真八字跟踪误差 P95 过大";
+  EXPECT_LT(p95, 0.15) << "周期轨迹跟踪误差 P95 过大";
 }

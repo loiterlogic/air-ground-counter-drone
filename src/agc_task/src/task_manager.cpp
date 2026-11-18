@@ -1,38 +1,5 @@
-// task_manager —— 完整任务状态机
-//
-// 态图：
-// IDLE ──(/agc/task/start：reset→reset_phase→门禁)──> AIR_SEARCH ──(目标新鲜且 confidence≥min)──>
-// TARGET_ACQUIRED ──(地面主控在追)──> GROUND_APPROACH
-// ├─(抵近持续达阈值,)──> TRACKING_SUCCESS
-// ├─(捕获 / 干扰命中, R11)──> INTERCEPT_CONFIRMED
-// ├─(wall-clock > T_max,)──> MISSION_FAILED(TIMEOUT)
-// └─(外部 abort)──> ABORTED
-// 门禁不过 ──> INFRA_FAILURE
-//
-// 契约：先 reset 后校验 odom（#lessons 竞态修复）； 超时算失败； 相位复位（agc/air/reset_phase，
-// 仅 air_present=true 的整链模式下强制，见 ADR-0019）； 终态"抵近并持续跟踪"且 SUCCESS 不得称"拦截完成"。
-// /agc/task/start 为非阻塞异步事务（多线程执行器 + 独立服务回调组）；门禁数据须为**复位完成后
-// 收到的新鲜样本**（epoch + 年龄上限），时钟门为**进展校验**；各门证据时刻随应答回传。
-// episode 隔离——新 episode 清 capture_reason_ / jam_reason_；capture 结算改订配套事件
-// /agc/task/capture_event（解析 ep，仅本 episode 匹配才接受）；jam 仍订 /agc/task/jam_confirm
-// （值 JAM_*），以「start 后到达 + 到达时刻」为门槛；「先命中者胜」按事件到达时刻定序。
-// 命令幂等与终态锁存——start 仅在 IDLE / 任一终态接受，active 重入直接拒绝（不尝试 reset、
-// 不 fail）；abort 仅在 active 接受，终态锁存（latched_state_ + latched_epoch_）后迟到的 abort
-// 不覆写；进入终态的各路径统一走 enterTerminal 关联 episode。start 事务的调用结果分三类
-// （Ok / Failed / Indeterminate）：**确定性门禁失败**（收到 success=false）→ INFRA_FAILURE；
-// **非确定性超时/取消**（未收到应答）→ 仅回 success=false，**不改** state_（不误置）。新 episode
-// 由显式 start 创建并发布 /agc/task/episode（std_msgs/Int32），供 配套事件关联。
-// 连续跟踪 dwell 逐拍判据——任何不满足「目标新鲜 + 同 target_id + 车地面 odom 有效未超龄 + 包络内」
-// 的拍（含目标数组为空）一律中断清零，成功仍为「连续 t_dwell 有效」（不降级）；新增
-// car_odom_max_age_s 寿命门与 /agc/task/dwell_event（std_msgs，非命令者）记录分段有效时长。
-// 目标失效策略 =「保留有期限的最后有效目标」(bounded hold-last-valid，ADR-0013)。goal_follow_target 下
-// 目标失效时**不**反射固定点、**不**刷新时间戳；窗口内（goal_hold_valid_s）保持最后有效目标的**原位置 +
-// 原源时刻**（age 自然增长）；超窗显式失效（valid=false）不发布带新时间戳的 goal 位姿。有效性/身份/时刻
-// 经伴随诊断 /agc/ground/goal_info（std_msgs/String，transient_local，非命令者）传递；新 episode 清缓存。
-// （步 1·甲-1）：空中控制权交接——整链（air_present=true）下，start 事务在门禁通过后**等「起飞完成
-// （悬停）」**再显式触发 `/agc/air/release_control`（takeoff_controller → trajectory_tracker）。
-// 为何必须「等悬停」：takeoff_controller 是**唯一**发 ARM / Offboard-mode 的节点，提前 release 会停其
-// tick（[release_control]）→ 飞机永不 arm； start 时尚未 arm、悬停发生在 start 后 ~10–14 s。
+// task_manager —— 任务状态机、起始事务与终态锁存。
+// 见 ADR-0014。
 
 #include <chrono>
 #include <cmath>

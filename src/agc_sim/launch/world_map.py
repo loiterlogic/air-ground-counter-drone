@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """world_map —— 几何来源「按地图分文件」的**单一清单**。
 
 `world_geometry.yaml`（minimal）与 `maps/*.yaml`（yard / open_field）都是**静态障碍 +

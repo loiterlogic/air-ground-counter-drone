@@ -1,19 +1,6 @@
-// ground_baseline —— 离线对照基线（R8）
-//
-// 依 ADR-0004：地面主控维持 RL（agc_rl），Nav2 planner/controller 退为**可切换的离线基线**。
-// 本节点复用 Nav2 的 **plugin 抽象**（实现事实；离线基线见 ADR-0004 / ADR-0013）：
-// * planner = pluginlib 加载 Nav2 `navfn_planner` 插件（真复用 Nav2 planner，非自研）；
-// * controller = pluginlib 加载 `agc_control` 的 LQR 控制器插件（共用实现，未复制，ADR-0004）。
-// 自持内建 costmap（`nav2_costmap_2d::Costmap2DROS`，节点名 `costmap`；参数取 `config/costmap.yaml`
-// 的 `costmap:` 段），与 planner 共用一个 costmap（对齐 Nav2 planner_server 的宿主模式）。
-//
+// ground_baseline —— 离线对照基线（R8）。
 // 输出 `TwistStamped`（车体系）至 `/agc/ground/cmd_vel_raw`，**SHALL NOT** 直接写唯一执行口。
-// 与 RL 的**互斥**由 ground_bringup 的 `command_source` 单一选择（同一时刻仅一路下发）。
-//
-// 目标失效与重规划抖动（ADR-0013）——**移除** goal 回调「任意浮点变化（>1e-6）即强制重规划」，
-// 重规划仅由 needReplan 的位移阈值（replan_displacement_m）/ 地图变化 / 时限 / 周期触发（对齐 Nav2
-// GoalUpdated 离散事件语义）；仅**首次**获得 goal 时立即规划。消费伴随诊断 /agc/ground/goal_info 的
-// `valid=`：目标失效（valid=false）→ 安全停车（fail-safe stop，先于路径跟随）。与空中 `freeze` 分别定义（[ADR-0013](../../../docs/adr/0013-ground-planning-path-contract.md#top) (g)）。
+// 见 ADR-0004、ADR-0013。
 
 #include <algorithm>
 #include <chrono>

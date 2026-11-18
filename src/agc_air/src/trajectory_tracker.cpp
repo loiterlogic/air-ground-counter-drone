@@ -1,9 +1,6 @@
-// trajectory_tracker —— 轨迹跟踪 + setpoint 唯一发布者 + 冲突检测
-//
-// 控制层用 agc_control 的 **pluginlib** 插件（轨迹生成器 + LQR 控制器），本节只做
-// 「取参考 → 安全层 → LQR → 世界系 ENU 转 PX4 setpoint」的消费者工作（ADR-0004）。
-// 接管后才成为 setpoint 发布者；：以**显式控制许可**（`active_controller==own_name` 的
+// trajectory_tracker —— 轨迹跟踪 + setpoint 唯一发布者 + 冲突检测。
 // 唯一授权 + claim/ack 顺序）判定「本机是否唯一授权命令者」，发布者计数**仅作告警**（对齐契约 [唯一执行口]）。
+// 见 ADR-0004。
 
 #include <algorithm>
 #include <chrono>
@@ -69,7 +66,7 @@ protected:
   {
     world_frame_ = declare_param_idempotent<std::string>("world_frame", "world");
     traj_plugin_ = declare_param_idempotent<std::string>(
-      "trajectory_plugin", "agc_control/Figure8Trajectory");
+      "trajectory_plugin", "agc_control/HoverTrajectory");
     ctrl_plugin_ = declare_param_idempotent<std::string>("controller_plugin",
       "agc_control/LqrController");
     traj_ns_ = declare_param_idempotent<std::string>("trajectory_param_ns", "traj");
@@ -121,7 +118,7 @@ protected:
     // 输入缝 = 既有 `/agc/targets`（`target_pos_` / `target_stamp_` / `target_confidence_`），
     // **不**创建 `/agc/gt/*` 指向订阅；与 `target` 分支的差别只在这里。
     // 无 fresh 航迹时执行**确定性偏航搜索**（三角波扫掠）以打破"先看见才能对准"的自锁；
-    // 搜索**只改偏航**，不改平移八字 / 恒速 / 相位或高度基准（不受影响）。
+    // 搜索**只改偏航**，不改平移参考 / 相位或高度基准（不受影响）。
     yaw_search_rate_dps_ =
       declare_param_idempotent<double>("yaw_search_rate_dps", 25.0);
     yaw_search_amplitude_deg_ =
@@ -448,11 +445,11 @@ private:
     // 参考来源裁定（+ 冻结下游封闭）：
     // tracking —— 参考与目标均新鲜 → 采用 tracking_ref（覆盖基础轨迹）；
     // hold —— **已获目标后**失参考 / 失目标 → 显式 hold（保持最后有效位置、前馈清零）；
-    // base —— **从未获目标** → 正常基础八字。
+    // base —— **从未获目标** → 预设轨迹（仅流程验证场景）。
     //
     // ：`acquired_` 判据由「收到一帧新鲜航迹」改为
     // **「连续 `latch_hold_s` 秒满足新鲜度」**。理由：旧判据把"偶然看见一帧"当成"已捕获"，
-    // 后果是——八字偶然扫进量程、看见 1 帧（`gate_ok=30`）后立刻失新鲜 → 永久 hold
+    // 后果是——预设轨迹偶然扫进量程、看见 1 帧（`gate_ok=30`）后立刻失新鲜 → 永久 hold
     // → 全程 `gate_ok=0` → TIMEOUT（`20261103-n1-stag70` episode 1 的真实死因）。
     // 契约 的"过期即冻结"针对的是**已捕获目标后**失联；"一帧看见"不等于"已捕获"。
     // 判据放宽的是**捕获的定义**，不是**冻结的语义**——冻结仍然在过期后立即生效。
@@ -480,7 +477,7 @@ private:
       if (!frozen_) {
         frozen_ = true;
         RCLCPP_WARN(get_logger(),
-          "已获目标后参考 / 目标失效（ref_fresh=%d tgt_fresh=%d）→ 显式 hold（不回落八字）",
+          "已获目标后参考 / 目标失效（ref_fresh=%d tgt_fresh=%d）→ 显式 hold（不回落预设轨迹）",
           static_cast<int>(ref_fresh), static_cast<int>(tgt_fresh));
       }
       effective = last_good_ref_;
@@ -553,7 +550,7 @@ private:
       // 形态：以 `yaw_search_rate_dps_` **匀速**扫过 ±`yaw_search_amplitude_deg_` 的扇区，
       // 到边界折返（三角波）。相对正弦的好处：角速度恒定、覆盖均匀、可预测——
       // 同一接管相位必然得到同一朝向（可复现），且**不用真值播种**。
-      // 只输出**偏航**，平移由 `effective` 照常给出 → 八字/恒速/高度完全不变。
+      // 只输出**偏航**，平移由 `effective` 照常给出 → 平移参考 / 高度基准完全不变。
       const double t = have_control_ ? (now() - t0_).seconds() : 0.0;
       const double amp = yaw_search_amplitude_deg_ * M_PI / 180.0;
       const double rate = std::max(yaw_search_rate_dps_, 1e-3) * M_PI / 180.0;
@@ -569,7 +566,7 @@ private:
         track_search_logged_ = true;
         RCLCPP_INFO(get_logger(),
           "track 臂**冷启动搜索**：无 fresh 航迹 → 匀速扫掠 amp=±%.0f° rate=%.0f°/s"
-          "（只改偏航，不改平移八字；不使用真值播种）",
+          "（只改偏航，不改平移参考；不使用真值播种）",
           yaw_search_amplitude_deg_, yaw_search_rate_dps_);
       }
     }

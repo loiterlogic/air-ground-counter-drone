@@ -7,7 +7,7 @@
 
 ## 相关决策
 
-[ADR-0030](../docs/adr/0030-nadir-camera-capability.md#top)（nadir 相机能力）。
+[ADR-0035](../../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)（nadir 相机能力）。
 
 ## 运行
 
@@ -36,4 +36,4 @@
 
 ## 保留理由
 
-满足 ADR-0051(c)：被 accepted ADR-0030 引用；有帧级 metrics 与探针日志；结论带数字；可复现。
+满足 五条收录标准：被 accepted ADR-0030 引用；有帧级 metrics 与探针日志；结论带数字；可复现。

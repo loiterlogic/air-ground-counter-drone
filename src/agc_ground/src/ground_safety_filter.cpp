@@ -1,16 +1,5 @@
-// ground_safety_filter —— 地面安全层（自研，ADR-0045）
-//
-// 唯一职责：把 `/agc/ground/cmd_vel_raw` 的**速度意图**按可停性判据裁剪或归零，
-// 输出到契约唯一执行口 `/agc/ground/cmd_vel`。**只裁不造**：不规划、不绕行、不生成目标、
-// 不接管任务状态，因而不是第二命令者。
-//
-// 与 Nav2 collision_monitor 的两处关键差别（ADR-0045 的 #why）：
-// ① **启动即发零速**：本节点用定时器**无条件**周期发布，从未收到任何输入时也发零速；
-// 旧实现只在 cmd_vel 回调里跑判定，命令源缺失时一条消息都不发。
-// ② **输入自身带时效**：命令 / 车体 / 地图 / 任务许可各自独立超时，超时即零速。
-//
-// 障碍输入**只有** `/agc/map`（任务1 的规划层地图）：不订阅 scan / 点云 / costmap，
-// 因此不存在第二份障碍表示。判定逻辑全在 `safety_policy.hpp`（纯类，可脱 ROS 单测）。
+// ground_safety_filter —— 地面安全层（自研，ADR-0045）。
+// 唯一职责：把 `/agc/ground/cmd_vel_raw` 的**速度意图**按可停性判据裁剪或归零。
 
 #include <chrono>
 #include <cmath>

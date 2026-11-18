@@ -1,32 +1,6 @@
-// spline_optimizer_2d —— 二维 B 样条 / 弹性带控制点优化（纯逻辑，不 include ROS）
-//
-// 目标函数（ADR-0048）：
-//
-// ```text
-// J = lambda_smooth    * Σ||Q[i+1]-2Q[i]+Q[i-1]||²
-//   + lambda_clearance * Σ max(0, clearance_target - d(Q[i]))²
-//   + lambda_curvature * Σ max(0, |kappa[i]| - kappa_max)²
-//   + lambda_length    * path_length
-//   + lambda_heading   * terminal_heading_error²
-// ```
-//
-// ## 为什么不用 NLopt（Fast-Planner 的做法）
-//
-// 论文的实现用 `nlopt::opt` 做梯度下降（`bspline_optimizer.cpp` 的 `optimize`）。
-// 本机**没有 nlopt**（`dpkg -l | grep nlopt` 为空，只有 `libeigen3-dev`），
-// 引入新外部依赖需要独立决策。而二维问题只有 `2N` 个变量、代价函数与梯度都可解析写出，
-// 一个带 Armijo 线搜索的梯度下降足够 —— 这里**手写**。
-//
-// ## 优化只是质量改善，不是安全证明
-//
-// ADR-0048 原话：「B 样条优化只是质量改善，不是安全证明。安全证明来自最终密集采样的
-// 真实 footprint 检查」。所以本模块**不**承诺输出无碰撞路径；调用方必须重新复核，
-// 失败即回退到搜索原始路径（见 `planner_engine.hpp`）。
-//
-// ## 为什么固定首尾控制点
-//
-// 起点必须精确等于当前车位（否则路径第一点与车不符，消费侧前视会跳），终点必须精确
-// 等于 goal（否则 `goal_consistent_with_path` 判不一致 → 零速）。只优化内部点。
+// spline_optimizer_2d —— 二维 B 样条 / 弹性带控制点优化（纯逻辑，不 include ROS）。
+// 真实 footprint 检查」。所以本模块**不**承诺输出无碰撞路径；调用方必须重新复核。
+// 见 ADR-0048。
 
 #ifndef AGC_GROUND__SPLINE_OPTIMIZER_2D_HPP_
 #define AGC_GROUND__SPLINE_OPTIMIZER_2D_HPP_
@@ -154,6 +128,37 @@ inline std::vector<Pose2D> resampleByArcLength(
   return out;
 }
 
+// **带碰撞守卫的重采样**：重采样是在原折线上**插值取点**，弦切内角——
+// 绕障拐角的内侧会被弦削掉。守卫口径与最终复核完全一致（同一 `collides`），
+// 撞了就**加密一倍**重来（更短弦 ⇒ 更贴近原折线），仍不行则原样返回输入。
+//
+// 为什么必须存在这一步（驱动的修正）：`sparse_map` 车位 (-34,-6) → 目标 (-2.5,0)，
+// 搜索路径 250 点、平滑带守卫通过，但平滑后的**再重采样**把拐角内侧切进障碍，
+// 最终复核报 `footprint collision`，整条路径作废 —— 而原因不在搜索、不在平滑。
+// 不引入新判据：只是不用一个会造出碰撞的采样替代已验证的折线。
+inline std::vector<Pose2D> resampleByArcLengthGuarded(
+  const std::vector<Pose2D> & in, double spacing_m,
+  const std::function<bool(const Pose2D &)> & collides,
+  int max_halvings = 3)
+{
+  if (in.size() < 3 || !collides) {return resampleByArcLength(in, spacing_m);}
+  auto any_collides = [&collides](const std::vector<Pose2D> & v) {
+      for (const Pose2D & q : v) {
+        if (collides(q)) {return true;}
+      }
+      return false;
+    };
+  std::vector<Pose2D> out = resampleByArcLength(in, spacing_m);
+  if (out.size() >= 2 && !any_collides(out)) {return out;}
+  double s = std::max(spacing_m, 1e-3);
+  for (int k = 0; k < max_halvings; ++k) {
+    s *= 0.5;
+    std::vector<Pose2D> finer = resampleByArcLength(in, s);
+    if (finer.size() >= 2 && !any_collides(finer)) {return finer;}
+  }
+  return in;   // 全部不行：保留调用方已复核过的折线（不引入碰撞）
+}
+
 // 删除重复点（位置重合）。**必须做**：优化器把控制点拉到同一位置、
 // 或重采样在端点上重复取点，都会产生零长度段；零长度段会让
 // 「末点航向 = 末段切线」的归一化失效（段方向无定义，`atan2(0,0)=0`），
@@ -207,6 +212,25 @@ inline std::vector<Pose2D> removeCollinear(
   return out;
 }
 
+// 旋转点标记：相邻段位移≈0 的点属于**原地旋转段**，平滑时**必须原样保留**。
+//
+// ADR-0048 (d2) 已裁定「旋转段不参与平滑」；早先的实现只是不做特殊处理，
+// 于是移动平均把「同位置不同航向」的一串点平均成同一个位置的一个点 ——
+// 一次 0.8 rad 的转向被抹掉，航向变化全挤到接缝，表现为「接缝不连续」。
+inline std::vector<char> rotationPinnedMask(const std::vector<Pose2D> & in)
+{
+  std::vector<char> pinned(in.size(), 0);
+  constexpr double kRotEps = 1e-3;
+  for (size_t i = 1; i < in.size(); ++i) {
+    const double ds = std::hypot(in[i].x - in[i - 1].x, in[i].y - in[i - 1].y);
+    if (ds < kRotEps) {
+      pinned[i - 1] = 1;
+      pinned[i] = 1;
+    }
+  }
+  return pinned;
+}
+
 // 保端点的移动平均平滑（弹性带的「松弛」）。
 //
 // ## 为什么必须有这一步（驱动的修正）
@@ -230,6 +254,12 @@ inline std::vector<Pose2D> removeCollinear(
 //
 // 首点 = 当前车位（否则路径第一点与车不符，消费侧前视会跳）；
 // 末点 = goal（否则 `goal_consistent_with_path` 判不一致 → 零速）。
+//
+// ## 旋转点钉住（ADR-0048 (d2)）
+//
+// 旋转段的点位置相同、航向不同；对其位置做平均会把整段旋转塌缩成一个点。
+// 因此：① 钉住的点**不移动**；② 其它点求平均时**跳过**钉住的点（否则附近的
+// 平移点会被拉向旋转位置，在旋转前后造出一个回头弯）。
 inline std::vector<Pose2D> smoothPathMovingAverage(
   const std::vector<Pose2D> & in, int passes, int half_window)
 {
@@ -240,12 +270,13 @@ inline std::vector<Pose2D> smoothPathMovingAverage(
   const int hw = std::max(1, half_window);
   // 说明：`half_window` 的单位是**点**。调用方按 `smoothing_window_m / resample_spacing_m`
   // 换算，使平滑尺度与点密度解耦（改重采样间距不会静默改变平滑强度）。
+  const std::vector<char> pinned = rotationPinnedMask(in);
   std::vector<Pose2D> cur = in;
   std::vector<Pose2D> next = in;
   for (int pass = 0; pass < passes; ++pass) {
     for (size_t i = 0; i < cur.size(); ++i) {
-      // 端点固定：不参与平均，也不被平均移动。
-      if (i == 0 || i + 1 == cur.size()) {
+      // 端点与旋转点固定：不参与平均，也不被平均移动。
+      if (i == 0 || i + 1 == cur.size() || pinned[i]) {
         next[i] = cur[i];
         continue;
       }
@@ -254,21 +285,25 @@ inline std::vector<Pose2D> smoothPathMovingAverage(
       const int lo = std::max(0, static_cast<int>(i) - hw);
       const int hi = std::min(static_cast<int>(cur.size()) - 1, static_cast<int>(i) + hw);
       for (int k = lo; k <= hi; ++k) {
+        // 跳过钉住的旋转点：把同位置的多个点计入平均等于给它们加权。
+        if (pinned[static_cast<size_t>(k)]) {continue;}
         sx += cur[static_cast<size_t>(k)].x;
         sy += cur[static_cast<size_t>(k)].y;
         ++n;
       }
+      if (n == 0) {next[i] = cur[i]; continue;}
       next[i].x = sx / static_cast<double>(n);
       next[i].y = sy / static_cast<double>(n);
       next[i].yaw = cur[i].yaw;
     }
     cur.swap(next);
   }
-  // 航向 = 平滑后位置的切线
+  // 航向 = 平滑后位置的切线（旋转点保留原航向）
   for (size_t i = 0; i + 1 < cur.size(); ++i) {
+    if (pinned[i] && pinned[i + 1]) {continue;}
     cur[i].yaw = std::atan2(cur[i + 1].y - cur[i].y, cur[i + 1].x - cur[i].x);
   }
-  if (cur.size() >= 2) {
+  if (cur.size() >= 2 && !pinned.back()) {
     cur.back().yaw = cur[cur.size() - 2].yaw;
   }
   return cur;
@@ -446,6 +481,19 @@ inline std::vector<double> computeCurvatureSmooth(const std::vector<Pose2D> & po
 // 弹性带的控制点直接就是路径点，梯度可解析、无需解节点向量、无需处理重节点，
 // 且「固定首尾」天然成立。真 B 样条的优势（C² 连续）在这里由「曲率代价项 + 重采样」
 // 补足 —— 最终交给时间参数化的是密集采样后的折线，其曲率已被显式约束。
+//
+// ## 三条硬纪律（ADR-0048）
+//
+// 1. **碰撞不是代价项的一部分**：距离场只给代价（贴障 ~ 短fall），不构成硬约束。
+//    因此每轮候选位移都要过**footprint 碰撞守卫**（`collides`），撞了就拒绝该步；
+//    优化过程**从不**把碰撞构型当作接受的中间状态。
+// 2. **每轮候选位移有上限**（`optimization_max_step_m`）：单步大步会把点甩到障碍
+//    另一侧，线搜索规模又大；信任域式的小步 + 单调下降更可控。
+// 3. **退出必须可观测**：超时 / 无改进 / 迭代上限 / 收敛各有独立 `stopped_reason`，
+//    调用方据此在诊断里写清「优化为什么没被采用」。
+//
+// 数值梯度按**局部代价**增量求值：改变第 i 个点只影响 i-2..i+2 的局部项，
+// 因此单轮梯度是 O(N) 次 O(1) 求值，而不是 O(N) 次 O(N) 全量求值。
 class SplineOptimizer2D
 {
 public:
@@ -453,17 +501,30 @@ public:
   {
     bool ok{false};
     std::vector<Pose2D> poses;
+    // 优化**实际起点**（重采样 + 去共线之后）。与 `poses` 同长，
+    // 便于单测断言「每轮位移上限」，也便于诊断「优化从哪条折线出发」。
+    std::vector<Pose2D> initial_poses;
+    double initial_cost{std::numeric_limits<double>::infinity()};
     double final_cost{std::numeric_limits<double>::infinity()};
     int iterations{0};
+    bool timed_out{false};
+    double elapsed_s{0.0};
+    // input_too_short / no_gradient / converged / no_improvement / max_iterations /
+    // time_budget / collision_guard
+    std::string stopped_reason;
   };
 
   Result optimize(
     const std::vector<Pose2D> & input, const DistanceField2D & df,
-    const GridView & g, const PlannerParams & p) const
+    const GridView & g, const PlannerParams & p,
+    const std::function<bool(const Pose2D &)> & collides = nullptr) const
   {
     Result res;
+    (void)g;
+    const auto t0 = std::chrono::steady_clock::now();
     if (input.size() < 3 || !df.valid()) {
       res.poses = input;
+      res.stopped_reason = "input_too_short";
       return res;
     }
 
@@ -472,6 +533,7 @@ public:
     pts = removeCollinear(pts, 0.05);
     if (pts.size() < 3) {
       res.poses = input;
+      res.stopped_reason = "input_too_short";
       return res;
     }
 
@@ -485,55 +547,92 @@ public:
       qx.push_back(q.x);
       qy.push_back(q.y);
     }
+    const size_t n = qx.size();
 
-    const double step = std::max(p.resample_spacing_m, 1e-3);
-    const auto t0 = std::chrono::steady_clock::now();
+    auto collision_free = [&](void) {
+        if (!collides) {return true;}
+        for (size_t i = 1; i + 1 < n; ++i) {
+          Pose2D q;
+          q.x = qx[i];
+          q.y = qy[i];
+          q.yaw = std::atan2(qy[i + 1] - qy[i - 1], qx[i + 1] - qx[i - 1]);
+          if (collides(q)) {return false;}
+        }
+        return true;
+      };
 
-    double cost = costOf(qx, qy, df, step, p);
+    res.initial_poses = pts;
+    double cost = localCostTotal(qx, qy, df, p);
+    res.initial_cost = cost;
     double lr = 0.05;   // 初始步长（米量级）
+    const double max_step = std::max(1e-3, p.optimization_max_step_m);
     int it = 0;
+    std::string stop = "max_iterations";
     for (; it < p.optimization_max_iterations; ++it) {
       const double elapsed = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
-      if (elapsed > p.optimization_time_budget_s) {break;}
+      if (elapsed > p.optimization_time_budget_s) {
+        res.timed_out = true;
+        stop = "time_budget";
+        break;
+      }
 
-      // 数值梯度（中心差分）。变量数 = 2*(N-2)，N 通常 < 200。
-      const size_t n = qx.size();
+      // 数值梯度（中心差分），只重算**受影响局部项**（i-2..i+2）。
+      // 单轮成本 O(N) 次 O(1) 求值；全量求值版本是 O(N) 次 O(N)。
       const double eps = 1e-4;
       double max_grad = 0.0;
       std::vector<double> gx(n, 0.0), gy(n, 0.0);
       for (size_t i = 1; i + 1 < n; ++i) {
         const double save_x = qx[i], save_y = qy[i];
         qx[i] = save_x + eps;
-        const double cp = costOf(qx, qy, df, step, p);
+        const double cp = localCostAffected(i, qx, qy, df, p);
         qx[i] = save_x - eps;
-        const double cm = costOf(qx, qy, df, step, p);
+        const double cm = localCostAffected(i, qx, qy, df, p);
         qx[i] = save_x;
         gx[i] = (cp - cm) / (2.0 * eps);
 
         qy[i] = save_y + eps;
-        const double cp2 = costOf(qx, qy, df, step, p);
+        const double cp2 = localCostAffected(i, qx, qy, df, p);
         qy[i] = save_y - eps;
-        const double cm2 = costOf(qx, qy, df, step, p);
+        const double cm2 = localCostAffected(i, qx, qy, df, p);
         qy[i] = save_y;
         gy[i] = (cp2 - cm2) / (2.0 * eps);
 
         max_grad = std::max(max_grad, std::hypot(gx[i], gy[i]));
       }
-      if (max_grad < 1e-6) {break;}
+      if (max_grad < 1e-6) {stop = "no_gradient"; break;}
 
-      // Armijo 回溯线搜索：保证代价单调下降。
+      // 信任域：把「每轮候选位移」夹到 `optimization_max_step_m` 之内。
+      double max_disp = 0.0;
+      for (size_t i = 1; i + 1 < n; ++i) {
+        max_disp = std::max(max_disp, lr * std::hypot(gx[i], gy[i]));
+      }
+      const double shrink = (max_disp > max_step) ? (max_step / max_disp) : 1.0;
+
+      // Armijo 回溯线搜索：代价单调下降 **且** 通过 footprint 碰撞守卫。
       bool improved = false;
+      bool rejected_by_collision = false;
       for (int trial = 0; trial < 8; ++trial) {
         for (size_t i = 1; i + 1 < n; ++i) {
-          qx[i] -= lr * gx[i];
-          qy[i] -= lr * gy[i];
+          qx[i] -= shrink * lr * gx[i];
+          qy[i] -= shrink * lr * gy[i];
         }
         // 首尾强制不变（数值上不会动，但显式写出来避免将来改梯度时出错）
         qx.front() = first.x; qy.front() = first.y;
         qx.back() = last.x; qy.back() = last.y;
 
-        const double nc = costOf(qx, qy, df, step, p);
+        if (!collision_free()) {
+          rejected_by_collision = true;
+          // 回退并缩小步长（**不接受**碰撞构型，哪怕代价更低）
+          for (size_t i = 1; i + 1 < n; ++i) {
+            qx[i] += shrink * lr * gx[i];
+            qy[i] += shrink * lr * gy[i];
+          }
+          lr *= 0.5;
+          continue;
+        }
+
+        const double nc = localCostTotal(qx, qy, df, p);
         if (nc < cost - 1e-12) {
           cost = nc;
           improved = true;
@@ -541,15 +640,28 @@ public:
         }
         // 回退并缩小步长
         for (size_t i = 1; i + 1 < n; ++i) {
-          qx[i] += lr * gx[i];
-          qy[i] += lr * gy[i];
+          qx[i] += shrink * lr * gx[i];
+          qy[i] += shrink * lr * gy[i];
         }
         lr *= 0.5;
+        if (std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count() > p.optimization_time_budget_s)
+        {
+          res.timed_out = true;
+          stop = "time_budget";
+          break;
+        }
       }
-      if (!improved) {break;}
+      if (!improved) {
+        stop = rejected_by_collision ? "collision_guard" : "no_improvement";
+        break;
+      }
       lr = std::min(lr * 1.2, 0.2);   // 成功则略微放大步长
     }
+    if (it >= p.optimization_max_iterations) {stop = "max_iterations";}
 
+    res.elapsed_s = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - t0).count();
     res.poses.clear();
     res.poses.reserve(qx.size());
     for (size_t i = 0; i < qx.size(); ++i) {
@@ -567,103 +679,131 @@ public:
     if (res.poses.size() >= 2) {
       res.poses.back().yaw = res.poses[res.poses.size() - 2].yaw;
     }
-    (void)g;
-    res.ok = true;
-    res.final_cost = cost;
+    res.final_cost = localCostTotal(qx, qy, df, p);
+    // **没有实际下降就不叫优化成功**：否则「零次迭代 / 代价不变」会被当成
+    // `kOptimizedPath` 发布 —— 那会把「优化被放弃」这条可观测事实藏起来。
+    const bool improved = res.final_cost < res.initial_cost - 1e-12;
+    const bool final_free = collision_free();
+    res.ok = improved && final_free;
+    if (!res.ok) {
+      if (!final_free) {
+        stop = "collision_guard";
+      } else if (stop != "time_budget") {
+        stop = "no_improvement";
+      }
+    }
     res.iterations = it;
+    res.stopped_reason = stop;
     return res;
   }
 
+  // 全量代价（诊断 / 单测可直接调用；与局部项之和必须一致）。
+  static double evaluateCost(
+    const std::vector<Pose2D> & poses, const DistanceField2D & df,
+    const PlannerParams & p)
+  {
+    std::vector<double> qx, qy;
+    qx.reserve(poses.size());
+    qy.reserve(poses.size());
+    for (const Pose2D & q : poses) {
+      qx.push_back(q.x);
+      qy.push_back(q.y);
+    }
+    return localCostTotal(qx, qy, df, p);
+  }
+
 private:
-  // 目标函数（ADR-0048 的 J）。
-  static double costOf(
-    const std::vector<double> & qx, const std::vector<double> & qy,
-    const DistanceField2D & df, double step, const PlannerParams & p)
+  // 三点圆拟合曲率（有符号）。与 `computeCurvatureSmooth` 同式，但按索引取点。
+  static double tripleCurvature(
+    double x0, double y0, double x1, double y1, double x2, double y2)
+  {
+    const double a = std::hypot(x1 - x0, y1 - y0);
+    const double b = std::hypot(x2 - x1, y2 - y1);
+    const double c = std::hypot(x2 - x0, y2 - y0);
+    const double denom = a * b * c;
+    if (denom < 1e-12) {return 0.0;}
+    const double cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    return 2.0 * cross / denom;
+  }
+
+  // **第 j 个点承载的局部代价**（已乘权重）。总代价 = 全部 j 之和。
+  //
+  // 为什么按点切分：改变 q_i 只会改变 i-2..i+2 这几个局部项，于是数值梯度可用
+  // O(1) 的增量求值 —— 这正是「数值梯度成本随路径点数增长」那条问题的解法。
+  // 各项的归属索引：
+  //   length(j)       = 段 j-1→j                （j >= 1）
+  //   smooth(j)       = 点 j 的二阶差分         （1 <= j <= n-2）
+  //   clearance(j)    = 点 j 的离障短缺         （1 <= j <= n-2）
+  //   curvature(j)    = 点 j 的三点圆曲率超限   （1 <= j <= n-2）
+  //   curv_rate(j)    = (κ_j − κ_{j−1})²        （2 <= j <= n-2）
+  //   heading(n-1)    = 末两段方向差²
+  static double localCostAt(
+    size_t j, const std::vector<double> & qx, const std::vector<double> & qy,
+    const DistanceField2D & df, const PlannerParams & p)
   {
     const size_t n = qx.size();
-    if (n < 3) {return std::numeric_limits<double>::infinity();}
-    double smooth = 0.0, clear = 0.0, curv = 0.0, length = 0.0;
+    if (n < 3 || j >= n) {return 0.0;}
+    double c = 0.0;
 
-    // 平滑：二阶差分平方（弹性带的「弯曲能量」）
-    for (size_t i = 1; i + 1 < n; ++i) {
-      const double dx = qx[i + 1] - 2.0 * qx[i] + qx[i - 1];
-      const double dy = qy[i + 1] - 2.0 * qy[i] + qy[i - 1];
-      smooth += dx * dx + dy * dy;
+    if (j >= 1) {
+      c += p.lambda_length * std::hypot(qx[j] - qx[j - 1], qy[j] - qy[j - 1]);
     }
+    if (j >= 1 && j + 1 < n) {
+      const double dx = qx[j + 1] - 2.0 * qx[j] + qx[j - 1];
+      const double dy = qy[j + 1] - 2.0 * qy[j] + qy[j - 1];
+      c += p.lambda_smooth * (dx * dx + dy * dy);
 
-    // 离障：低于目标净空的部分平方惩罚
-    for (size_t i = 1; i + 1 < n; ++i) {
-      const double d = df.distanceAt(qx[i], qy[i]);
-      if (!std::isfinite(d)) {continue;}   // 全图无阻挡
-      const double short_fall = std::max(0.0, p.clearance_target_m - d);
-      clear += short_fall * short_fall;
-    }
+      const double d = df.smoothDistanceAt(qx[j], qy[j]);
+      if (std::isfinite(d)) {
+        const double short_fall = std::max(0.0, p.clearance_target_m - d);
+        c += p.lambda_clearance * short_fall * short_fall;
+      }
 
-    // 曲率：三点圆拟合，超限部分平方
-    for (size_t i = 1; i + 1 < n; ++i) {
-      const double x0 = qx[i - 1], y0 = qy[i - 1];
-      const double x1 = qx[i], y1 = qy[i];
-      const double x2 = qx[i + 1], y2 = qy[i + 1];
-      const double a = std::hypot(x1 - x0, y1 - y0);
-      const double b = std::hypot(x2 - x1, y2 - y1);
-      const double c = std::hypot(x2 - x0, y2 - y0);
-      const double denom = a * b * c;
-      if (denom < 1e-12) {continue;}
-      const double cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-      const double kappa = std::fabs(2.0 * cross / denom);
+      const double kappa = std::fabs(tripleCurvature(
+          qx[j - 1], qy[j - 1], qx[j], qy[j], qx[j + 1], qy[j + 1]));
       const double over = std::max(0.0, kappa - p.kappa_max);
-      curv += over * over;
-    }
+      c += p.lambda_curvature * over * over;
 
-    // 曲率**变化率**：相邻三点曲率之差。这一项是「角加速度可行」的直接来源 ——
-    // 只罚曲率幅值时，一条处处曲率 0.6 但相邻点从 +0.6 跳到 -0.6 的路径会被放行，
-    // 而它对应的角加速度远超上限（ 2.96 vs 2.0）。
-    double curv_rate = 0.0;
-    {
-      double prev_k = 0.0;
-      bool have_prev = false;
-      for (size_t i = 1; i + 1 < n; ++i) {
-        const double x0 = qx[i - 1], y0 = qy[i - 1];
-        const double x1 = qx[i], y1 = qy[i];
-        const double x2 = qx[i + 1], y2 = qy[i + 1];
-        const double a = std::hypot(x1 - x0, y1 - y0);
-        const double b = std::hypot(x2 - x1, y2 - y1);
-        const double c = std::hypot(x2 - x0, y2 - y0);
-        const double denom = a * b * c;
-        if (denom < 1e-12) {continue;}
-        const double cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-        const double kappa = 2.0 * cross / denom;
-        if (have_prev) {
-          const double dk = kappa - prev_k;
-          curv_rate += dk * dk;
-        }
-        prev_k = kappa;
-        have_prev = true;
+      if (j >= 2 && j + 1 < n) {
+        const double k_prev = tripleCurvature(
+          qx[j - 2], qy[j - 2], qx[j - 1], qy[j - 1], qx[j], qy[j]);
+        const double k_cur = tripleCurvature(
+          qx[j - 1], qy[j - 1], qx[j], qy[j], qx[j + 1], qy[j + 1]);
+        const double dk = k_cur - k_prev;
+        c += p.lambda_curvature_rate * dk * dk;
       }
     }
-
-    // 长度
-    for (size_t i = 1; i < n; ++i) {
-      length += std::hypot(qx[i] - qx[i - 1], qy[i] - qy[i - 1]);
-    }
-
-    // 终端航向误差：末段切线 vs 期望（末点航向由调用方在复核阶段再验，这里用
-    // 「末段方向与倒数第二段方向一致」的连续项代替，避免引入不存在的目标朝向）。
-    double heading = 0.0;
-    if (n >= 3) {
+    if (j + 1 == n) {
       const double a1 = std::atan2(qy[n - 2] - qy[n - 3], qx[n - 2] - qx[n - 3]);
       const double a2 = std::atan2(qy[n - 1] - qy[n - 2], qx[n - 1] - qx[n - 2]);
       const double e = normalizeAngle(a2 - a1);
-      heading = e * e;
+      c += p.lambda_heading * e * e;
     }
-    (void)step;
+    return c;
+  }
 
-    return p.lambda_smooth * smooth
-      + p.lambda_clearance * clear
-      + p.lambda_curvature * curv
-      + p.lambda_curvature_rate * curv_rate
-      + p.lambda_length * length
-      + p.lambda_heading * heading;
+  // 与点 i 相关的局部项之和（i-2..i+2）。用于增量数值梯度。
+  static double localCostAffected(
+    size_t i, const std::vector<double> & qx, const std::vector<double> & qy,
+    const DistanceField2D & df, const PlannerParams & p)
+  {
+    const size_t n = qx.size();
+    const size_t lo = (i > 2) ? (i - 2) : 1;
+    const size_t hi = std::min(n - 1, i + 2);
+    double c = 0.0;
+    for (size_t j = lo; j <= hi; ++j) {c += localCostAt(j, qx, qy, df, p);}
+    return c;
+  }
+
+  static double localCostTotal(
+    const std::vector<double> & qx, const std::vector<double> & qy,
+    const DistanceField2D & df, const PlannerParams & p)
+  {
+    const size_t n = qx.size();
+    if (n < 3) {return std::numeric_limits<double>::infinity();}
+    double c = 0.0;
+    for (size_t j = 1; j < n; ++j) {c += localCostAt(j, qx, qy, df, p);}
+    return c;
   }
 };
 

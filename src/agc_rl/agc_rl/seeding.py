@@ -1,24 +1,5 @@
 """种子分解与派生。
-
-分离 `spawn / sensor / channel / target / policy / physics` 六个随机流，并保存**派生规则**；
-`scene / episode / attempt` **三级区分**；配对比较用**共同外生随机过程**（CRN）。
-
-成熟做法对齐：numpy 文档的 `SeedSequence.spawn` 思路——由**主种子**经层级派生出**统计独立**
-的子流。本模块为保证**跨进程 / 跨平台确定**（避免 Python `hash()` 的进程随机化），改用
-`hashlib.sha256` 做层级派生；RNG 取 stdlib `random.Random`（无第三方依赖）。
-
-三级语义：
- * **scene** —— 场景级（同 `master_seed` + `scene_id`）→ `scene_seed`；
- * **episode** —— 第 N 回合（同 scene）→ `episode_seed`；
- * **attempt** —— 同回合的**重试**（如 infra 后重跑）→ **仅**改变 `policy` 流。
-
-**共同外生随机过程**（CRN）：`spawn / sensor / channel / target / physics` **只由 (scene, episode)
-决定**，**不**随 `attempt` 变化——故同一回合的不同 attempt 面对**相同的外生随机过程**，可用于
-**配对比较**；`policy` 流随 attempt 变化（智能体侧的探索随机）。
-
-不可复现边界（成文）：外生流（spawn / 噪声序列）**逐位可复现**；但**物理步进调度**（实时异步
-墙钟调度，见 [ADR-0021](../../../docs/adr/0021-gui-headless-equivalence.md#top)(b)）**不承诺** bitwise
-一致——轨迹在时间维度上的分叉属**已知边界**，由 runner 记录。
+分离 `spawn / sensor / channel / target / policy / physics` 六个随机流，并保存**派生规则**。 见 ADR-0021。
 """
 
 import hashlib

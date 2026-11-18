@@ -17,8 +17,7 @@ accepted（2026-11-17）
 | 代码 / 算法 / 架构 / 实现方案的裁决 | `docs/adr/` |
 | 工程规范（目录、命名、格式、测试分层、实验收录、脚本组织） | `docs/conventions/` |
 | 当前任务的范围、出口判据与依赖 | `docs/plan/`（临时，结档即删） |
-| 术语与边界 | [GLOSSARY.md](../../GLOSSARY.md) |
-| 实验产物与证据 | `experiments/`，规则见 [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top) |
+| 实验产物与证据 | `experiments/`，规则见 [实验产物规范](../conventions/实验产物规范.md#top) |
 | 可执行判据 | `scripts/checks/`、`src/*/test/` |
 
 下游**只引用、不复述**上游；契约类约束只存在于 ADR-0020。

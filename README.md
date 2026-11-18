@@ -233,7 +233,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 8. **可移植性验证有明确边界**：演示入口、评测产物与 Git 身份已实测支持克隆到任意路径；
    `toolchain/` 不入库，仍须按 `toolchain/README` 单独构建，克隆复验中借用了主仓已构建工具链，
    因此不能把该次耗时当作全新机器的完整部署耗时。研究 / 历史脚本不在本次可移植性保证范围内。
-9. **感知地图分两层，规划层不代表真实几何**（[ADR-0040](docs/adr/0040-perception-multi-resolution-evidence-and-planning-layers.md#top)）：
+9. **感知地图分两层，规划层不代表真实几何**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#layers)）：
    `/agc/map` 是 **0.5 m 的规划派生层**（由 0.25 m 证据层 max-pool 派生），
    小障碍会被放大到整个粗格 —— 这是**为规划安全有意做的保守化**，不是画错。
    ⇒ **几何精度只能在证据层评价**，拿规划层和几何真值算 precision / IoU 会把保守化记成误差。
@@ -249,7 +249,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    ⇒ **实例轨迹历史只读、不参与栅格化**：栅格化用当前几何，让历史影响栅格
    等于让"它曾经在哪"决定"现在哪格被占"。
 11. **`dense_map` 的六项感知判据仍有 3 项未通过**（实跑 108 帧，
-    [ADR-0040](docs/adr/0040-perception-multi-resolution-evidence-and-planning-layers.md#top)）：
+    [ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#layers)）：
     面积覆盖率 0.937 ✅ / 误覆盖率 **0.696 ❌** / IoU **0.298 ❌** / 面积比 1.123 ✅ /
     稳定性 p99 **60 ❌**（三次采样 79 / 129 / 60，方差大，**不宣称改善**）/ 形状抖动 0.000 ✅。
     **"误覆盖率 0.696 但面积比只有 1.123"这个矛盾的解释**：FP 分档显示
@@ -353,7 +353,6 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 | [FAQ](docs/faq.md#top) | 新人高频 8 条症状与处置 |
 | [实验产物规范](docs/conventions/实验产物规范.md#top) | 实验落点、命名、收录、证据归档与演示语义 |
 | [整链排障速查](docs/conventions/整链排障速查.md#preflight) | 故障判别顺序与处置（面向开发者） |
-| [术语表](GLOSSARY.md) | 项目特有概念与边界 |
 | [协作规则](.coordination/README.md#protocol) | Leader / Worker 交接与批次授权 |
 
 > README **不复述**契约条款，只给链接（[ADR-0002](docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)：

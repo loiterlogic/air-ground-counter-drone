@@ -1,13 +1,6 @@
-// safety_policy —— 地面安全层的**纯逻辑**判定（不 include ROS 消息包、不依赖仿真）
-//
+// safety_policy —— 地面安全层的**纯逻辑**判定（不 include ROS 消息包、不依赖仿真）。
 // 按ADR-0018：判定逻辑必须能脱离 ROS 单测。
-//
-// 职责边界（ADR-0045）：只对**已生成的速度**做裁剪或归零，不规划、不绕行、不生成目标、
-// 不接管任务状态。判据不是"某区域里有几个点"，而是「**能不能在进入之前停住**」——
-// 后者有物理量纲，可被真实差速车标定与重放。
-//
-// 为什么不用 Nav2 collision_monitor：它的 `process` 只由 cmd_vel 回调触发、节点无定时器，
-// 命令源从未发过命令时**一条速度都不发**；它也不检测自己输入是否陈旧。这两条在本层必须消失。
+// 见 ADR-0018、ADR-0045。
 
 #ifndef AGC_GROUND__SAFETY_POLICY_HPP_
 #define AGC_GROUND__SAFETY_POLICY_HPP_

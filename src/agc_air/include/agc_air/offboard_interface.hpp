@@ -1,8 +1,6 @@
-// agc_air/offboard_interface.hpp —— PX4 Offboard 接口（起飞控制器与轨迹跟踪器共用）
-//
+// agc_air/offboard_interface.hpp —— PX4 Offboard 接口（起飞控制器与轨迹跟踪器共用）。
 // 契约 [唯一执行口]（空中控制权）：任一时刻**只有一个** setpoint 发布者。
-// 本类把「订阅归一化状态 + 发布 offboard setpoint / 命令」收在一处，供两个控制者复用；
-// setpoint 世界系为 ENU（ADR-0020 的 #namespace），发布前转 PX4 NED（ADR-0005）。
+// 见 ADR-0020、ADR-0005。
 
 #pragma once
 

@@ -1,12 +1,5 @@
-// run_logger.hpp —— RunLogger 的**声明**（实现分在 run_logger.cpp / run_logger_summary.cpp）
-//
-// 从单文件 1,664 行拆出：本头文件只放**声明与成员**，方法体按职责落到两个 .cpp：
-// * `run_logger.cpp` —— 订阅 / 逐拍判定 / 终态锁存 / config 身份（核心）；
-// * `run_logger_summary.cpp` —— `finalize` 与 `summary.json` 的**唯一**发射点。
-//
-// 拆分纪律：**不复制状态**：成员只有一份、在本头文件里；两个 .cpp 都只是它的成员函数定义。
-//
-// 判据见 `ADR-0006 的 #top`。
+// run_logger.hpp —— RunLogger 的**声明**（实现分在 run_logger.cpp / run_logger_summary.cpp）。
+// `run_logger_summary.cpp` —— `finalize` 与 `summary.json` 的**唯一**发射点。
 
 #ifndef AGC_TASK_RUN_LOGGER_HPP_
 #define AGC_TASK_RUN_LOGGER_HPP_
@@ -180,8 +173,8 @@ private:
   // episode_id 初值（-1 = 未收到）；收到 /agc/task/episode 后覆写。
   void writeEpisodePlaceholder() const;
 
-  // （ADR-0006）：代码身份 / dirty diff / 未跟踪清单 / 内容指纹 + 工具链与世界模型哈希。
-  // 只落 run 的 config/（ADR-0006）；dirty 工作区非禁跑，但 run 可据此重建。
+  // （实验产物规范）：代码身份 / dirty diff / 未跟踪清单 / 内容指纹 + 工具链与世界模型哈希。
+  // 只落 run 的 config/（实验产物规范）；dirty 工作区非禁跑，但 run 可据此重建。
   void writeIdentity() const;
 
   void copyIntoConfig(const std::string & src, const std::string & dst_name);

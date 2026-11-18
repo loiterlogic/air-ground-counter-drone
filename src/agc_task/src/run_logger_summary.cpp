@@ -1,11 +1,5 @@
 // run_logger_summary.cpp —— `finalize` 与 `summary.json` 的**唯一**发射点。
-//
-// 从 `run_logger.cpp` 拆出（B1：原文件 1,664 行）。为什么单独一个文件：
-// `finalize` 325 行里有 224 行是 summary JSON 的**逐字段序列化**，字段集合与顺序
-// 是对外产物 schema（ADR-0006），改动频率与「订阅 / 逐拍判定」完全不同。
-//
-// 拆分纪律：**不复制状态**。本文件只有成员函数的定义；成员与声明在 `run_logger.hpp`，
-// 状态仍只有一份（不另建一份并存的状态）。
+// `finalize` 325 行里有 224 行是 summary JSON 的**逐字段序列化**，字段集合与顺序。
 
 #include <algorithm>
 #include <array>

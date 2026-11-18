@@ -1,9 +1,5 @@
-// agc_control/trajectory_generators.hpp —— 轨迹生成器插件（pluginlib 具体实现）
-//
-// 插件清单：linear / circular / helical / figure8 / hover / step。
-// 其中 **figure8 为真八字（Gerono）**：x = cx + rx·sinθ、y = cy + ry·sinθ·cosθ，
-// rx=15 / ry=9 / h=2.5 m，**全程恒速 v=2.0 m/s（弧长参数化，无加减速）**（ADR-0020 的 #hard-constraints 、ADR-0008）。
-// 周期轨迹（circular/helical/figure8）统一走弧长参数化：θ(t) 由 s(t)=v·t 反解，保证 |dp/dt| ≡ v。
+// agc_control/trajectory_generators.hpp —— 轨迹生成器插件（pluginlib 具体实现）。
+// 插件清单：linear / circular / helical / hover / step。
 
 #pragma once
 
@@ -103,23 +99,6 @@ protected:
 private:
   double radius_{10.0};
   double pitch_{2.0};  // 每 2π 的 z 增量
-};
-
-/// 真八字 Gerono（周期）：x = cx + rx·sinθ、y = cy + ry·sinθ·cosθ（自交成 ∞）。 载体。
-class Figure8Trajectory : public ParametricTrajectory
-{
-public:
-  void configure(ParamReader & params) override;
-  std::string name() const override {return "figure8";}
-
-protected:
-  Eigen::Vector3d position(double theta) const override;
-  Eigen::Vector3d dp_dtheta(double theta) const override;
-  Eigen::Vector3d d2p_dtheta2(double theta) const override;
-
-private:
-  double rx_{15.0};
-  double ry_{9.0};
 };
 
 /// 悬停（非周期）：保持 reset 时刻的位置（可选 `hold_z` 指定绝对高度）。

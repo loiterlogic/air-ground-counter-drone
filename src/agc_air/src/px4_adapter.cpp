@@ -1,10 +1,5 @@
-// px4_adapter —— PX4 uORB → 契约口径 的归一化适配（ADR-0005）
-//
-// 唯一直接消费 `/fmu/out/*` 的节点：集中完成微秒时间戳→ROS 时间、NED/FRD↔ENU/FLU、
-// QoS 标定，并归一化到契约口径 `/agc/air/*`。上层控制节点只消费归一化话题。
-// 帧名依契约 [命名空间与坐标系]：`frame_id=world`、`child_frame_id=drone/base_link`（禁裸 base_link）。
-// 帧约定：pose 为世界 ENU（已含 EKF 局部原点平移）；twist.linear 为**机体系 FLU**
-// （nav_msgs Odometry 要求 twist 在 child_frame），twist.angular 同为机体系 FLU。
+// px4_adapter —— PX4 uORB → 契约口径 的归一化适配（ADR-0005）。
+// 唯一直接消费 `/fmu/out/*` 的节点：集中完成微秒时间戳→ROS 时间、NED/FRD↔ENU/FLU、。
 
 #include <cmath>
 #include <memory>

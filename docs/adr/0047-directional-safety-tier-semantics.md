@@ -70,8 +70,7 @@ accepted（2026-11-13）
   只是用安全性换通行率 —— 用户明确否掉。
 - **不**改 `d_emergency` / `d_safety` 的绝对值，**不**改三档顺序不变量。
 - **不**让安全层订阅第二份障碍数据（`scan` / 点云 / `costmap` / 真值几何）。
-- **不**改占位规划器的行为：真正的全局路径规划**仍未实现**（见下"未决"），
-  本篇不越界去占位器里塞一个简化版规划器。
+- **不**改全局规划器行为：全局路径规划已由 [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) 落地，本篇不越界去规划器里塞安全判据。
 - **不**改 `dense_map` 的间距 / 实体数 / 撒点区（ADR-0037 的结论不变）。
 - **不**在场景层覆盖出生位（ADR-0037 的"单一来源"不变）。
 - **不**改密图场景的期望终态（见未决）。
@@ -90,7 +89,7 @@ accepted（2026-11-13）
   （goal 距己方机 31.56 m > 感知可信半径 28.9 m ⇒ goal 恒在未知区）；
   ③全局路径规划属主链任务，不属本次前置。**如实登记为失败尝试**，不留在代码里。
 - **安全层改消费 0.25 m 证据层以分辨 0.99 m 的缝** —— 被否：单帧从 40 KB 涨到
-  160 KB（4 倍带宽），且要重做 ADR-0040 的分层结论。验收下限按用户裁定取「≥1.5 m 间隙」，
+  160 KB（4 倍带宽），且要重做 ADR-0035 的分层结论。验收下限按用户裁定取「≥1.5 m 间隙」，
   并把「<1.5 m 的缝在 0.5 m 规划层上不可分辨」登记为已知边界。
 - **原地旋转时一律返回 `SLOW`** —— 被否：会在开阔区旋转时污染
   `ticks_triggered` / `shield_infeasible_rate` 口径（那是"安全层介入"的代理量）。
@@ -159,7 +158,7 @@ accepted（2026-11-13）
 - 规划口径：[ADR-0013](0013-ground-planning-path-contract.md#top)（路径契约与质量门，占位器形态）、
   [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) (g)（未知空间策略与直连兜底）、
 - 地图与出生位：[ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（按地图派生出生位）、
-  [ADR-0040](0040-perception-multi-resolution-evidence-and-planning-layers.md#top)（0.25 / 0.5 m 分层）、
+  [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers)（0.25 / 0.5 m 分层）、
   [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（间距 2.645 m、486 实体）
 - 规范：[地面安全层判定与标定](../conventions/地面安全层判定与标定.md#top)、
   [包边界 #testable](../conventions/包边界.md#testable)

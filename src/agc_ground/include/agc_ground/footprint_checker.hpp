@@ -1,32 +1,6 @@
-// footprint_checker —— 车体 footprint 的栅格碰撞与扫掠（纯逻辑，不 include ROS）
-//
-// 职责：给定「车体位姿 + 地图视图」，回答三个问题：
-//   1. 这个位姿的 footprint 是否压到**不可压**的格？（`collides`）
-//   2. 从 A 到 B 的这条折线/圆弧扫掠，整段是否安全？（`sweepCollides`）
-//   3. 沿运动方向、车体宽度带内的纵向间隙是多少？（`corridorClearance`）
-//
-// ## 为什么 footprint 用**真实矩形**而不是外接圆
-//
-// 外接圆半径 `r_fp = hypot(0.5037, 0.28545) = 0.5789 m`，面积是矩形的 **1.99 倍**
-// （`π·0.5789² / (1.0074·0.5709)`）。用它做碰撞检查等于凭空把车放大一倍。
-// （`dense_map`，间距 2.645 m）：外接圆口径下走廊阈值 2.0 m 时**无解**，
-// 而真实矩形口径下 2.0/2.6/3.0 m 全部可达 —— 差别不是数值调优，是口径对错。
-//
-// 这与 [ADR-0041](../../../../docs/adr/0041-geometry-metadata-instances-and-risk-map.md#top)
+// footprint_checker —— 车体 footprint 的栅格碰撞与扫掠（纯逻辑，不 include ROS）。
 // 登记过的同一类错误一致：障碍用外接圆会把长条 box 放大 3 倍以上，造出「必须移出」的假阳性。
-//
-// ## 为什么每个采样姿态都要查、而且不能只查中心点
-//
-// 差速车在窄通道里的失败模式是「中心过得去、车角刮到」。`dense_map` 的最小间隙 0.99 m，
-// 车宽 0.571 m —— 中心点检查会放行，而车角会碰。ADR-0048 明令「不能只检查车体中心点或
-// 运动基元终点」。
-//
-// ## 采样密度
-//
-// footprint 的 9 个探针点（4 角 + 4 边中 + 中心）之间最远相距 `hypot(HL, HW) = 0.5789 m`，
-// 而格宽 0.5 m。若只查这 9 点，一个 0.5 m 的障碍格可能整个落在探针之间而漏检。
-// 因此探针点按**半格步长**加密：沿长轴与宽轴各 `ceil(2*HL/res)+1` × `ceil(2*HW/res)+1` 个点。
-// 在 0.5 m 格下是 5×3 = 15 点，代价可接受，且保证任意格心到最近探针 < 半格对角。
+// 见 ADR-0041、ADR-0048。
 
 #ifndef AGC_GROUND__FOOTPRINT_CHECKER_HPP_
 #define AGC_GROUND__FOOTPRINT_CHECKER_HPP_
@@ -82,6 +56,32 @@ inline Pose2D localToWorld(const Pose2D & pose, double u, double v)
   return out;
 }
 
+// **探针表缓存**：探针只由 (hl, hw, 分辨率) 决定，而搜索里每次 footprint 判定都要用
+// 同一组参数。早先每次调用都新建一个 ~48 元素的 vector —— 每个基元 5 个位姿 × 34 个
+// 控制量 × 每个扩展节点 ⇒ 每节点上百次堆分配。缓存后单节点开销降一个量级，
+// 语义**完全不变**（同参数同探针）。`thread_local`：执行器单线程（ADR-0048 (m)），
+// 但即使将来改成多线程也不会串数据。
+inline const std::vector<Pose2D> & footprintProbesCached(
+  double half_length, double half_width, double res)
+{
+  struct Cache
+  {
+    double hl{-1.0};
+    double hw{-1.0};
+    double res{-1.0};
+    std::vector<Pose2D> probes;
+  };
+  static thread_local Cache cache;
+  if (cache.hl == half_length && cache.hw == half_width && cache.res == res) {
+    return cache.probes;
+  }
+  cache.hl = half_length;
+  cache.hw = half_width;
+  cache.res = res;
+  cache.probes = footprintProbes(half_length, half_width, res);
+  return cache.probes;
+}
+
 // 位姿的 footprint 是否与「不可压档」相交。
 //
 // `margin` 是全向外扩（半格量化 + 定位/跟踪误差）。**不是** `d_collision=2.0`：
@@ -101,7 +101,7 @@ inline bool footprintCollides(
   const double hl = half_length + margin;
   const double hw = half_width + margin;
   // 直接在外扩后的矩形上按半格步长布点 —— 覆盖是完整的，不留缝。
-  const std::vector<Pose2D> probes = footprintProbes(hl, hw, g.resolution);
+  const std::vector<Pose2D> & probes = footprintProbesCached(hl, hw, g.resolution);
   for (const Pose2D & pr : probes) {
     const Pose2D w = localToWorld(pose, pr.x, pr.y);
     const int v = cellValueAtWorld(g, w.x, w.y);

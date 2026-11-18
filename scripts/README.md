@@ -58,12 +58,13 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 |---|---|---|
 | [`adr_index.py`](tools/adr_index.py) | 从 `docs/adr/*.md` 生成索引；`--check` 校验漂移（纯静态） | ADR-0050 |
 | [`dep_audit.py`](tools/dep_audit.py) | 包依赖审计 | ADR-0020 |
-| [`episode_runner.py`](tools/episode_runner.py) | 批量跑 episode、三层验收判定、run 身份关联、完整性硬门（唯一执行口） | ADR-0006 |
-| [`evidence_archive.py`](tools/evidence_archive.py) | 证据不可变归档 + intake manifest；`--list` 可枚举 | ADR-0006 |
+| [`episode_runner.py`](tools/episode_runner.py) | 批量跑 episode、三层验收判定、run 身份关联、完整性硬门（唯一执行口） | 实验产物规范 |
+| [`evidence_archive.py`](tools/evidence_archive.py) | 证据不可变归档 + intake manifest；`--list` 可枚举 | 实验产物规范 |
 | [`gen_dense_map.py`](tools/gen_dense_map.py) | 高密度地图 `dense_map` 作者工具，默认拒绝覆盖 | ADR-0037 |
 | [`gui_renderer_evidence.py`](tools/gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe），**无 `__main__`** | ADR-0021 |
 | [`lock_px4_failsafe_params.sh`](tools/lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定 | ADR-0015 |
-| [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | ADR-0006 |
+| [`planner_replay_grid.py`](tools/planner_replay_grid.py) | 生产地图几何 → `planner_replay` 输入栅格（按 ADR-0041 分档；离线回放取证） | ADR-0048、ADR-0041 |
+| [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | 实验产物规范 |
 | [`target_driver.py`](tools/target_driver.py) | 目标驱动（直线 / 圆周）运行时驱动 | ADR-0031 |
 | [`third_party_asset_check.py`](tools/third_party_asset_check.py) | 第三方资产 provenance / 许可 / 哈希核对 | ADR-0005 |
 | [`toolchain_pin_check.py`](tools/toolchain_pin_check.py) | 工具链 pin 清单核对（只读、退出码语义） | ADR-0005 |
@@ -87,8 +88,11 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0028 |
 | [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0037 |
 | [`check_doc_counts.py`](checks/check_doc_counts.py) | 文档里的 6 类计数与本文件、ADR、分类实况一致 | ADR-0002 |
+| [`check_docs_current_state.py`](checks/check_docs_current_state.py) | ADR / conventions 只写当前态；superseded 篇压缩为一句指针 | ADR-0002 |
+| [`check_conventions_normative.py`](checks/check_conventions_normative.py) | conventions 有来源 ADR；无过程叙事 / 决策裁定 | ADR-0002、ADR-0050 |
+| [`check_plan_dir.py`](checks/check_plan_dir.py) | `docs/plan/` 只留 README；`docs/archive`、`docs/reviews`、根 `tests/` 不复活 | ADR-0002 |
 | [`check_entry_syntax.py`](checks/check_entry_syntax.py) | 入口文件可解析（shell `bash -n` + Python 编译） | ADR-0052 |
-| [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名 regex、README 必存在、索引一致 | ADR-0006 |
+| [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名、README（问题/结论带数字/保留理由/ADR）、索引一致；`--static` 跳过本地 run | 实验产物规范 |
 | [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
 | [`check_safety_calibration.py`](checks/check_safety_calibration.py) | 地面安全层三档标定台架（分阶段，需仿真） | ADR-0045 |
 | [`check_safety_layer_live.py`](checks/check_safety_layer_live.py) | 安全层节点级三档 + `STOP_EMERGENCY` | ADR-0045 |
@@ -105,7 +109,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 类 | 数量 | 判据 | 能否进**默认**冒烟 | 跑法 |
 |---|---|---|---|---|
-| `static` | **9** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
+| `static` | **12** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
 | `evidence` | **0** | 不 import `rclpy`，但接受 `--experiments-root` | 不能 | `run_evidence_checks.py` |
 | `needs_sim` | **4** | `import rclpy`：判定要活着的 ROS 图 / 仿真 | 不能 | `run_all.py --run <name>` |
 
@@ -115,7 +119,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 前提 | 数量 | 占比 | 说明 |
 |---|---|---|---|
-| **什么都不用准备** | **9** | **69.2%** | `static` 类；`git clone` 后直接跑 |
+| **什么都不用准备** | **12** | **75.0%** | `static` 类；`git clone` 后直接跑 |
 | 需 `experiments/` 历史证据 | **0** | **0.0%** | 现有判据不再依赖历史证据根 |
 | 需活着的仿真 / ROS 图 | **4** | **30.8%** | 要 `run_demo.sh` 先起链路 |
 

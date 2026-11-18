@@ -1,33 +1,6 @@
-// planner_engine —— 四阶段编排，输出纯 `PathResult`（纯逻辑，不 include ROS）
-//
-// 阶段（结构见 ADR-0048）：
-//
-// ```text
-// A 地图快照与规划前检查      → 输入合法性、起终点可用性
-// B 差速车运动基元搜索        → Hybrid A* + 解析连接 + 有界直连兜底
-// C 路径回溯与重采样          → 弧长重采样、删共线点
-// D 二维距离场 + 弹性带优化    → 只优化内部控制点
-// E 时间参数化与动力学复核      → 曲率/速度/加速度；不可行即失败
-// ```
-//
-// ## 最终复核的顺序是**固定**的（用户裁定）
-//
-// ```text
-// ① footprint 碰撞（阻挡档 {unknown, inscribed, lethal}）
-// ② 走廊净空（阻挡档 {lethal}，阈值可标定）
-// ③ 曲率 / 角速度
-// ④ 时间参数化可行性
-// ```
-//
-// **任一失败即整次规划失败**，不使用上一轮旧路径（ADR-0048）。
-// 优化后路径复核失败时先回退到**本次搜索的原始路径**（ADR-0048）；
-// 原始路径也不合格才整次失败 —— 这个「回退一层」的语义必须保留，
-// 因为优化的本质是质量改善，不该让一次失败的优化毁掉一条本来可用的路径。
-//
-// ## 为什么优化失败不静默
-//
-// `PathResult::outcome` 会如实写 `kSearchPath` 还是 `kOptimizedPath`。
-// 「优化被放弃」是一个可观测的事实，不是应该藏起来的过程细节。
+// planner_engine —— 四阶段编排，输出纯 `PathResult`（纯逻辑，不 include ROS）。
+// 原始路径也不合格才整次失败 —— 这个「回退一层」的语义必须保留。
+// 见 ADR-0048。
 
 #ifndef AGC_GROUND__PLANNER_ENGINE_HPP_
 #define AGC_GROUND__PLANNER_ENGINE_HPP_
@@ -121,26 +94,30 @@ public:
     // 曲率在基元边界处跳变，角加速度复核会把它算成几十 rad/s²（ 16.9 vs 上限 2.0）。
     // 不平滑则搜索路径永远过不了动力学复核，与 ADR-0048「优化失败回退到搜索
     // 原始路径」矛盾。见 `smoothPathMovingAverage` 的注释。
-    std::vector<Pose2D> search_path =
-      resampleByArcLength(so.poses, p.resample_spacing_m);
-    if (search_path.size() < 2) {search_path = so.poses;}
+    const auto collides = [&](const Pose2D & q) {
+        return footprintCollides(
+          snap.grid, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
+      };
     const int smooth_hw = std::max(
       1, static_cast<int>(std::lround(p.smoothing_window_m / std::max(p.resample_spacing_m, 1e-3))));
+
+    // 重采样也要**带碰撞守卫**：它在原折线上插值取点，弦切内角。
+    // `sparse_map` 的绕障拐角会因此被切进障碍 —— 那会把一条本来已复核通过的
+    // 搜索路径判成 `footprint collision`（原因不在搜索、不在平滑）。
+    std::vector<Pose2D> search_path =
+      resampleByArcLengthGuarded(so.poses, p.resample_spacing_m, collides);
+    if (search_path.size() < 2) {search_path = so.poses;}
     // **带碰撞守卫**：平滑是质量改善，不得以牺牲可行性为代价。
     //  sparse_map：不带守卫时平滑把路径推进障碍（index 106）。
     search_path = smoothPathMovingAverageGuarded(
-      search_path, p.smoothing_passes, smooth_hw,
-      [&](const Pose2D & q) {
-        return footprintCollides(
-          snap.grid, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
-      }, p.resample_spacing_m);
+      search_path, p.smoothing_passes, smooth_hw, collides, p.resample_spacing_m);
     // **平滑后必须再重采样一次**：移动平均把内部点挪动了，但端点固定，
     // 于是首尾附近的弧长间隔变得极不均匀（ 0.41 m 与 0.11 m 相邻）。
     // 时间参数化用 `dt = 2*ds/(v_i+v_{i-1})` 算角加速度，`ds` 一不均匀，
     // `dω/dt` 就被小 `ds` 放大 —— 把 0.23 /m 的曲率算成 5.9 rad/s² 的角加速度，
     // 导致本来可行的路径被判 `kDynamicsInfeasible`。
     // 重采样把点距恢复均匀，这是「平滑」与「时间参数化」之间的必要一步。
-    search_path = resampleByArcLength(search_path, p.resample_spacing_m);
+    search_path = resampleByArcLengthGuarded(search_path, p.resample_spacing_m, collides);
 
     // 搜索路径必须先通过最终复核，否则谈不上「优化失败时回退」。
     const ValidateResult raw_val = validatePath(snap, search_path);
@@ -151,44 +128,57 @@ public:
 
     // ================= 阶段 D：距离场 + 弹性带优化 =================
     std::vector<Pose2D> chosen = search_path;
-    PlanOutcome outcome = PlanOutcome::kSearchPath;
+    // **outcome 必须继承搜索层的真实结论**：兜底路径是 `kDirectLink`，不是
+    // `kSearchPath`。把它一律写成搜索路径会让「这条路径末端是直连 goal」这条
+    // 事实不可观测（ADR-0048 (j)：outcome 如实写）。
+    PlanOutcome outcome = so.outcome;
     double clearance = raw_val.clearance_min;
     std::vector<double> curvature = raw_val.curvature;
     TimeParamResult tp = raw_val.time_param;
 
-    if (p.optimization_enabled && df.valid()) {
+    // 优化只有在**总墙钟预算还够**时才起跑（搜索 + 优化两段预算是硬上限）。
+    const double budget_left =
+      p.search_time_budget_s + p.optimization_time_budget_s - elapsed(t0);
+    SplineOptimizer2D::Result opt_res;
+    if (p.optimization_enabled && df.valid() && budget_left > 1e-3) {
       SplineOptimizer2D opt;
-      const SplineOptimizer2D::Result opt_res = opt.optimize(search_path, df, snap.grid, p);
-      if (opt_res.ok && opt_res.poses.size() >= 2) {
-        // 优化后必须**重新密集采样**并再走一遍完整复核 —— 优化不是安全证明（ADR-0048）。
-        std::vector<Pose2D> dense =
-          resampleByArcLength(opt_res.poses, p.resample_spacing_m);
-        const int smooth_hw2 = std::max(
-          1, static_cast<int>(std::lround(
-            p.smoothing_window_m / std::max(p.resample_spacing_m, 1e-3))));
-        dense = smoothPathMovingAverageGuarded(
-          dense, p.smoothing_passes, smooth_hw2,
-          [&](const Pose2D & q) {
-            return footprintCollides(
-              snap.grid, q, p.footprint_half_length, p.footprint_half_width,
-              p.footprint_margin);
-          }, p.resample_spacing_m);
-        // 同阶段 C：平滑后重采样，恢复均匀点距（否则 dt 被小 ds 放大）。
-        dense = resampleByArcLength(dense, p.resample_spacing_m);
-        const ValidateResult opt_val = validatePath(snap, dense);
-        if (opt_val.ok) {
-          chosen = dense;
-          outcome = PlanOutcome::kOptimizedPath;
-          clearance = opt_val.clearance_min;
-          curvature = opt_val.curvature;
-          tp = opt_val.time_param;
-        }
-        // 优化后不合格 → **静默回退**到搜索路径（已在上方验证过），
+      opt_res = opt.optimize(search_path, df, snap.grid, p, collides);
+      res.optimization_ran = true;
+      res.optimization_time_s = opt_res.elapsed_s;
+      res.optimization_iterations = opt_res.iterations;
+      res.optimization_stopped_reason = opt_res.stopped_reason;
+    }
+
+    if (res.optimization_ran && opt_res.ok && opt_res.poses.size() >= 2) {
+      // 优化后必须**重新密集采样**并再走一遍完整复核 —— 优化不是安全证明（ADR-0048）。
+      std::vector<Pose2D> dense =
+        resampleByArcLengthGuarded(opt_res.poses, p.resample_spacing_m, collides);
+      dense = smoothPathMovingAverageGuarded(
+        dense, p.smoothing_passes, smooth_hw, collides, p.resample_spacing_m);
+      // 同阶段 C：平滑后重采样，恢复均匀点距（否则 dt 被小 ds 放大）。
+      dense = resampleByArcLengthGuarded(dense, p.resample_spacing_m, collides);
+      const ValidateResult opt_val = validatePath(snap, dense);
+      if (opt_val.ok) {
+        chosen = dense;
+        outcome = PlanOutcome::kOptimizedPath;
+        clearance = opt_val.clearance_min;
+        curvature = opt_val.curvature;
+        tp = opt_val.time_param;
+      } else {
+        // 优化后不合格 → **回退**到本次搜索路径（已在上方验证过），
         // 但 outcome 如实写 kSearchPath，且 detail 记录原因。
-        else if (!opt_val.detail.empty()) {
-          res.detail = "optimized path rejected: " + opt_val.detail + "; fell back to search path";
-        }
+        res.detail = "optimized path rejected: " + opt_val.detail;
+        if (opt_val.detail.empty()) {res.detail = "optimized path rejected";}
+        res.detail += "; fell back to search path";
       }
+    } else if (res.optimization_ran) {
+      // 优化没产出可用路径（超时 / 无改进 / 迭代上限 / 碰撞守卫）。
+      // 「优化被放弃」是**可观测事实**，不藏起来（ADR-0048 (j)）。
+      res.detail = "optimization not used (" +
+        (res.optimization_stopped_reason.empty() ? std::string("unknown") :
+        res.optimization_stopped_reason) + "); fell back to search path";
+    } else if (p.optimization_enabled && df.valid() && budget_left <= 1e-3) {
+      res.detail = "optimization skipped (wall-clock budget exhausted)";
     }
 
     // ================= 阶段 E 已完成（时间参数化在 validatePath 里） =================
@@ -209,6 +199,10 @@ public:
     res.speed_profile = tp.profile;
     res.clearance_min_m = clearance;
     res.max_curvature = tp.max_curvature;
+    res.max_linear_accel = tp.max_linear_accel;
+    res.max_linear_decel = tp.max_linear_decel;
+    res.max_angular_accel = tp.max_angular_accel;
+    res.max_angular_velocity = tp.max_angular_velocity;
     res.final_path_points = static_cast<int>(chosen.size());
     res.map_signature = blockedSignature(snap.grid);
     res.path_length_m = pathLength(chosen);

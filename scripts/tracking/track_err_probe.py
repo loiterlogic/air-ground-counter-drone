@@ -81,7 +81,7 @@ from std_msgs.msg import String
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 
 NOT_SUMMARY_FIELD = True
-DISCLAIMER = ('派生指标：参考与 odom 的水平位置差。不是契约硬约束（八字节径）的跟踪误差口径，'
+DISCLAIMER = ('派生指标：参考与 odom 的水平位置差。不是契约硬约束的跟踪误差口径，'
               '也不替代任何既有验收')
 
 

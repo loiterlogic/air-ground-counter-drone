@@ -1,10 +1,5 @@
-// agc_air/px4_conversions.hpp —— PX4 uORB 语义 → 契约口径 的映射（R2 / ADR-0005）
-//
-// 集中三件事，供 px4_adapter 与 setpoint 发布者共用：
-// ①时间：PX4 µs（自 boot）→ ROS 时间（sim 时钟，唯一时钟）
-// ②坐标：NED↔ENU、FRD↔FLU（位置 / 速度 / 姿态 / 角速度）
-// ③偏航：ENU 偏航 ↔ PX4(NED) 偏航
-// 契约 [命名空间与坐标系]：世界系为 agc_world（ENU）；机体系 `drone/base_link`。
+// agc_air/px4_conversions.hpp —— PX4 uORB 语义 → 契约口径 的映射（R2 / ADR-0005）。
+// ①时间：PX4 µs（自 boot）→ ROS 时间（sim 时钟，唯一时钟）。
 
 #pragma once
 

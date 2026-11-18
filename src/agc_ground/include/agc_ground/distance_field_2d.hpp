@@ -1,29 +1,6 @@
-// distance_field_2d —— 二维欧氏距离场（纯逻辑，不 include ROS）
-//
-// 用途：给 B 样条/弹性带优化的离障代价提供「控制点到最近真实障碍的距离」及其梯度。
-//
-// ## 为什么复用 Felzenszwalb 而不是自己写 BFS
-//
-// `agc_perception/include/agc_perception/inflation_field.hpp` 已经有一份经过验证的
-// 实现（`distanceTransform1D` + `squaredDistanceTransform`），其算法取自
-// [Fast-Planner 的 `plan_env/src/sdf_map.cpp`](../../../refs/Fast-Planner/fast_planner/plan_env/src/sdf_map.cpp)
-// 的 `fillESDF`（O(N) 精确 EDT）。
-//
-// 但规划器**不能**直接 include 感知包的头文件：包边界 ② 禁止业务库互链
-// （[ADR-0020](../../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#top)）。
-// 因此这里**独立实现一份**，算法相同、代码独立。这是刻意的重复，不是疏忽 ——
-// 两边的口径差异（感知侧按风险分档、规划侧只要距离）不值得抽公共库。
-//
-// ## 为什么种子只取**真实障碍**（`kLethal`）
-//
-// 距离场的语义是「离真东西多远」。若把 `99`/`1–98` 的膨胀带也当种子，距离场就变成
-// 「离膨胀边界多远」，优化器会把控制点推得离障碍过远 —— 在 `dense_map` 上直接无解
-// （与走廊判据同一个根因，见 `corridorBlocks`）。
-//
-// ## 未知格不参与
-//
-// 未知格既不是种子也不是自由空间：优化器不允许把控制点推进未知区（由最终复核兜住），
-// 但距离场里它不提供任何「安全」信息。这与 ADR-0035 的三态纪律一致。
+// distance_field_2d —— 二维欧氏距离场（纯逻辑，不 include ROS）。
+// 但规划器**不能**直接 include 感知包的头文件：包边界 ② 禁止业务库互链。
+// 见 ADR-0020、ADR-0035。
 
 #ifndef AGC_GROUND__DISTANCE_FIELD_2D_HPP_
 #define AGC_GROUND__DISTANCE_FIELD_2D_HPP_
@@ -191,6 +168,62 @@ public:
     const float d = dist_m_[static_cast<size_t>(iy) * static_cast<size_t>(width_) +
       static_cast<size_t>(ix)];
     return static_cast<double>(d);
+  }
+
+  // **双线性插值**的离障距离。只给**优化器的代价项**用，不给硬判据 / 搜索代价用。
+  //
+  // 为什么要它：EDT 的查表值按**格**量化（格内常量），于是代价函数对位置的数值
+  // 梯度在格内几乎处处为 0 —— 优化器的离障项因此推不动路径（实测 `stopped_reason`
+  // 恒为 `no_improvement`，路径一步没动）。插值把「离障」变成位置的连续函数，
+  // 曲率 / 平滑项的梯度照旧（它们本来解析）。
+  //
+  // 边界情形如实处理（不引入乐观）：
+  // * 非自由格的值是 0（= 贴障），参与插值 ⇒ 靠近不可压档时净空连续下降；
+  // * 全图无种子（`inf`）时返回 `inf`；只有部分邻居无种子时按邻居的最大有限值处理，
+  //   这样「自由格贴着非自由格」的过渡仍是单调的、不会凭空造出净空。
+  double smoothDistanceAt(double x, double y) const
+  {
+    if (!valid()) {return 0.0;}
+    const double fx = (x - origin_x_) / resolution_;
+    const double fy = (y - origin_y_) / resolution_;
+    if (!std::isfinite(fx) || !std::isfinite(fy)) {return 0.0;}
+    const int ix = static_cast<int>(std::floor(fx));
+    const int iy = static_cast<int>(std::floor(fy));
+    if (ix < -1 || iy < -1 || ix > width_ || iy > height_) {return 0.0;}
+    const double tx = fx - static_cast<double>(ix);
+    const double ty = fy - static_cast<double>(iy);
+    // `ok` = 该邻居是**图内且有限**的距离值。图外按 0（贴障，保守方向）参与插值；
+    // 图内无种子（`inf`）才交给下面的 `finite_max` 兜底。
+    auto at = [&](int cx, int cy, bool * ok) {
+        if (cx < 0 || cy < 0 || cx >= width_ || cy >= height_) {
+          *ok = true;      // 图外 = 阻挡
+          return 0.0;
+        }
+        const double v = static_cast<double>(
+          dist_m_[static_cast<size_t>(cy) * static_cast<size_t>(width_) + static_cast<size_t>(cx)]);
+        *ok = std::isfinite(v);
+        return v;
+      };
+    bool ok00 = false, ok10 = false, ok01 = false, ok11 = false;
+    double v00 = at(ix, iy, &ok00);
+    const double v10 = at(ix + 1, iy, &ok10);
+    const double v01 = at(ix, iy + 1, &ok01);
+    const double v11 = at(ix + 1, iy + 1, &ok11);
+    if (!ok00 && !ok10 && !ok01 && !ok11) {
+      return std::numeric_limits<double>::infinity();
+    }
+    // inf 邻居替换为「其余有限邻居的最大值」（仍会被 0 邻居主导），不做乐观外插。
+    double finite_max = 0.0;
+    for (double v : {v00, v10, v01, v11}) {
+      if (std::isfinite(v)) {finite_max = std::max(finite_max, v);}
+    }
+    auto fix = [&](double v, bool ok) {return ok ? v : finite_max;};
+    v00 = fix(v00, ok00);
+    const double a = fix(v10, ok10);
+    const double b = fix(v01, ok01);
+    const double c = fix(v11, ok11);
+    return v00 * (1.0 - tx) * (1.0 - ty) + a * tx * (1.0 - ty) +
+           b * (1.0 - tx) * ty + c * tx * ty;
   }
 
   // 离障距离对位置的梯度（有限差分，单位 m/m）。

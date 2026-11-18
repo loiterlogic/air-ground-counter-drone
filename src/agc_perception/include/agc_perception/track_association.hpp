@@ -1,12 +1,5 @@
-// track_association —— 跨帧 id 关联（纯逻辑，**不依赖 OpenCV / ROS**）
-//
-// 从 nadir_geometry.hpp 抽出：`map_adapter` 也需要同一套关联（框 id 稳定性），
-// 但它不链接 OpenCV，不能包含 nadir_geometry.hpp。
-//
-// **为什么不能用量化格**（第一版做法，已废）：id = llround(cx/cell) 时，目标质心只要在
-// 格子边界附近抖动，id 就在两格之间来回翻（相邻帧 id 集合 Jaccard 仅 0.56、
-// 最低 0.08）。下游按 id 键控状态、旧 id 要等过期才清除，于是同一目标在画面上
-// 反复出现又消失。**最近邻关联**才让 id 跟着目标走。
+// track_association —— 跨帧 id 关联（纯逻辑，**不依赖 OpenCV / ROS**）。
+// 从 nadir_geometry.hpp 抽出：`map_adapter` 也需要同一套关联（框 id 稳定性）。
 
 #ifndef AGC_PERCEPTION__TRACK_ASSOCIATION_HPP_
 #define AGC_PERCEPTION__TRACK_ASSOCIATION_HPP_

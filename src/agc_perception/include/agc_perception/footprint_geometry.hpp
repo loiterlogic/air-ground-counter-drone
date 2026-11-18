@@ -1,17 +1,6 @@
-// footprint_geometry —— 相机地面画幅与遮挡阴影的**纯几何**判定（不依赖 OpenCV / ROS）
-//
-// **为什么单独成头**：`nadir_geometry.hpp` 引入了 OpenCV（像素反投影、连通域聚合），
-// 而 `map_adapter` 只需要"画幅多大、阴影多远"这几个标量函数 —— 为它们拉进整个
-// OpenCV 依赖既慢又没必要。按ADR-0018：判定逻辑与重依赖解耦。
-//
-// ** 修正（用户裁定的 P0 根因）**：画幅此前被当成"以相机地面投影为中心的
-// 轴对齐矩形"。那只在机体 yaw=0、roll=pitch=0 时成立；一旦相机转向或倾斜，
-// 真实视场是一个**任意四边形**（甚至梯形 —— 倾斜时近边窄、远边宽）。
-// 地图端却按轴对齐矩形算边界与边缘区，于是射线终点、carve 的 miss 范围、
-// 阴影判定全错，误覆盖随姿态周期变化。
-//
-// 现在画幅由**四个像素角点经同一套相机几何投影到地面**得到（与投影端逐像素反投影
-// 共用 `camera_geometry.hpp`），并用多边形运算给出边界距离与内外判定。
+// footprint_geometry —— 相机地面画幅与遮挡阴影的**纯几何**判定（不依赖 OpenCV / ROS）。
+// 为什么单独成头**：`nadir_geometry.hpp` 引入了 OpenCV（像素反投影、连通域聚合）。
+// 见 ADR-0018。
 
 #ifndef AGC_PERCEPTION__FOOTPRINT_GEOMETRY_HPP_
 #define AGC_PERCEPTION__FOOTPRINT_GEOMETRY_HPP_

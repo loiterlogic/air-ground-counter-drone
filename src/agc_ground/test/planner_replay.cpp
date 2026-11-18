@@ -1,27 +1,5 @@
 // planner_replay —— 离线回放器：把一份栅格喂给**生产规划器**，输出路径与诊断。
-//
-// 这是**可执行工具**，不是测试（与 `safety_replay` 同一定位）。它不订阅任何话题、
-// 不发布任何话题，因此不构成命令者。
-//
-// 用途：在**真实地图**（`dense_map` / `yard`）的规划层上验证可达性与失败分类，
-// 而不需要启动仿真。`scripts/checks/check_planner_real_map.py` 就是驱动它的核查器。
-//
-// 输入格式（纯文本，便于 Python 侧生成，避免引入 yaml/json 依赖）：
-//
-// ```text
-// <resolution> <origin_x> <origin_y> <width> <height>
-// <v00> <v01> ... <vN>            # width*height 个 int8，行主序
-// <start_x> <start_y> <start_yaw>
-// <goal_x> <goal_y>
-// ```
-//
-// 输出（stdout，单行 key=value，便于脚本解析）：
-//
-// ```text
-// success=1 failure=none outcome=optimized_path points=93 raw=93 length=41.2
-// expanded=27629 time_ms=29400 clearance=1.23 curvature=0.42 signature=abcd
-// poses=x0,y0,yaw0;x1,y1,yaw1;...
-// ```
+// 这是**可执行工具**，不是测试（与 `safety_replay` 同一定位）。它不订阅任何话题、。
 
 #include <cmath>
 #include <cstdio>
@@ -114,9 +92,19 @@ int main(int argc, char ** argv)
   std::printf("success=%d failure=%s outcome=%s points=%zu raw=%d length=%.3f\n",
     r.success ? 1 : 0, toString(r.failure), toString(r.outcome),
     r.poses.size(), r.raw_path_points, r.path_length_m);
-  std::printf("expanded=%d time_ms=%.1f clearance=%.3f curvature=%.4f signature=%s\n",
+  std::printf(
+    "expanded=%d time_ms=%.1f clearance=%.3f curvature=%.4f signature=%s\n",
     r.expanded_nodes, r.planning_time_s * 1e3, r.clearance_min_m,
     r.max_curvature, r.map_signature.c_str());
+  std::printf(
+    "dynamics peak: a_acc=%.3f a_dec=%.3f w_acc=%.3f w=%.3f\n",
+    r.max_linear_accel, r.max_linear_decel, r.max_angular_accel, r.max_angular_velocity);
+  // 优化阶段必须可观测：起跑与否、耗时、迭代数、**为什么回退**（ADR-0048 (q)）。
+  std::printf(
+    "optimization ran=%d time_ms=%.1f iterations=%d stopped=%s\n",
+    r.optimization_ran ? 1 : 0, r.optimization_time_s * 1e3,
+    r.optimization_iterations,
+    r.optimization_stopped_reason.empty() ? "-" : r.optimization_stopped_reason.c_str());
   if (!r.detail.empty()) {std::printf("detail=%s\n", r.detail.c_str());}
 
   std::printf("poses=");

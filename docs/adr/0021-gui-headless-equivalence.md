@@ -5,7 +5,7 @@
 
 ## Status
 
-accepted（2026-11-02；等价门 deferred，见 (j)）
+accepted（2026-11-02）
 
 ## 背景
 
@@ -152,4 +152,4 @@ gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；�
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)
-- 相关决策：[ADR-0024](0024-multi-worker-isolation.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0027](0027-uxrce-startup-reproducibility.md#top)、[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)、[ADR-0025](0025-publishing-boundary-and-retirement.md#top)
+- 相关决策：[ADR-0024](0024-multi-worker-isolation.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0027](0027-uxrce-startup-reproducibility.md#top)、[实验产物规范](../conventions/实验产物规范.md#top)、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)、[ADR-0025](0025-publishing-boundary-and-retirement.md#top)

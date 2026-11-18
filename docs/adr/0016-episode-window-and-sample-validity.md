@@ -146,7 +146,7 @@ accepted（2026-11-02）
   [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
 - 相关决策：[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态锁存）、
   [ADR-0011](0011-interception-and-fire-control.md#top)（拦截与火控窗口）、
-  [ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）、
+  [实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（`proxy_v1` / `gz_contact_v1` 口径）、
   [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定）
 

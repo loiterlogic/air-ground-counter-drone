@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """composition —— 场景配置解析的**唯一入口**（门面，ADR-0020）。
 
 本模块是顶层 composition 场景配置解析逻辑的**唯一对外入口**，供统一入口

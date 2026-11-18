@@ -1,10 +1,5 @@
-// dynamic_fire_control.hpp —— 最小动态火控状态机（ADR-0011）
-//
-// 纯标准库实现（可单测；不依赖 ROS / GZ / PX4）。节点 capture_adjudicator.cpp 只做 I/O 与事件发布，
-// 状态机与弹道在本头文件内，便于确定性 gtest 以显式 t_s 驱动。
-//
-// 生命周期（ADR-0011）：已发射网的在飞推进 / 落地 / 超时结算与发射资格解耦；
-// 目标无效时不判命中但继续结算；复位 / 时钟回退以 SHOT_ABORTED 显式中止。
+// dynamic_fire_control.hpp —— 最小动态火控状态机（ADR-0011）。
+// 纯标准库实现（可单测；不依赖 ROS / GZ / PX4）。节点 capture_adjudicator.cpp 只做 I/O 与事件发布。
 
 #pragma once
 

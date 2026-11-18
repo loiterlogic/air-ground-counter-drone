@@ -1,25 +1,6 @@
-// nadir_projection —— 机载正下视语义分割 → 地面 2D 占据观测
-//
-// 职责：把 `/agc/air/nadir/seg/labels_map`（3 通道 8bit，B 通道 = label id）中
-// 属于障碍标签的像素，用 `/agc/air/nadir/depth`（rgbd 深度图）反投影成**真实 3D 点**，
-// 按连通域聚合成带 yaw 的 OBB（XY 包络 + z 范围），发布
-// `agc_msgs/msg/ObstacleTrackArray` 到 `/agc/obstacles`，供 `map_adapter` 的 live_ 槽位消费。
-//
-// **为什么用深度而不是"投到地面平面"**（修）：正下视画面里不只有屋顶，
-// 还有高层建筑的**侧墙**。把标签像素一律投到 z=0，等于假设"每个像素都落在地面上"，
-// 墙像素会被按 H/(H−h) 向外放大 —— yard  admin_block（10.55 m / H=14.24 m）
-// 糊成 3.86 倍面积、罐区 2.28 倍、整图 IoU 仅 0.363，视觉上就是"影子"。
-// 有深度后每个像素的 3D 位置直接可测，视差误差归零，并顺带得到障碍高度（写入 size.z）。
-//
-// 为什么不用 TF 查外参：相机固定在 `nadir_cam_link`（相对 base_link z=+0.242、
-// pitch=+1.5708），该 frame_id 在本仓 TF 树里没有发布者（见 ADR-0035）。故外参由
-// 「机体 odom 的世界位姿（world→body）」+「相机→机体固定旋转」在本节点内合成，
-// 全部可标定、可单测，不依赖悬空 TF，也不新增 transform broadcaster。
-//
-// 内参来自 `/agc/air/nadir/camera_info`（与 RGB 相机共位姿共内参），经
-// `image_geometry::PinholeCameraModel::projectPixelTo3dRay` 求相机系射线。
-//
-// 只做 2D：不输出障碍顶面高度、不改 /agc/map 为三维、不覆盖低/悬空障碍感知。
+// nadir_projection —— 机载正下视语义分割 → 地面 2D 占据观测。
+// 职责：把 `/agc/air/nadir/seg/labels_map`（3 通道 8bit，B 通道 = label id）中。
+// 见 ADR-0035。
 
 #include <algorithm>
 #include <cmath>

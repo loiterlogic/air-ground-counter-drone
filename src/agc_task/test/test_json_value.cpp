@@ -1,9 +1,5 @@
-// test_json_value.cpp —— JSON 标量序列化：转义正确性与数值可往返
-//
-// 为什么这些断言值得写：`run_logger` 的 summary / mission_fco 证据是**论文与验收的核验对象**，
-// 它们由手工拼字符串产生。一个未转义的换行或引号会让整份 JSON 解析失败（而失败发生在
-// 归档之后、回看之时）；一个被默认精度截断的 double 会让时间戳退化（本仓真发生过：
-// 6 位有效数字把 `1792912345.123` 写成 `1.79291e+09`，分辨率约 2 分钟）。
+// test_json_value.cpp —— JSON 标量序列化：转义正确性与数值可往返。
+// 为什么这些断言值得写：`run_logger` 的 summary / mission_fco 证据是**论文与验收的核验对象**。
 
 #include <cmath>
 #include <string>

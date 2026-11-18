@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """gen_textures —— 程序化 albedo 贴图生成器（**自产资产，不引外部素材**）。
 
 为什么是"自产 + 程序化"：

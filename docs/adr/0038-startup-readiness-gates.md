@@ -21,7 +21,7 @@ accepted（2026-11-10）
 
 `launch` 的动作**注册顺序不等于就绪顺序**：`LaunchDescription` 里 `IncludeLaunchDescription(world)`
 写在 `ExecuteProcess(agent)` 之前，表达的只是"先注册这两个动作"，不是"世界就绪后才起 agent"。
-当时的实际依赖全压在三串秒数、预热脚本退出、以及各节点内部自行等待上。
+就绪若靠三串秒数、预热脚本退出与各节点自行等待，就无法回答「凭什么算就绪」。
 
 更根本的是：**这些秒数在语义上互相污染**。`own_px4_delay_s=25` 同时承担了三件事——等 gz 世界起来、等 uXRCE 发现图稳定、与入侵者错峰；改小任一项都会破坏另外两项，于是没人敢动，而机器一换（更慢 / 更快 / 更多 DDS 段）行为就变。
 
@@ -168,8 +168,8 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 
 ## 代码位置
 
-- 就绪门脚本：`src/agc_sim/launch/startup_gate.py`（判据 `entity:` / `gzservice:` / `graph-stable:` / ...）
-- 实体事务：`src/agc_sim/launch/scene_spawn_gate.py`
+- 就绪门脚本：`src/agc_sim/scripts/startup_gate.py`（判据 `entity:` / `gzservice:` / `graph-stable:` / ...）
+- 实体事务：`src/agc_sim/scripts/scene_spawn_gate.py`
 - 两个入口：`src/agc_task/launch/main.launch.py`、`src/agc_air/launch/air_bringup.launch.py`
 - 复位门控：`src/agc_task/src/scenario_reset.cpp`、`src/agc_task/src/task_manager.cpp`
 - 状态话题：`/agc/sim/entities_ready`、`/agc/scenario/ready`（`std_msgs/Bool`，latched）
@@ -215,7 +215,5 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 - `run_demo` 的就绪门仍以"话题新鲜"聚合（`start_service` / `gt_*_fresh` / `cmd_vel_fresh` /
   `air_odom_fresh`）。它可以进一步消费 `/agc/sim/entities_ready` 与 `/agc/scenario/ready`
   来**提前**报出"卡在哪一段"，但那是呈现层改造，不在本次范围。
-
-- **已实施的监督层收口**：`run_demo` 将启动阶段写成统一的 `[boot stage=… state=… elapsed_s=… retries=… reason=…]` 事件；监督器在 `ros2 launch` leader 提前退出时立即结束就绪等待，记录原始退出码、未就绪项与最近 launch 日志，避免把 world/spawn/PX4 的真实失败掩盖成整链超时。该监督层仍只消费既有服务、话题与启动进程状态，不改变任务入口或终态语义。
 
 - 外部对照：成熟 ROS 2 栈（Nav2 `nav2_lifecycle_manager`、`crazyswarm2`）都用 `wait_for_service` + 状态查询承载「是否就绪」，而不是固定 sleep；本仓 `lifecycle_manager_air` 沿用该范式，本篇补上的是**它之前**那一段。

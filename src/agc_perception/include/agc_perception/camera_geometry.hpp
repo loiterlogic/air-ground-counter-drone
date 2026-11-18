@@ -1,17 +1,5 @@
-// camera_geometry —— 相机世界位姿与像素几何的**唯一来源**（不依赖 OpenCV / ROS）
-//
-// **为什么单独成头**：`nadir_projection`（投影端）与 `map_adapter`（地图端）必须用
-// **同一套**相机几何 —— 世界位置、姿态、轴映射、地面画幅。历史上两边各写一套：
-// 投影端按机体姿态投影出障碍点的 world 坐标，地图端只取 odom 的 x/y/z、把画幅当成
-// 轴对齐矩形、把相机当成永远正下视无旋转。结果障碍点落在一处、carving 射线从另一处
-// 出发，画幅边界与真实视场不符 —— 相机一转向就把障碍区标成 free。
-//
-// 本头只依赖 `<cmath>`：`nadir_geometry.hpp`（带 OpenCV）与 `map_adapter`
-// （刻意不拉 OpenCV）都 include 它，几何不可能再分叉。
-//
-// 坐标口径：world 为 ENU（+x 东 / +y 北 / +z 上），地面平面 z=0。
-// 相机固定在机体上方 `kCamMountZ` 处（nadir_cam_joint z=+0.242），
-// 光轴经 pitch=+90° 指向机体 −Z（正下视）。轴映射由 gz GUI 靶点标定。
+// camera_geometry —— 相机世界位姿与像素几何的**唯一来源**（不依赖 OpenCV / ROS）。
+// 为什么单独成头**：`nadir_projection`（投影端）与 `map_adapter`（地图端）必须用。
 
 #ifndef AGC_PERCEPTION__CAMERA_GEOMETRY_HPP_
 #define AGC_PERCEPTION__CAMERA_GEOMETRY_HPP_

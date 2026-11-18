@@ -1,20 +1,6 @@
-// scenario_reset —— 最小场景复位（加厚）
-//
-// * 服务 /agc/scenario/reset（std_srvs/Trigger）：经 GZ set_pose 把车 / 目标置回 spawn；
-// 受运行期门控（仅**非 active** 态可复位——IDLE + 全终态，含 INTERCEPT_CONFIRMED；ADR-0020 的 #lessons）。
-// * **（ADR-0014）复位受控事务**：
-// - 门控即「撤销运动许可」；随后做**有界等待**观察车静止（订阅 /agc/ground/odom；**不发布 cmd_vel**）。
-// - 读回前置：订阅真值旁路 gt（车 / 目标），要求写入前缓存**新鲜**（年龄 ≤ readback_max_age_s）。
-// - 事务：写车 → 读回（XY 欧氏距 ≤ 容差，有界等待）→ 写目标 → 读回；任一步失败 → **回滚**已写实体到
-// 「写入前」位姿；回滚再失败 → 持久标记 env_needs_rebuild_ 且 reason 后缀 env_rebuild_needed。
-// **绝不留「车已移动、目标未复位」中间态。**
-// - car_start（agc/scenario/car_start）**仅在完整成功后**发布。
-// - 每次成功复位 reset_epoch_++ 并发布 /agc/scenario/reset_epoch（Int32，transient_local）；应答含 epoch=N。
-// * 启动初始复位**走同一门控**（不 bypass）：绑定"实体已存在 + GT 新鲜 + set_pose 可用"，
-// 失败**有界重试**，成功发布 `/agc/scenario/ready=true`（latched），超限发布 false 并 ERROR
-// （ADR-0038：不再用固定 4 s 定时器猜实体何时创建完）。
-//
+// scenario_reset —— 最小场景复位（加厚）。
 // 统一执行口（ADR-0020 的 #execution-port）：本节点**禁止**发布任何 cmd_vel；「停止执行」以门控 + 车静止证据实现。
+// 见 ADR-0020、ADR-0014、ADR-0038。
 
 #include <chrono>
 #include <cmath>

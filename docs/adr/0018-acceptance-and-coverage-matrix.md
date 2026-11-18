@@ -121,4 +121,4 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics) / [#params](0020-package-boundaries-and-runtime-topology.md#params) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages)
-- 相关决策：[ADR-0006](0006-experiment-artifacts-and-evidence-discipline.md#top)（产物与证据纪律）、[ADR-0016](0016-episode-window-and-sample-validity.md#top)（窗口与样本有效性）、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态）、[ADR-0021](0021-gui-headless-equivalence.md#top)（GUI / headless 等价与平台冻结）、[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（场景几何真源）
+- 相关决策：[实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）、[ADR-0016](0016-episode-window-and-sample-validity.md#top)（窗口与样本有效性）、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)（任务 FSM 与终态）、[ADR-0021](0021-gui-headless-equivalence.md#top)（GUI / headless 等价与平台冻结）、[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（场景几何真源）
