@@ -1,26 +1,6 @@
-// planner_types —— 地面 SE(2) 规划器的**纯数据模型**（不 include ROS 消息包）
-//
-// 按ADR-0018：数据结构与判定逻辑必须能脱离 ROS 单测。本文件只定义
-// struct / enum / 常量，不含任何算法与 ROS 依赖。
-//
-// **命名口径**：本规划器是「一种」方法（Hybrid A* 在 SE(2) 状态空间上的差速车重建模），
-// 不是「地面主方案」。名字里带方法，是为了将来出现第二种算法时它不被当成唯一答案
-// （[ADR-0048](../../../../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top)）。
-//
-// **栅格语义**（本文件是全链唯一的规划侧分类口径）：
-//   `/agc/map` 自 [ADR-0041](../../../../docs/adr/0041-geometry-metadata-instances-and-risk-map.md#top)
-// 起输出**风险分档**而不是裸占据：`-1` 未知 / `0` 可通行 / `1–98` 有代价可通行 /
-//   `99` 车心进入即擦碰 / `100` 格内占据。
-//
-//   **为什么不复用 `planning_policy.hpp` 的 `classifyCell`**：它把 `1–99` 一律当未知，
-// 那是 [ADR-0035](../../../../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)
-// 时代的口径，已被 ADR-0041 取代。（`dense_map` 真实几何、footprint 级 Hybrid A*）：
-// 按 `classifyCell` 把 `1–99` 全禁，80 s / 33.9 万节点仍**无解**；按 ADR-0041 分档
-//   3.3 s / 1.4 万节点到达。两者对 `1–98` 的判定不同，且**不可互换**。
-//
-// 两个函数各司其职、并存是**有意**的：`classifyCell` 回答「是否已确认」（baseline 对照臂
-// 与感知侧引用它），`classifyCellRisk`（安全层）与本文件的 `classifyPlanningCell` 回答
-//   「能不能走」。见 ADR-0048 的「双分类函数」一节。
+// planner_types —— 地面 SE(2) 规划器的**纯数据模型**（不 include ROS 消息包）。
+// 按ADR-0018：数据结构与判定逻辑必须能脱离 ROS 单测。本文件只定义。
+// 见 ADR-0018、ADR-0048、ADR-0041。
 
 #ifndef AGC_GROUND__PLANNER_TYPES_HPP_
 #define AGC_GROUND__PLANNER_TYPES_HPP_
@@ -282,6 +262,7 @@ enum class PlanOutcome
   kSearchPath = 1,     // 搜索路径直接通过复核（优化被放弃或未改善）
   kOptimizedPath = 2,  // 优化后路径通过复核
   kDirectLink = 3,     // 兜底：已知区前沿 + 直连 goal
+  kBestApproach = 4,   // **最大接近**：未到达 goal，但已推进到离它最近的可通行节点
 };
 
 inline const char * toString(PlanOutcome o)
@@ -291,6 +272,7 @@ inline const char * toString(PlanOutcome o)
     case PlanOutcome::kSearchPath: return "search_path";
     case PlanOutcome::kOptimizedPath: return "optimized_path";
     case PlanOutcome::kDirectLink: return "direct_link";
+    case PlanOutcome::kBestApproach: return "best_approach";
   }
   return "unknown";
 }
@@ -315,8 +297,18 @@ struct PathResult
 
   double planning_time_s{0.0};
   int expanded_nodes{0};
+  // 优化阶段的可观测事实（「优化为什么没被采用」必须能归因；ADR-0048 (j)）。
+  bool optimization_ran{false};
+  double optimization_time_s{0.0};
+  int optimization_iterations{0};
+  std::string optimization_stopped_reason;
   double clearance_min_m{-1.0};   // <0 = 无阻挡格
   double max_curvature{0.0};
+  // 动力学峰值（时间参数化的诊断量；回放报告必须能记录它们）。
+  double max_linear_accel{0.0};
+  double max_linear_decel{0.0};
+  double max_angular_accel{0.0};
+  double max_angular_velocity{0.0};
   double path_length_m{0.0};
 
   int raw_path_points{0};    // 搜索原始路径点数
@@ -324,7 +316,8 @@ struct PathResult
 
   std::string map_signature;   // 规划时刻的地图签名
   std::string replan_reason;   // 本次触发的理由（首规划 / 目标变 / 地图变 / 超时 / 周期）
-  std::string detail;          // 失败细节（人读；不进判据）
+  // 人读描述（**不进判据**）：失败细节，或「优化为什么没被采用 / 回退到搜索路径」。
+  std::string detail;
 };
 
 // ---------------------------------------------------------------------------------
@@ -366,8 +359,10 @@ struct PlannerParams
   int yaw_bins{16};
   double search_time_budget_s{3.0};     // 墙钟预算；超时 → kSearchTimeout
   int max_expanded_nodes{60000};
+  // 到达判据只看位置：终端航向 = 末段切线（ADR-0048 的用户裁定），
+  // 而不是 goal 消息里那个恒为 w=1.0 的假朝向。因此**没有**航向容差参数 ——
+  // 有它就是第二条互相矛盾的到达口径。
   double goal_position_tolerance_m{0.4};
-  double goal_heading_tolerance_rad{0.35};
   // 启发式权重（>1 是加权 A*，换取速度；不承诺最优）
   double heuristic_weight{1.0};
 
@@ -395,6 +390,9 @@ struct PlannerParams
   //
   // 取 `1.0` 而不是 `0.3`：与 `kappa_max` 自洽。`validateParams` 会强制校验。
   double analytic_min_turn_radius_m{1.0};
+  // 解析连接（直连 + Dubins shot）的**墙钟余量门**：剩余预算少于它就不再尝试。
+  // 花掉最后几毫秒去构造一个必然没时间复核的 shot 只是浪费。
+  double analytic_connect_min_budget_s{0.05};
   // 只在距目标这么近时才尝试解析连接。
   // **性能关键**：每个扩展节点都做整段直连扫掠会退化成 O(距离/步长) 的位姿表构建，
   // 把 `dense_map` 的单次规划推到 20 s 超时。经典 Hybrid A* 同样只在接近时尝试。
@@ -410,15 +408,16 @@ struct PlannerParams
   // Hybrid A* 回溯路径在基元边界曲率跳变，不平滑则角加速度复核必然失败。
   // 窗口按点数（= 弧长 / resample_spacing_m），3 点 × 3 遍 ≈ 有效平滑长度 0.75 m。
   int smoothing_passes{3};
-  int smoothing_half_window{2};
   // 平滑窗口按**物理长度**标定，不按点数：`smoothing_window_m / resample_spacing_m`。
   // （`yard` 的 s19 路线，34 m、需绕障）：窗口 0.5 m 时曲率 0.66 /m 虽在限内，
   // 但**曲率变化率**过大 ⇒ 角加速度 2.96 rad/s² 超限 2.0。
   // 差速车的转向不能瞬变，所以平滑窗口必须够长（默认 1.0 m ≈ 2 个车长）。
   double smoothing_window_m{1.0};
-  double bspline_interval{0.5};
   int optimization_max_iterations{200};
   double optimization_time_budget_s{0.5};
+  // 每轮候选位移的上限（信任域半径，米）。单步大步会把控制点甩到障碍另一侧，
+  // 让线搜索只剩「全接受 / 全回退」两种结果。
+  double optimization_max_step_m{0.25};
   double lambda_smooth{1.0};
   double lambda_clearance{1.0};
   double lambda_curvature{0.5};
@@ -444,6 +443,9 @@ struct PlannerParams
   // 未知段由后续重规划补上（重规划由「已知自由面积变化」触发）。
   bool direct_link_enabled{true};
   int frontier_min_expansions{200};   // 至少扩展这么多节点后才允许兜底（避免一开始就偷懒）
+  // **最大接近**兜底（ADR-0013）：严格规划失败时，返回搜索树里离 goal 最近的可通行节点。
+  // 与 `direct_link_enabled` 独立：直连会硬接一段可能穿障的直线，本项只回溯真实路径。
+  bool best_approach_enabled{true};
 
   // ---- 地图签名 ----
   int signature_free_delta_cells{200};   // 已知自由格数变化超过它 → 触发重规划

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """scene_loader —— 场景定义加载：backend 能力表、承载者校验、轴覆盖与参数合并。
 
 三件事，且只有这三件：
@@ -122,7 +123,7 @@ def apply_target_motion_override(info, carriers, motion, backend):
     """`target_motion:=` CLI 覆盖：把**本 run 的目标运动轴**整条链一次性对齐。
 
  `target_motion` 是 `scenario_carriers.yaml` 登记的**场景轴取值**（static/linear/
- maneuver/epicycle），不是路线分支（治理 2.1「场景轴」排除项）。CLI 覆盖的是该轴在
+ maneuver/epicycle/irregular），不是路线分支（治理 2.1「场景轴」排除项）。CLI 覆盖的是该轴在
  本 run 的取值，因此必须同步三处，缺一处就会"实际跑 epicycle、声明/manifest 写 static"：
 
  1. `info['sc'].params.intruder_driver.motion` —— 实际注入节点参数（compose_params 读它）；
@@ -147,7 +148,7 @@ def apply_target_motion_override(info, carriers, motion, backend):
         raise RuntimeError(
             'backend=%s 不承载 target_motion 轴（无 intruder_driver）：'
             'target_motion:=%s 无法生效 → 拒绝运行（不静默忽略）' % (backend, motion))
-    if motion not in ('static', 'linear', 'maneuver', 'epicycle'):
+    if motion not in ('static', 'linear', 'maneuver', 'epicycle', 'irregular'):
         raise RuntimeError('未知 target_motion：%s' % motion)
     scene = info['scene']
     drv = info['sc'].setdefault('params', {}).setdefault('intruder_driver', {})

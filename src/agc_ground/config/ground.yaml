@@ -204,6 +204,13 @@ hybrid_astar_se2_planner:
     # 实测探索步进的自由格增量是 +1433..+2403，而 publish_deadband=5 的噪声只动几十格。
     signature_free_delta_cells: 200
     goal_reached_tol_m: 0.3
+    # goal 落在阻挡区时的**投影**半径（m）；0 = 关闭（严格模式）。
+    # 病灶：`goal_follow_target=true` 时 goal = 目标机 XY，而目标机在 12 m 高空飞越障碍区，
+    # 其正下方常常没有可通行地面 → `kGoalCollision` 每拍失败、车零速
+    # （实测 sparse_survey：224 s 只走 8.8 m，终态 TIMEOUT）。
+    # 投影把 goal 挪到半径内最近的**可通行**点，语义是「跟到目标附近」而非「到目标正下方」。
+    # 超半径不投影，如实失败——不无限外扩。
+    goal_projection_max_m: 3.0
     # ---- 车体（与安全层 footprint 同源；与 agc_sim 的碰撞盒一致）----
     footprint_half_length: 0.5037
     footprint_half_width: 0.28545
@@ -211,8 +218,16 @@ hybrid_astar_se2_planner:
     # **不是** d_collision=2.0 —— 那会造出全向 2 m 禁行区（ADR-0047 的教训）。
     footprint_margin: 0.3536
     # ---- 运动基元（第一版不倒车；允许原地旋转）----
+    # 按**曲率**生成，不是按 (v, ω) 笛卡尔积：ω = κ·v 由构造满足 |ω| <= κ_max·v。
+    # 这三组是「标定前不得写成永久契约」的数值（ADR-0048 未决 #3），
+    # 必须显式暴露，否则改标定值就得动代码。
     primitive_dt: 0.333
     primitive_max_step_m: 0.15
+    v_set: [0.3, 0.6, 1.0, 1.5]
+    curvature_fractions: [-1.0, -0.5, 0.0, 0.5, 1.0]
+    # **仅**原地旋转基元用（v=0 时曲率无定义，不受 kappa_max 约束）。
+    omega_set: [-2.0, -1.0, -0.5, 0.5, 1.0, 2.0]
+    allow_in_place_rotation: true
     # ---- 搜索 ----
     yaw_bins: 16
     search_time_budget_s: 3.0
@@ -220,17 +235,46 @@ hybrid_astar_se2_planner:
     goal_position_tolerance_m: 0.4
     heuristic_weight: 1.0
     clearance_target_m: 1.2
+    # 搜索边代价权重（时间 / 长度 / 转向 / 离障 / 代价带）。
+    w_time: 1.0
+    w_length: 0.5
+    w_turn: 0.3
+    w_clearance: 0.4
+    w_cost: 0.6
+    # ---- 解析连接（Dubins CSC / 直连 shot）----
+    # 只在**接近目标**时尝试（性能决定性）；转弯半径必须 >= 1/kappa_max，
+    # 否则 Dubins 弧的曲率必然超限（validateParams 会拒绝不自洽的组合）。
+    analytic_min_turn_radius_m: 1.0
+    analytic_connect_max_dist_m: 4.0
+    # 剩余墙钟预算少于它就不再尝试解析连接（构造一个没时间复核的 shot 是浪费）。
+    analytic_connect_min_budget_s: 0.05
+    # 接缝航向容差：超过即判该路径无效，**不靠平滑掩盖**。
+    seam_heading_tol_rad: 0.15
     # ---- 走廊判据（**质量偏好**，不是安全证明）----
     # 走廊 = 沿运动方向、车体宽度带内的纵向间隙；阻挡档**只含真实障碍（100）**。
     # 把 99 也算进走廊会让 dense_map 上走廊阈值 >=1.5 m 时无解（实测）。
     corridor_enabled: true
     corridor_clearance_m: 2.0
     corridor_max_scan_m: 6.0
+    # ---- 平滑（**路径构造的一部分**，不是优化可选项；ADR-0048 (i)）----
+    # 回溯路径是分段圆弧拼接，曲率在基元边界跳变；不平滑则必然过不了物理角加速度。
+    smoothing_passes: 3
+    # 窗口按**物理长度**标定（点数 = window_m / resample_spacing_m），改采样间距不影响强度。
+    smoothing_window_m: 1.0
+    resample_spacing_m: 0.25
     # ---- 优化（弹性带；**不是安全证明**）----
     optimization_enabled: true
-    resample_spacing_m: 0.25
     optimization_max_iterations: 200
     optimization_time_budget_s: 0.5
+    # 每轮候选位移上限（信任域半径）：单步大步会把控制点甩到障碍另一侧。
+    optimization_max_step_m: 0.25
+    # 弹性带代价权重（平滑 / 离障 / 曲率超限 / 曲率变化率 / 长度 / 终端航向）。
+    lambda_smooth: 1.0
+    lambda_clearance: 1.0
+    lambda_curvature: 0.5
+    lambda_curvature_rate: 2.0
+    lambda_length: 0.1
+    lambda_heading: 0.5
     kappa_max: 1.0
     # ---- 动力学（与 ground.yaml 安全层同源：v_cap/w_cap 与 car.yaml 一致）----
     v_cap: 1.5
@@ -240,7 +284,16 @@ hybrid_astar_se2_planner:
     a_brake_max: 1.0
     w_acc_max: 2.0
     # ---- 兜底（有界直连：搜索到已知区前沿后直连 goal，末端恒为 goal）----
+    # **只在 OPEN 真空（真正搜遍可达区）时启用**：超时 / 扩展上限必须保留显式失败。
     direct_link_enabled: true
+    # 最大接近兜底（ADR-0013）：严格规划失败时，返回搜索树里离 goal 最近的可通行节点。
+    # 与 direct_link_enabled 独立：直连会硬接一段可能穿障的直线；本项只回溯真实扩展
+    # 出来的、已过 footprint 检查的路径，末端≠goal，由消费侧 approach_allow_m 接受。
+    # 目标机在 12 m 高空飞越障碍区时，其正下方不可通行 ⇒ 严格规划必然失败，
+    # 关掉本项会让车原地冻结（实测 224 s 只走 2.2–8.8 m）。
+    best_approach_enabled: true
+    # 至少扩展这么多节点后才允许兜底（避免一开始就偷懒）。
+    frontier_min_expansions: 200
 
 scan_self_filter:
   ros__parameters:

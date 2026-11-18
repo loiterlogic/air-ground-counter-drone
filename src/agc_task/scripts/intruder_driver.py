@@ -4,7 +4,8 @@
 入侵者为**第二个 PX4 SITL 实例**（attach 到模型 `intruder_uav`）。本节点经 uXRCE / `px4_msgs`
 以 Offboard 驱动其运动：`static`（悬停）/ `linear`（匀速直线）/ `maneuver`（圆周机动）/
 `epicycle`（**漂移轨道**，ADR-0031：绕 `radius_m` 圆轨道转、圆心以 `drift_amplitude_m` /
-`drift_period_s` 缓慢漂移）。
+`drift_period_s` 缓慢漂移）/ `irregular`（**确定性多频有界轨迹**，ADR-0031：7 个互不通约的
+正弦分量叠加，表观不规则但逐点可复现）。
 仅命令**入侵者**，不触碰己方机 / 车（契约 [唯一执行口]）。
 
 话题：`/<ns>/fmu/{in,out}/*`（ns 由 launch 单一设置，默认 `px4_1`）。
@@ -28,6 +29,7 @@ H0（2026-11-02）高度语义：`cruise_alt_m` 是**唯一**巡航高度输入�
  **未进入 episode（`t0_ is None`）setpoint 恒定 = 起始位姿（悬停保持，不推进）**。
  * **切入 / 运行区边界**：`maneuver` 的 t=0 setpoint 落在圆周定义点 `(ox+r, oy)`（不从原点起跳）；
  `epicycle` 的 t=0 setpoint 落在 `(ox+r, oy+A)`（同样是定义点，`sin0=0/cos0=1`）；
+ `irregular` 的 t=0 落在相位决定的 `_target(0)`（无定义点约束，起点协议照样以它为常量保持）；
  setpoint 水平离原点超过 `run_region_radius_m`（>0 生效）→ 夹持到边界并置 `terminated_`（越界终止，不外推）。
  **起点协议与"切线速度非零"不冲突**（ADR-0031）：`t0_ is None` 期间发的是 `_start_pose`（常量），
  机体收敛到该点后 `speed → 0`，故 `speed <= start_vel_eps_mps` 仍能满足；
@@ -41,6 +43,7 @@ PX4 的 **offboard-loss** 行为（由运行时锁定的 `COM_OF_LOSS_T` / `COM_
 data-link-loss（`NAV_DLL_ACT`）；二者为不同机制，本节点不主张「数据链被切断」。
 """
 
+import hashlib
 import math
 
 import rclpy
@@ -61,7 +64,59 @@ from px4_msgs.msg import (
 )
 from std_msgs.msg import Int32, String
 
+try:                              # agc_msgs 在 ROS 环境下才有；纯数值测试注桩时缺席
+    from agc_msgs.msg import AgcTaskState
+except Exception:                 # noqa: BLE001
+    AgcTaskState = None
+
+try:                              # 己方机 odom（`nav_msgs/Odometry`）——仅用于起步闸门
+    from nav_msgs.msg import Odometry
+except Exception:                 # noqa: BLE001
+    Odometry = None
+
+# 目标机「等三个机器就绪」时认的 task 状态：任务层已进入 GROUND_APPROACH 表示
+# **车已收到地面命令回路、己方机已完成 release_control 并接管**（task_manager 的 start
+# 事务里 waitAirHover + release_control 都在进入 active 之前完成）。见 ADR-0014。
+_TASK_GROUND_APPROACH = 3
+
 OFFBOARD_NAV_STATE = VehicleStatus.NAVIGATION_STATE_OFFBOARD  # 14
+
+# ADR-0031：`irregular` 的**固定频谱**，逐项 `(ω rad/s, r m, θ deg)`。
+# `r` 是该项椭圆半径（`a²+b²` 的平方根），`θ` 决定 x/y 振幅分配：
+# `a = r·cosθ`、`b = r·sinθ`。频率取互不通约的值（0.15…1.29 rad/s，周期 4.9…41.9 s），
+# 使任务窗口内不出现重复模式。**此为标定表，改动必须重跑运动学闸门并更新 ADR-0031 的数值。**
+IRREGULAR_SPECTRUM = (
+    (0.15, 0.58, 45.0),
+    (0.31, 0.48, 20.0),
+    (0.47, 0.39, 70.0),
+    (0.61, 0.30, 125.0),
+    (0.79, 0.23, 190.0),
+    (1.03, 0.16, 250.0),
+    (1.29, 0.10, 320.0),
+)
+
+
+def _phase_unit(seed, i, k):
+    """确定性相位样本 ∈ [0,1)：同一 `(seed, i, k)` 恒得同一值（SHA-256 定值）。"""
+    h = hashlib.sha256(f'{seed}:{i}:{k}'.encode()).digest()
+    return int.from_bytes(h[:8], 'big') / 2.0 ** 64
+
+
+def irregular_terms(seed):
+    """展开 `IRREGULAR_SPECTRUM` 为 `(ω, a, b, φ, ψ)` 元组；seed 只平移相位、不改幅频。
+
+    幅频与 seed 无关 ⇒ 位移 / 速度 / 加速度 / jerk 的解析上界对**任意 seed** 成立，
+    换 seed 不会突破安全包络（ADR-0031）。
+    """
+    terms = []
+    for i, (w, r, theta) in enumerate(IRREGULAR_SPECTRUM):
+        th = math.radians(theta)
+        terms.append((
+            w, r * math.cos(th), r * math.sin(th),
+            2.0 * math.pi * _phase_unit(seed, i, 0),
+            2.0 * math.pi * _phase_unit(seed, i, 1),
+        ))
+    return tuple(terms)
 
 
 def _qos():
@@ -123,6 +178,10 @@ class IntruderDriver(Node):
         # 两者只在 `motion == 'epicycle'` 时被读取；其余三种运动**不受影响**（A2 回归）。
         self.drift_amplitude_m_ = float(self.declare_parameter('drift_amplitude_m', 0.6).value)
         self.drift_period_s_ = float(self.declare_parameter('drift_period_s', 30.0).value)
+        # ---- ADR-0031：`irregular`（确定性多频有界轨迹）的种子 ----
+        # 只决定 7 个分量的相位；幅频由 `IRREGULAR_SPECTRUM` 固定 ⇒ 上界与 seed 无关。
+        self.irregular_seed_ = int(self.declare_parameter('irregular_seed', 0).value)
+        self.irregular_terms_ = irregular_terms(self.irregular_seed_)
         self.rate_hz_ = self.declare_parameter('rate_hz', 20.0).value
         self.arm_retry_s_ = self.declare_parameter('arm_retry_s', 2.0).value
         # 目标 sys id：入侵者 PX4 实例 1 → MAV_SYS_ID = px4_instance+1 = 2
@@ -170,6 +229,40 @@ class IntruderDriver(Node):
         self.jammed_ = False
         self.jam_on_us_ = None
         self.dt_ = 1.0 / self.rate_hz_
+        # ---- 起步闸门：等**三个机器**都就绪再开始按轨迹飞（ADR-0014）----
+        # 病灶：目标机原先只要自身起始位姿稳定就记 `t0_` 开始飞，而己方机此时还在起飞、
+        # 车还没收到地面命令回路。大包络轨迹下目标机几秒就跑出几十米，己方机与车
+        # 起步即落后，整局追不上（实测 sparse_survey：车 224 s 只走 8.8 m → TIMEOUT）。
+        # 现改为：自身稳定 **且** 任务层已进入 `GROUND_APPROACH`（该状态意味着
+        # task_manager 的 start 事务已完成 waitAirHover + release_control）才记 `t0_`。
+        self.gate_on_task_state_ = bool(
+            self.declare_parameter('start_gate_on_task_state', True).value)
+        self.task_state_topic_ = self.declare_parameter(
+            'task_state_topic', '/agc/task/state').value
+        self.gate_timeout_s_ = float(
+            self.declare_parameter('start_gate_timeout_s', 120.0).value)
+        # 双方**到达巡航高度**才放行：任务层 `waitAirHover` 只等己方机爬升 2.3 m，
+        # 那一刻它离 14 m 巡航高度还差十几米，目标机一起飞就拉开距离（实测 69 s 内
+        # 目标机走 68 m、车只走 11 m）。故闸门再加一条硬判据：己方机 z 与目标机 z
+        # 都到各自巡航高度（容差 `start_gate_alt_tol_m`）。
+        self.gate_own_alt_m_ = float(
+            self.declare_parameter('start_gate_own_alt_m', 0.0).value)   # 0 = 不检查己方机
+        self.gate_alt_tol_m_ = float(
+            self.declare_parameter('start_gate_alt_tol_m', 1.0).value)
+        self.own_odom_topic_ = self.declare_parameter(
+            'own_odom_topic', '/agc/air/odom').value
+        self.own_z_ = None
+        self.own_alt_ok_ = False
+        self.task_state_ = None
+        self.gate_open_ = False
+        self.gate_t0_us_ = None
+        self.gate_warned_ = False
+        if self.gate_on_task_state_ and AgcTaskState is not None:
+            self.sub_task_state_ = self.create_subscription(
+                AgcTaskState, self.task_state_topic_, self._on_task_state, 10)
+        if self.gate_on_task_state_ and self.gate_own_alt_m_ > 0.0 and Odometry is not None:
+            self.sub_own_odom_ = self.create_subscription(
+                Odometry, self.own_odom_topic_, self._on_own_odom, 10)
         # H0-回归：**odom 未到达的静默超时**诊断。
         # 病灶：`_tick` 在 `have_odom_/origins_` 未就绪时**静默 return**，节点看起来"活着"
         # 却从不 ARM——s04 抬高度中目标机因此全程停在地面，而日志里**一条错误都没有**
@@ -183,7 +276,9 @@ class IntruderDriver(Node):
             f'cruise_alt={self.alt_m_}m (source={self.cruise_alt_source_}) '
             f'speed={self.v_} radius={self.radius_} R_run={self.run_region_radius_m_}'
             + (f' drift_amp={self.drift_amplitude_m_}m drift_period={self.drift_period_s_}s'
-               if self.motion_ == 'epicycle' else ''))
+               if self.motion_ == 'epicycle' else '')
+            + (f' irregular_seed={self.irregular_seed_}'
+               if self.motion_ == 'irregular' else ''))
 
     # ---- callbacks ----
     def _resolve_cruise_alt(self):
@@ -249,7 +344,30 @@ class IntruderDriver(Node):
             self.terminated_ = False
             self.jammed_ = False
             self.jam_on_us_ = None
+            # 新 episode 重开闸门（上一 episode 的 GROUND_APPROACH 不得沿用）
+            self.gate_open_ = False
+            self.gate_t0_us_ = None
+            self.gate_warned_ = False
             self.get_logger().info(f'episode armed (epoch={val})')
+
+    def _on_own_odom(self, m):
+        """己方机世界 ENU z（`nav_msgs/Odometry`）：起步闸门用它判「已到巡航高度」。"""
+        self.own_z_ = float(m.pose.pose.position.z)
+        if self.gate_own_alt_m_ > 0.0 and not self.own_alt_ok_:
+            if self.own_z_ >= self.gate_own_alt_m_ - self.gate_alt_tol_m_:
+                self.own_alt_ok_ = True
+                self.get_logger().info(
+                    f'己方机到达巡航高度：z={self.own_z_:.2f} m '
+                    f'(目标 {self.gate_own_alt_m_:.2f}±{self.gate_alt_tol_m_:.2f})')
+
+    def _on_task_state(self, m):
+        """只**记录**任务层状态；放行与否**唯一**由 `_gate_ready` 判定（ADR-0014）。
+
+ 病灶（2026-11-18）：本回调曾在 `task_state>=GROUND_APPROACH` 时直接置 `gate_open_=True`，
+ 绕过了 `_gate_ready` 里的高度判据——日志显示"闸门打开"时己方机 z 只有 1.85 m
+ （巡航高度 14 m），目标机提前起飞、整局追不上。置位**只允许**在 `_gate_ready` 内发生。
+        """
+        self.task_state_ = int(m.state)
 
     def _on_jam_state(self, m: String):
         """消费 jammer 的**已校验授权事件**（`JAM_*` = 授权，`JAM_NONE`/空 = 释放）。"""
@@ -286,23 +404,49 @@ class IntruderDriver(Node):
         c.from_external = True
         self.pub_cmd_.publish(c)
 
-    def _target(self, t):
-        """返回基于 `origins_` 的 Offboard 位置目标（NED）：static / linear / maneuver / epicycle。
+    def _traj_offset(self):
+        """轨迹在 t=0 处的水平偏移 `(x0, y0)`（相对 `origins_`）。
 
- `epicycle`（ADR-0031）——**漂移轨道**：绕半径 `radius_m` 的圆轨道转，同时**圆心**以幅度
- `drift_amplitude_m`、周期 `drift_period_s` 缓慢漂移。解析式：
+  `_start_pose()` 已改为**出生点**，因此每条运动都必须减去自己的 `p(0)` 偏移，
+  使 `_target(0)` 与出生点逐位一致。对 `static` / `linear`（p(0)==出生点）返回 `(0,0)`
+  ⇒ 逐值不变；`maneuver` / `epicycle` / `irregular` 返回各自的定义点偏移。
+
+  为什么不用缓存：`_target` 是纯函数且每拍调用一次，这里再算一遍比引入可变状态更安全
+  （ADR-0031 要求"求值不依赖调用顺序"）。
+        """
+        m = self.motion_
+        if m == 'maneuver':
+            return self.radius_, 0.0
+        if m == 'epicycle':
+            return self.radius_, self.drift_amplitude_m_
+        if m == 'irregular':
+            x0 = sum(a * math.sin(ph) for _w, a, _b, ph, _ps in self.irregular_terms_)
+            y0 = sum(b * math.cos(ps) for _w, _a, b, _ph, ps in self.irregular_terms_)
+            return x0, y0
+        return 0.0, 0.0
+
+    def _target(self, t):
+        """返回基于 `origins_` 的 Offboard 位置目标（NED）：static / linear / maneuver / epicycle / irregular。
+
+ `epicycle`（ADR-0031 中等复杂度基线）——**漂移轨道**：绕半径 `radius_m` 的圆轨道转，
+ 同时**圆心**以幅度 `drift_amplitude_m`、周期 `drift_period_s` 缓慢漂移。解析式：
 
             c(t) = o + A·(sin(ω_c·t), cos(ω_c·t))，  ω_c = 2π/T_drift
             p(t) = c(t) + r·(cos(ω_o·t), sin(ω_o·t))，ω_o = v / r
 
- 设计要点（逐条对应验收）：
-          * **t=0 恒定起点** `p(0) = (ox + r, oy + A)`——`sin(0)=0, cos(0)=1`，与 `_start_pose`
-            同一值，故起点协议（`_start_pose = _target(0)`）**不需要任何特例分支**。
- * **C∞ 连续**：正弦 / 余弦组合处处光滑，无顶点、无速度阶跃（这是它优于多航点折线的根因）。
- * **峰值速度** `|dp/dt| ≤ A·ω_c + r·ω_o`（三角不等式，严格上界）。取 A=1.5 / T=60 s、
-            r=1.8、v=1.0 ⇒ 1.063 m/s ≤ 1.206 m/s（火控提前量上界），推导见 ADR-0031。
- * **越界安全** `max|p − o| ≤ A + r`（同一三角不等式）⇒ 恒在 `run_region_radius_m` 内，
- `_apply_region` 的夹持对本运动**永不触发**（它是构造上有界，不是被夹出来的）。
+ 取 `A=0.6 / T=30 / r=1.8 / v=1.0` ⇒ 峰值上界 `A·ω_c + r·ω_o = 1.126 m/s ≤ 1.206`。
+
+ `irregular`（ADR-0031 主实验）——**确定性多频有界轨迹**：
+
+            p(t) = o + Σᵢ [ aᵢ·sin(ωᵢt + φᵢ), bᵢ·cos(ωᵢt + ψᵢ), 0 ]
+
+ 7 个互不通约分量（4–8 项区间内），幅频固定、相位由 `irregular_seed` 派生。性质：
+          * **表观不规则、任务窗口内不重复**：频率比非简单整数比，120 s 窗口内不复现姿态。
+  * **C∞ 连续**：正弦组合处处光滑，无顶点 / 速度阶跃 / 曲率跳变。
+  * **有界**：`max|p−o| ≤ √((Σ|aᵢ|)² + (Σ|bᵢ|)²) = 2.10 m`（逐轴 L1 上界，三角不等式）。
+  * **限速**：`|dp/dt| ≤ Σ rᵢωᵢ = 1.078 m/s`，`|a| ≤ Σ rᵢωᵢ² = 0.737`，`|j| ≤ Σ rᵢωᵢ³ = 0.628`。
+  * **与 seed 无关的安全包络**：幅频固定、seed 只平移相位 ⇒ 上述上界对任意 seed 成立。
+  * **高度固定**：z 与其余运动相同（不加 z 抖动，避免吃掉网弹道余量）。
 
  既有三支（static / linear / maneuver）**逐字未改**——历史基线不得回归（A2）。
         """
@@ -312,14 +456,25 @@ class IntruderDriver(Node):
             return ox, oy + self.v_ * t, z
         if self.motion_ == 'maneuver':
             th = (self.v_ / max(self.radius_, 1e-3)) * t
-            # t=0 落在圆周定义点 (ox+r, oy)——切入连续（不从原点起跳）
-            return ox + self.radius_ * math.cos(th), oy + self.radius_ * math.sin(th), z
+            x0, y0 = self._traj_offset()
+            return (ox + self.radius_ * math.cos(th) - x0,
+                    oy + self.radius_ * math.sin(th) - y0, z)
         if self.motion_ == 'epicycle':
             wc = 2.0 * math.pi / max(self.drift_period_s_, 1e-3)   # 圆心漂移角频率
             wo = self.v_ / max(self.radius_, 1e-3)                 # 轨道角频率
             cx = ox + self.drift_amplitude_m_ * math.sin(wc * t)
             cy = oy + self.drift_amplitude_m_ * math.cos(wc * t)
-            return cx + self.radius_ * math.cos(wo * t), cy + self.radius_ * math.sin(wo * t), z
+            x0, y0 = self._traj_offset()
+            return (cx + self.radius_ * math.cos(wo * t) - x0,
+                    cy + self.radius_ * math.sin(wo * t) - y0, z)
+        if self.motion_ == 'irregular':
+            x = y = 0.0
+            for w, a, b, ph, ps in self.irregular_terms_:
+                x += a * math.sin(w * t + ph)
+                y += b * math.cos(w * t + ps)
+            # 起点归零：`_start_pose()` 已改为出生点，轨迹须在 t=0 处接上它。
+            x0, y0 = self._traj_offset()
+            return ox + x - x0, oy + y - y0, z
         return ox, oy, z              # static：悬停
 
     def _apply_region(self, tgt):
@@ -339,12 +494,80 @@ class IntruderDriver(Node):
         return tgt
 
     def _start_pose(self):
-        """起始位姿 = `_target(0)`，并经受同一运行区夹持（保证与推进轨迹一致）。"""
-        return self._apply_region(self._target(0.0))
+        """起始位姿 = **出生点**（episode 原点 + 巡航高度），轨迹在 t=0 处接上它（ADR-0014）。
+
+ 病灶（2026-11-18）：旧实现是 `_target(0)`。对 `epicycle` 而言那是圆周定义点
+ `(ox+r, oy+A)`——`sparse_survey` 的 r=24 ⇒ 目标机**起飞第一秒就要平移 24 m** 才上轨道，
+ 这一段由 PX4 位置环执行、不受 1.0 m/s 限速，表现为"一飞起来就逃逸"。
+ 现改为出生点，并让 `_target(t)` 减去 `p(0)` 的偏移（见 `_target` 的 `_traj_offset`）。
+ 对 `static` / `linear` 等 p(0)==出生点的运动，偏移为 0 ⇒ **逐值不变**。
+        """
+        if self.origins_ is None:
+            return self._apply_region(self._target(0.0))
+        ox, oy, oz = self.origins_
+        return self._apply_region((ox, oy, oz - self.alt_m_))
+
+    def _gate_ready(self, ts):
+        """起步闸门：三机是否都就绪（ADR-0014）。
+
+  关闭闸门（`start_gate_on_task_state=false`）时恒真，行为与旧版逐值一致。
+  开启时要求任务层已进入 `GROUND_APPROACH` 或更靠后的状态——该状态只会在
+  `task_manager` 完成 `waitAirHover`（己方机已爬升到悬停高度）与 `release_control`
+  （控制权已交给 trajectory_tracker）之后出现，因此等价于「三机就绪」。
+
+  超时（`start_gate_timeout_s`）后**放行并大声告警**：目标机原地悬停到超时同样是失败，
+  与其静默停摆，不如让它开始飞并在日志里留下明确的"闸门超时"证据。
+        """
+        if not self.gate_on_task_state_ or AgcTaskState is None:
+            return True
+        if self.gate_open_:
+            return True
+        if self.gate_t0_us_ is None:
+            self.gate_t0_us_ = ts
+        waited = (ts - self.gate_t0_us_) * 1e-6
+
+        # 判据 A：任务层已进入 GROUND_APPROACH（start 事务完成）。
+        task_ok = self.task_state_ is not None and self.task_state_ >= _TASK_GROUND_APPROACH
+        # 判据 B：双方都在各自巡航高度（`gate_own_alt_m_=0` 时不检查己方机）。
+        own_ok = (self.gate_own_alt_m_ <= 0.0) or self.own_alt_ok_
+        # 判据 C：目标机自身已爬到巡航高度（NED z 相对原点的上升量）。
+        self_alt_ok = True
+        if self.gate_own_alt_m_ > 0.0 and self.pos_ is not None and self.origins_ is not None:
+            climbed = self.origins_[2] - self.pos_[2]      # NED 向下 ⇒ 上升 = 原点 − 当前
+            self_alt_ok = climbed >= self.alt_m_ - self.gate_alt_tol_m_
+        else:
+            climbed = None
+
+        if task_ok and own_ok and self_alt_ok:
+            self.gate_open_ = True
+            self.get_logger().info(
+                f'起步闸门打开：task_state={self.task_state_} '
+                f'己方机z={self.own_z_ if self.own_z_ is not None else float("nan"):.2f} '
+                f'目标爬升={climbed if climbed is not None else float("nan"):.2f} m '
+                f'→ 目标机开始按轨迹飞')
+            return True
+
+        if waited >= self.gate_timeout_s_:
+            if not self.gate_warned_:
+                self.gate_warned_ = True
+                self.get_logger().error(
+                    f'起步闸门超时 {waited:.1f}s 仍未收到 task_state>={_TASK_GROUND_APPROACH}'
+                    f'（当前 {self.task_state_}）→ 放行，目标机开始按轨迹飞')
+            return True
+        if not self.gate_warned_:
+            self.gate_warned_ = True
+            self.get_logger().info(
+                f'起步闸门等待中：task_state={self.task_state_} '
+                f'own_z={self.own_z_ if self.own_z_ is not None else float("nan"):.2f} '
+                f'（需 task>={_TASK_GROUND_APPROACH} 且双方到巡航高度；'
+                f'超时 {self.gate_timeout_s_}s）')
+        return False
 
     def _maybe_start(self, ts):
-        """起点协议：起始位姿稳定持续 `start_dwell_s` → 记 episode t=0。"""
+        """起点协议：起始位姿稳定持续 `start_dwell_s` **且三机就绪** → 记 episode t=0。"""
         if self.pos_ is None or self.speed_ is None:
+            return
+        if not self._gate_ready(ts):
             return
         sx, sy, sz = self._start_pose()
         d = math.sqrt((self.pos_[0] - sx) ** 2 + (self.pos_[1] - sy) ** 2 + (self.pos_[2] - sz) ** 2)

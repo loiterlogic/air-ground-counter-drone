@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """scene_altitude —— 飞行高度：按地图派生与注入（ADR-0007）。
 
 用户 2026-11-02 裁定：「高度和地图绑定，因为后面会做小障碍高密度和大障碍低密度等图」。
@@ -128,6 +129,10 @@ def apply_flight_altitude_params(merged, info):
         idr['alt_m'] = fa['target_cruise_m']
     # 起飞完成判据：与 `takeoff_altitude_m` 同步（基线 2.5 → 2.3，差 0.2 = hover_tolerance）。
     merged.setdefault('task_manager', {})['air_hover_climb_m'] = round(fa['own_takeoff_m'] - 0.2, 3)
+    # 起步闸门（ADR-0014）：目标机要等**双方都到巡航高度**才起飞。
+    # 己方机阈值直接取本图 `own_track_m`（14 m 档），容差沿用 1.0 m；
+    # 目标机自身判据在节点内用 `cruise_alt_m` 比较，不需再注入。
+    idr['start_gate_own_alt_m'] = round(float(fa['own_track_m']), 3)
     cap = merged.setdefault('capture_adjudicator', {})
     base_cap = {
         'v0': float(cap.get('net_v0_mps', 6.5)),

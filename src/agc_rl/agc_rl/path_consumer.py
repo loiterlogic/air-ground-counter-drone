@@ -1,36 +1,5 @@
 """路径消费：五类质量门 + 路径裁剪 + 前视参考点（G2 确定性占位消费者）。
-
-本模块是 `agc_rl` 侧"路径 → 参考"的**纯逻辑**部分（无 ROS 依赖），因此可被 golden test
-直接覆盖；ROS 接线在 `agc_rl.inference_node`。
-
-## 身份（必须如实，见 ADR-0013）
-
-这是**确定性占位消费者**，不是学习策略、不是局部避障：
-
-* 它把路径变成一个**参考点/航向**，交给同一套既有 `action_to_twist` 映射；
-* 它**不改变** `agc_rl.interface` 的 obs / action 空间，也**不**让路径进入训练观测
- （传输缝 ≠ 模型观测缝，ADR-0013）；
-* 因此"能沿路径走"**不是**"训练 RL 已具备路径跟踪能力"。
-
-## 五类质量门（ADR-0013）
-
-按顺序判，任一不过即**拒绝整条路径**（消费侧缓存清空、输出零速）：
-
-1. `NEVER_RECEIVED` —— 启动后从未收到过路径；
-2. `EMPTY` —— `poses` 为空；
-3. `TOO_SHORT` —— 少于 2 个位姿（无法确定行进方向，对应 RPP 的 `length of one`）；
-4. `FRAME_MISMATCH` —— 顶层 `frame_id` 不是期望帧（默认 `world`）；
-5. `STALE` —— 路径年龄超过有效期。
-
-**过期判据用"源 stamp 与仿真时钟之差"**，不是"距现在多久"：源 stamp 由发布方按 `/clock`
-打，节点用同一 `/clock` 的当前值相减，于是"重新打 `now()`"无法掩盖过期；仿真 reset 导致
-时跳时，`age < 0`（stamp 在未来）按**不可信**处理，同样拒绝。
-
-## 限界最近点与前视（提炼自 MPPI / RPP，非照搬实现）
-
-* 先在**路径积分弧长窗口**内找最近点（避免折返路径选到后段）；
-* 再按**前视弧长**取参考点（"局部策略看多远"的唯一参数）；
-* 路径点自己的 `header.stamp` **不被信任**（Nav2 MPPI 同样以车体时刻覆盖路径点 stamp）。
+身份（必须如实，见 ADR-0013）。 见 ADR-0013。
 """
 
 import math
@@ -216,15 +185,41 @@ def tracking_reference(path, robot_xy, params):
     }
 
 
-def goal_consistent_with_path(path, goal_xy, tol_m):
-    """路径末端与 goal 是否一致（防止"路径指向旧目标、goal 已换"）。
+def goal_consistent_with_path(path, goal_xy, tol_m, approach_allow_m=0.0):
+    """路径末端是否**朝 goal 推进**（ADR-0013 修订，2026-11-18）。
+
+ 原判据是「末端距 goal ≤ tol_m」。它在"目标机在 12 m 高空飞越障碍区"时必然失败：
+ 目标正下方不可通行，规划器只能把车推到尽可能近的可通行节点（`kBestApproach`），
+ 末端永远到不了 goal ⇒ 被判 goal_mismatch ⇒ 零速 ⇒ 车原地冻结。
+
+ 修订后（`approach_allow_m > 0` 才启用，缺省 0 = **旧行为逐值不变**）：
+  ① 末端距 goal ≤ `tol_m` → 一致（精确到达，原有语义）；
+  ② 否则，若末端距 goal ≤ `approach_allow_m` **且**末端比起点更接近 goal → 一致
+ （"接近但未到达"，且方向必须是对的）。
+
+ ② 的第二个条件（比起点更近）是**防退化**：没有它，一条朝反方向走的路径只要末端
+ 偶然落在容差内就会被放行。它同时挡住"路径指向旧目标"——旧目标的末端不会比
+ 起点更接近**新**目标。
+
+ 参数
+ ----
+ approach_allow_m : float，接近模式的最大允许末端距离（m）；`<= 0` 关闭接近模式。
 
  不一致时**不得**继续跟踪该路径，也**不得**静默退回 goal-only——由调用方按零速处理。
     """
     if path is None or not getattr(path, 'poses', None):
         return False
-    end = _xy(path.poses[-1])
-    return math.hypot(end[0] - goal_xy[0], end[1] - goal_xy[1]) <= max(0.0, float(tol_m))
+    poses = path.poses
+    end = _xy(poses[-1])
+    d_end = math.hypot(end[0] - goal_xy[0], end[1] - goal_xy[1])
+    if d_end <= max(0.0, float(tol_m)):
+        return True
+    allow = max(0.0, float(approach_allow_m))
+    if allow <= 0.0 or d_end > allow:
+        return False
+    start = _xy(poses[0])
+    d_start = math.hypot(start[0] - goal_xy[0], start[1] - goal_xy[1])
+    return d_end < d_start
 
 
 def straight_path_points(start_xy, goal_xy, spacing_m):
