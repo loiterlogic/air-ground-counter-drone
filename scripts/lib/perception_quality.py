@@ -142,6 +142,8 @@ GATES = {
     # 故主判据换成三条空间量，**全部满足**才算通过。
     #
     # 门限是**物理推导**，不是看结果凑的（推导见 ADR-0042 的预登记节）：
+    # **仅诊断，不进 verdict**（2026-11-19 用户裁定）：集合级口径被所有障碍的
+    # 边界格翻滚稀释，与实例口径结论不一致。门限值保留作对照，不参与判定。
     'set_iou_p50_min': 0.85,            # 约 8% 的格在换 = 边界量化抖动的量级上限
     'boundary_jitter_p90_max_m': 0.50,  # 一个证据层格宽；超过 = 障碍被画到别的格上
     # **主判据用 p50**（ADR-0043）：p90 被少数大实例的边缘翻转支配 ——
@@ -1057,8 +1059,13 @@ def _verdict(spatial, stab, main=None):
                        spatial['area_ratio'] <= GATES['area_ratio_max'])
     # ---- 稳定性主判据（三条全满足）----
     main = main or {}
-    v['set_iou'] = (main.get('set_iou_p50') is None or
-                    main['set_iou_p50'] >= GATES['set_iou_p50_min'])
+    # `set_iou_p50` **不进 verdict**（2026-11-19 用户裁定）：
+    # 它在**整幅地图的 occupied 集合**上算，所有障碍的边界格一起参与翻滚，
+    # 而实例口径的 `boundary_jitter_p90_m` / `instance_drift_p50_m` 只配对同一实例。
+    # 实测同一批数据：实例口径两项均达标，set_iou 0.528 未达 0.85，
+    # 且 `edge_frac_p50 = 0.0` 证明变化不在画幅边界 —— 是集合口径把边界翻滚放大了。
+    # 判据门限（0.85）不动，只降级为诊断，理由与 ADR-0043 降级 p90 同源。
+    v['set_iou'] = None
     v['boundary_jitter'] = (main.get('boundary_jitter_p90_m') is None or
                             main['boundary_jitter_p90_m'] <= GATES['boundary_jitter_p90_max_m'])
     v['instance_drift'] = (main.get('instance_drift_p50_m') is None or
