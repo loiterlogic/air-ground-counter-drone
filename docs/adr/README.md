@@ -14,7 +14,7 @@
 
 ## 统计
 
-- 合计 **47** 篇：`accepted` 42 篇、`deferred` 0 篇、其它 5 篇
+- 合计 **50** 篇：`accepted` 45 篇、`deferred` 0 篇、其它 5 篇
 
 ## 索引表
 
@@ -51,7 +51,7 @@
 | [0030](./0030-nadir-camera-capability.md) | 机载正下视（nadir）相机能力 | superseded by ADR-0035（2026-11-18） | 原结论由 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)(r) 取代；相机几何与分辨率以该篇为准。 |
 | [0031](./0031-target-motion-and-speed-regime.md) | 目标无人机运动规则与三主体速度体制 | accepted（2026-11-18） | 真值链路 10 Hz、延迟 0.2 s、丢包 0.1、位置噪声、**无几何门控** · 目标指示不分远近 站距跟随：安全带 `8.0 / 11.2`、滞回 1.0 ⇒ 停止点 **10.2 m**；步长上限 @20 Hz ⇒ **2.0 m/s** 水平上限 · 己方机速度由安全层几何定死 网弹道… |
 | [0034](./0034-paper-direction-resume-and-doc-isolation.md) | 论文方向解禁与私人文档隔离 | accepted（2026-11-07） | 论文方向**正式立项**，可作为任务链的合法来源。 解禁**不等于**放行任意源码改造：每次改造仍按 [任务计划规则](../plan/README.md#plan-index) 单独立项，并遵守[路线分支治理](../conventions/路线分支治理.md#rule)与[契约真源](0020… |
-| [0035](./0035-perception-map-representation-and-unknown-policy.md) | 感知地图：表示、分层与未知空间策略 | accepted（2026-11-09） | RViz 直接显示 `/agc/map` 栅格：`agc_demo.rviz` 的 `Map` 设为 `Enabled: true`、Alpha 0.85；框层函数、`/agc/map/obstacles` 话题与配套渲染代码删除。 **不保留**「只发不画」的僵尸话题，也不保留复活参数入口。 理… |
+| [0035](./0035-perception-map-representation-and-unknown-policy.md) | 感知地图：表示、分层与未知空间策略 | accepted（2026-11-09） | RViz 直接显示 `/agc/map` 栅格：`agc_demo.rviz` 的 `Map` 设为 `Enabled: true`、Alpha 0.72（[ADR-0055](0055-rviz-visual-baseline-and-episode-cleanup.md#top)）；框层函数、… |
 | [0036](./0036-dense-obstacle-map-and-per-map-spawn.md) | 高密度障碍图与出生位按地图派生 | superseded by ADR-0037（2026-11-18） | 原结论由 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) 取代；本篇不再保留正文。 |
 | [0037](./0037-dense-map-random-layout-and-plain-ground.md) | `dense_map`：能力图定位、随机布局、间距与出生位派生 | accepted（2026-11-10） | `src/agc_sim/config/maps/dense_map.yaml` 在 `world_map.MAP_GEOMETRY_FILES` 登记。用途是承载高密度规划实验、压测安全层在密排小件下的行为。**演示主地图仍是 `yard`**，`s04` 的终态基线不动。 |
 | [0038](./0038-startup-readiness-gates.md) | 启动就绪门：以可观测判据替代固定秒数 | accepted（2026-11-10） | 每个启动阶段必须能回答"它凭什么算就绪"，且答案是**可以查询的事实**，不是"过了 N 秒"。 允许的事实只有五类： |
@@ -67,6 +67,9 @@
 | [0049](./0049-sparse-map-and-dense-map-negative-control.md) | 地图几何的两极：`sparse_map` 作可通行正例，`dense_map` 作几何不可行负例 | accepted（2026-11-14） | 它的价值不是"证明车能过"，而是： |
 | [0050](./0050-adr-self-contained-and-proposal-rights.md) | ADR 写作与提案权：自足、单状态与规范边界 | accepted（2026-11-17） | 读者只打开一篇 ADR 就应能回答：选了什么、为什么、关键数值与口径、边界（不做什么）、代码落在哪里。 |
 | [0052](./0052-script-single-tree-and-base-lib.md) | 脚本单树与基础库 | accepted（2026-11-17） | 仓库级可执行脚本与核查**全部**放在 `scripts/` 下；根 `tests/`、`scripts/tests/` 取消；`scripts/research/`、`scripts/archive/` 不设。各包自带测试留在 `src/<pkg>/test/`。 |
+| [0053](./0053-ground-replan-anchor-continuity.md) | 地面重规划连续锚点：保留经复核的旧路径前缀 + 锚点起算的新后缀，拼接后统一复核 | accepted（2026-11-18） | 缓存最近一次成功发布的完整路径与累计弧长表，以 `path_revision` 记世代。 投影到**线段**而非最近离散点；在有上一进度时，只在 `[s_prev − replan_track_back_m, s_prev + replan_track_fwd_m]`（1.0 / 6.0 m）内搜… |
+| [0054](./0054-ground-stuck-recovery-and-bounded-stop.md) | 地面卡死检测与有界恢复：命令源内状态机、非命令型诊断与重算请求、超限锁存 FAILED_STOP | accepted（2026-11-18） | **时间基准**：进展窗口、等待、预算与冷却全部用**仿真时间**（`use_sim_time` 下的 ROS 时钟）。暂停时该时间不前进，动作阶段不会在暂停期间推进。收流寿命仍用单调钟（既有 `input_timeout.*`，[ADR-0004](0004-ground-control-sta… |
+| [0055](./0055-rviz-visual-baseline-and-episode-cleanup.md) | 地面 RViz 视觉基线：六层分组、语义色板、删除 Odometry display 与 episode 边界清理 | accepted（2026-11-18） | 背景浅灰 `#EEF1F4`（近白、低饱和）。数值是**审图起点**，不是已标定参数。 语义色板（Marker 色值只在 `viz_markers.py` 常量里；RViz 原生图层颜色只在 `.rviz`，两处不复制）： |
 
 ## 相关
 

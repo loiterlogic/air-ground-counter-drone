@@ -15,7 +15,7 @@ accepted（2026-11-09）
 
 ### (a) 障碍表示只显示栅格，不保留框层
 
-- RViz 直接显示 `/agc/map` 栅格：`agc_demo.rviz` 的 `Map` 设为 `Enabled: true`、Alpha 0.85；框层函数、`/agc/map/obstacles` 话题与配套渲染代码删除。
+- RViz 直接显示 `/agc/map` 栅格：`agc_demo.rviz` 的 `Map` 设为 `Enabled: true`、Alpha 0.72（[ADR-0055](0055-rviz-visual-baseline-and-episode-cleanup.md#top)）；框层函数、`/agc/map/obstacles` 话题与配套渲染代码删除。
 - **不保留**「只发不画」的僵尸话题，也不保留复活参数入口。
 - 理由：车用的是什么就看到什么；框层是表示误差，平滑只会让错的东西更稳定地错。
 
