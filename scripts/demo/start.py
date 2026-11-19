@@ -955,7 +955,7 @@ class DemoRun:
         except Exception as e:                     # noqa: BLE001 —— 取证不得掩盖主结论
             self.result['evidence'] = {'error': '%s: %s' % (type(e).__name__, e)}
         # 2) summary
-        camp = os.path.join(common.ROOT, 'experiments', 'w6-task-eval')
+        camp = os.path.join(common.ROOT, 'experiments', 'mission-eval')
         path, doc, why = find_summary(camp, self.opts['scene'], common.DEFAULT_SEED,
                                       self.result.get('wall_start_unix') or 0)
         self.result['summary_path'] = path

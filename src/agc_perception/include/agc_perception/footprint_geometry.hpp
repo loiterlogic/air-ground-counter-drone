@@ -305,6 +305,24 @@ inline bool isFootprintEdgeAt(
   return dmin < (1.0 - edge_ratio) * edge;
 }
 
+// ---- 本车车体判定（ADR-0058）----
+//
+// 地面车在下视画幅里与障碍无法区分（1.0×0.57 m 的轮廓在 33 m 画幅上约占 200 像素，
+// 远大于分割的 `min_area_px`）。排除判据必须用**车体系矩形**而不是圆：
+// 车长是宽的两倍，用外接圆会把车头前 0.5 m 的真实障碍也一起挖掉。
+//
+// 入参是**世界系**车心位姿与车体半长/半宽（含外扩），返回点是否落在车体矩形内。
+inline bool insideSelfFootprint(
+  double px, double py, double cx, double cy, double yaw,
+  double half_length_m, double half_width_m)
+{
+  const double c = std::cos(yaw), s = std::sin(yaw);
+  const double dx = px - cx, dy = py - cy;
+  const double u = dx * c + dy * s;      // 车体系纵向
+  const double v = -dx * s + dy * c;     // 车体系横向
+  return std::fabs(u) <= half_length_m && std::fabs(v) <= half_width_m;
+}
+
 }  // namespace agc_perception
 
 #endif  // AGC_PERCEPTION__FOOTPRINT_GEOMETRY_HPP_

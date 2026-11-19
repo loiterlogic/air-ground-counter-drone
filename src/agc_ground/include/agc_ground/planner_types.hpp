@@ -379,6 +379,10 @@ struct PlannerParams
   bool corridor_enabled{true};
   double corridor_clearance_m{2.0};
   double corridor_max_scan_m{6.0};
+  // 提交门的**未知视界**（m）：`0` = 关闭该档。默认按保守执行能力
+  // `v_cap·τ + v_cap²/(2a) + margin` ≈ 1.5·0.2341 + 1.125 + 0.20 ≈ 1.68 m 取 1.7。
+  // 它只挡"制动距离内还有未知"，不挡 6 m 外的未知前沿（那会让探索无法规划）。
+  double commit_unknown_scan_m{1.7};
 
   // ---- 解析连接 ----
   // Dubins shot 的转弯半径。**必须 >= 1/kappa_max**，否则 shot 产出的弧曲率超限。

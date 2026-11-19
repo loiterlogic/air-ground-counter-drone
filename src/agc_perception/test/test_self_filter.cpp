@@ -1,0 +1,79 @@
+// 本车排除判据（ADR-0058）：车体矩形判定、航向敏感性、fail-closed 边界。
+// 纯逻辑，不启 ROS、不启仿真。
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+
+#include "agc_perception/footprint_geometry.hpp"
+
+namespace agc_perception
+{
+namespace
+{
+
+// 车体半长 / 半宽（含外扩）取生产值：0.5037+0.35 / 0.28545+0.35。
+constexpr double kHL = 0.8537;
+constexpr double kHW = 0.63545;
+
+TEST(SelfFilter, CarCenterIsInside)
+{
+  EXPECT_TRUE(insideSelfFootprint(0.0, 0.0, 0.0, 0.0, 0.0, kHL, kHW));
+}
+
+TEST(SelfFilter, PointBeyondHalfWidthIsOutside)
+{
+  // 横向超出半宽 → 不在车体内（这是"用矩形而不是圆"的关键：圆会把它算进去）。
+  EXPECT_FALSE(insideSelfFootprint(0.0, 0.70, 0.0, 0.0, 0.0, kHL, kHW));
+  EXPECT_TRUE(insideSelfFootprint(0.0, 0.60, 0.0, 0.0, 0.0, kHL, kHW));
+}
+
+TEST(SelfFilter, PointBeyondHalfLengthIsOutside)
+{
+  EXPECT_FALSE(insideSelfFootprint(0.90, 0.0, 0.0, 0.0, 0.0, kHL, kHW));
+  EXPECT_TRUE(insideSelfFootprint(0.80, 0.0, 0.0, 0.0, 0.0, kHL, kHW));
+}
+
+TEST(SelfFilter, LongitudinalAndLateralAreIndependent)
+{
+  // 纵向、横向各自判：横向 0.62 合格时，纵向 0.80 在内、0.86 在外。
+  // 这条守住"不能用外接圆替代矩形"——圆在 0.86 处仍在内（半径 1.06），会把
+  // 车头前方 0.5 m 的真实障碍一起挖掉。
+  EXPECT_TRUE(insideSelfFootprint(0.80, 0.62, 0.0, 0.0, 0.0, kHL, kHW));
+  EXPECT_FALSE(insideSelfFootprint(0.86, 0.62, 0.0, 0.0, 0.0, kHL, kHW));
+}
+
+TEST(SelfFilter, YawRotatesTheRectangle)
+{
+  // 车朝 +y（yaw=π/2）时，长轴在 y 方向：点 (0.80, 0) 由"在内"变"在外"，
+  // 点 (0, 0.80) 由"在外"变"在内"。
+  const double half_pi = M_PI / 2.0;
+  EXPECT_TRUE(insideSelfFootprint(0.80, 0.0, 0.0, 0.0, 0.0, kHL, kHW));
+  EXPECT_FALSE(insideSelfFootprint(0.80, 0.0, 0.0, 0.0, half_pi, kHL, kHW));
+  EXPECT_FALSE(insideSelfFootprint(0.0, 0.80, 0.0, 0.0, 0.0, kHL, kHW));
+  EXPECT_TRUE(insideSelfFootprint(0.0, 0.80, 0.0, 0.0, half_pi, kHL, kHW));
+}
+
+TEST(SelfFilter, TranslationFollowsCar)
+{
+  // 车移到 (5, -3)：原点附近的点不再属于车体。
+  EXPECT_TRUE(insideSelfFootprint(5.0, -3.0, 5.0, -3.0, 0.0, kHL, kHW));
+  EXPECT_FALSE(insideSelfFootprint(0.0, 0.0, 5.0, -3.0, 0.0, kHL, kHW));
+}
+
+TEST(SelfFilter, BoundaryIsInclusive)
+{
+  // 恰好压在半长 / 半宽上算在内（浮点等值允许极小容差）。
+  EXPECT_TRUE(insideSelfFootprint(kHL, 0.0, 0.0, 0.0, 0.0, kHL, kHW));
+  EXPECT_TRUE(insideSelfFootprint(0.0, kHW, 0.0, 0.0, 0.0, kHL, kHW));
+}
+
+TEST(SelfFilter, ZeroExtentOnlyMatchesExactCenter)
+{
+  // 半长/半宽为 0（显式关闭外扩）时只命中车心那一点。
+  EXPECT_TRUE(insideSelfFootprint(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+  EXPECT_FALSE(insideSelfFootprint(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+}
+
+}  // namespace
+}  // namespace agc_perception

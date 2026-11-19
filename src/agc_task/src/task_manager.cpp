@@ -56,6 +56,15 @@ public:
     // 目标不再新鲜时，在 goal_hold_valid_s_ 窗口内保持**最后一次有效目标的原位置与源时刻**
     // （不刷新 stamp、不反射固定点）；超窗即显式失效（valid=false），由地面安全停车。
     goal_hold_valid_s_ = declare_parameter<double>("goal_hold_valid_s", 1.0);
+    // 地面**领航点**（ADR-0013 修订）：发布给地面规划器的不是目标机的地面投影，
+    // 而是「按源时刻补偿观测年龄后的短期预测位置」。预测只用于候选排序与短程推进，
+    // 不是到达承诺 —— 37.9 m 即使全程 1.5 m/s 也要 25 s。
+    goal_predict_horizon_s_ = declare_parameter<double>("goal_predict_horizon_s", 1.5);
+    // 预测上限：速度突变 / 不确定时缩短（回退到当前位置），避免把噪声外推成领航点。
+    goal_predict_max_speed_mps_ = declare_parameter<double>(
+      "goal_predict_max_speed_mps", 2.0);
+    // 领航点换代门槛：位移超过它才递增 `rev`，避免每拍刷新版本让路径频繁作废。
+    goal_pilot_step_m_ = declare_parameter<double>("goal_pilot_step_m", 1.0);
     // reset / reset_phase 调用超时（s）；超时/取消视为 Indeterminate（非确定性），不误置状态
     reset_call_timeout_s_ = declare_parameter<double>("reset_call_timeout_s", 8.0);
     // 车地面 odom 寿命门（s）——超出即判车位置失源，不得用旧位置累计 dwell
@@ -139,6 +148,10 @@ public:
         target_x_ = t.pose.pose.position.x;
         target_y_ = t.pose.pose.position.y;
         target_conf_ = t.confidence;
+        // 速度估计（世界系 ENU，`gt_adapter` / `air_fusion` 同一口径）：
+        // 只用于领航点的**年龄补偿**，不参与任务判据。
+        target_vx_ = t.twist.twist.linear.x;
+        target_vy_ = t.twist.twist.linear.y;
         target_stamp_ = rclcpp::Time(t.header.stamp, RCL_ROS_TIME);
       });
     ground_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
@@ -263,6 +276,9 @@ public:
 
     state_timer_ = create_wall_timer(
       std::chrono::milliseconds(1000), std::bind(&TaskManager::onStateTimer, this));
+    // 领航点 10 Hz 更新（比 goal 发布快）：路径换代门槛 `goal_pilot_step_m` 靠它判位移。
+    pilot_timer_ = create_wall_timer(
+      std::chrono::milliseconds(100), std::bind(&TaskManager::updatePilot, this));
     goal_timer_ = create_wall_timer(
       std::chrono::milliseconds(1000), std::bind(&TaskManager::publishGoal, this));
     fsm_timer_ = create_wall_timer(
@@ -553,6 +569,9 @@ private:
     // 新 episode 起点——清「最后有效目标」缓存（episode 间隔离，不得跨回合保持旧目标）。
     have_last_valid_target_ = false;
     last_valid_target_id_.clear();
+    // 领航点版本与缓存同属 episode 内状态：新回合必须清零（不得跨回合保持旧领航点）。
+    have_pilot_ = false;
+    goal_rev_ = 0;
     // 新 episode 解锁终态锁存（latched_state_/epoch 复位）。
     latched_state_ = 0xFF;
     latched_epoch_ = -1;
@@ -801,6 +820,45 @@ private:
     state_pub_->publish(msg);
   }
 
+  // 领航点：源时刻 + **观测年龄补偿**的短期预测，只用于选点与短程推进。
+  //
+  // 为什么不是目标机的地面投影：目标机在 12 m 高空，地面投影常落在障碍/未知里，
+  // 且每拍都在动；直接把它当 goal 会让规划器每拍都判"目标变了"并拒绝刚发布的路径。
+  //
+  // 为什么预测只看 1–2 s：37.9 m 即使全程 1.5 m/s 也要 25 s，长程只能滚动推进；
+  // 把 1–2 s 预测当最终到达点是假的。速度超上限（突变）时**不预测**，退回当前位置。
+  void updatePilot()
+  {
+    if (!goal_follow_target_ || !targetFreshFresh()) {
+      return;   // 无新鲜目标：保持上一领航点（其有效性由 `goal_info` 如实表达）
+    }
+    const double age = std::max(0.0, (now() - target_stamp_).seconds());
+    const double horizon = std::min(goal_predict_horizon_s_, age + goal_predict_horizon_s_);
+    const double speed = std::hypot(target_vx_, target_vy_);
+    double px = target_x_, py = target_y_;
+    if (std::isfinite(speed) && speed <= goal_predict_max_speed_mps_) {
+      px += target_vx_ * horizon;
+      py += target_vy_ * horizon;
+    }
+    // 换代门槛：位移超过 `goal_pilot_step_m_` 才递增版本，避免每拍刷新让路径频繁作废。
+    const bool moved = !have_pilot_ ||
+      std::hypot(px - pilot_x_, py - pilot_y_) >= goal_pilot_step_m_;
+    if (moved) {
+      pilot_x_ = px;
+      pilot_y_ = py;
+      have_pilot_ = true;
+      ++goal_rev_;
+    }
+  }
+
+  // 与 `targetFresh` 同判据、但不写 age 出参（供 `updatePilot` 用）。
+  bool targetFreshFresh() const
+  {
+    if (!have_target_) {return false;}
+    const double age = (now() - target_stamp_).seconds();
+    return age >= 0.0 && age <= target_max_age_s_ && target_conf_ >= confidence_min_;
+  }
+
   // 目标失效策略 =「保留有期限的最后有效目标」（bounded hold-last-valid，见 ADR-0013）。
   // 目标失效时**不**反射固定点、**不**刷新时间戳（新 stamp 会掩盖失联）；在窗口内保持最后有效
   // 目标的**原位置与原源时刻**（age 自然增长，如实暴露陈旧）；超窗即显式失效（valid=false）。
@@ -827,8 +885,9 @@ private:
       valid = true;
       reason = "FIXED_GOAL";
     } else if (targetFresh(age)) {
-      // 目标新鲜：位置 = 目标 XY；stamp = **源时刻**（非 now）；关联 target_id；刷新「最后有效目标」缓存
-      gx = target_x_; gy = target_y_;
+      // 目标新鲜：位置 = **领航点**（源时刻 + 观测年龄补偿的短期预测），
+      // 不是目标机当前 XY 的地面投影；stamp = **源时刻**（非 now）；关联 target_id。
+      gx = pilot_x_; gy = pilot_y_;
       goal.header.stamp = target_stamp_;
       src_stamp = target_stamp_.seconds();
       tgt_id = target_id_;
@@ -844,7 +903,10 @@ private:
       (now() - last_valid_target_rx_).seconds() <= goal_hold_valid_s_)
     {
       // 有期限保持：窗口内保持**最后有效目标**的原位置与原源时刻（age 自然增长，暴露陈旧、不掩盖）
-      gx = last_valid_target_x_; gy = last_valid_target_y_;
+      // 保持的是**领航点**（与 TARGET_FRESH 同一几何语义），不是原始目标 XY：
+      // 否则窗口内会从"预测点"跳回"目标投影"，路径绑定随之失效。
+      gx = have_pilot_ ? pilot_x_ : last_valid_target_x_;
+      gy = have_pilot_ ? pilot_y_ : last_valid_target_y_;
       goal.header.stamp = last_valid_target_stamp_;
       src_stamp = last_valid_target_stamp_.seconds();
       tgt_id = last_valid_target_id_;
@@ -871,11 +933,14 @@ private:
 
     // 伴随诊断：每次判定均发布（含失效）——下游据此判「此 goal 是否仍绑定有效目标」。
     std_msgs::msg::String info;
-    char buf[256];
+    char buf[320];
+    // `rev=` 是**领航点版本**：路径绑定它，消费端不再拿实时目标 XY 逐拍比对。
+    // `mode=` 区分固定点 / 新鲜目标 / 有期限保持，便于下游归因而不猜。
     std::snprintf(
-      buf, sizeof(buf), "valid=%d;reason=%s;target_id=%s;src_stamp=%.6f;age=%.6f",
+      buf, sizeof(buf),
+      "valid=%d;reason=%s;target_id=%s;src_stamp=%.6f;age=%.6f;rev=%d;mode=%s",
       valid ? 1 : 0, reason.c_str(), tgt_id.c_str(), src_stamp,
-      std::isnan(age) ? -1.0 : age);
+      std::isnan(age) ? -1.0 : age, goal_rev_, goal_follow_target_ ? "follow" : "fixed");
     info.data = buf;
     goal_info_pub_->publish(info);
   }
@@ -898,6 +963,14 @@ private:
   // 最后有效目标缓存（位置 / 源时刻 / 身份 / 最近有效到达时刻）；新 episode 清空
   bool have_last_valid_target_{false};
   double last_valid_target_x_{0.0}, last_valid_target_y_{0.0};
+  // 领航点预测参数与版本（`rev` 进 `goal_info`；规划器把它当路径绑定的一部分）。
+  double goal_predict_horizon_s_{1.5};
+  double goal_predict_max_speed_mps_{2.0};
+  double goal_pilot_step_m_{1.0};
+  double target_vx_{0.0}, target_vy_{0.0};
+  int goal_rev_{0};
+  double pilot_x_{0.0}, pilot_y_{0.0};
+  bool have_pilot_{false};
   rclcpp::Time last_valid_target_stamp_{0, 0, RCL_ROS_TIME};   // 最后有效目标的**源时刻**
   rclcpp::Time last_valid_target_rx_{0, 0, RCL_ROS_TIME};      // 最后有效目标的**到达时刻**（保持窗口基准）
   std::string last_valid_target_id_{};
@@ -975,7 +1048,7 @@ private:
   rclcpp::Client<Trigger>::SharedPtr reset_client_, reset_phase_client_, release_client_;
   rclcpp::Service<Trigger>::SharedPtr start_srv_, abort_srv_;
   rclcpp::CallbackGroup::SharedPtr srv_cb_group_;   // start/abort 服务独立互斥回调组（ADR-0014）
-  rclcpp::TimerBase::SharedPtr state_timer_, goal_timer_, fsm_timer_;
+  rclcpp::TimerBase::SharedPtr state_timer_, goal_timer_, fsm_timer_, pilot_timer_;
 };
 
 int main(int argc, char ** argv)

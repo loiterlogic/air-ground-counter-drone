@@ -26,8 +26,10 @@ namespace planner
 namespace
 {
 
-// 合成地图：16x16 @ 0.5 m，原点 (-4,-4)，默认全自由。
-constexpr int kDim = 16;
+// 合成地图：48x48 @ 0.5 m，原点 (-4,-4)，默认全自由。
+// **不能只有 16x16**：提交门的「制动视界内不得有未知」会把地图外一律算未知，
+// 8 m 见方的合成图会让所有终点靠近图边的用例被判 unknown（那是图太小，不是路径有问题）。
+constexpr int kDim = 48;
 constexpr double kRes = 0.5;
 constexpr double kOrigin = -4.0;
 
@@ -107,10 +109,11 @@ TEST(PlannerGrid, WorldToCellUsesFloorAndRejectsOutside)
   ASSERT_TRUE(worldToCell(g, -3.49, -3.49, &ix, &iy));
   EXPECT_EQ(ix, 1);
   EXPECT_EQ(iy, 1);
-  // 左上角恰好出图
-  EXPECT_FALSE(worldToCell(g, 4.0, 0.0, &ix, &iy));
-  EXPECT_FALSE(worldToCell(g, -4.01, 0.0, &ix, &iy));
-  EXPECT_FALSE(worldToCell(g, 0.0, -4.01, &ix, &iy));
+  // 左上角恰好出图（图边长由 kDim 决定，不写死 16）
+  const double x_hi = kOrigin + kDim * kRes;
+  EXPECT_FALSE(worldToCell(g, x_hi, 0.0, &ix, &iy));
+  EXPECT_FALSE(worldToCell(g, kOrigin - 0.01, 0.0, &ix, &iy));
+  EXPECT_FALSE(worldToCell(g, 0.0, kOrigin - 0.01, &ix, &iy));
 }
 
 TEST(PlannerGrid, CellToWorldGivesCellCenterAndRejectsOutOfRange)
@@ -121,10 +124,10 @@ TEST(PlannerGrid, CellToWorldGivesCellCenterAndRejectsOutOfRange)
   ASSERT_TRUE(cellToWorld(g, 0, 0, &x, &y));
   EXPECT_NEAR(x, -3.75, 1e-12);
   EXPECT_NEAR(y, -3.75, 1e-12);
-  ASSERT_TRUE(cellToWorld(g, 15, 15, &x, &y));
-  EXPECT_NEAR(x, 3.75, 1e-12);
-  EXPECT_NEAR(y, 3.75, 1e-12);
-  EXPECT_FALSE(cellToWorld(g, 16, 0, &x, &y));
+  ASSERT_TRUE(cellToWorld(g, kDim - 1, kDim - 1, &x, &y));
+  EXPECT_NEAR(x, kOrigin + (kDim - 0.5) * kRes, 1e-12);
+  EXPECT_NEAR(y, kOrigin + (kDim - 0.5) * kRes, 1e-12);
+  EXPECT_FALSE(cellToWorld(g, kDim, 0, &x, &y));
   EXPECT_FALSE(cellToWorld(g, -1, 0, &x, &y));
 }
 
@@ -1518,6 +1521,25 @@ TEST(PlannerCorridor, LethalInBandIsMeasuredFromFootprintEdge)
   EXPECT_LT(back, 0.0);
 }
 
+TEST(PlannerCorridor, UnknownBlocksOnlyWhenCommitGateAsks)
+{
+  // 未知格：搜索内的乐观近似**不**挡（否则未知前沿让搜索无解），
+  // 但提交门 / 近场执行必须挡 —— 未知等于「没证明能停住」，与安全层 `swept_unknown` 同向。
+  Grid grid;
+  grid.setWorld(2.0, 0.0, -1);
+  const GridView g = grid.view();
+  const PlannerParams p;
+  Pose2D q;
+  const double lenient = corridorClearance(
+    g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin,
+    6.0, 1.0, false);
+  EXPECT_LT(lenient, 0.0) << "未知不得参与搜索内的乐观走廊";
+  const double strict = corridorClearance(
+    g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin,
+    6.0, 1.0, true);
+  EXPECT_GT(strict, 0.0) << "提交门必须把未知算作阻挡";
+}
+
 TEST(PlannerCorridor, InscribedBandDoesNotCountAsCorridorBlocker)
 {
   // 这是本设计最反直觉、但决定成败的一条：`99` 不算走廊阻挡。
@@ -2235,5 +2257,94 @@ TEST(PlannerLayered, TimeParameterizationLayerIsValidatedSeparately)
 }
 
 }  // namespace
+// ---------------------------------------------------------------------------------
+// 提交门：制动视界内的未知不得发布（ADR-0057）
+// ---------------------------------------------------------------------------------
+
+TEST(PlannerCommitGate, UnknownInsideBrakingHorizonRejectsPath)
+{
+  // 一条笔直 +x 路径，车头前方 1.6 m 处有未知格：在制动视界 1.7 m 内、
+  // 但在 footprint 之外（车头外缘 0.857 m）⇒ 只有"未知视界"这一档能挡住它。
+  Grid grid;
+  grid.setWorld(1.6, 0.0, -1);
+  const GridView g = grid.view();
+  PlannerParams p;
+  PlannerSnapshot snap;
+  snap.grid = g;
+  snap.params = p;
+  snap.start.x = 0.0;
+  snap.start.y = 0.0;
+  snap.start.yaw = 0.0;
+  // 路径只到 x=0.6（车头外缘 0.6+0.857=1.46 < 未知格西边界 1.5）：
+  // 这样命中的只能是"制动视界内的未知"，不是 footprint 碰撞。
+  std::vector<Pose2D> poses;
+  for (int i = 0; i <= 12; ++i) {
+    Pose2D q;
+    q.x = 0.05 * i;
+    q.y = 0.0;
+    q.yaw = 0.0;
+    poses.push_back(q);
+  }
+  const auto val = HybridAstarSe2Planner::validatePath(snap, poses);
+  EXPECT_FALSE(val.ok) << "制动视界内的未知必须拒绝提交";
+  EXPECT_NE(val.detail.find("unknown within braking horizon"), std::string::npos)
+    << val.detail;
+}
+
+TEST(PlannerCommitGate, UnknownBeyondBrakingHorizonStillCommits)
+{
+  // 同样的未知格挪到 4.0 m：超出制动视界、仍在 `corridor_max_scan_m` 内，
+  // 不得因为"探索前沿有未知"就否掉整条路径（那会让前沿推进永远失败）。
+  Grid grid;
+  grid.setWorld(4.0, 0.0, -1);
+  const GridView g = grid.view();
+  PlannerParams p;
+  PlannerSnapshot snap;
+  snap.grid = g;
+  snap.params = p;
+  snap.start.x = 0.0;
+  snap.start.y = 0.0;
+  snap.start.yaw = 0.0;
+  // 路径只到 x=0.6（车头外缘 0.6+0.857=1.46 < 未知格西边界 1.5）：
+  // 这样命中的只能是"制动视界内的未知"，不是 footprint 碰撞。
+  std::vector<Pose2D> poses;
+  for (int i = 0; i <= 12; ++i) {
+    Pose2D q;
+    q.x = 0.05 * i;
+    q.y = 0.0;
+    q.yaw = 0.0;
+    poses.push_back(q);
+  }
+  const auto val = HybridAstarSe2Planner::validatePath(snap, poses);
+  EXPECT_TRUE(val.ok) << val.detail;
+}
+
+TEST(PlannerCommitGate, UnknownScanCanBeDisabledExplicitly)
+{
+  Grid grid;
+  grid.setWorld(1.6, 0.0, -1);
+  const GridView g = grid.view();
+  PlannerParams p;
+  p.commit_unknown_scan_m = 0.0;   // 显式关闭该档
+  PlannerSnapshot snap;
+  snap.grid = g;
+  snap.params = p;
+  snap.start.x = 0.0;
+  snap.start.y = 0.0;
+  snap.start.yaw = 0.0;
+  // 路径只到 x=0.6（车头外缘 0.6+0.857=1.46 < 未知格西边界 1.5）：
+  // 这样命中的只能是"制动视界内的未知"，不是 footprint 碰撞。
+  std::vector<Pose2D> poses;
+  for (int i = 0; i <= 12; ++i) {
+    Pose2D q;
+    q.x = 0.05 * i;
+    q.y = 0.0;
+    q.yaw = 0.0;
+    poses.push_back(q);
+  }
+  const auto val = HybridAstarSe2Planner::validatePath(snap, poses);
+  EXPECT_TRUE(val.ok) << val.detail;
+}
+
 }  // namespace planner
 }  // namespace agc_ground

@@ -14,7 +14,7 @@
 
 ## 统计
 
-- 合计 **50** 篇：`accepted` 45 篇、`deferred` 0 篇、其它 5 篇
+- 合计 **53** 篇：`accepted` 48 篇、`deferred` 0 篇、其它 5 篇
 
 ## 索引表
 
@@ -70,6 +70,9 @@
 | [0053](./0053-ground-replan-anchor-continuity.md) | 地面重规划连续锚点：保留经复核的旧路径前缀 + 锚点起算的新后缀，拼接后统一复核 | accepted（2026-11-18） | 缓存最近一次成功发布的完整路径与累计弧长表，以 `path_revision` 记世代。 投影到**线段**而非最近离散点；在有上一进度时，只在 `[s_prev − replan_track_back_m, s_prev + replan_track_fwd_m]`（1.0 / 6.0 m）内搜… |
 | [0054](./0054-ground-stuck-recovery-and-bounded-stop.md) | 地面卡死检测与有界恢复：命令源内状态机、非命令型诊断与重算请求、超限锁存 FAILED_STOP | accepted（2026-11-18） | **时间基准**：进展窗口、等待、预算与冷却全部用**仿真时间**（`use_sim_time` 下的 ROS 时钟）。暂停时该时间不前进，动作阶段不会在暂停期间推进。收流寿命仍用单调钟（既有 `input_timeout.*`，[ADR-0004](0004-ground-control-sta… |
 | [0055](./0055-rviz-visual-baseline-and-episode-cleanup.md) | 地面 RViz 视觉基线：六层分组、语义色板、删除 Odometry display 与 episode 边界清理 | accepted（2026-11-18） | 背景浅灰 `#EEF1F4`（近白、低饱和）。数值是**审图起点**，不是已标定参数。 语义色板（Marker 色值只在 `viz_markers.py` 常量里；RViz 原生图层颜色只在 `.rviz`，两处不复制）： |
+| [0056](./0056-ground-path-tracking-feedforward-feedback.md) | 地面路径跟踪：消费端现算速度剖面 + Samson 前馈-反馈律（不引 LQR / 不引 Nav2 控制器） | accepted（2026-11-19） | `pursuit.speed_profile(points, params)` 按与规划器**同一口径**的顺序传播： |
+| [0057](./0057-ground-replan-budget-and-lifetime.md) | 地面重规划预算与寿命：端到端硬 deadline、提交时刻打戳、逐拍寿命限速与提交门未知视界 | accepted（2026-11-19） | `plan_budget_s`（默认 `3.6 s`，单调墙钟）是**唯一**的端到端上限，覆盖快照、地图预处理、搜索、优化、锚点回退与提交复核。内部两段是它的**分配**： |
+| [0058](./0058-perception-map-self-filter.md) | 感知地图的本车排除：按车体 footprint 把地面车自身从 `/agc/map` 清成未知 | accepted（2026-11-19） | `/agc/map` 的障碍有两个来源：逐点 log-odds 证据与实例层（[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)）。两者在 `rebuild()` 里并入 `fine` 之后、`planningSnaps… |
 
 ## 相关
 

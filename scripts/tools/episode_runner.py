@@ -658,7 +658,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             gui_final_probe = gui_renderer_evidence.probe(gui_log_snapshot)
 
     # /：以唯一 run_id / 创建时间校验同一 run 关联（suffix 容忍，非固定路径猜测）
-    pat = os.path.join(ROOT, 'experiments', 'w6-task-eval',
+    pat = os.path.join(ROOT, 'experiments', 'mission-eval',
                        '*-%s-%d*/metrics/summary.json' % (scenario, seed))
     cands = [p for p in glob.glob(pat) if os.path.getmtime(p) >= wall_start_unix_s - 1.0]
     result['summary_present'] = False
@@ -770,7 +770,7 @@ def main():
                     help='episode 墙钟看门狗预算（秒）；缺省回落到 --timeout')
     ap.add_argument('--ready-timeout-s', type=float, default=60.0,
                     help='等待 /agc/task/start 服务就绪的上限（秒）')
-    ap.add_argument('--campaign', default='w6-task-eval')
+    ap.add_argument('--campaign', default='mission-eval')
     ap.add_argument('--run-id', default=None)
     # （R5）：命令源单一选择——`rl`（RL 主控）默认 / `baseline`（Navfn + 自研 LQR 离线对照基线）。
     # 由 main.launch.py 透传至 ground_bringup；缺省 `rl` → 既有 证据行为不变。
@@ -901,7 +901,7 @@ def main():
         # （实验产物规范）：campaign 报告**引用**每个 episode run 的不可变产物（run_id + config/）。
         'run_references': [
             {'scene': e['scene'], 'seed': e['seed'], 'run_id': e.get('run_id'),
-             'run_dir': os.path.join('experiments', 'w6-task-eval', str(e.get('run_id'))),
+             'run_dir': os.path.join('experiments', 'mission-eval', str(e.get('run_id'))),
              'scene_manifest': 'config/scene_manifest.json',
              'params_applied': 'config/params_applied.yaml'}
             for e in episodes if e.get('run_id')

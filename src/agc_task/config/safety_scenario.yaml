@@ -35,7 +35,7 @@ scenario_reset:
 
 run_logger:
   ros__parameters:
-    campaign: "w5-ground-nav-safety"
+    campaign: "ground-nav-safety"
     scenario: "pole-approach"
     seed: 0
     odom_valid_topic: "/agc/ground/odom_valid"

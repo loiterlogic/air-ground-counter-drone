@@ -200,9 +200,18 @@ hybrid_astar_se2_planner:
     goal_timeout_s: 2.0
     require_task_auth: true
     # 重规划判据（ADR-0013 (a) 的顺序：目标变 -> 地图变 -> 超时 -> 周期）
-    replan_period_s: 2.0
+    # `replan_period_s` 从**成功提交**起算；`max_path_age_s` 同样从提交起算，且是**上限**，
+    # 不代表可盲走这么久 —— 消费端按剩余寿命逐拍限速（见 rl.yaml 的 `path_life`）。
+    replan_period_s: 4.0
     replan_displacement_m: 1.0
-    max_path_age_s: 5.0
+    max_path_age_s: 9.0
+    # 端到端**硬预算**（单调墙钟）：快照 / 地图预处理 / 搜索 / 优化 / 锚点回退 / 提交复核
+    # 共用一个 deadline。内部两段预算只是分配；整次超时即**不发布**、不刷新旧路径戳。
+    # 首轮配额 3.0 + 0.35 + 0.25，余下为调度与交接余量。
+    plan_budget_s: 3.6
+    plan_budget_search_s: 3.0
+    plan_budget_optimization_s: 0.35
+    plan_budget_commit_s: 0.25
     # 双判据的第二个：已知自由格数变化超过它才触发重规划。
     # 实测探索步进的自由格增量是 +1433..+2403，而 publish_deadband=5 的噪声只动几十格。
     signature_free_delta_cells: 200
@@ -214,25 +223,38 @@ hybrid_astar_se2_planner:
     # 投影把 goal 挪到半径内最近的**可通行**点，语义是「跟到目标附近」而非「到目标正下方」。
     # 超半径不投影，如实失败——不无限外扩。
     goal_projection_max_m: 3.0
-    # ---- 重规划连续锚点（A 节；默认关闭，对拍后再开启）----
+    # ---- 重规划连续锚点（A 节；默认开启，置 false 即退回逐次当前位姿重算）----
     # 取「旧路径投影点 + 提前量」为新后缀起点；桥段 + 后缀合为一条完整路径才发布，
     # 任何条件不成立即回退当前位姿重算（不发布裸 suffix、不给旧路径改戳）。
-    replan_anchor_enabled: false
+    replan_anchor_enabled: true
     # 提前量候选范围 1–3 m，最终由实车/仿真速度与转弯半径标定。
     replan_anchor_ahead_m: 2.0
     # 锚点之后旧路径剩余太短时不锚定（避免把锚点凑到末端）。
     replan_anchor_min_remaining_m: 3.0
     # 投影不可信（横向 / 航向超限）时回到车位姿重算。
-    replan_anchor_max_lateral_error_m: 0.35
+    # **横向阈值是「还能不能认为车在这条线上」的判据，不是跟踪精度指标**：
+    # 跟踪律在 1.3 m/s 下的稳态横向误差本身就在 0.1–0.3 m 量级（闭环核查收敛到
+    # 0.05 m 是离线理想工况），取 0.35 会把「车正常跟线但有一点偏差」判成投影不可信，
+    # 于是每次重规划都退回当前位姿重算 —— 那正是轨迹跳变的来源。
+    # 取 0.60：仍能排除平行支路（`sparse_map` 最小中心距 4.5 m，不会误锁到邻路），
+    # 又不与跟踪误差同量级。
+    replan_anchor_max_lateral_error_m: 0.60
     replan_anchor_max_heading_error_rad: 1.2
     # 桥段复核采样间距（与 footprint 探针同一口径）。
     replan_anchor_bridge_step_m: 0.1
-    # 第二轮候选口径：L = clamp(v*τ + margin, min, max)；第一轮先用固定 ahead。
-    replan_anchor_adaptive: false
-    replan_anchor_tau_s: 0.5
-    replan_anchor_margin_m: 0.5
+    # 提前量口径：等待期间**不得越过未提交锚点**
+    # `L = v·(τ + plan_budget) + v²/(2a) + margin`，再夹到 [min, max]。
+    # 1.5 m/s 时约 7.45 m（固定 2 m 不够）；若只验证得到 3 m 前缀，
+    # 等待期间必须先限到 0.60 m/s 左右（约需 2.83 m）。`adaptive=false` 才用固定 ahead。
+    replan_anchor_adaptive: true
+    replan_anchor_tau_s: 0.2341
+    replan_anchor_margin_m: 0.20
     replan_anchor_min_m: 1.0
-    replan_anchor_max_m: 3.0
+    replan_anchor_max_m: 8.0
+    # 公式里的**可保证执行能力**：τ = 实测 p95 + 0.05 s，a 取 1.0 m/s²（保守下界，
+    # 不是实测名义 3.2754）。它只用于"等待期间不越过锚点"，不是实测安全证明。
+    replan_anchor_react_s: 0.2341
+    replan_anchor_brake_accel_mps2: 1.0
     # 投影限界窗口：只在上一次进度附近找，避免折返 / 平行支路被选成最近点。
     replan_track_back_m: 1.0
     replan_track_fwd_m: 6.0
@@ -281,6 +303,10 @@ hybrid_astar_se2_planner:
     corridor_enabled: true
     corridor_clearance_m: 2.0
     corridor_max_scan_m: 6.0
+    # 提交门的**未知视界**（m）：制动距离内不得有未知（未知 = 没证明能停住）。
+    # 1.7 ≈ v_cap·τ + v_cap²/(2a) + margin = 1.5·0.2341 + 1.125 + 0.20。
+    # `0` 关闭该档。**不要**把它抬到 corridor_max_scan_m：6 m 内挡未知会让探索前沿无解。
+    commit_unknown_scan_m: 1.7
     # ---- 平滑（**路径构造的一部分**，不是优化可选项；ADR-0048 (i)）----
     # 回溯路径是分段圆弧拼接，曲率在基元边界跳变；不平滑则必然过不了物理角加速度。
     smoothing_passes: 3

@@ -67,12 +67,76 @@ using agc_task::jsonString;
 
 #include "agc_task/run_logger.hpp"
 
+namespace
+{
+// campaign 名合法性（实验产物规范 #5）：`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`、长 2–32、
+// 禁阶段/轮次前缀与泛词。**在写盘前**判定 —— 目录名一旦生成就成了证据路径，
+// 事后由 `check_experiments_layout` 发现只会留下一个既不该存在、又不能删的目录。
+bool campaignNameOk(const std::string & name, std::string * why)
+{
+  if (name.size() < 2 || name.size() > 32) {
+    *why = "长度不在 2–32";
+    return false;
+  }
+  if (!(name[0] >= 'a' && name[0] <= 'z')) {
+    *why = "首字符必须是 a-z";
+    return false;
+  }
+  for (size_t i = 1; i < name.size(); ++i) {
+    const char c = name[i];
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+    if (!ok) {
+      *why = "只允许 a-z / 0-9 / '-'";
+      return false;
+    }
+    if (c == '-' && name[i - 1] == '-') {
+      *why = "不得出现连续连字符";
+      return false;
+    }
+  }
+  if (name.back() == '-') {
+    *why = "不得以连字符结尾";
+    return false;
+  }
+  // 阶段 / 轮次前缀（w6 / m0 / n3 / s07 / p1 / f1 / g2 / h0 / round-）与泛词。
+  static const char * kPrefixes[] = {"n", "w", "p", "s", "m", "f", "g", "h"};
+  const size_t dash = name.find('-');
+  const std::string head = (dash == std::string::npos) ? name : name.substr(0, dash);
+  if (head.size() >= 2 && head.size() <= 3) {
+    bool all_digit_tail = true;
+    for (size_t i = 1; i < head.size(); ++i) {
+      if (!(head[i] >= '0' && head[i] <= '9')) {all_digit_tail = false; break;}
+    }
+    if (all_digit_tail) {
+      for (const char * pf : kPrefixes) {
+        if (head[0] == pf[0]) {
+          *why = "使用阶段/轮次前缀（禁 w6 / m0 / n3 / s07 等）";
+          return false;
+        }
+      }
+    }
+  }
+  if (head == "round") {
+    *why = "使用阶段/轮次前缀 round-";
+    return false;
+  }
+  static const char * kBanned[] = {"campaign", "test", "tmp", "new", "final", "misc"};
+  for (const char * b : kBanned) {
+    if (name == b) {
+      *why = std::string("使用泛词 ") + b;
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
   RunLogger::RunLogger()
   : Node("run_logger")
   {
     experiments_root_ = declare_parameter<std::string>("experiments_root", "/home/chen/AGC/experiments");
     git_root_ = declare_parameter<std::string>("git_root", "/home/chen/AGC");
-    campaign_ = declare_parameter<std::string>("campaign", "m0-skeleton");
+    campaign_ = declare_parameter<std::string>("campaign", "smoke-skeleton");
     scenario_ = declare_parameter<std::string>("scenario", "flat");
     seed_ = declare_parameter<int>("seed", 0);
     // scene_manifest（声明轴 + 承载者 + 实际生效参数）与合并后参数文件路径；
@@ -158,6 +222,9 @@ using agc_task::jsonString;
       declare_parameter<std::string>("reset_retries_topic", "/agc/task/reset_retries");
     const auto reset_failed_topic =
       declare_parameter<std::string>("reset_failed_topic", "/agc/task/reset_failed");
+    // 规划器诊断话题（JSON 字符串；空 = 不订阅，summary 中该块记 null 而非 0）。
+    const auto planner_status_topic =
+      declare_parameter<std::string>("planner_status_topic", "/agc/ground/planner_status");
     // 口径阈值（可标定；与 碰撞档 2.0 m 对齐）
     contact_dist_m_ = declare_parameter<double>("contact_dist_m", 2.0);
     ttc_min_s_ = declare_parameter<double>("ttc_min_s", 1.0);
@@ -185,6 +252,18 @@ using agc_task::jsonString;
     // 确定性验证 / 审计用 run_id 覆盖（空 = 用 makeRunId 生成唯一 id）。
     // 仅改**名字**；独占创建仍拒绝已有目录 → 不削弱「唯一不可覆盖」。
     const auto run_id_override = declare_parameter<std::string>("run_id_override", "");
+
+    // campaign 名先校验再建目录：非法名一旦落盘就是一条不该存在、又不能删的证据路径。
+    {
+      std::string why;
+      if (!campaignNameOk(campaign_, &why)) {
+        RCLCPP_ERROR(get_logger(),
+          "campaign='%s' 非法（%s）：拒绝建目录、拒绝写证据。命名规则见实验产物规范 #5，"
+          "改配置的 campaign 值而不是删目录。", campaign_.c_str(), why.c_str());
+        dir_ok_ = false;
+        return;
+      }
+    }
 
     run_id_ = run_id_override.empty() ? makeRunId() : run_id_override;
     run_dir_ = fs::path(experiments_root_) / campaign_ / run_id_;
@@ -240,6 +319,13 @@ using agc_task::jsonString;
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic, 50, [this](nav_msgs::msg::Odometry::SharedPtr m) {
         vx_body_ = m->twist.twist.linear.x;
+        // 累计路程：相邻拍世界系 XY 位移之和（reset 跳变由 ground_odom_adapter 清速度历史，
+        // 但本处仍按真实位姿增量累计——跳变会把路程一次性抬高，故只用于量级对照，不作判据）。
+        const double x = m->pose.pose.position.x, y = m->pose.pose.position.y;
+        if (have_travel_prev_) {travel_m_ += std::hypot(x - travel_prev_x_, y - travel_prev_y_);}
+        travel_prev_x_ = x;
+        travel_prev_y_ = y;
+        have_travel_prev_ = true;
         have_odom_ = true;
         evaluateTick();
       });
@@ -285,6 +371,31 @@ using agc_task::jsonString;
       contact_sub_ = create_subscription<ros_gz_interfaces::msg::Contacts>(
         contact_topic_, 10,
         [this](ros_gz_interfaces::msg::Contacts::SharedPtr m) {onContacts(*m);});
+    }
+    // 规划器诊断（非命令者）：把 `start_collision` 变成可计数的产物字段。
+    // 为什么不从日志数：日志逐拍重复，且 WARN 有节流，数出来的不是事件数。
+    if (!planner_status_topic.empty()) {
+      planner_status_sub_ = create_subscription<std_msgs::msg::String>(
+        planner_status_topic, rclcpp::QoS(1).transient_local(),
+        [this](std_msgs::msg::String::SharedPtr m) {
+          have_planner_status_ = true;
+          if (m->data.find("\"failure\":\"start_collision\"") != std::string::npos) {
+            ++start_collision_attempts_;
+          }
+          const std::string key = "\"failed_attempts\":";
+          const auto k = m->data.find(key);
+          if (k != std::string::npos) {
+            const auto b = k + key.size();
+            const auto e = m->data.find_first_not_of("0123456789", b);
+            if (e > b) {
+              try {
+                planner_attempts_ = std::stol(m->data.substr(b, e - b));
+              } catch (const std::exception &) {
+                // 解析失败保持上一个值：不把「读不出」记成 0
+              }
+            }
+          }
+        });
     }
 
     start_wall_ = std::chrono::steady_clock::now();

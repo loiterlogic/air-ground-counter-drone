@@ -153,6 +153,23 @@ public:
     risk_cost_scaling_ = declare_parameter<double>("risk_cost_scaling", 3.0);
     inflation_robot_radius_m_ = declare_parameter<double>("inflation_robot_radius_m", 0.6);
     inflation_radius_m_ = declare_parameter<double>("inflation_radius_m", 1.0);
+    // ---- 本车排除（ADR-0058）----
+    // 下视相机在 12 m 高度、33 m 画幅上把**地面车自己**的 1.0×0.57 m 轮廓也分割成障碍，
+    // 写进 `/agc/map` 后：规划器 `start_collision`、安全层 `corridor d=0.000 < emergency`，
+    // 车被钉在原地直到 TIMEOUT（实测单 run 内 2146 拍 start_collision、位置恒定）。
+    // 排除点选在**证据快照之后**：逐点证据与实例层两条来源都已并入，一处覆盖两者。
+    self_filter_enabled_ = declare_parameter<bool>("self_filter_enabled", true);
+    self_filter_odom_topic_ = declare_parameter<std::string>(
+      "self_filter_odom_topic", "/agc/ground/odom");
+    // 车体半长 / 半宽（与 `agc_sim` 碰撞盒、安全层 footprint 同源）。
+    self_filter_half_length_m_ = declare_parameter<double>("self_filter_half_length_m", 0.5037);
+    self_filter_half_width_m_ = declare_parameter<double>("self_filter_half_width_m", 0.28545);
+    // 外扩：覆盖分割边缘抖动与位姿插值误差。取一个格宽（0.5 m）不够——
+    // 实测车的分割轮廓比几何盒大 1–2 像素（33 m 画幅下约 0.15–0.3 m），故取 0.35。
+    self_filter_margin_m_ = declare_parameter<double>("self_filter_margin_m", 0.35);
+    // 位姿最大允许年龄（s）：超过即**不排除**（宁可把车当障碍，也不能用旧位姿挖错地方）。
+    self_filter_odom_max_age_s_ = declare_parameter<double>(
+      "self_filter_odom_max_age_s", 0.5);
     // 启动期拒绝"膨胀半径 < 车半径"：那会让 `kInflated` 带为空，车半径内只剩
     // `kInscribed`（依赖判定顺序才安全），配置意图与实际行为脱节。
     if (inflation_radius_m_ < inflation_robot_radius_m_) {
@@ -260,6 +277,21 @@ public:
     // 内参是相机自己报的，换机型/改分辨率自动跟随。
     cam_info_topic_ = declare_parameter<std::string>(
       "cam_info_topic", "/agc/air/nadir/seg/camera_info");
+    // 本车位姿：**只用于把车自身从地图里排除**，不参与任何几何派生（ADR-0058）。
+    if (self_filter_enabled_) {
+      sub_self_odom_ = create_subscription<nav_msgs::msg::Odometry>(
+        self_filter_odom_topic_, rclcpp::QoS(20),
+        [this](nav_msgs::msg::Odometry::SharedPtr m) {
+          self_x_ = m->pose.pose.position.x;
+          self_y_ = m->pose.pose.position.y;
+          const auto & q = m->pose.pose.orientation;
+          self_yaw_ = std::atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+          self_stamp_ = rclcpp::Time(m->header.stamp);
+          have_self_ = true;
+        });
+    }
     sub_cam_info_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       cam_info_topic_, rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::CameraInfo::SharedPtr m) {
@@ -781,6 +813,47 @@ private:
   //
   // **仍偏保守**：椭圆外接于矩形之外的部分（四个角）会被多算，但量级与矩形相当，
   // 且方向安全（只会高估、不会漏掉真实占据）。
+  // 把**本车车体所在格**从证据层清成未知（`-1`），返回清掉的格数。
+  //
+  // 为什么是未知而不是自由：这是"这格的车体轮廓不可信"，不是"这格确认自由"。
+  // 写 0 等于凭空给出负证据，会把车身后的真实障碍也擦掉。
+  //
+  // 为什么在证据快照之后：逐点证据与实例层两条来源此时都已并入 `fine`，
+  // 在派生之前清一次即可覆盖两者；放在更上游要改两处且容易漏。
+  long clearSelfFootprint(std::vector<int8_t> & fine, int width, int height)
+  {
+    if (!self_filter_enabled_ || !have_self_) {return 0;}
+    // 位姿过旧就不排除：用旧位姿挖洞会把真实障碍挖掉（安全方向必须 fail-closed）。
+    const double age = (now() - self_stamp_).seconds();
+    if (!(age >= 0.0 && age <= self_filter_odom_max_age_s_)) {return 0;}
+    const double hl = self_filter_half_length_m_ + self_filter_margin_m_;
+    const double hw = self_filter_half_width_m_ + self_filter_margin_m_;
+    // 车体外接圆半径决定格搜索范围（比逐格点判定便宜且不会漏格）。
+    const double r = std::hypot(hl, hw);
+    const int gx0 = std::max(0, static_cast<int>(std::floor((self_x_ - r - ox_) / res_)));
+    const int gx1 = std::min(
+      width - 1, static_cast<int>(std::ceil((self_x_ + r - ox_) / res_)));
+    const int gy0 = std::max(0, static_cast<int>(std::floor((self_y_ - r - oy_) / res_)));
+    const int gy1 = std::min(
+      height - 1, static_cast<int>(std::ceil((self_y_ + r - oy_) / res_)));
+    long cleared = 0;
+    for (int iy = gy0; iy <= gy1; ++iy) {
+      for (int ix = gx0; ix <= gx1; ++ix) {
+        const double px = ox_ + (static_cast<double>(ix) + 0.5) * res_;
+        const double py = oy_ + (static_cast<double>(iy) + 0.5) * res_;
+        if (!agc_perception::insideSelfFootprint(px, py, self_x_, self_y_, self_yaw_, hl, hw)) {
+          continue;
+        }
+        const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(width) +
+          static_cast<size_t>(ix);
+        if (idx >= fine.size() || fine[idx] == -1) {continue;}
+        fine[idx] = -1;
+        ++cleared;
+      }
+    }
+    return cleared;
+  }
+
   void stampConfirmedInstances()
   {
     const double fres = perception_resolution_;
@@ -1252,6 +1325,12 @@ private:
           if (idx < fine.size()) {fine[idx] = 100;}
         }
       }
+      // ---- 本车排除（ADR-0058）----
+      // 必须在**实例层并入之后、派生之前**：两条障碍来源此时都已写进 `fine`，
+      // 一处清理即可覆盖；清成未知而不是自由（车体轮廓不可信 ≠ 确认自由）。
+      self_filtered_cells_ = clearSelfFootprint(
+        fine, static_cast<int>(std::lround(sx_ / res_)),
+        static_cast<int>(std::lround(sy_ / res_)));
       // 证据层快照**留到发布**（ADR-0042）：`fine` 是几何重建的权威表达，
       // 评价必须能在它上面做，而不是永远只看 0.5 m 的派生结果。
       // 拷贝到成员缓冲（不 move）：下面派生还要读它。
@@ -1596,6 +1675,7 @@ private:
   bool carve_enabled_{true};
   std::string odom_topic_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_self_odom_;
   // 相机位姿与内参：**与投影端同一份定义**（`camera_geometry.hpp` 不依赖 OpenCV，
   // 因此 map_adapter 不需要为几何拉进 OpenCV 依赖，也就不再需要本地复制一份常量）。
   std::deque<agc_perception::PoseSample> odom_buf_;
@@ -1637,6 +1717,18 @@ private:
   double last_fp_arrival_s_{-1.0};
   // 本帧障碍格掩码（carve 时跳过，避免宽障碍被自己擦掉）。**复用同一块缓冲**。
   std::vector<char> obstacle_mask_;
+
+  // ---- 本车排除（ADR-0058）----
+  bool self_filter_enabled_{true};
+  std::string self_filter_odom_topic_;
+  double self_filter_half_length_m_{0.5037};
+  double self_filter_half_width_m_{0.28545};
+  double self_filter_margin_m_{0.35};
+  double self_filter_odom_max_age_s_{0.5};
+  double self_x_{0.0}, self_y_{0.0}, self_yaw_{0.0};
+  bool have_self_{false};
+  rclcpp::Time self_stamp_{0, 0, RCL_ROS_TIME};
+  long self_filtered_cells_{0};   // 诊断：本拍清掉多少格
   // 本帧命中过的**唯一格索引**（去重结果，供诊断与后续复用）
   std::vector<size_t> hit_cells_;
   // 本帧被足迹点碰过的**候选格索引**（空间支持门槛的判据对象；复用缓冲，不每帧分配）

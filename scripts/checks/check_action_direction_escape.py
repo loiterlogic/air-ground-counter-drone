@@ -41,7 +41,7 @@ import checklib  # noqa: E402  （scripts/lib 共用小工具）
 
 
 def _metrics_dir(args):
-    d = os.path.join(args.experiments_root, 'w5-ground-nav-safety', args.run_id, 'metrics')
+    d = os.path.join(args.experiments_root, 'ground-nav-safety', args.run_id, 'metrics')
     os.makedirs(d, exist_ok=True)
     return d
 

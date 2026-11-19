@@ -158,7 +158,7 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 9 消息 ABI 字段序 / 文档断链与锚点 / 索引一致（ADR + 脚本）/ `scripts/checks/self` 全部离线单测 /
 DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 
-> **它才是回归防线**：`scripts/checks/` 下另有 12 个带退出码的判据，其中 8 个纯静态（新 clone 可跑）、
+> **它才是回归防线**：`scripts/checks/` 下另有 13 个带退出码的判据，其中 9 个纯静态（新 clone 可跑）、
 > 4 个要活仿真。比例与依据见 [scripts/README](scripts/README.md#categories)，由
 > `scripts/checks/check_doc_counts.py` 判据 e / f 对账。
 
