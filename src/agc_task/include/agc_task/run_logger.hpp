@@ -30,6 +30,7 @@
 #include <agc_msgs/msg/target_track_array.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <ros_gz_interfaces/msg/contacts.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -138,6 +139,13 @@ private:
   // shield_infeasible_rate【proxy_v1，保留历史口径】 + 【gz_contact_v1 真实口径】。
   void evaluateTick();
 
+  // 地面跟踪横向误差：把 odom 位姿投影到最近路径线段并累计 |e_y|（纯诊断）。
+  void accumulateLateralError(
+    double x, double y, const geometry_msgs::msg::Quaternion & q);
+
+  // 分位数（最近秩法）；样本为空时输出 JSON null。
+  std::string lateralPercentile(double q) const;
+
   // === ADR-0021：mission_fco_fixed_budget_v1 的 JSON 证据 ===
   // 标量序列化（字符串转义 / 非有限 → null / 17 位有效数字）在 json_value.hpp，
   // 那里无 ROS 依赖，可直接 gtest。
@@ -220,6 +228,16 @@ private:
   long start_collision_attempts_{0};  // planner_status 中 failure=="start_collision" 的次数
   long planner_attempts_{0};          // planner_status 中 failed_attempts 的末值（累计规划尝试）
   bool have_planner_status_{false};
+
+  // 地面跟踪横向误差（|e_y|，车体系左正）：从已发布路径 + odom 现算投影。
+  // 为什么不从消费端取：消费端逐拍算 e_y 供控制律，但不落盘；本节点纯诊断、不新增命令者。
+  // 投影口径与 `agc_rl/pursuit.reference` 一致（线段投影 + 车体系横向分量）。
+  std::vector<std::pair<double, double>> path_pts_;  // 最近一条路径的 XY 折线
+  bool have_path_{false};
+  long lateral_samples_{0};
+  double lateral_sum_{0.0}, lateral_max_{0.0};
+  std::vector<double> lateral_abs_;   // 供 p50 / p95（样本量有上限，见实现）
+
 
   // （gz_contact_v1）：真实接触事件 + 触发事件 / 干预时长 / 剩余停车裕度 / 有效样本掩码
   uint64_t collision_count_{0}, contact_msgs_received_{0}, scan_samples_{0};
@@ -311,6 +329,8 @@ private:
   // 规划器诊断话题（`/agc/ground/planner_status`，JSON 字符串，非命令者）。
   // 只为把 `start_collision` 次数写进 summary——此前它只在 WARN 日志里，无法当事件计数。
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr planner_status_sub_;
+  // 地面路径（`nav_msgs/Path`）：只为算横向误差包络，**不**参与任何判定。
+  rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr ground_path_sub_;
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_retries_sub_;
   // 接触真值订阅（contact_topic 为空时不创建）
   rclcpp::Subscription<ros_gz_interfaces::msg::Contacts>::SharedPtr contact_sub_;

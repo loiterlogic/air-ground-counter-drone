@@ -76,7 +76,7 @@ inside = |u| ≤ half_length+margin ∧ |v| ≤ half_width+margin
 ## Consequences
 
 - **正面**：开启本车排除后，`sparse_survey` 整链的 `start_collision` 为 **0**，车不再被自身轮廓钉死；`collision_count = 0` 不变。
-- **代价 / 限制**：车体覆盖范围内**真实存在**的障碍（例如车紧贴柱子）在那一小块里不可见。这是有意的取舍——那一块本来也无法区分「车」与「贴着车的障碍」。外扩 `0.35 m` 是保守方向的估计，若实测轮廓更大需要上调。
+- **代价 / 限制**：车体覆盖范围内**真实存在**的障碍（例如车紧贴柱子）在那一小块里不可见。这是有意的取舍——那一块本来也无法区分「车」与「贴着车的障碍」。外扩 `0.35 m` 是保守方向的估计，**整链实测未能验证或推翻它**（见下）。
 - **验证**：`src/agc_perception/test/test_self_filter.cpp`（8 条：中心 / 横向 / 纵向 / 纵横独立 / 航向旋转 / 平移 / 边界含端点 / 零外扩）；整链实测见下表。
 
 整链实测（`sparse_survey`、`sparse_map`、`backend:=full`、headless、seed 0、默认构建类型）：
@@ -92,6 +92,7 @@ inside = |u| ≤ half_length+margin ∧ |v| ≤ half_width+margin
 - **仅关闭 `self_filter_enabled` 不构成失败工况**：这两个 run 都 `TRACKING_SUCCESS`。本车排除解决的是「起点 footprint 压在自己身上」这一具体病灶，**不**承诺单独决定整链成败——成败同时受 [ADR-0056](0056-ground-path-tracking-feedforward-feedback.md#top) 与 [ADR-0057](0057-ground-replan-budget-and-lifetime.md#top) 影响。
 - 单次 run 的路程与拍数受目标巡游相位影响，46.22 m 与 64.45 m 是两次独立 run，**不**构成「排除后路程更短」的结论。
 - 判据是**本表两行**；本 ADR 不以任何无法由当前树复现的数值作为验收依据。
+- **`self_filter_margin_m = 0.35` 保持未标定**：`/agc/obstacle_footprints` 上无法干净分离自车轮廓——车心 1.5 m 内的足迹点里，横向 `|e_y|` 的 p95 中位数是 **0.234 m**（**小于**几何半宽 `0.28545 m`），最大值 1.30 m 来自旁边真实障碍而非车身。根因是车体高 `0.2675 m` 而屋顶带门限 `max(0.25, 0.15·h) ≈ 0.25`，只保留车顶面，纵向轮廓点被裁掉、横向与邻近障碍混叠。**该值仍是保守估计，不得表述为已标定**；要标定须先有能把自车轮廓与其他障碍分开的观测口径（例如按车身先验做点级归属），那属独立提案。
 
 ## 代码位置
 

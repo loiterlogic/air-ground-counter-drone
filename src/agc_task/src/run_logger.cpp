@@ -225,6 +225,9 @@ bool campaignNameOk(const std::string & name, std::string * why)
     // 规划器诊断话题（JSON 字符串；空 = 不订阅，summary 中该块记 null 而非 0）。
     const auto planner_status_topic =
       declare_parameter<std::string>("planner_status_topic", "/agc/ground/planner_status");
+    // 地面路径话题：只为现算跟踪横向误差包络（纯诊断，空 = 不订阅）。
+    const auto ground_path_topic =
+      declare_parameter<std::string>("ground_path_topic", "/agc/ground/path");
     // 口径阈值（可标定；与 碰撞档 2.0 m 对齐）
     contact_dist_m_ = declare_parameter<double>("contact_dist_m", 2.0);
     ttc_min_s_ = declare_parameter<double>("ttc_min_s", 1.0);
@@ -326,6 +329,9 @@ bool campaignNameOk(const std::string & name, std::string * why)
         travel_prev_x_ = x;
         travel_prev_y_ = y;
         have_travel_prev_ = true;
+        // 横向误差：投影到最近路径线段，取车体系横向分量（左正）的绝对值。
+        // 只统计车确实在路径附近（< 5 m）的拍，避免路径刚切换时的远点污染包络。
+        if (have_path_) {accumulateLateralError(x, y, m->pose.pose.orientation);}
         have_odom_ = true;
         evaluateTick();
       });
@@ -372,6 +378,20 @@ bool campaignNameOk(const std::string & name, std::string * why)
         contact_topic_, 10,
         [this](ros_gz_interfaces::msg::Contacts::SharedPtr m) {onContacts(*m);});
     }
+    // 地面路径：缓存折线，odom 拍上现算投影横向误差（口径同 `agc_rl/pursuit.reference`）。
+    if (!ground_path_topic.empty()) {
+      ground_path_sub_ = create_subscription<nav_msgs::msg::Path>(
+        ground_path_topic, 5,
+        [this](nav_msgs::msg::Path::SharedPtr m) {
+          path_pts_.clear();
+          path_pts_.reserve(m->poses.size());
+          for (const auto & ps : m->poses) {
+            path_pts_.emplace_back(ps.pose.position.x, ps.pose.position.y);
+          }
+          have_path_ = path_pts_.size() >= 2;
+        });
+    }
+
     // 规划器诊断（非命令者）：把 `start_collision` 变成可计数的产物字段。
     // 为什么不从日志数：日志逐拍重复，且 WARN 有节流，数出来的不是事件数。
     if (!planner_status_topic.empty()) {
@@ -703,6 +723,55 @@ void RunLogger::noteSim()
       have_sim_ = true;
     }
   }
+
+void RunLogger::accumulateLateralError(
+  double x, double y, const geometry_msgs::msg::Quaternion & q)
+{
+  // 投影到最近**线段**（不是最近离散点）：点距 0.25–5 m，最近点会把误差量化成台阶。
+  double best_d2 = std::numeric_limits<double>::infinity();
+  double e_y = 0.0;
+  bool found = false;
+  for (size_t i = 0; i + 1 < path_pts_.size(); ++i) {
+    const double x0 = path_pts_[i].first, y0 = path_pts_[i].second;
+    const double dx = path_pts_[i + 1].first - x0;
+    const double dy = path_pts_[i + 1].second - y0;
+    const double seg2 = dx * dx + dy * dy;
+    if (seg2 <= 1e-18) {continue;}
+    double t = ((x - x0) * dx + (y - y0) * dy) / seg2;
+    t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+    const double px = x0 + t * dx, py = y0 + t * dy;
+    const double d2 = (px - x) * (px - x) + (py - y) * (py - y);
+    if (d2 >= best_d2) {continue;}
+    best_d2 = d2;
+    // 横向误差 = 车体系横向分量（左正），与 `pursuit.reference` 同式。
+    const double yaw = std::atan2(
+      2.0 * (q.w * q.z + q.x * q.y),
+      1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    e_y = -std::sin(yaw) * (px - x) + std::cos(yaw) * (py - y);
+    found = true;
+  }
+  // 只统计车在路径附近的拍：换路瞬间最近线段可能在几米外，那不是「跟踪误差」。
+  if (!found || best_d2 > 25.0) {return;}
+  const double abs_e = std::fabs(e_y);
+  ++lateral_samples_;
+  lateral_sum_ += abs_e;
+  if (abs_e > lateral_max_) {lateral_max_ = abs_e;}
+  // 样本上限：p50/p95 只需分布形状，不保存全部拍（长 run 可达上万拍）。
+  if (lateral_abs_.size() < 20000) {lateral_abs_.push_back(abs_e);}
+}
+
+std::string RunLogger::lateralPercentile(double q) const
+{
+  if (lateral_abs_.empty()) {return "null";}
+  std::vector<double> v = lateral_abs_;
+  std::sort(v.begin(), v.end());
+  // 最近秩法：idx = ceil(q*n) − 1，夹到 [0, n−1]。
+  const size_t n = v.size();
+  size_t idx = static_cast<size_t>(std::ceil(q * static_cast<double>(n)));
+  idx = idx == 0 ? 0 : idx - 1;
+  if (idx >= n) {idx = n - 1;}
+  return std::to_string(v[idx]);
+}
 
 void RunLogger::evaluateTick()
   {

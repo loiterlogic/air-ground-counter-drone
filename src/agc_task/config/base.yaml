@@ -126,6 +126,8 @@ run_logger:
     safety_status_topic: "/agc/ground/safety_status"
     # 规划器诊断话题（JSON；只为把 start_collision 拍数与累计里程写进 summary）。
     planner_status_topic: "/agc/ground/planner_status"
+    # 地面路径：只为现算跟踪横向误差包络（纯诊断，不参与任何判定）。
+    ground_path_topic: "/agc/ground/path"
     contact_topic: "/agc/ground/contact"
     # 锁轮制动减速度，用于剩余停车裕度（ADR-0010）。
     a_brake_mps2: 0.9
