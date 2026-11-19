@@ -88,6 +88,14 @@ if(BUILD_TESTING)
   # 全部合成小图，不启 ROS、不启仿真。
   ament_add_gtest(test_planner_algorithms test/test_planner_algorithms.cpp)
   target_include_directories(test_planner_algorithms PRIVATE include)
+  # 重规划连续锚点：投影 / 限界 / 锚点插值 / 旋转屏障 / 前缀提取 / 桥段拼接与复核。
+  # 纯逻辑、合成小图，不启 ROS 就能判定（A1/A2 的离线能力）。
+  ament_add_gtest(test_path_continuity test/test_path_continuity.cpp)
+  target_include_directories(test_path_continuity PRIVATE include)
+  # 卡死判据（共享口径，ADR-0054）：进展窗口 / 噪声 / 暂停 / 换向失配 / 安全层归因。
+  # 纯逻辑，不启 ROS；两实验臂使用同一门槛与分类字面。
+  ament_add_gtest(test_progress_monitor test/test_progress_monitor.cpp)
+  target_include_directories(test_progress_monitor PRIVATE include)
   # 离线回放器（不是测试，是可执行工具）：读一份栅格 + 起终点，跑**生产规划器**，
   # 输出路径与诊断。供真实地图（dense_map / yard）的离线取证用。
   add_executable(planner_replay test/planner_replay.cpp)

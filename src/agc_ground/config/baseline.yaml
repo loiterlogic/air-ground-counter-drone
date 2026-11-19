@@ -34,6 +34,19 @@ ground_baseline:
     reference_speed: 1.0
     max_linear_velocity: 1.5
     max_angular_velocity: 2.0
+    # 卡死判据（共享口径，ADR-0054）：与 `agc_rl/config/rl.yaml` 的 `recovery.*`
+    # **逐项同源**（`scripts/checks/self/test_recovery_criteria_parity.py` 强制）。
+    # 基线**只诊断、不开放恢复动作**：动作属命令源决策，基线首版不得生成第二套控制律。
+    recovery:
+      window_s: 4.0
+      progress_translation_m: 0.10
+      progress_rotation_rad: 0.15
+      cmd_v_eps: 0.05
+      cmd_w_eps: 0.10
+      yaw_flip_rad: 0.05
+    recovery_status_topic: "/agc/ground/recovery_status"
+    recovery_status_rate_hz: 5.0
+    safety_status_topic: "/agc/ground/safety_status"
     # 路径失效（规划失败 / 绑定破坏）时失效停车（fail-stop；默认 True）
     stop_on_invalid: True
     # ---- 未知空间策略（2026-11-08 用户裁定 Q9/Q11/Q12/Q21）----

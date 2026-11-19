@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,6 +37,7 @@
 
 #include "agc_control/controller.hpp"
 #include "agc_ground/planning_policy.hpp"
+#include "agc_ground/progress_monitor.hpp"
 #include "agc_control/param_reader.hpp"
 
 namespace
@@ -114,6 +116,24 @@ public:
       "cmd_raw_topic", "/agc/ground/cmd_vel_raw");
     path_topic_ = declare_parameter<std::string>("path_topic", "/agc/ground/path");
 
+    // 卡死判据（共享口径，ADR-0054）：基线**只诊断、不开放恢复动作**（动作属命令源决策）。
+    // 数值与 `agc_rl/config/rl.yaml` 的 `recovery.*` 逐项同源（核查脚本强制）。
+    agc_ground::progress::Params pp;
+    pp.window_s = declare_parameter<double>("recovery.window_s", 4.0);
+    pp.progress_translation_m = declare_parameter<double>(
+      "recovery.progress_translation_m", 0.10);
+    pp.progress_rotation_rad = declare_parameter<double>(
+      "recovery.progress_rotation_rad", 0.15);
+    pp.cmd_v_eps = declare_parameter<double>("recovery.cmd_v_eps", 0.05);
+    pp.cmd_w_eps = declare_parameter<double>("recovery.cmd_w_eps", 0.10);
+    pp.yaw_flip_rad = declare_parameter<double>("recovery.yaw_flip_rad", 0.05);
+    progress_monitor_ = agc_ground::progress::Monitor(pp);
+    recovery_status_topic_ = declare_parameter<std::string>(
+      "recovery_status_topic", "/agc/ground/recovery_status");
+    recovery_status_rate_hz_ = declare_parameter<double>("recovery_status_rate_hz", 5.0);
+    safety_status_topic_ = declare_parameter<std::string>(
+      "safety_status_topic", "/agc/ground/safety_status");
+
     // 内建 costmap：节点名 `costmap`，参数取 `config/costmap.yaml` 的 `costmap:` 段（同一参数源）
     costmap_ros_ = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
       "costmap", std::string(get_namespace()), "",
@@ -121,6 +141,15 @@ public:
 
     cmd_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(cmd_raw_topic_, 10);
     path_pub_ = create_publisher<nav_msgs::msg::Path>(path_topic_, 1);
+    // 非命令型诊断：与 RL 命令源同名字段（`arm` 标明实验臂；基线条无恢复动作）。
+    recovery_status_pub_ = create_publisher<std_msgs::msg::String>(
+      recovery_status_topic_, rclcpp::QoS(1).transient_local());
+    safety_status_sub_ = create_subscription<std_msgs::msg::String>(
+      safety_status_topic_, rclcpp::QoS(1).transient_local(),
+      [this](std_msgs::msg::String::SharedPtr m) {
+        safety_state_ = agc_ground::progress::safetyStateOf(m->data);
+        safety_non_driving_ = agc_ground::progress::isNonDrivingSafetyState(safety_state_);
+      });
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic_, 20,
@@ -157,7 +186,15 @@ public:
       });
     state_sub_ = create_subscription<agc_msgs::msg::AgcTaskState>(
       state_topic_, 20,
-      [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {state_ = m->state;});
+      [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {
+        // 进入可规划态 ＝ 新 episode：进展窗口/事件计数不跨 episode。
+        if (m->state == agc_msgs::msg::AgcTaskState::GROUND_APPROACH &&
+          state_ != agc_msgs::msg::AgcTaskState::GROUND_APPROACH)
+        {
+          progress_monitor_.reset();
+        }
+        state_ = m->state;
+      });
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3));
     timer_ = create_wall_timer(
@@ -201,6 +238,7 @@ protected:
     }
     planner_->activate();
     controller_->reset();
+    progress_monitor_.reset();
     active_ = true;
     createBond();
     RCLCPP_INFO(get_logger(), "Active（基线成为命令源，写 %s）", cmd_raw_topic_.c_str());
@@ -640,6 +678,46 @@ private:
     cmd.twist.linear.x = v;
     cmd.twist.angular.z = w;
     cmd_pub_->publish(cmd);
+    updateProgress(v, w);
+  }
+
+  // 进展诊断：喂本拍**已下发**的速度与实时位姿，发布非命令型 JSON（不改变任何控制输出）。
+  void updateProgress(double v, double w)
+  {
+    agc_ground::progress::Sample smp;
+    smp.now_s = now().seconds();
+    smp.x = x_;
+    smp.y = y_;
+    smp.yaw = yaw_;
+    smp.cmd_v = v;
+    smp.cmd_w = w;
+    smp.safety_non_driving = safety_non_driving_;
+    const agc_ground::progress::Decision & d = progress_monitor_.step(smp);
+    const bool changed = d.state != last_status_state_;
+    if (!changed && smp.now_s - last_status_s_ <
+      1.0 / std::max(recovery_status_rate_hz_, 1e-3))
+    {
+      return;
+    }
+    std::ostringstream os;
+    os << std::fixed;
+    os.precision(3);
+    os << "{\"enabled\":true,\"detection\":true,\"recovery_capable\":false,"
+       << "\"arm\":\"baseline\","
+       << "\"state\":\"" << d.state << "\","
+       << "\"classification\":\"" << d.classification << "\","
+       << "\"stalled_s\":" << d.stalled_s << ","
+       << "\"progress_m\":" << d.progress_m << ","
+       << "\"progress_rad\":" << d.progress_rad << ","
+       << "\"events_total\":" << d.events << ","
+       << "\"cmd_v\":" << v << ",\"cmd_w\":" << w << ","
+       << "\"safety_state\":\"" << safety_state_ << "\","
+       << "\"sim_s\":" << smp.now_s << "}";
+    std_msgs::msg::String msg;
+    msg.data = os.str();
+    recovery_status_pub_->publish(msg);
+    last_status_state_ = d.state;
+    last_status_s_ = smp.now_s;
   }
 
   void tick()
@@ -712,6 +790,15 @@ private:
   std::string planner_plugin_, planner_id_, ctrl_plugin_;
   std::string odom_topic_, goal_topic_, state_topic_, cmd_raw_topic_, path_topic_;
   std::string goal_info_topic_;   // 目标有效性伴随诊断话题（ADR-0013）
+
+  // 卡死诊断（ADR-0054）：只观测与上报，不生成恢复动作。
+  agc_ground::progress::Monitor progress_monitor_;
+  std::string recovery_status_topic_, safety_status_topic_;
+  double recovery_status_rate_hz_{5.0};
+  std::string safety_state_;
+  bool safety_non_driving_{false};
+  double last_status_s_{-1.0e9};
+  std::string last_status_state_{"NORMAL"};
   double rate_hz_{20.0}, replan_period_s_{2.0}, replan_disp_m_{1.0}, goal_tol_m_{0.3};
   double max_path_age_s_{5.0};
   bool stop_on_invalid_{true};
@@ -746,6 +833,8 @@ private:
   nav_msgs::msg::Path path_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr recovery_status_pub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr safety_status_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr goal_info_sub_;   // 目标有效性伴随诊断（ADR-0013）

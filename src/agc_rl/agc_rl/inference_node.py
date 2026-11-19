@@ -2,6 +2,7 @@
 链路位置：`ground_policy_rl → cmd_vel_raw → collision_monitor → 唯一执行口 → ground_drive_relay → GZ…。 见 ADR-0013、ADR-0020。
 """
 
+import json
 import math
 import os
 import time
@@ -16,9 +17,11 @@ from agc_msgs.msg import AgcTaskState
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import Odometry, Path
 from sensor_msgs.msg import LaserScan
+from std_msgs.msg import String
 
 from agc_rl import interface
 from agc_rl import path_consumer
+from agc_rl import recovery as recovery_fsm
 from agc_rl.policy import load_policy
 
 
@@ -77,6 +80,7 @@ class GroundPolicyRL(Node):
             'odom': self.declare_parameter('input_timeout.odom_s', 0.5).value,
             'goal': self.declare_parameter('input_timeout.goal_s', 2.0).value,
             'scan': self.declare_parameter('input_timeout.scan_s', 0.5).value,
+            'safety': self.declare_parameter('input_timeout.safety_s', 1.0).value,
         }
 
         # 路径消费（ADR-0013/0109）：**确定性占位消费者**，路径不进入 obs。
@@ -103,6 +107,56 @@ class GroundPolicyRL(Node):
         self.path_approach_allow_m = self.declare_parameter(
             'path.approach_allow_m', 0.0).value
 
+        # 卡死检测 / 恢复 FSM（ADR-0054）：纯逻辑在 `recovery.py`，这里只注入数值与接线。
+        # 恢复动作仍只经既有 `cmd_vel_raw → safety → 唯一执行口`，不新增第二速度发布者。
+        self.recovery_enabled = bool(self.declare_parameter('recovery.enabled', True).value)
+        # 与 `path.goal_tol_m` 同量级：早先在这里取 1.0 m 会让车比原行为早停 0.7 m。
+        self.recovery_goal_reach_m = float(
+            self.declare_parameter('recovery.goal_reach_m', 0.3).value)
+        self.safety_topic = self.declare_parameter(
+            'safety_status_topic', '/agc/ground/safety_status').value
+        self.replan_request_topic = self.declare_parameter(
+            'replan_request_topic', '/agc/ground/replan_request').value
+        self.recovery_status_topic = self.declare_parameter(
+            'recovery_status_topic', '/agc/ground/recovery_status').value
+        self.recovery_status_rate_hz = float(
+            self.declare_parameter('recovery.status_rate_hz', 5.0).value)
+        try:
+            self.recovery_params = recovery_fsm.RecoveryParams(
+                window_s=self.declare_parameter('recovery.window_s', 4.0).value,
+                progress_translation_m=self.declare_parameter(
+                    'recovery.progress_translation_m', 0.10).value,
+                progress_rotation_rad=self.declare_parameter(
+                    'recovery.progress_rotation_rad', 0.15).value,
+                cmd_v_eps=self.declare_parameter('recovery.cmd_v_eps', 0.05).value,
+                cmd_w_eps=self.declare_parameter('recovery.cmd_w_eps', 0.10).value,
+                replan_wait_s=self.declare_parameter('recovery.replan_wait_s', 2.0).value,
+                align_enabled=bool(self.declare_parameter(
+                    'recovery.align_enabled', False).value),
+                align_max_rad=self.declare_parameter('recovery.align_max_rad', 0.6).value,
+                align_yaw_rate_max=self.declare_parameter(
+                    'recovery.align_yaw_rate_max', 0.4).value,
+                align_timeout_s=self.declare_parameter(
+                    'recovery.align_timeout_s', 2.5).value,
+                align_deadband_rad=self.declare_parameter(
+                    'recovery.align_deadband_rad', 0.15).value,
+                decay_speed_mps=self.declare_parameter(
+                    'recovery.decay_speed_mps', 0.08).value,
+                verify_s=self.declare_parameter('recovery.verify_s', 2.0).value,
+                cooldown_s=self.declare_parameter('recovery.cooldown_s', 1.0).value,
+                max_attempts=int(self.declare_parameter(
+                    'recovery.max_attempts', 2).value),
+                total_budget_s=self.declare_parameter(
+                    'recovery.total_budget_s', 20.0).value,
+                path_end_replan_s=self.declare_parameter(
+                    'recovery.path_end_replan_s', 2.0).value,
+                yaw_flip_rad=self.declare_parameter('recovery.yaw_flip_rad', 0.05).value)
+        except (TypeError, ValueError) as ex:
+            # 参数非法 → 禁用恢复动作（只保留零速与诊断），启动不因一个数值崩溃。
+            self.get_logger().error('恢复参数非法：%s → 恢复 FSM 禁用' % ex)
+            self.recovery_enabled = False
+            self.recovery_params = recovery_fsm.RecoveryParams()
+
         policy_path = ''
         if self.policy_file:
             policy_path = os.path.join(
@@ -119,6 +173,18 @@ class GroundPolicyRL(Node):
         sensor_qos.durability = DurabilityPolicy.VOLATILE
 
         self.pub = self.create_publisher(TwistStamped, self.cmd_raw_topic, 10)
+        # 非命令型诊断：恢复状态（transient_local，晚订阅也能看到最近一拍）。
+        status_qos = QoSProfile(depth=1)
+        status_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
+        self.recovery_status_pub = self.create_publisher(
+            String, self.recovery_status_topic, status_qos)
+        # 非命令型请求：当前位姿重算（planner 只把它当成一次重规划触发，不承载速度语义）。
+        self.replan_request_pub = self.create_publisher(
+            String, self.replan_request_topic, 1)
+        safety_qos = QoSProfile(depth=1)
+        safety_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
+        self.create_subscription(
+            String, self.safety_topic, self._on_safety_status, safety_qos)
         self.create_subscription(Odometry, self.odom_topic, self._on_odom, 20)
         self.create_subscription(LaserScan, self.scan_topic, self._on_scan, sensor_qos)
         self.create_subscription(PoseStamped, self.goal_topic, self._on_goal, 20)
@@ -144,12 +210,26 @@ class GroundPolicyRL(Node):
         self._path_reject_reason = path_consumer.NEVER_RECEIVED
         self._last_gate_log = ''
 
+        # 恢复 FSM 的观测：安全层档位（非命令输入）、odom 体速、episode 边界。
+        self.odom_v = 0.0
+        self._safety_state = None
+        self._safety_v_out = None
+        self._t_safety = None
+        self._episode_changed = False
+        self._last_status_s = None
+        self._last_status_key = ''
+        self._fsm = (recovery_fsm.RecoveryFsm(self.recovery_params)
+                     if self.recovery_enabled else None)
+        if self._fsm is None:
+            self._publish_recovery_status(None, None)
+
         self.timer = self.create_timer(1.0 / max(self.rate_hz, 1e-3), self._tick)
 
     def _on_odom(self, msg):
         self.x = msg.pose.pose.position.x
         self.y = msg.pose.pose.position.y
         self.yaw = _yaw_from_quat(msg.pose.pose.orientation)
+        self.odom_v = float(msg.twist.twist.linear.x)   # 体速（差速车只有 x 有意义）
         self._t_odom = time.monotonic()
 
     def _on_scan(self, msg):
@@ -167,8 +247,22 @@ class GroundPolicyRL(Node):
         self._t_goal = time.monotonic()
 
     def _on_state(self, msg):
+        # 进入 `GROUND_APPROACH` 视为新 episode：恢复动作/锁存必须清空（不跨 episode 残留）。
+        if msg.state == AgcTaskState.GROUND_APPROACH and self.state != AgcTaskState.GROUND_APPROACH:
+            self._episode_changed = True
         self.state = msg.state
         self._t_state = time.monotonic()
+
+    def _on_safety_status(self, msg):
+        """安全层诊断（非命令输入）：只取本拍档位与输出速度，用于**归因**。"""
+        try:
+            data = json.loads(msg.data)
+        except (TypeError, ValueError):
+            return
+        if isinstance(data, dict):
+            self._safety_state = data.get('state')
+            self._safety_v_out = data.get('v_out')
+            self._t_safety = time.monotonic()
 
     def _on_path(self, msg):
         """收到新路径：**整体替换**，并立刻做一次质量门判定。
@@ -271,40 +365,157 @@ class GroundPolicyRL(Node):
         ax, ay = ref['point']
         return ax, ay, math.hypot(ax - self.x, ay - self.y), ref['finished']
 
+    # ------------------------------------------------------------ 恢复 FSM 接线
+    def _sim_now(self):
+        """仿真时间（秒）。暂停时不变 → 动作阶段不会在暂停期间推进。"""
+        try:
+            ns = self.get_clock().now().nanoseconds
+        except Exception:                                    # noqa: BLE001 - 时钟不可用
+            return None
+        return (ns / 1e9) if ns > 0 else None
+
+    def _path_id(self):
+        """当前路径版本（header stamp），用于「请求重算后是否来了新路」的判定。"""
+        if self.path is None:
+            return ''
+        stamp = self.path.header.stamp
+        return '%d.%09d' % (stamp.sec, stamp.nanosec)
+
+    def _fresh_safety_state(self):
+        """安全层档位（在寿命内才采信；超时按「未知」处理，不据此阻断恢复判定）。"""
+        if self._t_safety is None or not self._fresh(self._t_safety, self.timeouts['safety']):
+            return None
+        return self._safety_state
+
+    def _fsm_step(self, authorized=True, trusted=True, at_goal=False, path_end=False,
+                  cmd_v=0.0, cmd_w=0.0, heading_err=0.0):
+        """跑一拍状态机并发布诊断；返回 decision（禁用/无时钟时为 None）。"""
+        if self._fsm is None:
+            return None
+        episode = self._episode_changed
+        self._episode_changed = False
+        inp = recovery_fsm.RecoveryInput(
+            now_s=self._sim_now(), authorized=authorized, inputs_trusted=trusted,
+            at_goal=at_goal, path_end=path_end, cmd_v=cmd_v, cmd_w=cmd_w,
+            odom_xy=(self.x, self.y), odom_yaw=self.yaw, body_speed_mps=self.odom_v,
+            safety_state=self._fresh_safety_state(), heading_err=heading_err,
+            path_id=self._path_id(), episode_changed=episode)
+        dec = self._fsm.step(inp)
+        self._publish_recovery_status(dec, inp)
+        return dec
+
+    def _request_replan(self, dec):
+        """非命令型请求：让规划器从**当前真实位姿**重算一次（不锚定）。"""
+        msg = String()
+        msg.data = json.dumps({
+            'reason': 'recovery',
+            'state': dec.state,
+            'classification': dec.classification,
+            'attempts': dec.attempts,
+            'state_s': None if self._sim_now() is None else round(self._sim_now(), 3),
+        })
+        self.replan_request_pub.publish(msg)
+        self.get_logger().warn(
+            '恢复：请求当前位姿重算（%s / 第 %d 次）' % (dec.classification, dec.attempts))
+
+    def _publish_recovery_status(self, dec, inp):
+        """恢复诊断：非命令型 JSON（transient_local）。限频但与状态变化同拍。"""
+        now = self._sim_now()
+        payload = {'enabled': self._fsm is not None}
+        if dec is not None:
+            payload.update(dec.as_dict())
+            payload.update({
+                'safety_state': None if inp is None else inp.safety_state,
+                'cmd_v': None if inp is None else round(float(inp.cmd_v), 4),
+                'cmd_w': None if inp is None else round(float(inp.cmd_w), 4),
+                'heading_err': None if inp is None else round(float(inp.heading_err), 4),
+                'authorized': None if inp is None else bool(inp.authorized),
+                'inputs_trusted': None if inp is None else bool(inp.inputs_trusted),
+                'at_goal': None if inp is None else bool(inp.at_goal),
+                'path_end': None if inp is None else bool(inp.path_end),
+                'odom_speed_mps': round(self.odom_v, 4),
+            })
+            key = '%s/%s/%s' % (dec.state, dec.classification, dec.action)
+        else:
+            payload['state'] = 'DISABLED'
+            payload['classification'] = 'disabled'
+            key = 'DISABLED'
+        if now is None:
+            return
+        changed = key != self._last_status_key
+        due = (self._last_status_s is None
+               or now - self._last_status_s >= 1.0 / max(self.recovery_status_rate_hz, 1e-3))
+        if not changed and not due:
+            return
+        payload['sim_s'] = round(now, 3)
+        msg = String()
+        msg.data = json.dumps(payload, sort_keys=True)
+        self.recovery_status_pub.publish(msg)
+        self._last_status_key = key
+        self._last_status_s = now
+
+    def _apply_recovery(self, dec, v, w):
+        """把动作意图换算成既有 cmd_vel_raw（唯一速度出口不变）。"""
+        if dec is None:
+            return v, w
+        if dec.action == recovery_fsm.ACTION_STOP:
+            return 0.0, 0.0
+        if dec.action == recovery_fsm.ACTION_REPLAN:
+            if dec.replan_request:
+                self._request_replan(dec)
+            return 0.0, 0.0
+        if dec.action == recovery_fsm.ACTION_ALIGN:
+            return 0.0, float(dec.align_w)
+        return v, w
+
     def _tick(self):
         # task 授权 / odom / goal / scan 各自**独立寿命与无效语义**；
         # 任一必需输入过期 / 无效 → 输出零速（不延续旧状态）。
         # `path.enabled` 时路径也是**必要输入**——启动从未收到路径即持续零速，
         # 不依赖安全层兜底（ADR-0013、 出口 ③①）。
+        # 卡死状态的优先级按 ADR-0054 固定：输入失效 → 安全/目标/路径事实 → 恢复动作。
         if not self._authorized():
+            self._fsm_step(authorized=False, trusted=False)
             self._stop()
             return
         if not self._fresh(self._t_odom, self.timeouts['odom']):
+            self._fsm_step(trusted=False)
             self._stop()
             return
         if not self._fresh(self._t_goal, self.timeouts['goal']):
+            self._fsm_step(trusted=False)
             self._stop()
             return
         if not (self.scan_valid and self._fresh(self._t_scan, self.timeouts['scan'])):
+            self._fsm_step(trusted=False)
             self._stop()
             return
 
         # obs 的"到目标距离"维**始终是 goal 距离**（`interface.py` 冻结语义，不得改成
         # 到参考点的距离）。路径只影响 `heading_err`（参考/航向），不进 obs。
         dist = math.hypot(self.goal_x - self.x, self.goal_y - self.y)
+        finished = False
         if self.path_enabled:
             ref = self._path_reference()
             if ref is None:
+                # 路径不是必要输入之外的失效：按"输入不完整"处理，不发恢复动作。
+                self._fsm_step(trusted=False)
                 self._stop()
                 return
             aim_x, aim_y, _aim_dist, finished = ref
-            if finished:
-                self._stop()
-                return
             heading_err = _wrap_pi(math.atan2(aim_y - self.y, aim_x - self.x) - self.yaw)
         else:
             heading_err = _wrap_pi(
                 math.atan2(self.goal_y - self.y, self.goal_x - self.x) - self.yaw)
+
+        at_goal = dist <= self.recovery_goal_reach_m
+        path_end = bool(finished) and not at_goal
+        if at_goal or path_end:
+            dec = self._fsm_step(at_goal=at_goal, path_end=path_end, trusted=True,
+                                 heading_err=heading_err)
+            self._apply_recovery(dec, 0.0, 0.0)
+            self._stop()
+            return
 
         obs = interface.build_observation(
             self.sectors, self.x, self.y, dist, self.last_action,
@@ -317,6 +528,9 @@ class GroundPolicyRL(Node):
             self.sectors, self.num_sectors, 1) * self.lidar_max_range
         v, w = interface.action_to_twist(
             action, heading_err, forward_clearance_m, self.control)
+
+        dec = self._fsm_step(trusted=True, cmd_v=v, cmd_w=w, heading_err=heading_err)
+        v, w = self._apply_recovery(dec, v, w)
         self._publish(v, w)
 
 

@@ -210,7 +210,10 @@ public:
     return res;
   }
 
-private:
+public:
+  // 发布前**完整复核**（footprint → 走廊 → 曲率 → 时间参数化）。
+  // 公开是为了让「拼接路径」（旧前缀 + 新后缀）走与规划器完全相同的口径，
+  // 而不是在节点里另写一套更松的检查。
   struct ValidateResult
   {
     bool ok{false};
@@ -297,9 +300,11 @@ private:
     }
 
     v.ok = true;
+    v.failure = PlanFailure::kNone;
     return v;
   }
 
+private:
   static double pathLength(const std::vector<Pose2D> & poses)
   {
     double len = 0.0;

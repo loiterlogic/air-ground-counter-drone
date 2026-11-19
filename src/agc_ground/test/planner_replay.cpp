@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "agc_ground/path_continuity.hpp"
 #include "agc_ground/planner_engine.hpp"
 #include "agc_ground/planner_interface.hpp"
 #include "agc_ground/planner_types.hpp"
@@ -22,6 +23,8 @@ int fail(const std::string & msg)
   return 2;
 }
 
+#define ASSERT_VALID(cond, msg) do { if (!(cond)) {return fail(msg);} } while (0)
+
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -32,11 +35,15 @@ int main(int argc, char ** argv)
     std::fprintf(
       stderr,
       "usage: %s <grid.txt> [--no-corridor] [--no-optimization] [--budget <s>]\n"
-      "       [--smooth-window <m>] [--kappa-max <1/m>] [--w-acc-max <rad/s2>]\n", argv[0]);
+      "       [--smooth-window <m>] [--kappa-max <1/m>] [--w-acc-max <rad/s2>]\n"
+      "       [--anchor <ahead_m>] [--anchor-from <s>] [--start-speed <m/s>]\n", argv[0]);
     return 2;
   }
 
   PlannerParams params;
+  double anchor_ahead = -1.0;
+  double anchor_from_s = 1.0;
+  double start_speed = 0.0;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--no-corridor") {
@@ -51,6 +58,12 @@ int main(int argc, char ** argv)
       params.kappa_max = std::atof(argv[++i]);
     } else if (a == "--w-acc-max" && i + 1 < argc) {
       params.w_acc_max = std::atof(argv[++i]);
+    } else if (a == "--anchor" && i + 1 < argc) {
+      anchor_ahead = std::atof(argv[++i]);
+    } else if (a == "--anchor-from" && i + 1 < argc) {
+      anchor_from_s = std::atof(argv[++i]);
+    } else if (a == "--start-speed" && i + 1 < argc) {
+      start_speed = std::atof(argv[++i]);
     }
   }
 
@@ -85,6 +98,7 @@ int main(int argc, char ** argv)
   snap.authorized = true;
   snap.replan_reason = "replay";
   snap.params = params;
+  snap.start_speed = start_speed;
 
   auto planner = createPlanner();
   const PathResult r = planner->plan(snap);
@@ -113,5 +127,70 @@ int main(int argc, char ** argv)
     std::printf("%.4f,%.4f,%.4f", r.poses[i].x, r.poses[i].y, r.poses[i].yaw);
   }
   std::printf("\n");
+
+  // ---- 可选：离线对拍「连续锚点」（A1/A2）----
+  // 模拟车已沿**首条真实路径**走过 `anchor_from_s` 米，然后从前方锚点补规划后缀并拼接。
+  // 输出首点 / 锚点 / 桥段长度 / 接缝夹角 / 拼接后复核，作为 GUI 前的离线证据。
+  if (anchor_ahead > 0.0 && r.success && r.poses.size() >= 2) {
+    const ArcLengthTable arcs = buildArcLengthTable(r.poses);
+    Pose2D car;
+    ASSERT_VALID(poseAtArcLength(r.poses, arcs, anchor_from_s, &car), "anchor-from out of path");
+    ProjectionOptions popt;
+    popt.bounded = true;
+    popt.s_hint = anchor_from_s;
+    popt.back_m = 1.0;
+    popt.forward_m = std::max(anchor_ahead, params.resample_spacing_m);
+    popt.max_lateral_error_m = 0.35;
+    popt.max_heading_error_rad = 1.2;
+    const PathProjection pr = projectOntoPath(r.poses, arcs, car, popt);
+    const AnchorDecision ad = selectAnchor(r.poses, arcs, pr, anchor_ahead, 2.0);
+    std::printf(
+      "anchor: projection_ok=%d s_car=%.3f lateral=%.3f s_anchor=%.3f ahead=%.3f "
+      "remaining=%.3f reject=%s\n",
+      pr.valid ? 1 : 0, pr.s, pr.lateral_error_m, ad.s_anchor, ad.ahead_m,
+      ad.remaining_m, ad.reject.empty() ? "-" : ad.reject.c_str());
+    if (!ad.ok) {return 1;}
+
+    const std::vector<Pose2D> bridge = extractByArcLength(
+      r.poses, arcs, pr.s, ad.s_anchor, 0.1);
+    const SweepReport band = classifySweep(
+      snap.grid, bridge, params.footprint_half_length, params.footprint_half_width,
+      params.footprint_margin);
+    std::printf("anchor bridge: points=%zu length=%.3f band=%s\n",
+      bridge.size(), ad.s_anchor - pr.s, toString(band.worst));
+
+    PlannerSnapshot sn2 = snap;
+    sn2.start = ad.anchor;
+    sn2.replan_reason = "anchor";
+    // 后缀从锚点起速 0（保守：旧前缀的剖面不进入 Path，不能把当前车速套到未来锚点）。
+    sn2.start_speed = 0.0;
+    const PathResult suffix = planner->plan(sn2);
+    std::printf("anchor suffix: success=%d failure=%s outcome=%s points=%zu time_ms=%.1f\n",
+      suffix.success ? 1 : 0, toString(suffix.failure), toString(suffix.outcome),
+      suffix.poses.size(), suffix.planning_time_s * 1e3);
+    if (!suffix.success) {return 1;}
+
+    const PathAssembly asm_res = assemblePath(
+      r.poses, arcs, pr.s, ad.s_anchor, suffix.poses, 0.1, params.seam_heading_tol_rad);
+    std::printf(
+      "assembly: ok=%d reject=%s points=%zu bridge=%.3f seam_deg=%.3f first=(%.3f,%.3f) "
+      "anchor=(%.3f,%.3f)\n",
+      asm_res.ok ? 1 : 0, asm_res.reject.c_str(), asm_res.poses.size(),
+      asm_res.bridge_length_m, asm_res.seam_heading_jump_rad * 180.0 / M_PI,
+      asm_res.poses.empty() ? 0.0 : asm_res.poses.front().x,
+      asm_res.poses.empty() ? 0.0 : asm_res.poses.front().y,
+      ad.anchor.x, ad.anchor.y);
+    if (!asm_res.ok) {return 1;}
+
+    // 拼接路径必须过**与规划器相同**的发布前复核（不是另写一套）。
+    const auto val = HybridAstarSe2Planner::validatePath(snap, asm_res.poses);
+    std::printf(
+      "assembly validation: ok=%d failure=%s detail=%s curvature=%.4f a_acc=%.3f "
+      "a_dec=%.3f w_acc=%.3f\n",
+      val.ok ? 1 : 0, toString(val.failure), val.detail.c_str(),
+      val.time_param.max_curvature, val.time_param.max_linear_accel,
+      val.time_param.max_linear_decel, val.time_param.max_angular_accel);
+    if (!val.ok) {return 1;}
+  }
   return r.success ? 0 : 1;
 }
