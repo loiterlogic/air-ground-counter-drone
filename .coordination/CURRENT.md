@@ -4,8 +4,8 @@
 > 本表由 **Leader 独占写入**（[写入归属](README.md#files)）；Worker 不改本文件任何字段。
 > 状态口径见[状态机与流转](README.md#states)：`空闲` 时**不接单**。
 
-- 状态：**执行中**（感知地图判据缺口已收口，转取证欠账链）
-- 任务 ID：**`20261119-003-perception-map-gaps`** · 轮次：**1**
+- 状态：**阻塞**（取证欠账链剩最小障碍场景，须用户裁定是否新建场景）
+- 任务 ID：**`20261119-004-ground-evidence-debts`** · 轮次：**1**
 - 最近更新：2026-11-19（Leader）
 
 ## 在办与排队
@@ -16,7 +16,7 @@
 |---|---|---|---|
 | 1 | 地面整链实测与数值标定 | `ground-chain-field-calibration.md` | 暂停（3/5 项已回写；剩两项需先补观测口径） |
 | 2 | 感知地图判据缺口 | `perception-map-criteria-gaps.md` | **已收口**（换口径 + 实例层核实 + set_iou 降级） |
-| 3 | 取证类欠账 | `ground-evidence-debts.md` | **待执行**（唯一在办） |
+| 3 | 取证类欠账 | `ground-evidence-debts.md` | **阻塞**（`irregular` 峰值已解决；GUI 取证登记异常 I-14；最小障碍场景须裁定是否新建） |
 | 4 | 科研主线裁定前置 | `research-proposition-decisions.md` | 排队（终点是用户裁定，不是工程交付） |
 
 ## 最近结档
@@ -26,6 +26,7 @@
 | 地面链改造（路径跟踪 / 重规划预算 / 自车排除） | 2026-11-19 | [ADR-0056](../docs/adr/0056-ground-path-tracking-feedforward-feedback.md#top)、[ADR-0057](../docs/adr/0057-ground-replan-budget-and-lifetime.md#top)、[ADR-0058](../docs/adr/0058-perception-map-self-filter.md#top)；提交 `1836eaf` |
 | 地面链第 1 轮标定（制动 / 反应 / 误差包络 / 增益） | 2026-11-19 | [ADR-0056](../docs/adr/0056-ground-path-tracking-feedforward-feedback.md#top)、[ADR-0057](../docs/adr/0057-ground-replan-budget-and-lifetime.md#top)、[ADR-0058](../docs/adr/0058-perception-map-self-filter.md#top)；提交 `6e56bd3` |
 | 感知地图判据缺口（换口径 / 实例层 / set_iou） | 2026-11-19 | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)、[ADR-0042](../docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)、[ADR-0043](../docs/adr/0043-instance-drift-percentile-and-stability-criteria.md#top)；提交 `d802429`、`b61c67b`、`6bc5e38` |
+| `irregular` 机体峰值实测 + GUI 取帧 | 2026-11-19 | [ADR-0031](../docs/adr/0031-target-motion-and-speed-regime.md#known-gaps)、[ADR-0055](../docs/adr/0055-rviz-visual-baseline-and-episode-cleanup.md#top)；提交 `7ccdcc6`、`ea4c38a` |
 | `20261104-002-target-motion-speed` 目标运动规则与三主体速度体制 | 2026-11-17（第 4 轮补验收） | [ADR-0031](../docs/adr/0031-target-motion-and-speed-regime.md#rework)（含 P1/P2/P3 逐项验收与 **P3 未达标**的如实登记） |
 | `20261104-001-nadir-camera` 机载正下视相机 | 2026-11-04 | [ADR-0030](../docs/adr/0030-nadir-camera-capability.md#top)、[飞行高度分层](../docs/conventions/飞行高度分层与按地图定高.md#camera-split) |
 | `20261102-002-n1-vision-minimal-loop` 视觉最小闭环 | **不结档，已被退役取代** | 视觉定位路径于 2026-11-04 整体退役（[ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）；N1 的缺口随之失效，逐轮台账已于 2026-11-17 删除 |
