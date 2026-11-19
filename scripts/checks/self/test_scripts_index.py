@@ -96,6 +96,7 @@ ROLE_DIRS = {
     'checks/self': frozenset({
         'test_branch_ledger.py',
         'test_planner_param_mapping.py',
+        'test_recovery_criteria_parity.py',
         'test_capture_run_closeout.py',
         'test_comment_headers.py',
         'test_composition_facade.py',

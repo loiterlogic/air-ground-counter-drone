@@ -39,6 +39,9 @@ ground_policy_rl:
       odom_s: 0.5
       goal_s: 2.0
       scan_s: 0.5
+      # 安全层诊断（非命令输入）：只用于**归因**"被安全层拦停"，不参与放行。
+      # safety_status 定频发布（ADR-0045）；超时按"未知"处理，不据此阻断恢复判定。
+      safety_s: 1.0
     # 路径消费（ADR-0013/0109）——**确定性占位消费者**，路径不进入 obs。
     # enabled: true = 路径是**必要输入**；质量门任一不过即持续零速，**禁止** goal-only 兜底。
     # enabled: false = 纯 goal 参考（与既有版本行为一致），仅作显式对照模式，产物须标注。
@@ -63,6 +66,51 @@ ground_policy_rl:
       # 取 30 m：覆盖 sparse_map/dense_map 的整幅作业区（半边长 35 m），
       # 且仍需满足"末端比起点更接近 goal"（防反向 / 防指向旧目标）。
       approach_allow_m: 30.0
+
+    # 卡死检测 + 恢复 FSM（ADR-0054）——**纯诊断/内部状态**，动作仍只经既有
+    # cmd_vel_raw → safety → 唯一执行口；不新增第二速度发布者，不写任务状态。
+    #
+    # 时间基准＝仿真时间（ROS 时钟）：暂停不动窗口；收流/寿命仍用单调钟（`input_timeout`）。
+    # 窗口 4 s、平移门槛 0.10 m ⇒ 可测最低推进约 0.025 m/s；静止 odom 噪声 ±1 cm
+    # 不得攒成"进展"。数值是**标定前的候选值**，不是永久契约。
+    recovery:
+      enabled: true
+      # "已到真实目标"的判定半径（m）：只影响"正常停车 vs 部分路末端"的归因。
+      # 与 `path.goal_tol_m` 同为 0.3，避免比原行为更早停车。
+      goal_reach_m: 0.3
+      # 进展窗口（仿真秒）与门槛：平移 / 原地转向分开。
+      window_s: 4.0
+      progress_translation_m: 0.10
+      progress_rotation_rad: 0.15
+      # 命令"要求运动"的门限（低于它视为策略自己要求零速，不计卡死）。
+      cmd_v_eps: 0.05
+      cmd_w_eps: 0.10
+      # 当前位姿重算请求后等多久算"没恢复"；一次事件最多 max_attempts 次。
+      replan_wait_s: 2.0
+      max_attempts: 2
+      # 一次卡死事件的总预算（仿真秒）；超限锁存 FAILED_STOP，不重置任务预算。
+      total_budget_s: 20.0
+      # 复核期：新路径到达/对准结束后，必须看到**实际推进**才算恢复成功。
+      verify_s: 2.0
+      cooldown_s: 1.0
+      # 受限原地对准（首版默认关闭：没有地图输入时不以扫描空白替代已知自由）。
+      # 即使开启也只由安全层裁剪后执行，拒绝即结束本次尝试；**倒车不在本版范围**。
+      align_enabled: false
+      align_max_rad: 0.6
+      align_yaw_rate_max: 0.4
+      align_timeout_s: 2.5
+      align_deadband_rad: 0.15
+      decay_speed_mps: 0.08
+      # 跟踪失配：窗口内换向次数 / 单次有效换向角；"在原地来回摆"不得算进展。
+      yaw_flip_rad: 0.05
+      # 部分路径末端（没到真实目标）：等待并请求重算的间隔；不锁存、不算任务完成。
+      path_end_replan_s: 2.0
+      status_rate_hz: 5.0
+
+    # 非命令型诊断与请求（发布者唯一：本命令源）。
+    safety_status_topic: "/agc/ground/safety_status"
+    replan_request_topic: "/agc/ground/replan_request"
+    recovery_status_topic: "/agc/ground/recovery_status"
     # action → cmd_vel 映射（interface.action_to_twist）
     control:
       reference_speed: 1.0

@@ -18,6 +18,7 @@
 #include "std_msgs/msg/string.hpp"
 #include "agc_msgs/msg/agc_task_state.hpp"
 
+#include "agc_ground/path_continuity.hpp"
 #include "agc_ground/planner_engine.hpp"
 #include "agc_ground/planner_interface.hpp"
 #include "agc_ground/planner_types.hpp"
@@ -61,6 +62,10 @@ public:
     path_topic_ = declare_parameter<std::string>("path_topic", "/agc/ground/path");
     status_topic_ = declare_parameter<std::string>(
       "status_topic", "/agc/ground/planner_status");
+    // 非命令型请求：由命令源在卡死恢复时发一次「从当前位姿重算」（ADR-0054）。
+    // 只作为一次重规划触发，不承载速度/方向语义，也不改变路径契约。
+    replan_request_topic_ = declare_parameter<std::string>(
+      "replan_request_topic", "/agc/ground/replan_request");
     world_frame_ = declare_parameter<std::string>("world_frame", "world");
 
     // ---- 时序 ----
@@ -84,6 +89,27 @@ public:
     // 车永远不动（实测 224 s 只走了 8.8 m，终态 TIMEOUT）。
     // 投影把 goal 挪到最近的**可通行**点，语义是「到目标附近」而不是「到目标正下方」。
     goal_projection_max_m_ = declare_parameter<double>("goal_projection_max_m", 3.0);
+
+    // ---- 重规划连续锚点（A 节；默认关闭，对拍后再开启）----
+    // 取「旧路径投影点 + 提前量」为后缀起点，桥段 + 后缀合成一条完整路径才发布。
+    replan_anchor_enabled_ = declare_parameter<bool>("replan_anchor_enabled", false);
+    replan_anchor_ahead_m_ = declare_parameter<double>("replan_anchor_ahead_m", 2.0);
+    replan_anchor_min_remaining_m_ = declare_parameter<double>(
+      "replan_anchor_min_remaining_m", 3.0);
+    replan_anchor_max_lateral_error_m_ = declare_parameter<double>(
+      "replan_anchor_max_lateral_error_m", 0.35);
+    replan_anchor_max_heading_error_rad_ = declare_parameter<double>(
+      "replan_anchor_max_heading_error_rad", 1.2);
+    replan_anchor_bridge_step_m_ = declare_parameter<double>("replan_anchor_bridge_step_m", 0.1);
+    // 第二轮候选口径：`L = clamp(v*τ + margin, min, max)`；第一轮先用固定 ahead。
+    replan_anchor_adaptive_ = declare_parameter<bool>("replan_anchor_adaptive", false);
+    replan_anchor_tau_s_ = declare_parameter<double>("replan_anchor_tau_s", 0.5);
+    replan_anchor_margin_m_ = declare_parameter<double>("replan_anchor_margin_m", 0.5);
+    replan_anchor_min_m_ = declare_parameter<double>("replan_anchor_min_m", 1.0);
+    replan_anchor_max_m_ = declare_parameter<double>("replan_anchor_max_m", 3.0);
+    // 投影限界窗口：只在上一次进度附近找，避免折返时选到后段。
+    replan_track_back_m_ = declare_parameter<double>("replan_track_back_m", 1.0);
+    replan_track_fwd_m_ = declare_parameter<double>("replan_track_fwd_m", 6.0);
 
     // ---- 规划参数 ----
     params_.footprint_half_length = declare_parameter<double>(
@@ -208,6 +234,14 @@ public:
       [this](std_msgs::msg::String::SharedPtr msg) {
         goal_info_valid_ = planner_ros::parseGoalInfoValid(msg->data);
         have_goal_info_ = true;
+      });
+    replan_request_sub_ = create_subscription<std_msgs::msg::String>(
+      replan_request_topic_, rclcpp::QoS(1),
+      [this](std_msgs::msg::String::SharedPtr msg) {
+        // 一次请求只消费一次；内容仅作诊断（请求不是命令，不带速度语义）。
+        replan_requested_ = true;
+        ++replan_requests_;
+        last_replan_request_ = msg->data;
       });
     state_sub_ = create_subscription<agc_msgs::msg::AgcTaskState>(
       state_topic_, 20,
@@ -377,12 +411,24 @@ private:
       replan_reason_ = "first_goal";
       return true;
     }
-    const double age = now_s - last_plan_s_;
-    if (age < kReplanGuardS) {return false;}
+    if (now_s - last_attempt_s_ < kReplanGuardS) {return false;}
+    // 恢复请求：命令源判定卡死后请求**从当前位姿**重算一次（不锚定，ADR-0054）。
+    // 位置在限流之后、普通判据之前：它必须立刻生效，但不抢占安全判定。
+    if (replan_requested_) {
+      replan_requested_ = false;
+      replan_reason_ = "recovery_requested";
+      return true;
+    }
+    // **尝试**与**提交**分开：失败只影响重试节拍，不得刷新已提交路径的寿命。
+    if (!last_attempt_ok_) {
+      replan_reason_ = "retry";
+      return now_s - last_attempt_s_ >= replan_period_s_;
+    }
     if (!have_plan_) {
       replan_reason_ = "retry";
-      return age >= replan_period_s_;
+      return now_s - last_attempt_s_ >= replan_period_s_;
     }
+    const double age = now_s - last_commit_s_;
     // 判据顺序固定：目标变 → 地图变 → 超时 → 周期（ADR-0013 (a)）。
     const double goal_delta = std::hypot(goal_x_ - planned_goal_x_, goal_y_ - planned_goal_y_);
     if (goal_delta > replan_displacement_m_) {
@@ -409,9 +455,150 @@ private:
     return false;
   }
 
+  // 一次锚点尝试的全部可观测事实（进 planner status）。
+  struct AnchorAttempt
+  {
+    bool ok{false};
+    std::string reject;
+    double s_car{0.0}, ahead_m{0.0}, s_anchor{0.0};
+    double lateral_m{0.0}, heading_err_rad{0.0}, remaining_m{0.0};
+    planner::Pose2D anchor;
+  };
+
+  // 在**同一拍的地图快照**里复核旧路径前缀并选出锚点。
+  // 任一条件不成立都如实拒绝，不硬凑提前量；调用方随后从当前位姿重算。
+  AnchorAttempt prepareAnchor(const planner::GridView & grid, double now_s)
+  {
+    AnchorAttempt a;
+    if (!replan_anchor_enabled_) {
+      anchor_mode_ = "off";
+      return a;
+    }
+    if (!have_plan_ || committed_path_.size() < 2 ||
+      committed_arcs_.s.size() != committed_path_.size())
+    {
+      anchor_mode_ = "skipped";
+      anchor_reject_ = "no_path";
+      return a;
+    }
+    if (anchor_suspend_) {
+      anchor_mode_ = "skipped";
+      anchor_reject_ = "suspended";
+      return a;
+    }
+    // 超龄路径只用来触发重规划，**不**作为可复用前缀（A1：路径超龄禁用锚定）。
+    if (now_s - last_commit_s_ > max_path_age_s_) {
+      anchor_mode_ = "rejected";
+      anchor_reject_ = "stale_path";
+      return a;
+    }
+    anchor_mode_ = "requested";
+    planner::Pose2D car;
+    car.x = car_x_;
+    car.y = car_y_;
+    car.yaw = car_yaw_;
+    planner::ProjectionOptions popt;
+    popt.bounded = has_progress_;
+    popt.s_hint = path_progress_s_;
+    popt.back_m = replan_track_back_m_;
+    popt.forward_m = std::max(replan_track_fwd_m_, replan_anchor_max_m_);
+    popt.max_lateral_error_m = replan_anchor_max_lateral_error_m_;
+    popt.max_heading_error_rad = replan_anchor_max_heading_error_rad_;
+    const planner::PathProjection pr = planner::projectOntoPath(
+      committed_path_, committed_arcs_, car, popt);
+    a.lateral_m = std::isfinite(pr.lateral_error_m) ? pr.lateral_error_m : -1.0;
+    a.heading_err_rad = std::isfinite(pr.heading_error_rad) ? pr.heading_error_rad : -1.0;
+    a.s_car = pr.s;
+    if (pr.valid) {
+      path_progress_s_ = pr.s;
+      has_progress_ = true;
+    }
+    double ahead = replan_anchor_ahead_m_;
+    if (replan_anchor_adaptive_) {
+      ahead = std::clamp(
+        car_speed_ * replan_anchor_tau_s_ + replan_anchor_margin_m_,
+        replan_anchor_min_m_, replan_anchor_max_m_);
+    }
+    const planner::AnchorDecision ad = planner::selectAnchor(
+      committed_path_, committed_arcs_, pr, ahead, replan_anchor_min_remaining_m_);
+    a.ahead_m = ad.ahead_m;
+    a.s_anchor = ad.s_anchor;
+    a.remaining_m = ad.remaining_m;
+    anchor_ahead_m_ = ad.ahead_m;
+    if (!ad.ok) {
+      anchor_mode_ = "rejected";
+      anchor_reject_ = ad.reject;
+      return a;
+    }
+    a.anchor = ad.anchor;
+    // 桥段：[当前投影点, 锚点] —— 它与新后缀受同样口径的 footprint / 未知复核。
+    const std::vector<planner::Pose2D> bridge = planner::extractByArcLength(
+      committed_path_, committed_arcs_, pr.s, ad.s_anchor, replan_anchor_bridge_step_m_);
+    if (bridge.size() < 2) {
+      anchor_mode_ = "rejected";
+      anchor_reject_ = "bridge_too_short";
+      return a;
+    }
+    const planner::SweepReport band = planner::classifySweep(
+      grid, bridge, params_.footprint_half_length, params_.footprint_half_width,
+      params_.footprint_margin);
+    anchor_bridge_m_ = ad.s_anchor - pr.s;
+    if (!band.ok()) {
+      anchor_mode_ = "rejected";
+      anchor_reject_ = (band.worst == planner::SweepBand::kBlocked) ?
+        "bridge_blocked" : "bridge_unknown";
+      return a;
+    }
+    a.ok = true;
+    return a;
+  }
+
+  void commitPath(const std::vector<planner::Pose2D> & poses, double now_s)
+  {
+    committed_path_ = poses;
+    committed_arcs_ = planner::buildArcLengthTable(poses);
+    path_progress_s_ = 0.0;
+    has_progress_ = false;
+    last_commit_s_ = now_s;
+    ++path_version_;
+    have_plan_ = true;
+  }
+
+  void clearCommittedPath()
+  {
+    committed_path_.clear();
+    committed_arcs_ = planner::ArcLengthTable{};
+    path_progress_s_ = 0.0;
+    has_progress_ = false;
+    have_plan_ = false;
+  }
+
+  static double pathLengthOf(const std::vector<planner::Pose2D> & poses)
+  {
+    double len = 0.0;
+    for (size_t i = 1; i < poses.size(); ++i) {
+      len += std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y);
+    }
+    return len;
+  }
+
   void tick()
   {
     const double now_s = now().seconds();
+
+    // episode 边界：离开 GROUND_APPROACH（reset / 终态）即作废旧路径前缀 —— 锚点不跨 episode。
+    if (have_state_ && state_ != last_task_state_) {
+      if (state_ != agc_msgs::msg::AgcTaskState::GROUND_APPROACH) {
+        clearCommittedPath();
+        anchor_suspend_ = true;
+      } else {
+        // 进入可规划态：从当前位姿重算，不复用上一 episode 的路径。
+        force_replan_ = true;
+        failed_attempts_ = 0;        // 新 episode 的失败计数独立
+        replan_requested_ = false;   // 上一 episode 的恢复请求不得跨 episode 生效
+      }
+      last_task_state_ = state_;
+    }
 
     // ---- 输入前置：任一不满足就**不发**（不重发旧路径刷新 stamp）----
     //
@@ -440,19 +627,25 @@ private:
     // ---- 已到位：发布退化但合法的 2 点同点路径 ----
     const double dist_to_goal = std::hypot(goal_x_ - car_x_, goal_y_ - car_y_);
     if (dist_to_goal <= goal_tol_m_) {
+      anchor_mode_ = "skipped";
+      anchor_reject_ = "arrived";
       publishDegeneratePath();
       planned_goal_x_ = goal_x_;
       planned_goal_y_ = goal_y_;
       planned_car_x_ = car_x_;
       planned_car_y_ = car_y_;
       planned_signature_ = planner::computeMapSignature(gridView());
-      last_plan_s_ = now_s;
+      clearCommittedPath();          // 退化路径没有可复用前缀
       have_plan_ = true;
+      last_commit_s_ = now_s;
+      last_attempt_s_ = now_s;
+      last_attempt_ok_ = true;
+      last_plan_wall_ms_ = 0.0;
       publishStatus(nullptr, "arrived");
       return;
     }
 
-    // ---- 规划（单线程内同步；墙钟预算由参数硬约束）----
+    // ---- 规划快照（当前位姿为 start；锚点模式会另建一份以锚点为 start 的快照）----
     planner::PlannerSnapshot snap;
     snap.grid = gridView();
     snap.start.x = car_x_;
@@ -471,8 +664,104 @@ private:
     snap.start_speed = car_speed_;
     snap.replan_reason = replan_reason_;
 
-    const planner::PathResult result = planner_->plan(snap);
-    last_plan_s_ = now_s;
+    // ---- 连续锚点（A1/A2；默认关闭）----
+    anchor_mode_ = "off";
+    anchor_reject_.clear();
+    anchor_ahead_m_ = 0.0;
+    anchor_bridge_m_ = 0.0;
+    anchor_seam_jump_rad_ = 0.0;
+    anchor_lateral_m_ = 0.0;
+    // 锚点失败后的迟滞：只在**几何前提变了**（首规划 / 目标变 / 近场阻挡 / 超龄）
+    // 时才重新尝试；避免每次周期刷新都多跑一次注定失败的搜索。
+    if (anchor_suspend_ &&
+      (replan_reason_ == "first_goal" || replan_reason_ == "goal_moved" ||
+      replan_reason_ == "map_blocked_changed" || replan_reason_ == "path_age"))
+    {
+      anchor_suspend_ = false;
+    }
+    const AnchorAttempt anchor = prepareAnchor(snap.grid, now_s);
+    anchor_ahead_m_ = anchor.ahead_m;
+    anchor_lateral_m_ = anchor.lateral_m;
+
+    const auto t_begin = std::chrono::steady_clock::now();
+    planner::PathResult result;
+    bool anchor_plan_failed = false;
+    if (anchor.ok) {
+      planner::PlannerSnapshot anchor_snap = snap;
+      anchor_snap.start = anchor.anchor;
+      // 后缀的起速**不套用当前车速**：旧前缀的剖面不进入 Path，锚点处的切向速度
+      // 无法如实给出，取 0（保守）。整条拼接路径的可行性由下面的复核按真实车速判定。
+      anchor_snap.start_speed = 0.0;
+      anchor_snap.replan_reason = replan_reason_ + "+anchor";
+      result = planner_->plan(anchor_snap);
+      if (result.success) {
+        const planner::PathAssembly asm_res = planner::assemblePath(
+          committed_path_, committed_arcs_, anchor.s_car, anchor.s_anchor, result.poses,
+          replan_anchor_bridge_step_m_, params_.seam_heading_tol_rad);
+        anchor_bridge_m_ = asm_res.bridge_length_m;
+        anchor_seam_jump_rad_ = asm_res.seam_heading_jump_rad;
+        if (!asm_res.ok) {
+          anchor_reject_ = asm_res.reject;
+        } else {
+          // 拼接路径必须走**与规划器相同**的发布前复核（footprint / 走廊 / 曲率 /
+          // 时间参数化按真实车速），而不是在节点里另写一套更松的检查。
+          const auto val = planner::HybridAstarSe2Planner::validatePath(snap, asm_res.poses);
+          if (val.ok) {
+            result.poses = asm_res.poses;
+            result.curvature = val.curvature;
+            result.speed_profile = val.time_param.profile;
+            result.clearance_min_m = val.clearance_min;
+            result.max_curvature = val.time_param.max_curvature;
+            result.max_linear_accel = val.time_param.max_linear_accel;
+            result.max_linear_decel = val.time_param.max_linear_decel;
+            result.max_angular_accel = val.time_param.max_angular_accel;
+            result.max_angular_velocity = val.time_param.max_angular_velocity;
+            result.final_path_points = static_cast<int>(asm_res.poses.size());
+            result.path_length_m = pathLengthOf(asm_res.poses);
+            result.detail += "; anchored bridge";
+            anchor_mode_ = "accepted";
+          } else {
+            anchor_reject_ = "assembled_invalid: " + val.detail;
+          }
+        }
+      } else {
+        anchor_reject_ = std::string("suffix_") + planner::toString(result.failure);
+      }
+      if (anchor_mode_ != "accepted") {
+        anchor_mode_ = "rejected";
+        anchor_plan_failed = true;
+        // 本世代不再锚定：下一次从当前位姿重算（拼接失败不得发布半成品）。
+        anchor_suspend_ = true;
+      }
+    } else {
+      // 锚点未启用 / 未满足条件：按现行口径从当前位姿规划（不改原有行为）。
+      result = planner_->plan(snap);
+    }
+
+    if (anchor_plan_failed) {
+      // 回退**共用**本次请求的总预算（不连跑两个完整搜索）。
+      const double total_budget =
+        params_.search_time_budget_s + params_.optimization_time_budget_s;
+      const double spent = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t_begin).count();
+      const double remaining = total_budget - spent;
+      if (remaining > 0.05) {
+        planner::PlannerSnapshot fb = snap;
+        fb.params.search_time_budget_s = remaining;
+        fb.params.optimization_time_budget_s = 0.0;
+        fb.replan_reason = replan_reason_ + "+fallback";
+        result = planner_->plan(fb);
+      } else {
+        result.success = false;
+        result.failure = planner::PlanFailure::kSearchTimeout;
+        result.detail = "anchor rejected and fallback budget exhausted";
+      }
+    }
+
+    last_plan_wall_ms_ = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - t_begin).count() * 1e3;
+    last_attempt_s_ = now_s;
+    last_attempt_ok_ = result.success;
 
     if (!result.success) {
       // 规划失败 → **不发布**（ADR-0013）。由消费侧 `path.max_age_s` 过期门零速。
@@ -481,14 +770,15 @@ private:
       // "规划器失败"伪装成"有路径"，同时污染 `goal_consistency` 语义。
       // 真正该做的事在**搜索层**：`kBestApproach` 兜底会把车推到离 goal 最近的
       // **真实可通行节点**（见 kinodynamic_search.hpp），失败时才有真实路径可用。
-      have_plan_ = false;
       ++consecutive_failures_;
+      ++failed_attempts_;
       publishStatus(&result, replan_reason_);
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 2000,
-        "规划失败 %s（%s）expanded=%d %.0fms 连续失败=%d",
+        "规划失败 %s（%s）expanded=%d %.0fms 连续失败=%d anchor=%s/%s",
         planner::toString(result.failure), result.detail.c_str(),
-        result.expanded_nodes, result.planning_time_s * 1e3, consecutive_failures_);
+        result.expanded_nodes, result.planning_time_s * 1e3, consecutive_failures_,
+        anchor_mode_.c_str(), anchor_reject_.c_str());
       return;
     }
 
@@ -498,14 +788,15 @@ private:
     planned_car_x_ = car_x_;
     planned_car_y_ = car_y_;
     planned_signature_ = planner::computeMapSignature(gridView());
-    have_plan_ = true;
+    commitPath(result.poses, now_s);
     consecutive_failures_ = 0;
     publishStatus(&result, replan_reason_);
 
     RCLCPP_INFO(
       get_logger(),
       "规划成功 %s：%d 点（搜索 %d）%.1f m，%.0f ms，expanded=%d，"
-      "离障 %.2f m，最大曲率 %.3f，optimization=%s(%d 次, %.0f ms)，reason=%s",
+      "离障 %.2f m，最大曲率 %.3f，optimization=%s(%d 次, %.0f ms)，reason=%s，"
+      "anchor=%s/%s bridge=%.2fm seam=%.3frad rev=%d",
       planner::toString(result.outcome), result.final_path_points,
       result.raw_path_points, result.path_length_m, result.planning_time_s * 1e3,
       result.expanded_nodes,
@@ -514,7 +805,9 @@ private:
       result.optimization_stopped_reason.empty() ? "-" :
       result.optimization_stopped_reason.c_str(),
       result.optimization_iterations, result.optimization_time_s * 1e3,
-      replan_reason_.c_str());
+      replan_reason_.c_str(),
+      anchor_mode_.c_str(), anchor_reject_.empty() ? "-" : anchor_reject_.c_str(),
+      anchor_bridge_m_, anchor_seam_jump_rad_, path_version_);
   }
 
   // 前置拒绝的原因变化时才打一条（20 Hz 下不刷屏，但转变可见）。
@@ -581,7 +874,8 @@ private:
       json += ",\"raw_path_points\":" + std::to_string(result->raw_path_points);
       json += ",\"final_path_points\":" + std::to_string(result->final_path_points);
       json += ",\"path_length_m\":" + std::to_string(result->path_length_m);
-      json += ",\"clearance_min_m\":" + std::to_string(result->clearance_min_m);
+      // `inf` 不是合法 JSON：无阻挡时应为 null（fmt 对非有限值给 null）。
+      json += ",\"clearance_min_m\":" + planner::fmt(result->clearance_min_m);
       json += ",\"max_curvature\":" + std::to_string(result->max_curvature);
       json += ",\"max_linear_accel\":" + std::to_string(result->max_linear_accel);
       json += ",\"max_linear_decel\":" + std::to_string(result->max_linear_decel);
@@ -602,6 +896,21 @@ private:
     json += ",\"replan_reason\":\"" + escapeJson(reason) + "\"";
     json += ",\"start_speed_mps\":" + std::to_string(car_speed_);
     json += ",\"consecutive_failures\":" + std::to_string(consecutive_failures_);
+    // 连续失败之外的**累计失败次数**与最近一次恢复请求（供恢复 FSM/回放对账）。
+    json += ",\"failed_attempts\":" + std::to_string(failed_attempts_);
+    json += ",\"replan_requests\":" + std::to_string(replan_requests_);
+    json += ",\"last_replan_request\":\"" + escapeJson(last_replan_request_) + "\"";
+    // 连续锚点：请求 / 接受 / 拒绝 + 拒绝原因 + 桥段与接缝事实（非命令型诊断）。
+    json += ",\"path_revision\":" + std::to_string(path_version_);
+    json += ",\"anchor_mode\":\"" + escapeJson(anchor_mode_) + "\"";
+    json += ",\"anchor_reject\":\"" + escapeJson(anchor_reject_) + "\"";
+    json += ",\"anchor_ahead_m\":" + planner::fmt(anchor_ahead_m_);
+    json += ",\"anchor_bridge_m\":" + planner::fmt(anchor_bridge_m_);
+    json += ",\"anchor_seam_jump_rad\":" + planner::fmt(anchor_seam_jump_rad_);
+    json += ",\"anchor_lateral_m\":" + planner::fmt(anchor_lateral_m_);
+    json += ",\"plan_wall_ms\":" + planner::fmt(last_plan_wall_ms_);
+    json += ",\"anchor_suspended\":" +
+      std::string(anchor_suspend_ ? "true" : "false");
     json += ",\"map_signature\":\"" +
       planner::blockedSignature(gridView()) + "\"";
     json += "}";
@@ -634,6 +943,7 @@ private:
   // ---- 话题 ----
   std::string map_topic_, map_valid_topic_, odom_topic_, odom_valid_topic_;
   std::string goal_topic_, goal_info_topic_, state_topic_, path_topic_, status_topic_;
+  std::string replan_request_topic_;
   std::string world_frame_;
 
   // ---- 时序 ----
@@ -644,6 +954,21 @@ private:
   double goal_tol_m_{0.3};
   // goal 投影搜索半径（m）；0 = 关闭。见 projectGoalToPassable 的注释与 ADR-0013。
   double goal_projection_max_m_{3.0};
+
+  // ---- 重规划连续锚点（A 节；默认关闭）----
+  bool replan_anchor_enabled_{false};
+  double replan_anchor_ahead_m_{2.0};
+  double replan_anchor_min_remaining_m_{3.0};
+  double replan_anchor_max_lateral_error_m_{0.35};
+  double replan_anchor_max_heading_error_rad_{1.2};
+  double replan_anchor_bridge_step_m_{0.1};
+  bool replan_anchor_adaptive_{false};
+  double replan_anchor_tau_s_{0.5};
+  double replan_anchor_margin_m_{0.5};
+  double replan_anchor_min_m_{1.0};
+  double replan_anchor_max_m_{3.0};
+  double replan_track_back_m_{1.0};
+  double replan_track_fwd_m_{6.0};
 
   // ---- 输入缓存 ----
   std::vector<int8_t> map_data_;
@@ -669,12 +994,33 @@ private:
   double planned_goal_x_{0.0}, planned_goal_y_{0.0};
   double planned_car_x_{0.0}, planned_car_y_{0.0};
   planner::MapSignature planned_signature_;
-  double last_plan_s_{0.0};
+  // 提交（上一次成功发布）与尝试（每一次规划请求）分开：失败不得刷新已提交路径的寿命。
+  double last_commit_s_{0.0};
+  double last_attempt_s_{0.0};
+  bool last_attempt_ok_{false};
+  int path_version_{0};
   bool have_plan_{false};
   bool force_replan_{false};
   int consecutive_failures_{0};
+  int failed_attempts_{0};          // 累计失败尝试（按 episode 清零）
+  int replan_requests_{0};          // 收到的非命令型重算请求数（含过期/重复）
+  bool replan_requested_{false};
+  std::string last_replan_request_;
   std::string replan_reason_{"first_goal"};
   std::string last_blocked_reason_;
+
+  // ---- 旧路径前缀与锚点状态 ----
+  std::vector<planner::Pose2D> committed_path_;
+  planner::ArcLengthTable committed_arcs_;
+  double path_progress_s_{0.0};
+  bool has_progress_{false};
+  bool anchor_suspend_{false};
+  std::string anchor_mode_{"off"};
+  std::string anchor_reject_;
+  double anchor_ahead_m_{0.0}, anchor_bridge_m_{0.0};
+  double anchor_seam_jump_rad_{0.0}, anchor_lateral_m_{0.0};
+  double last_plan_wall_ms_{0.0};   // 本次请求**总**墙钟（含锚点拼接与复核）
+  uint8_t last_task_state_{agc_msgs::msg::AgcTaskState::IDLE};
 
   planner::PlannerParams params_;
   planner::IPlanner::Ptr planner_;
@@ -688,6 +1034,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr goal_info_sub_;
   rclcpp::Subscription<agc_msgs::msg::AgcTaskState>::SharedPtr state_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr replan_request_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 

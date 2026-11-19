@@ -1,0 +1,313 @@
+// 连续锚点纯工具单测（path_continuity）：投影 / 限界 / 锚点 / 拼接 / 桥段复核。
+// 全部合成小图，不启 ROS、不启仿真。
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "agc_ground/occupancy_grid_view.hpp"
+#include "agc_ground/path_continuity.hpp"
+#include "agc_ground/planner_types.hpp"
+#include "agc_ground/spline_optimizer_2d.hpp"
+
+namespace agc_ground
+{
+namespace planner
+{
+namespace
+{
+
+constexpr int kDim = 16;
+constexpr double kRes = 0.5;
+constexpr double kOrigin = -4.0;
+
+struct Grid
+{
+  std::vector<int8_t> cells =
+    std::vector<int8_t>(static_cast<size_t>(kDim) * static_cast<size_t>(kDim), 0);
+
+  void setWorld(double x, double y, int v)
+  {
+    const int ix = static_cast<int>(std::floor((x - kOrigin) / kRes));
+    const int iy = static_cast<int>(std::floor((y - kOrigin) / kRes));
+    if (ix < 0 || iy < 0 || ix >= kDim || iy >= kDim) {return;}
+    cells[static_cast<size_t>(iy) * kDim + ix] = static_cast<int8_t>(v);
+  }
+
+  GridView view() const
+  {
+    GridView g;
+    g.cells = cells.data();
+    g.width = kDim;
+    g.height = kDim;
+    g.resolution = kRes;
+    g.origin_x = kOrigin;
+    g.origin_y = kOrigin;
+    g.frame = "world";
+    g.stamp_s = 1.0;
+    return g;
+  }
+};
+
+Pose2D P(double x, double y, double yaw)
+{
+  Pose2D p;
+  p.x = x;
+  p.y = y;
+  p.yaw = yaw;
+  return p;
+}
+
+std::vector<Pose2D> straightPath(double x0, double y0, double x1, double y1, double step)
+{
+  std::vector<Pose2D> out;
+  const double len = std::hypot(x1 - x0, y1 - y0);
+  const double yaw = std::atan2(y1 - y0, x1 - x0);
+  const int n = std::max(1, static_cast<int>(std::ceil(len / step)));
+  for (int i = 0; i <= n; ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(n);
+    out.push_back(P(x0 + t * (x1 - x0), y0 + t * (y1 - y0), yaw));
+  }
+  return out;
+}
+
+// 1. 投影到**线段**：不是最近离散点；横向误差如实给出。
+TEST(PathContinuity, ProjectionOnSegment)
+{
+  const std::vector<Pose2D> path = straightPath(0.0, 0.0, 10.0, 0.0, 1.0);
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+  ASSERT_NEAR(arcs.length, 10.0, 1e-9);
+
+  ProjectionOptions opt;
+  opt.max_lateral_error_m = 0.35;
+  opt.max_heading_error_rad = 1.2;
+  PathProjection pr = projectOntoPath(path, arcs, P(2.4, 0.2, 0.0), opt);
+  ASSERT_TRUE(pr.valid);
+  EXPECT_NEAR(pr.s, 2.4, 1e-9);          // 线段插值：不是 2.0 或 3.0 的离散点
+  EXPECT_NEAR(pr.pose_on_path.x, 2.4, 1e-9);
+  EXPECT_NEAR(pr.lateral_error_m, 0.2, 1e-9);
+  EXPECT_NEAR(pr.remaining_m, 7.6, 1e-9);
+
+  // 横向超限：拒绝，且如实给出原因（不是「无候选」）。
+  PathProjection far = projectOntoPath(path, arcs, P(2.4, 0.9, 0.0), opt);
+  EXPECT_FALSE(far.valid);
+  EXPECT_EQ(far.reject_reason, "lateral");
+
+  // 航向反向（折返支路）：拒绝。
+  PathProjection reversed = projectOntoPath(path, arcs, P(2.4, 0.0, M_PI), opt);
+  EXPECT_FALSE(reversed.valid);
+  EXPECT_EQ(reversed.reject_reason, "heading");
+}
+
+// 2. 限界搜索：远离上一进度的折返段不能被选成「最近点」。
+TEST(PathContinuity, ProjectionBoundedWindowRejectsParallelBranch)
+{
+  // U 形绕行：回程车道与去程平行（航向相同），所以**航向过滤排除不了它**。
+  std::vector<Pose2D> path;
+  for (const Pose2D & p : straightPath(0.0, 0.0, 5.0, 0.0, 1.0)) {path.push_back(p);}
+  for (const Pose2D & p : straightPath(5.0, 0.0, 5.0, 1.0, 0.5)) {path.push_back(p);}
+  for (const Pose2D & p : straightPath(5.0, 1.0, 0.0, 1.0, 1.0)) {path.push_back(p);}
+  for (const Pose2D & p : straightPath(0.0, 1.0, 0.0, 0.15, 0.85)) {path.push_back(p);}
+  for (const Pose2D & p : straightPath(0.0, 0.15, 6.0, 0.15, 1.0)) {path.push_back(p);}
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+
+  // 无界搜索：回程车道离车 0.05 m，去程 0.10 m → 选中**错误支路**（同航向，排除不了）。
+  ProjectionOptions unbounded;
+  unbounded.max_lateral_error_m = 0.35;
+  unbounded.max_heading_error_rad = 0.2;
+  const PathProjection loose = projectOntoPath(path, arcs, P(2.0, 0.1, 0.0), unbounded);
+  ASSERT_TRUE(loose.valid) << loose.reject_reason;
+  EXPECT_GT(loose.s, 12.0);
+
+  // 限界到上一进度附近：选中正确支路（s≈2），不跳到回程车道。
+  ProjectionOptions bounded;
+  bounded.bounded = true;
+  bounded.s_hint = 2.0;
+  bounded.back_m = 0.5;
+  bounded.forward_m = 0.5;
+  bounded.max_lateral_error_m = 0.35;
+  bounded.max_heading_error_rad = 0.2;
+  const PathProjection br = projectOntoPath(path, arcs, P(2.0, 0.1, 0.0), bounded);
+  ASSERT_TRUE(br.valid) << br.reject_reason;
+  EXPECT_NEAR(br.s, 2.0, 1e-9);
+  EXPECT_LT(br.lateral_error_m, 0.15);
+
+  // 进度提示滞后（车已越过窗口）时不得把远处的段拉进来：如实按窗口报拒绝。
+  ProjectionOptions stale = bounded;
+  stale.s_hint = 0.2;
+  stale.back_m = 0.1;
+  stale.forward_m = 0.1;
+  const PathProjection lag = projectOntoPath(path, arcs, P(2.0, 0.1, 0.0), stale);
+  EXPECT_FALSE(lag.valid);
+  EXPECT_EQ(lag.reject_reason, "lateral");
+}
+
+// 3. 锚点插值：s_anchor = s_car + ahead，位姿取切线；剩余路径不足即拒绝。
+TEST(PathContinuity, AnchorInterpolationAndRemainingGate)
+{
+  const std::vector<Pose2D> path = straightPath(5.0, 0.0, 0.0, 3.0, 0.5);
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+
+  ProjectionOptions opt;
+  opt.max_heading_error_rad = 1.2;
+  const PathProjection pr = projectOntoPath(path, arcs, P(3.5, 0.9, std::atan2(3.0, -5.0)), opt);
+  ASSERT_TRUE(pr.valid);
+
+  const AnchorDecision ok = selectAnchor(path, arcs, pr, 1.5, 1.0);
+  ASSERT_TRUE(ok.ok) << ok.reject;
+  EXPECT_NEAR(ok.s_anchor, pr.s + 1.5, 1e-9);
+  EXPECT_NEAR(ok.anchor.x, path.front().x + (pr.s + 1.5) * std::cos(pr.pose_on_path.yaw), 1e-6);
+  EXPECT_NEAR(ok.anchor.yaw, pr.pose_on_path.yaw, 1e-9);
+
+  // 剩余路径太短 → 不硬凑提前量。
+  const AnchorDecision too_far = selectAnchor(path, arcs, pr, 100.0, 1.0);
+  EXPECT_FALSE(too_far.ok);
+  EXPECT_EQ(too_far.reject, "remaining");
+}
+
+// 4. 未执行的原地旋转是硬屏障：锚点不得跨过它。
+TEST(PathContinuity, RotationBarrierBlocksAnchor)
+{
+  std::vector<Pose2D> path;
+  for (const Pose2D & p : straightPath(0.0, 0.0, 3.0, 0.0, 1.0)) {path.push_back(p);}
+  path.back().yaw = 0.0;
+  path.push_back(P(3.0, 0.0, 1.2));       // 原地旋转：位置不变、航向变
+  path.push_back(P(3.0, 1.0, 1.2));
+  path.push_back(P(3.0, 2.0, 1.2));
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+
+  ProjectionOptions opt;
+  opt.max_heading_error_rad = 0.2;
+  const PathProjection pr = projectOntoPath(path, arcs, P(1.0, 0.0, 0.0), opt);
+  ASSERT_TRUE(pr.valid);
+  EXPECT_NEAR(pr.s, 1.0, 1e-9);
+
+  const AnchorDecision across = selectAnchor(path, arcs, pr, 2.5, 0.5);
+  EXPECT_FALSE(across.ok);
+  EXPECT_EQ(across.reject, "rotation_barrier");
+
+  const AnchorDecision before = selectAnchor(path, arcs, pr, 1.5, 0.5);
+  EXPECT_TRUE(before.ok) << before.reject;
+
+  // 车正好停在旋转点上：边界取闭，同样不得锚定（先转完再谈前缀）。
+  PathProjection at_barrier = pr;
+  at_barrier.s = 3.0;
+  at_barrier.pose_on_path = P(3.0, 0.0, 1.2);
+  const AnchorDecision at = selectAnchor(path, arcs, at_barrier, 1.0, 0.5);
+  EXPECT_FALSE(at.ok);
+  EXPECT_EQ(at.reject, "rotation_barrier");
+}
+
+// 5. 前缀提取：端点精确、点距均匀、原地旋转点原样保留。
+TEST(PathContinuity, ExtractKeepsRotationAndResamples)
+{
+  std::vector<Pose2D> path;
+  for (const Pose2D & p : straightPath(0.0, 0.0, 2.0, 0.0, 0.1)) {path.push_back(p);}
+  for (int i = 1; i <= 3; ++i) {
+    path.push_back(P(2.0, 0.0, 0.35 * static_cast<double>(i)));   // 旋转点
+  }
+  for (const Pose2D & p : straightPath(2.0, 0.0, 2.0, 3.0, 0.1)) {path.push_back(p);}
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+
+  const std::vector<Pose2D> sub = extractByArcLength(path, arcs, 0.5, 1.5, 0.1);
+  ASSERT_GE(sub.size(), 2u);
+  EXPECT_NEAR(std::hypot(sub.front().x, sub.front().y), 0.5, 1e-6);
+  EXPECT_NEAR(sub.front().x, 0.5, 1e-6);
+  EXPECT_NEAR(sub.front().y, 0.0, 1e-6);
+  EXPECT_NEAR(std::hypot(sub.back().x - 1.5, sub.back().y), 0.0, 1e-6);
+
+  // 跨越旋转点：旋转点必须在提取结果里（否则一次转向被抹掉）。
+  const std::vector<Pose2D> across = extractByArcLength(path, arcs, 1.5, 2.5, 0.1);
+  ASSERT_GE(across.size(), 2u);
+  bool has_rotation = false;
+  for (size_t i = 0; i + 1 < across.size(); ++i) {
+    const double ds = std::hypot(
+      across[i + 1].x - across[i].x, across[i + 1].y - across[i].y);
+    if (ds < 1e-6 && std::fabs(normalizeAngle(across[i + 1].yaw - across[i].yaw)) > 1e-3) {
+      has_rotation = true;
+    }
+  }
+  EXPECT_TRUE(has_rotation);
+}
+
+// 6. 拼接：桥段 + 后缀，去重、接缝连续、锚点不匹配 / 接缝跳变即拒绝。
+TEST(PathContinuity, AssembleBridgeAndSuffix)
+{
+  const std::vector<Pose2D> prefix = straightPath(0.0, 0.0, 10.0, 0.0, 0.25);
+  const ArcLengthTable arcs = buildArcLengthTable(prefix);
+  const std::vector<Pose2D> suffix = straightPath(3.0, 0.0, 3.5, 0.0, 0.25);
+
+  const PathAssembly a = assemblePath(prefix, arcs, 1.0, 3.0, suffix, 0.1, 0.15);
+  ASSERT_TRUE(a.ok) << a.reject;
+  EXPECT_NEAR(a.bridge_length_m, 2.0, 1e-9);
+  EXPECT_NEAR(a.seam_heading_jump_rad, 0.0, 1e-9);
+  EXPECT_NEAR(a.poses.front().x, 1.0, 1e-6);
+  EXPECT_NEAR(a.poses.back().x, 3.5, 1e-6);
+  // 首点必须是车附近的投影点，而不是锚点（禁止裸 suffix）。
+  EXPECT_NEAR(a.poses.front().x, 1.0, 1e-6);
+
+  // 接缝航向跳变（后缀拐 90°）→ 拒绝，不发布半成品。
+  const std::vector<Pose2D> turned = straightPath(3.0, 0.0, 3.0, 0.5, 0.25);
+  const PathAssembly bad = assemblePath(prefix, arcs, 1.0, 3.0, turned, 0.1, 0.15);
+  EXPECT_FALSE(bad.ok);
+  EXPECT_EQ(bad.reject, "seam_heading");
+
+  // 后缀首点与锚点不一致 → 拒绝（不能靠一段 XY 直线补洞）。
+  const std::vector<Pose2D> shifted = straightPath(3.5, 0.0, 3.8, 0.0, 0.25);
+  const PathAssembly gap = assemblePath(prefix, arcs, 1.0, 3.0, shifted, 0.1, 0.15);
+  EXPECT_FALSE(gap.ok);
+  EXPECT_EQ(gap.reject, "anchor_mismatch");
+
+  // 锚点未超过起点 → 桥段为空。
+  const PathAssembly empty = assemblePath(prefix, arcs, 3.0, 3.0, suffix, 0.1, 0.15);
+  EXPECT_FALSE(empty.ok);
+  EXPECT_EQ(empty.reject, "bridge_too_short");
+}
+
+// 7. 桥段复核区分「阻挡 / 未知」：两者都拒绝，但归因不同（A1：复核必须可解释）。
+TEST(PathContinuity, BridgeSweepClassification)
+{
+  Grid grid;
+  grid.setWorld(2.05, 0.05, 100);   // 真占据
+  const std::vector<Pose2D> poses{P(2.0, 0.0, 0.0)};
+  const SweepReport blocked = classifySweep(grid.view(), poses, 0.2, 0.15, 0.0);
+  EXPECT_FALSE(blocked.ok());
+  EXPECT_EQ(blocked.worst, SweepBand::kBlocked);
+  EXPECT_EQ(blocked.pose_index, 0);
+
+  Grid unknown;
+  unknown.setWorld(2.05, 0.05, -1);
+  const SweepReport unk = classifySweep(unknown.view(), poses, 0.2, 0.15, 0.0);
+  EXPECT_FALSE(unk.ok());
+  EXPECT_EQ(unk.worst, SweepBand::kUnknown);
+
+  Grid free;
+  const SweepReport ok = classifySweep(free.view(), poses, 0.2, 0.15, 0.0);
+  EXPECT_TRUE(ok.ok());
+  EXPECT_EQ(ok.worst, SweepBand::kFree);
+
+  // 没有地图 = 无法证明安全（失败方向与 footprintCollides 一致）。
+  GridView bad;
+  const SweepReport no_map = classifySweep(bad, poses, 0.2, 0.15, 0.0);
+  EXPECT_FALSE(no_map.ok());
+  EXPECT_EQ(no_map.worst, SweepBand::kUnknown);
+}
+
+// 8. 同一输入重复调用必须给出相同结果（可回放 / 可对拍）。
+TEST(PathContinuity, Deterministic)
+{
+  const std::vector<Pose2D> path = straightPath(0.0, 0.0, 8.0, 0.0, 0.25);
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+  ProjectionOptions opt;
+  const PathProjection a = projectOntoPath(path, arcs, P(2.0, 0.1, 0.0), opt);
+  const PathProjection b = projectOntoPath(path, arcs, P(2.0, 0.1, 0.0), opt);
+  ASSERT_TRUE(a.valid && b.valid);
+  EXPECT_DOUBLE_EQ(a.s, b.s);
+  EXPECT_DOUBLE_EQ(a.lateral_error_m, b.lateral_error_m);
+}
+
+}  // namespace
+}  // namespace planner
+}  // namespace agc_ground
