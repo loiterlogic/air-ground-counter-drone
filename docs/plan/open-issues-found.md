@@ -141,6 +141,25 @@
 
 **待查**：`--map` 是否应能从 run 的 `config/` 自动推断，或在两者不匹配时直接报错退出（当前静默给出无意义数字）。
 
+### I-14｜`dense_map` 与 `yard` 的 GUI 截图静态区域完全相同（已复现，未定位）
+
+两次独立 run 的 `world_map` 分别确为 `yard` / `dense_map`（`scene_manifest.json` 与 launch 日志一致），但 GUI 取帧（`scripts/demo/gui_capture.py`，Gazebo `Screenshot` 插件，固定正俯视 118 m）得到的两张图：
+
+| 量 | 结果 |
+|---|---|
+| 像素差异 | **848 / 791112（0.1%）**，散布全图、不成片 |
+| 中心区 400×400 的 mean/std/min/max | **逐项相等** |
+
+`dense_map` 有 486 个障碍（高 0.6–3.0 m），`yard` 有 42 个；在 118 m 正俯视下前者本应铺满画面。
+
+**待查**：`--map` 已透传（`world_map=yard` / `world_map=dense_map` 均出现在日志），怀疑点依次是 ① `world_bringup` 的 SDF 生成是否按实际 `world_map` 重读几何；② gz 实际加载的 `/tmp/agc_world_static_obstacles_*.sdf` 是否与参数一致；③ `Screenshot` 插件取的是否为同一渲染目标。定位前 `dense_map` 的视觉基线**不得**宣称已验收。
+
+### I-15｜GUI 取帧要求非 headless 形态，且整链时长决定采集窗口
+
+`run_demo.sh` 默认形态带 GUI（`gz_args` 不含 `-s`）；加 `--headless` 后 `Screenshot` 服务不存在，取帧必然失败（服务清单 0 条）。此外 `s04` 这类场景整链只跑约 150 s，而采集脚本等待 170–190 s 会**错过整链**。
+
+**待查**：采集脚本与整链的时序耦合应显式化（例如以 `/gui/screenshot` 服务就绪为触发条件，而不是固定 sleep）。
+
 <a id="exit"></a>
 ## 出口判据
 
