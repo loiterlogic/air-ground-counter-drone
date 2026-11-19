@@ -17,6 +17,7 @@
 |---|---|---|
 | `gui-run` / `gui-verify` | GUI 观测 | 帧数/时长 |
 | `s18-run2` | 速度体制对照 | 包络 |
+| `s19-irregular` | `irregular` 机体峰值实测 | `traj-s19.csv`（机体真值 30 Hz，巡游段水平峰值 0.564 / 0.622 m/s） |
 | `render-test-software` | 渲染回退 | 不作为结论证据 |
 
 场景、种子与参数范围见各 run 的 `config/`（若有）、`console.log` 与 ADR-0031。
@@ -26,6 +27,7 @@
 - GUI 证据：`<run>/shot-*.png`、`gui-ledger.txt`、`start-time.txt` / `end-time.txt`。
 - 运行日志：`<run>/capture.log` / `console.log`。
 - 速度体制与包络定义见 ADR-0031。
+- `s19-irregular/traj-s19.csv`：目标机真值位姿（`t` 为墙钟 epoch 秒、30 Hz）。峰值速度用**中心差分**在**巡游段**（`z > 0.9·z_max`）上算——爬升段会被算成"速度"，必须切掉。
 
 ## 结论
 
