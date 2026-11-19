@@ -53,7 +53,9 @@ def test_diagnostics_do_not_participate_in_verdict():
             # 故意给一组很糟的纯诊断量：若它影响判定，下面会 FAIL
             'exit_p99': 9999, 'enter_p99': 9999,
             'churn_ratio_p50': 1.0, 'exit_dist_p90': 99, 'edge_frac_p50': 1.0}
-    # 主判据三条给"通过"值 —— 它们**是**判据，不是诊断量
+    # 主判据两条给"通过"值 —— 它们**是**判据，不是诊断量。
+    # `set_iou_p50` 已于 2026-11-19 降为诊断（用户裁定）：整幅 occupied 集合
+    # 被所有障碍的边界格一起翻滚稀释，与实例口径结论不一致。
     main = {'set_iou_p50': 0.99, 'boundary_jitter_p90_m': 0.0,
             'instance_drift_p50_m': 0.0}
     v = pq._verdict(spatial, stab, main)
@@ -61,12 +63,13 @@ def test_diagnostics_do_not_participate_in_verdict():
         assert key not in v, '纯诊断量 %s 不得进 verdict' % key
     # `delta_p99` 自 ADR-0042 起也是诊断（只数数量差，对平移一格不敏感）
     assert 'stability' not in v, '旧判据 delta_p99 已降为诊断，不得再进 verdict'
-    # 主判据三条必须在
-    assert {'set_iou', 'boundary_jitter', 'instance_drift'} <= set(v)
+    # 主判据两条必须在；`set_iou` 已降级，不得再进 verdict
+    assert {'boundary_jitter', 'instance_drift'} <= set(v)
+    assert v.get('set_iou') is None, 'set_iou 已降为诊断，不得给判定值'
 
 
 def test_main_stability_criteria_can_fail():
-    """主判据三条必须**各自可失败** —— 否则它们只是装饰。
+    """主判据两条必须**各自可失败** —— 否则它们只是装饰。
 
     逐条把一条推到不合格、其余保持合格，断言对应键为 False。
     这是"能红"验证：若某条实现写成了恒真，这里立刻红。
@@ -75,10 +78,12 @@ def test_main_stability_criteria_can_fail():
     stab = {'delta_p99': 0, 'shape_jitter_p95': 0.0}
     good = {'set_iou_p50': 0.99, 'boundary_jitter_p90_m': 0.0,
             'instance_drift_p50_m': 0.0}
-    assert all(pq._verdict(spatial, stab, good).values()), '全合格时必须全通过'
-    # ① 集合 IoU 不合格
+    assert all(v is not False for v in pq._verdict(spatial, stab, good).values()), \
+        '全合格时必须全通过'
+    # ① 集合 IoU **不再是判据**：推到不合格也不得改变判定
     bad = dict(good, set_iou_p50=0.10)
-    assert pq._verdict(spatial, stab, bad)['set_iou'] is False
+    assert pq._verdict(spatial, stab, bad)['set_iou'] is None, \
+        'set_iou 已降为诊断，不合格也不得进 verdict'
     # ② 边界抖动不合格
     bad = dict(good, boundary_jitter_p90_m=99.0)
     assert pq._verdict(spatial, stab, bad)['boundary_jitter'] is False
