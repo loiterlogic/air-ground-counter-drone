@@ -14,7 +14,15 @@ OccupancyGrid / Path / LaserScan / MarkerArray 是原生支持。分工：
 
 
 发布的 marker 全部**由配置文件派生**（经 `agc_sim/launch/world_map.py` 单一清单），
-不手写坐标；`/agc/viz/markers` 只读不参与任何决策。
+不手写坐标；`/agc/viz/markers`（动态）与 `/agc/viz/markers/static`（静态，latched）
+只读不参与任何决策。
+
+视觉分工（显示层级 + 色板 + 清理）：
+ * **Marker 色值只在本文件**（下方 `*_RGB` 常量），RViz 原生图层颜色只在
+   `agc_demo.rviz`；两处不复制。类别还靠线宽/明度/轮廓，灰度录屏可辨。
+ * 三机各**一个模型 marker**，不带箭头/文字（2026-11-08 用户裁定）；
+ * `car_path` 是**当前 episode 内**历史轨迹：episode 标识变化即清空并显式 DELETE
+   旧 `(car_path, 1)`，不拿"收到一条 odom"或时间倒退猜新回合。
 """
 import math
 import os
@@ -24,10 +32,19 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 
 from geometry_msgs.msg import Point
-from std_msgs.msg import ColorRGBA
+from std_msgs.msg import ColorRGBA, Int32
 from visualization_msgs.msg import Marker, MarkerArray
 from nav_msgs.msg import Odometry
 from agc_msgs.msg import TargetTrackArray
+
+
+# 语义色板（hex 候选，审图起点而非已批准参数；灰度下还要靠线宽/明度/轮廓）。
+CAR_RGB = (0.000, 0.435, 0.408)          # #006F68 地面车（深青）
+OWN_UAV_RGB = (0.318, 0.278, 0.557)      # #51478E 己方机
+TARGET_UAV_RGB = (0.667, 0.216, 0.275)   # #AA3746 目标机
+TRAIL_RGB = (0.392, 0.467, 0.518)        # #647784 历史轨迹（低饱和灰蓝）
+STATIC_RGB = (0.420, 0.471, 0.529)       # #6B7887 静态几何（浅灰底上的低对比冷灰）
+BOUNDARY_RGB = (0.243, 0.275, 0.314)     # #3E4650 作业区边界
 
 
 class VizMarkers(Node):
@@ -41,11 +58,26 @@ class VizMarkers(Node):
         self.frame = self.get_parameter('frame_id').value
         self.static = MarkerArray()
         self.dyn = MarkerArray()
+        self.car_path = []
+        self.car_pose = None
+        self.own_pose = None
+        # 上一 episode 身份（None = 尚未收到）；变化即清轨迹 + 显式 DELETE 旧 marker。
+        self.episode = None
+        # 过期/复位要显式删除的 (ns, id)：RViz 不会因"新消息里没有"而清旧点。
+        self._pending_deletes = []
+        self._target_ns = set()
         self._build_static()
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(MarkerArray, '/agc/viz/markers', latched)
+        # 静态层**单独** latched 发布器：动态消息不含静态 marker，混在一条流里时
+        # 晚订阅者只拿到最后一条动态样本，静态背景就丢了。
+        self.static_pub = self.create_publisher(
+            MarkerArray, '/agc/viz/markers/static', latched)
         self.create_subscription(TargetTrackArray, '/agc/targets', self.on_targets, 10)
+        # episode 身份 = task_manager 发布的 `/agc/task/episode`（ADR-0016：不用物理
+        # reset_epoch——reset 失败时它也会动）。仅作可视化边界，不参与决策。
+        self.create_subscription(Int32, '/agc/task/episode', self.on_episode, latched)
         # ** 用户裁定 **：障碍框层已整体退役。
         # 障碍**只以 `/agc/map` 栅格呈现**（RViz 的 Map display）——"车用的是什么就看到什么"。
         # 为什么删：框是"连通域的轴对齐外接矩形"，不是障碍本身
@@ -53,9 +85,6 @@ class VizMarkers(Node):
         # 而且它与栅格是**两份表示**，必须保持同源却永远对不齐。
         self.create_subscription(Odometry, '/agc/ground/odom', self.on_car_odom, 10)
         self.create_subscription(Odometry, '/agc/air/odom', self.on_own_odom, 10)
-        self.car_path = []
-        self.car_pose = None
-        self.own_pose = None
         # 静态层只在启动后 1 s 发一次（TRANSIENT_LOCAL 会保留给后订阅者），
         # 之后只发动态层 —— 278 个 marker 每秒重发是纯浪费。
         self._static_sent = False
@@ -111,8 +140,10 @@ class VizMarkers(Node):
                     m.pose.orientation.z = math.sin(yaw / 2.0)
                     m.pose.orientation.w = math.cos(yaw / 2.0)
                     m.scale.x, m.scale.y, m.scale.z = float(scale[0]), float(scale[1]), float(scale[2])
-                    # 静态几何退到背景：更冷更淡，让 /agc/map 栅格与三机更突出。
-                    m.color.r, m.color.g, m.color.b, m.color.a = 0.55, 0.62, 0.72, 0.28
+                    # 静态几何退到背景：冷灰、低 alpha（浅底上仍可辨但不与三机争注意力）。
+                    m.color.r, m.color.g, m.color.b = STATIC_RGB
+                    # 半透明障碍物（浅灰底上 0.30 太淡，0.45 仍能透出后方路径/网格）。
+                    m.color.a = 0.45
                     self.static.markers.append(m)
             wa = geom.get('work_area') or {}
             if wa:
@@ -122,7 +153,8 @@ class VizMarkers(Node):
                 m.header.frame_id = self.frame
                 m.ns = 'work_area'; m.id = 0; m.type = Marker.LINE_STRIP
                 m.action = Marker.ADD; m.scale.x = 0.15
-                m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.6, 1.0, 0.9
+                m.color.r, m.color.g, m.color.b = BOUNDARY_RGB
+                m.color.a = 0.65
                 for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)):
                     p = Point(); p.x, p.y, p.z = x, y, 0.1
                     m.points.append(p)
@@ -153,6 +185,32 @@ class VizMarkers(Node):
     def on_own_odom(self, msg):
         self.own_pose = msg.pose.pose
 
+    def on_episode(self, msg):
+        """episode 身份变化 = 新回合：清轨迹并排入旧 marker 的显式 DELETE。
+
+  依据是 task_manager 的 `/agc/task/episode`，不是"收到一条 odom"、也不是时间倒退：
+  后者在暂停/跳时/晚订阅时都会误判，而 episode 只在 start/reset 成功后递增。
+        """
+        if self.episode == msg.data:
+            return
+        first = self.episode is None
+        self.episode = msg.data
+        self.car_path = []
+        if first:
+            return
+        # 旧轨迹与旧目标必须显式删：RViz 不会因为新 MarkerArray 里没有就清掉。
+        self._pending_deletes.append(('car_path', 1))
+        for ns in sorted(self._target_ns):
+            self._pending_deletes.append((ns + '_body', 0))
+        self._target_ns.clear()
+
+    def _delete_marker(self, ns, mid):
+        m = Marker()
+        m.header.frame_id = self.frame
+        m.ns, m.id = ns, mid
+        m.action = Marker.DELETE
+        return m
+
     # ---- 三机外观：真实 mesh（，用户裁定「三机模型太丑」→「去掉字和箭头」）----
     # 用的都是**场景里正在渲染的同一批资产**，不新增第三方资产、不复制外部项目代码：
     # 车 = 本仓 Husky `base_link.stl`（与 Gazebo 里 agc_car 车体同一份，见第三方资产清单）
@@ -169,6 +227,8 @@ class VizMarkers(Node):
     # 只有几像素——那正是"看不见"的原始症状。**只影响 RViz 语义层，不碰 Gazebo 物理**。
     GROUND_MESH_SCALE = 2.0     # 车 → 约 1.6 m 长
     UAV_MESH_SCALE = 4.0        # 机 → 约 1.6 m 轴距
+    # 目标机比己方机大 1.18×：同款 x500 机身，灰度下靠**轮廓尺寸**作第二辨识手段。
+    TARGET_MESH_SCALE = 4.7
     # 回退几何体的尺寸（mesh 不可用时才用）。
     BODY_DOT = 1.20      # 机体位置球直径
 
@@ -190,15 +250,14 @@ class VizMarkers(Node):
         path = os.path.join(base, *self.UAV_MESH)
         return 'file://' + path if os.path.isfile(path) else None
 
-    def _body_markers(self, ns, pose, color, is_ground=False):
+    def _body_markers(self, ns, pose, color, is_ground=False, scale=None):
         """一台机体 = **一个模型**（车 Husky 车体 / 机 x500 机身），不带箭头与文字。
 
   2026-11-08 用户裁定：「去掉字和箭头就完美了」—— 上一版箭头 + 球 + 尾点 + 标签
   把模型盖住了，且标签压住机体。现在只画模型本身，位置/朝向全由 mesh 的位姿表达。
 
-  颜色**仍按三机辨识色给 mesh 上色**（车绿 / 己方机蓝 / 目标红）：
-  去掉箭头和标签后，己方机与目标都是同一款 x500 机身，若不染色就完全分不清是谁
-  （车是 Husky 底盘，外形本就不同）。这是**语义层**的辨识手段，不改变模型形状。
+  颜色按语义色板（车 #006F68 / 己方机 #51478E / 目标 #AA3746）：
+  己方机与目标同款 x500 机身，色相 + 明度 + 目标机稍大的轮廓共同区分。
 
   mesh 不可用时回退几何体（车 CUBE 带朝向 / 机扁球），保证任何环境下都看得见。
   各 marker 必须用不同 ns，否则 RViz 按 (ns, id) 唯一标识，会互相覆盖。
@@ -218,12 +277,11 @@ class VizMarkers(Node):
             # 否则 mesh 会"横着走"。机身在 SDF 里额外绕 Z 转了 π、抬 2.5 cm，照抄。
             body.type = Marker.MESH_RESOURCE
             body.pose.orientation = pose.orientation
-            s = self.GROUND_MESH_SCALE if is_ground else self.UAV_MESH_SCALE
+            s = scale or (self.GROUND_MESH_SCALE if is_ground else self.UAV_MESH_SCALE)
             body.scale.x = body.scale.y = body.scale.z = s
             body.mesh_resource = mesh_uri
-            # **不用**自带贴图：车身是深灰、机身是碳纤维，两者在深色背景上几乎看不出区别，
-            # 且无法表达"谁是我方/谁是目标"。改为用辨识色覆盖（mesh.color 在
-            # mesh_use_embedded_materials=false 时生效）。
+            # **不用**自带贴图：场景材质（车身深灰 / 机身碳纤维）无法表达归属，
+            # 改为辨识色覆盖（mesh.color 在 mesh_use_embedded_materials=false 时生效）。
             body.mesh_use_embedded_materials = False
             body.color.r, body.color.g, body.color.b, body.color.a = r, g, b, 1.0
             if not is_ground:
@@ -256,31 +314,41 @@ class VizMarkers(Node):
         return [body]
 
     def _path_marker(self):
+        # 历史轨迹：低饱和灰蓝、比活动路径细（0.08 vs .rviz 的 0.18），只沿明度/透明度渐变。
+        # 这样灰度录屏也能读出"旧→新"；色相保持中性，不与活动路径的蓝抢类别。
         m = Marker(); m.header.frame_id = self.frame; m.ns = 'car_path'; m.id = 1
-        m.type = Marker.LINE_STRIP; m.action = Marker.ADD; m.scale.x = 0.12
-        m.color.r, m.color.g, m.color.b, m.color.a = 0.1, 0.8, 0.2, 1.0
+        m.type = Marker.LINE_STRIP; m.action = Marker.ADD; m.scale.x = 0.08
+        m.color.r, m.color.g, m.color.b = TRAIL_RGB
+        m.color.a = 1.0
         n = max(1, len(self.car_path))
         for i, (x, y, z) in enumerate(self.car_path):
             p = Point(); p.x, p.y, p.z = x, y, z + 0.08; m.points.append(p)
-            # 时间渐变：越新越亮越暖（老点冷绿半透明 → 新点黄绿不透明）。
             # colors[] 长度必须与 points 一致，否则 RViz 按点索引取色会越界。
-            t = i / float(n - 1) if n > 1 else 1.0
+            t = i / float(n - 1) if n > 1 else 1.0     # 0 = 最老，1 = 最新
+            k = 1.0 + 0.35 * (1.0 - t)
             m.colors.append(ColorRGBA(
-                r=0.10 + 0.75 * t, g=0.35 + 0.55 * t, b=0.20 - 0.10 * t,
-                a=0.35 + 0.65 * t))
+                r=TRAIL_RGB[0] * k, g=TRAIL_RGB[1] * k, b=TRAIL_RGB[2] * k,
+                a=0.12 + 0.78 * t))
         return m
 
     def on_targets(self, msg):
+        # 空数组 = 本拍无新观测，不是目标消失（ADR-0009）：保持上一帧，不闪断。
+        if not msg.tracks:
+            return
         # 目标与车 / 己方机**同一套画法**：_body_markers 只产出一个模型 marker。
-        # 用 startswith('target') 过滤覆盖 'target_*' 全部 ns。
         ms = [m for m in self.dyn.markers if not m.ns.startswith('target')]
+        keep = set()
         idx = 100
         for t in msg.tracks:
-            # p.orientation 在 gt_adapter 里有填（世界 ENU yaw）。
-            # 目标保持既定纯红（证据载体，不漂移）；confidence 只作用于感知障碍。
+            ns = 'target_%d' % idx
+            keep.add(ns)
             ms.extend(self._body_markers(
-                'target_%d' % idx, t.pose.pose, (1.0, 0.0, 0.0)))
+                ns, t.pose.pose, TARGET_UAV_RGB, scale=self.TARGET_MESH_SCALE))
             idx += 1
+        # 真实消失的目标要显式 DELETE，否则 RViz 里留一条"幽灵航迹"。
+        for ns in sorted(self._target_ns - keep):
+            self._pending_deletes.append((ns + '_body', 0))
+        self._target_ns = keep
         self.dyn.markers = ms
 
     def publish(self):
@@ -292,21 +360,25 @@ class VizMarkers(Node):
                 if m.header.stamp.sec == 0:
                     m.header.stamp = now
                 first.markers.append(m)
-            self.pub.publish(first)
-            return
+            # 静态层走自己的 latched 主题：晚订阅的 RViz 也能重建背景几何。
+            self.static_pub.publish(first)
         out = MarkerArray()
+        # 先发 DELETE：RViz 才会真正丢掉上一 episode 的轨迹 / 旧目标 marker。
+        deletes, self._pending_deletes = self._pending_deletes, []
+        out.markers.extend(self._delete_marker(ns, mid) for ns, mid in deletes)
         if self.car_path:
             out.markers.append(self._path_marker())
         if self.car_pose is not None:
             out.markers.extend(self._body_markers(
-                'car', self.car_pose, (0.1, 0.8, 0.2), is_ground=True))
+                'car', self.car_pose, CAR_RGB, is_ground=True))
         if self.own_pose is not None:
             out.markers.extend(self._body_markers(
-                'own_uav', self.own_pose, (0.1, 0.3, 1.0)))
+                'own_uav', self.own_pose, OWN_UAV_RGB))
         for m in self.dyn.markers:
             if m.header.stamp.sec == 0:
                 m.header.stamp = now
             out.markers.append(m)
+        # 空数组也要发：DELETE 本身可能就是这一拍唯一的内容。
         self.pub.publish(out)
 
 

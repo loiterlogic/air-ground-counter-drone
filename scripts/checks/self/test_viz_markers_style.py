@@ -59,9 +59,13 @@ def test_vehicle_is_mesh_only_no_arrow_no_label():
     ):
         assert gone not in src, '%s（不得复活）：%s' % (why, gone)
     assert 'return [body]' in src, '_body_markers 只返回模型一个 marker'
-    # 三机 RGB：车绿 / 己方机蓝 / 目标红，逐值锁定（去掉标签后**颜色是唯一辨识手段**）
-    for token in ("(0.1, 0.8, 0.2)", "(0.1, 0.3, 1.0)", "(1.0, 0.0, 0.0)"):
-        assert token in src, '三机既定配色缺失：%s' % token
+    # 语义色板：Marker 色值的**唯一维护点**在本文件，逐值锁定（hex 见常量注释）。
+    for token in ("(0.000, 0.435, 0.408)", "(0.318, 0.278, 0.557)",
+                  "(0.667, 0.216, 0.275)"):
+        assert token in src, '三机语义色板缺失：%s' % token
+    # 旧的高饱和绿/蓝/纯红不得回流（深青 / 紫 / 深红是审图起点）。
+    for gone in ("(0.1, 0.8, 0.2)", "(0.1, 0.3, 1.0)", "(1.0, 0.0, 0.0)"):
+        assert gone not in src, '旧配色不得回流：%s' % gone
 
 
 def test_body_uses_scene_meshes():
@@ -101,6 +105,10 @@ def test_path_gradient_and_ns_uniqueness():
     assert 'm.colors.append(ColorRGBA(' in src, '车路径须逐点写入 colors 数组实现时间渐变'
     assert 'len(self.car_path)' in src, '渐变须按点数归一化'
     assert "ns + '_body'" in src, '机体 marker 须有独立 ns'
+    # 历史轨迹与活动路径靠线宽区分（0.08 vs .rviz 的 0.18），不只靠颜色。
+    assert 'm.type = Marker.LINE_STRIP; m.action = Marker.ADD; m.scale.x = 0.08' in src, (
+        '历史轨迹须比活动路径细（灰度可辨的第二通道）')
+    assert 'TRAIL_RGB' in src, '历史轨迹色须来自语义色板'
 
 
 def test_obstacle_box_layer_is_retired():
@@ -124,7 +132,35 @@ def test_obstacle_box_layer_is_retired():
 
 
 def test_static_geometry_recedes_to_background():
-    """静态障碍色更冷更淡（Q3 微调），不再用旧的亮蓝灰。"""
+    """静态障碍退到背景：单一色板 + 低 alpha（背景已由深色改浅灰 #EEF1F4）。
+
+    判据随浅灰背景翻转更新：仍是"低对比冷灰"，但不再是深底亮色 0.55/0.62/0.72。
+    """
     src = _src()
-    assert '0.55, 0.62, 0.72, 0.28' in src, '静态障碍须退到背景'
-    assert '0.72, 0.76, 0.82, 0.45' not in src
+    assert 'STATIC_RGB = (0.420, 0.471, 0.529)' in src, '静态几何色须在色板单一维护'
+    assert "m.color.r, m.color.g, m.color.b = STATIC_RGB" in src
+    assert 'm.color.a = 0.45' in src, '障碍物须半透明（默认可见但不遮挡路径）'
+    for gone in ('0.55, 0.62, 0.72, 0.28', '0.72, 0.76, 0.82, 0.45', 'm.color.a = 0.30'):
+        assert gone not in src, '旧静态色不得回流：%s' % gone
+
+
+def test_episode_reset_clears_trail_and_deletes_stale_markers():
+    """新 episode 清轨迹 + 显式 DELETE；事实来自 `/agc/task/episode`。
+
+    不能用"收到一条 odom"或"时间倒退"作唯一依据：暂停/跳时/晚订阅都会误判。
+    """
+    src = _src()
+    assert "'/agc/task/episode'" in src, 'episode 边界须用 task_manager 的 episode 身份'
+    assert 'Marker.DELETE' in src, '过期/复位须显式 DELETE 旧 (ns,id)'
+    assert "self._pending_deletes.append(('car_path', 1))" in src, (
+        'reset 须删除旧 car_path（RViz 不会因新消息缺项而清线）')
+    assert 'self.car_path = []' in src, 'reset 须清空轨迹缓冲'
+    assert 'if not msg.tracks:' in src, '空目标数组须"保持上一帧"（ADR-0009）'
+
+
+def test_static_layer_has_own_latched_publisher():
+    """静态几何单独 latched 主题：动态流里混静态层时晚订阅者拿不到。"""
+    src = _src()
+    assert "'/agc/viz/markers/static'" in src
+    assert 'self.static_pub' in src and 'self.static_pub.publish(first)' in src
+    assert 'DurabilityPolicy.TRANSIENT_LOCAL' in src
