@@ -202,7 +202,7 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - `prev_alive` / `prev_confirmed` 必须在拍首**整体快照**；同一实例一拍更新两次会把 prev 覆盖成本拍值，边沿永久丢失。
 - 几何用**指数滑动平均**（α=0.5）；朝向用**最短角差**插值（179° 与 −179° 的中点是 180° 而非 0°）。
 - **不采用**参照实现里的 `frontier_num_` 式声明后从不写入的死字段；照抄死字段等于照抄一个不存在的行为。
-- **已知未完成**：实例层尚未接入 `map_adapter` 的在线链路，不得表述为「实例化表示已上线」。
+- **在线链路已接通**：`map_adapter` 的 `stampConfirmedInstances()` 把已确认实例并入证据层（并集，不是替换），`source_instance_id` 随 `/agc/map/cell_meta` 发布。判据是稳定性主判据的 `boundary_jitter_source == "instance_id"`——它只在元数据帧存在时成立（实测成立），退回 `cluster` 就说明实例身份断了。
 
 ### (x) 评价口径分三层，**几何指标不得在规划层算**
 
