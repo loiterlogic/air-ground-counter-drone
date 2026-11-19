@@ -60,7 +60,9 @@ accepted（2026-11-18）
 - 离线契约（`scripts/checks/self/test_rviz_config_contract.py`、`test_viz_markers_style.py`）：六组与默认开关、Odometry 不存在、Axes 默认关、路径色 `0;93;184`、线宽/`Pose Style: None`、色板常量唯一、episode 清理与 `Marker.DELETE`、静态层独立 latched 发布器、旧高饱和配色不得回流。
 - 插件类存在性：`.rviz` 的 `Class` 用插件 `name` 比对（不是 C++ `type`），当前 display 类均在已安装 `rviz_default_plugins` 中。
 - 已做：`rviz2 -d <config>` 在真实显示上启动无 error/not found（配置可被 RViz 接受）。
-- **尚未做**：yard / dense_map 的场景截图、三视角与 30 s 转弯残影的灰度审图、reset 后跨 episode 画面的 GUI 取证。该项仍需在真机/仿真 GUI 上按验收矩阵补做；在补做前不得宣称"视觉验收通过"。
+- **已取证（Gazebo GUI 相机取帧）**：`yard` 与 `dense_map` 各一张正俯视截图 + 一段 20 帧序列（1 s 间隔），落在 `experiments/demo/gui-evidence-20261119/`。取帧走 `scripts/demo/gui_capture.py`（Gazebo `Screenshot` 插件从 3D 视图相机直接取帧，不经窗口合成器）。
+  - **但这批截图不足以验收，且有一处未定位异常**：两次 run 的 `world_map` 分别确为 `yard` 与 `dense_map`（`scene_manifest.json` 与 launch 日志均如此），而两张截图的**静态区域完全相同**——848/791112 像素差异（0.1%）、散布全图，中心区 `mean/std/min/max` 逐项相等。`dense_map` 的 486 个障碍（高 0.6–3.0 m）在 118 m 正俯视下本应清晰可见。**该现象原因未定位**，因此这两张图**不能**用来证明任一地图的视觉基线。
+- **尚未做**：三视角与 30 s 转弯残影的灰度审图、reset 后跨 episode 画面的 GUI 取证。在补做且上述异常定位之前，**不得宣称"视觉验收通过"**。
 
 ## 不做什么 / 被否方案
 
