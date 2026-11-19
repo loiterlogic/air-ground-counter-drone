@@ -17,73 +17,104 @@ Panels:
 Visualization Manager:
   Class: ""
   Displays:
+    # World / Frame：只有可选低对比网格，**默认不显示**。
+    # 方向由真实 mesh pose / TF 表达；Odometry / Axes / TF / RobotModel（车头箭头
+    # 与姿态残影的几种来源）都不在本组，Axes 只在 Evidence / Debug 里默认关。
     - Class: rviz_common/Group
       Displays:
-        - Class: rviz_default_plugins/Axes
-          Enabled: true
-          Length: 5
-          Name: 坐标轴
-          Radius: 0.3
-          Reference Frame: <Fixed Frame>
-          Value: true
         - Class: rviz_default_plugins/Grid
+          Cell Size: 5
           Enabled: false
-          Name: 网格
+          Line Style:
+            Line Width: 0.03
+            Value: Lines
+          Name: 低对比网格（默认关）
+          Color: 205; 210; 216
+          Alpha: 0.35
           Value: false
       Enabled: true
-      Name: 场景基准
+      Name: World / Frame
+    # Map / Risk：主规划图唯一的默认来源；未知空间用独立中性灰（costmap 方案）。
     - Class: rviz_common/Group
       Displays:
         - Class: rviz_default_plugins/Map
           Name: 规划风险图 /agc/map
           Topic: {Depth: 1, Durability Policy: Transient Local, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/map}
-          Alpha: 0.62
+          Alpha: 0.72
           Color Scheme: costmap
+          Draw Behind: true
           # /agc/map 是规划风险图：-1 未知、0 自由、1–98 代价、99 擦碰、100 占据。
           # costmap 方案提供连续暖色风险梯度；不使用 rainbow，避免相邻风险值跳变。
           Enabled: true
-        - Class: rviz_default_plugins/Map
-          Name: 几何证据（诊断） /agc/map/evidence
-          Topic: {Depth: 1, Durability Policy: Transient Local, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/map/evidence}
-          Alpha: 0.28
-          Color Scheme: map
-          Enabled: false
-        - Class: rviz_default_plugins/LaserScan
-          Name: 车激光 /agc/ground/scan
-          Topic: {Depth: 5, Durability Policy: Volatile, History Policy: Keep Last, Reliability Policy: Best Effort, Value: /agc/ground/scan}
-          Style: Flat Squares
-          Size (m): 0.04
-          Alpha: 0.45
-          Color Transformer: FlatColor
-          Color: {255, 60, 60}
-          Enabled: true
+        # 障碍物：世界几何的**半透明**显示（同一 world_map 清单派生，不新增第二真源）。
+        # Displays 面板的这条勾选就是开关；关闭它不影响规划/安全（可视化只读）。
         - Class: rviz_default_plugins/MarkerArray
-          Name: 语义叠加 /agc/viz/markers
-          Topic: {Depth: 5, Durability Policy: Transient Local, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/viz/markers}
+          Name: 障碍物（半透明，可关） /agc/viz/markers/static
+          Topic: {Depth: 1, Durability Policy: Transient Local, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/viz/markers/static}
           Enabled: true
       Enabled: true
-      Name: 感知
+      Name: Map / Risk
+    # Planning：当前规划路径是唯一高对比蓝；历史轨迹是 Marker，走 Vehicles 组。
+    # Pose Style 必须为 None —— 路径上不画朝向箭头（箭头只能在真实 mesh pose 里）。
     - Class: rviz_common/Group
       Displays:
         - Class: rviz_default_plugins/Path
           Name: 车规划路径 /agc/ground/path
           Topic: {Depth: 5, Durability Policy: Volatile, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/ground/path}
-          Color: {255, 255, 0}
+          Color: 0; 93; 184
+          Alpha: 1
           Line Style: Lines
-          Line Width: 0.12
-          Enabled: true
-        - Class: rviz_default_plugins/Odometry
-          Name: 车里程 /agc/ground/odom
-          Topic: {Value: /agc/ground/odom}
-          Keep: 200
-          Position Tolerance: 0.05
-          Color: {0, 255, 0}
+          Line Width: 0.18
+          Pose Style: None
           Enabled: true
       Enabled: true
-      Name: 载体与轨迹
+      Name: Planning
+    # Vehicles：三机模型 + 历史轨迹（MarkerArray 单一来源，色值在 viz_markers 维护）。
+    - Class: rviz_common/Group
+      Displays:
+        - Class: rviz_default_plugins/MarkerArray
+          Name: 车/己方机/目标/历史轨迹 /agc/viz/markers
+          Topic: {Depth: 5, Durability Policy: Transient Local, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/viz/markers}
+          Enabled: true
+      Enabled: true
+      Name: Vehicles
+    # Sensing：扫描点低 alpha、低饱和紫，默认开但不抢注意力。
+    - Class: rviz_common/Group
+      Displays:
+        - Class: rviz_default_plugins/LaserScan
+          Name: 车激光 /agc/ground/scan
+          Topic: {Depth: 5, Durability Policy: Volatile, History Policy: Keep Last, Reliability Policy: Best Effort, Value: /agc/ground/scan}
+          Style: Flat Squares
+          Size (m): 0.04
+          Alpha: 0.30
+          Color Transformer: FlatColor
+          Color: 154; 91; 196
+          Enabled: true
+      Enabled: true
+      Name: Sensing
+    # Evidence / Debug：证据图层、调试坐标轴默认关（面板可打开）；
+    # 里程计 display 不在默认 preset 里（历史姿态 = 箭头/残影的最可信来源）。
+    - Class: rviz_common/Group
+      Displays:
+        - Class: rviz_default_plugins/Axes
+          Enabled: false
+          Length: 5
+          Name: 坐标轴（调试，默认关）
+          Radius: 0.3
+          Reference Frame: <Fixed Frame>
+          Value: false
+        - Class: rviz_default_plugins/Map
+          Name: 几何证据（诊断） /agc/map/evidence
+          Topic: {Depth: 1, Durability Policy: Transient Local, History Policy: Keep Last, Reliability Policy: Reliable, Value: /agc/map/evidence}
+          Alpha: 0.25
+          Color Scheme: map
+          Draw Behind: true
+          Enabled: false
+      Enabled: false
+      Name: Evidence / Debug
   Enabled: true
   Global Options:
-    Background Color: 18, 20, 24
+    Background Color: 238; 241; 244
     Fixed Frame: map
     Frame Rate: 20
   # 交互工具：空列表会让 RViz 无法拖动/缩放/选中（视角完全锁死）。
