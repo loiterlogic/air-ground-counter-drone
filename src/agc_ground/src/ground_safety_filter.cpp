@@ -212,7 +212,10 @@ private:
       in.body.x = odom_.pose.pose.position.x;
       in.body.y = odom_.pose.pose.position.y;
       in.body.yaw = yawFromQuat(odom_.pose.pose.orientation);
-      in.body.valid = have_odom_valid_ ? odom_valid_ : true;
+      // ADR-0045：`odom_valid` 是必需输入。**未收到前按无效**（fail-closed）：
+      // "odom 时间戳仍新"证明不了定位有效；有效标志是独立事实，生产者 30 Hz 发布，
+      // 真值链正常时首个样本在 33 ms 内到达，不会因此永久停车。
+      in.body.valid = have_odom_valid_ ? odom_valid_ : false;
       in.body.finite = odom_finite_;
       in.body.stamp_s = odom_stamp_s_;
     }

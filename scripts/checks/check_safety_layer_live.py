@@ -111,12 +111,13 @@ def run_probe(node_proc):
         p_map.publish(stamp(g))
         p_valid.publish(Bool(data=True))
 
-    def publish_odom():
+    def publish_odom(with_valid=True):
         o = Odometry()
         stamp(o)
         o.pose.pose.orientation.w = 1.0
         p_odom.publish(o)
-        p_ovalid.publish(Bool(data=True))
+        if with_valid:
+            p_ovalid.publish(Bool(data=True))
 
     def publish_state(code):
         s = AgcTaskState()
@@ -171,6 +172,19 @@ def run_probe(node_proc):
             if abs(m.twist.linear.x) > 1e-9 or abs(m.twist.angular.z) > 1e-9),
         'duration_s': 2.0,
     }
+
+    # i) 其余输入齐全，但**从未**发过 odom_valid：ADR-0045 把车体有效标志列为必需，
+    #    未收到不得按有效（fail-closed）；"odom 时间戳新鲜"不能替代定位有效。
+    #    必须排在任何 publish_odom(with_valid=True) 之前，否则节点已收到过 true。
+    status.clear()
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 1.5:
+        publish_map([])
+        publish_odom(with_valid=False)
+        publish_state(3)
+        publish_cmd(1.0, 0.0)
+        rclpy.spin_once(n, timeout_sec=0.02)
+    res['i_no_odom_valid'] = last()
 
     d = case('b', [], 1.0, 0.0)
     res['b_clear_passes'] = d
@@ -282,6 +296,12 @@ def main():
     checks['g_no_permit'] = (
         g.get('state') == 'NO_PERMIT' and g.get('v_out') == 0,
         'state=%s v_out=%s' % (g.get('state'), g.get('v_out')))
+
+    i = res.get('i_no_odom_valid', {})
+    checks['i_no_odom_valid_is_body_invalid'] = (
+        i.get('state') == 'BODY_INVALID' and i.get('v_out') == 0,
+        'state=%s v_out=%s（odom_valid 未收到 → fail-closed，不得 PASS）'
+        % (i.get('state'), i.get('v_out')))
 
     h = res.get('h_all_unknown', {})
     checks['h_all_unknown'] = (
