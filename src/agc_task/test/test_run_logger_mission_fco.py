@@ -77,6 +77,7 @@ def _run_logger(tmp_path):
         '-p', 'reset_failed_topic:=/agc_test/reset_failed',
         '-p', 'contact_topic:=/agc_test/contact',
         '-p', 'planner_status_topic:=/agc_test/planner_status',
+        '-p', 'ground_path_topic:=/agc_test/path',
         '-p', 'mission_fco_budget_s:=60.0',
         '-p', 'mission_fco_max_gap_s:=1.0',
     ]
@@ -106,7 +107,8 @@ def _publish_case():
     from nav_msgs.msg import Odometry
     from sensor_msgs.msg import LaserScan
     from std_msgs.msg import String
-    from geometry_msgs.msg import TwistStamped
+    from geometry_msgs.msg import TwistStamped, PoseStamped
+    from nav_msgs.msg import Path
     from agc_msgs.msg import AgcTaskState, TargetTrackArray, TargetTrack
 
     # 必须在 rclpy.init **之前**设好：发现范围在 init 时读取，之后再改无效。
@@ -135,6 +137,7 @@ def _publish_case():
         'planner_status': node.create_publisher(
             String, '/agc_test/planner_status',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
+        'path': node.create_publisher(Path, '/agc_test/path', 5),
     }
 
     def state(t, code, name, reason):
@@ -167,6 +170,8 @@ def _publish_case():
         msg.twist.twist.linear.x = 0.0
         # 沿 x 匀速 0.5 m/s 前进：累计路程 = 0.5 * 覆盖时长（用于断言 travel_m 有源）。
         msg.pose.pose.position.x = 0.5 * t
+        msg.pose.pose.position.y = 0.3
+        msg.pose.pose.orientation.w = 1.0
         pubs['odom'].publish(msg)
 
     def scan(t):
@@ -185,6 +190,18 @@ def _publish_case():
         msg = String()
         msg.data = '{"state":"PASS","driving":true,"v_out":0.0}'
         pubs['safety_status'].publish(msg)
+
+    def publish_path():
+        # 沿 y = 0 的直线路径；odom 以 y = 0.3 前进 ⇒ |e_y| 恒为 0.3 m（可断言的定值）。
+        msg = Path()
+        msg.header.frame_id = 'world'
+        for i in range(60):
+            ps = PoseStamped()
+            ps.pose.position.x = 0.25 * i
+            ps.pose.position.y = 0.0
+            ps.pose.orientation.w = 1.0
+            msg.poses.append(ps)
+        pubs['path'].publish(msg)
 
     def planner_status(t, failure, failed_attempts):
         msg = String()
@@ -250,6 +267,9 @@ def _publish_case():
         if t >= 0.5 and t <= 5.0:
             target(t)
             pubs['envelope'].publish(Bool(data=True))
+
+        if abs(t - 0.4) < 1e-6:
+            publish_path()
 
         if abs(t - 2.0) < 1e-6:
             planner_status(t, 'start_collision', 3)
@@ -341,3 +361,9 @@ def test_run_logger_fixed_budget(tmp_path):
     # 两次 `failure=="start_collision"` 的 planner_status 必须各计一次，成功那次不计。
     assert motion['start_collision_attempts'] == 2
     assert motion['planner_failed_attempts'] == 5
+    # 横向误差：odom 恒偏 0.3 m，路径在 y=0 ⇒ |e_y| = 0.3（投影到线段，不是最近点）。
+    lat = motion['lateral_error_m']
+    assert lat['definition_version'] == 'ground_lateral_ey_v1'
+    assert lat['n'] > 10, lat
+    assert lat['max'] == pytest.approx(0.3, abs=0.02), lat
+    assert lat['p95'] == pytest.approx(0.3, abs=0.02), lat

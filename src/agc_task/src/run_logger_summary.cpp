@@ -233,7 +233,18 @@ void RunLogger::finalize()
         << (have_planner_status_ ? std::to_string(start_collision_attempts_) : std::string("null"))
         << ", \"planner_failed_attempts\": "
         << (have_planner_status_ ? std::to_string(planner_attempts_) : std::string("null"))
-        << ", \"definition_version\": \"travel_odom_xy_v1\"},\n"
+        << ", \"definition_version\": \"travel_odom_xy_v1\", "
+        // 地面跟踪横向误差包络（|e_y|，车体系左正）：口径与 `pursuit.reference` 同式。
+        // 样本 = 车在路径 5 m 内的 odom 拍；不足以给分位时输出 null，不用 0 冒充。
+        << "\"lateral_error_m\": {\"n\": " << lateral_samples_
+        << ", \"mean\": "
+        << (lateral_samples_ > 0 ? std::to_string(lateral_sum_ / lateral_samples_)
+                                 : std::string("null"))
+        << ", \"max\": " << (lateral_samples_ > 0 ? std::to_string(lateral_max_)
+                                                  : std::string("null"))
+        << ", \"p50\": " << lateralPercentile(0.50)
+        << ", \"p95\": " << lateralPercentile(0.95)
+        << ", \"definition_version\": \"ground_lateral_ey_v1\"}},\n"
         << "  \"true_shield_infeasible\": " << (true_shield_infeasible ? "true" : "false") << ",\n"
         << "  \"true_shield_infeasible_rate\": "
         << (trigger_events_ > 0 ?
