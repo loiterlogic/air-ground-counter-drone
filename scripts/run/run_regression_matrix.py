@@ -115,8 +115,8 @@ def _shell(argv):
 
 
 def _latest_summary(campaign, scene, seed):
-    """取本场景的 run_logger summary（run_logger 写到 campaign=w6-task-eval）。"""
-    camp = os.path.join(ROOT, 'experiments', 'w6-task-eval')
+    """取本场景的 run_logger summary（run_logger 写到 campaign=<config 的 campaign 值>）。"""
+    camp = os.path.join(ROOT, 'experiments', 'mission-eval')
     if not os.path.isdir(camp):
         return None
     cands = []

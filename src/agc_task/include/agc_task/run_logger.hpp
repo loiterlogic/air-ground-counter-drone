@@ -212,6 +212,15 @@ private:
   bool have_odom_{false}, have_scan_frame_{false}, have_scan_{false};
   size_t total_ticks_{0}, triggered_ticks_{0}, infeasible_ticks_{0};
 
+  // 地面运动里程与规划失败计数：ADR-0058 的整链结论（`start_collision` 次数、累计路程）
+  // 此前只存在于 WARN 日志，`summary.json` 无字段承载，导致数字不可复现。只增不改。
+  double travel_m_{0.0};            // 相邻 odom 拍位姿增量的累计（世界系 XY）
+  bool have_travel_prev_{false};
+  double travel_prev_x_{0.0}, travel_prev_y_{0.0};
+  long start_collision_attempts_{0};  // planner_status 中 failure=="start_collision" 的次数
+  long planner_attempts_{0};          // planner_status 中 failed_attempts 的末值（累计规划尝试）
+  bool have_planner_status_{false};
+
   // （gz_contact_v1）：真实接触事件 + 触发事件 / 干预时长 / 剩余停车裕度 / 有效样本掩码
   uint64_t collision_count_{0}, contact_msgs_received_{0}, scan_samples_{0};
   long trigger_events_{0}, infeasible_trigger_events_{0};
@@ -299,6 +308,9 @@ private:
   // **不再**依赖 nav2_msgs（ADR-0045）：安全层已自研，读它的消息类型等于把 Nav2 私有
   // 接口变成持久依赖。
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr safety_sub_;
+  // 规划器诊断话题（`/agc/ground/planner_status`，JSON 字符串，非命令者）。
+  // 只为把 `start_collision` 次数写进 summary——此前它只在 WARN 日志里，无法当事件计数。
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr planner_status_sub_;
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_retries_sub_;
   // 接触真值订阅（contact_topic 为空时不创建）
   rclcpp::Subscription<ros_gz_interfaces::msg::Contacts>::SharedPtr contact_sub_;

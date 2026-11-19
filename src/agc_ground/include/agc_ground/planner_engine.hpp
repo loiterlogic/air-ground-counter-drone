@@ -272,7 +272,14 @@ public:
     }
     v.clearance_min = clr;
 
-    // ---- ② 走廊净空（阻挡档只含 lethal）----
+    // ---- ② 走廊净空（两个口径，别混成一个数）----
+    //
+    // ① **纵向间隙**（阻挡档 = lethal）：`corridor_clearance_m` 是**质量偏好**，
+    //    在 `corridor_max_scan_m` 上量，与搜索内同一口径。
+    // ② **可停性**（阻挡档 = lethal + unknown）：在**制动视界**内不得有未知 ——
+    //    未知等于「没证明能停住」，与安全层 `swept_unknown` 同向。视界取
+    //    `v_cap·τ + v_cap²/(2a) + margin`（保守执行能力），**不是** 6 m：
+    //    把 6 m 内的未知也挡掉会比安全层更严，探索前沿上会让规划永远失败。
     if (p.corridor_enabled) {
       for (size_t i = 0; i + 1 < poses.size(); ++i) {
         const double dx = poses[i + 1].x - poses[i].x;
@@ -286,6 +293,17 @@ public:
           v.detail = "corridor clearance " + fmt(c) + " < " + fmt(p.corridor_clearance_m) +
             " at pose " + std::to_string(i);
           return v;
+        }
+        if (p.commit_unknown_scan_m > 0.0) {
+          const double cu = corridorClearance(
+            g, poses[i], p.footprint_half_length, p.footprint_half_width,
+            p.footprint_margin, p.commit_unknown_scan_m, 1.0, true);
+          if (cu >= 0.0) {
+            v.failure = PlanFailure::kValidationFailed;
+            v.detail = "unknown within braking horizon " + fmt(cu) + " m at pose " +
+              std::to_string(i);
+            return v;
+          }
         }
       }
     }

@@ -14,7 +14,10 @@ EXP = os.path.join(ROOT, 'experiments')
 NAME_RE = re.compile(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
 BANNED = {'campaign', 'test', 'tmp', 'new', 'final', 'misc'}
 STAGE_PREFIX = re.compile(r'^(n\d+|w\d+|p\d+|s\d+|m\d+|f\d+|g\d+|h\d+|round-)')
-SPECIAL = {'demo', '_archive'}
+# 不算研究 campaign 的目录：`demo/` 是演示产物池，`_archive/` 是本地归档，
+# `smoke-skeleton/` 是骨架场景（`skeleton.yaml`）的冒烟产物池 —— 三者都不回答研究问题，
+# 故不要求 README / 索引行 / 带数字结论。
+SPECIAL = {'demo', '_archive', 'smoke-skeleton'}
 REQUIRED = ('## 问题', '## 结论', '## 保留理由')
 ADR_LINK = re.compile(r'docs/adr/\d{4}-[a-z0-9-]+\.md')
 
@@ -78,6 +81,36 @@ def empty_problems(path):
     return bad
 
 
+# 冻结的历史预声明：`status: frozen_before_runs` + 被 ADR 引用的 sha256 ⇒ 内容不可改，
+# 其 `campaign` 值是当时的产物路径记录，不是"今天还会建目录的配置"。
+# 判据：文件里同时出现 frozen_before_runs 与 campaign 值，且该值不是任何现存目录名。
+FROZEN_MARKER = 'frozen_before_runs'
+
+
+def is_frozen_exempt(name, frozen, existing):
+    """冻结的历史预声明是否豁免命名检查（唯一判定，测试与本文件共用）。"""
+    return bool(frozen) and name not in existing
+
+
+def config_campaign_names():
+    """扫描 `src/*/config/*.yaml` 的 `campaign:` 值。
+
+    目录名由这个值决定（`run_logger` 直接拿它建目录），所以**配置里的名字**才是源头；
+    只查已落盘的目录等于在事故发生后才发现，且那条目录既不该存在、又不能随便删。
+    """
+    import glob
+    out = []
+    for path in sorted(glob.glob(os.path.join(ROOT, 'src', '*', 'config', '*.yaml'))):
+        try:
+            text = open(path, encoding='utf-8').read()
+        except OSError:
+            continue
+        frozen = FROZEN_MARKER in text
+        for m in re.finditer(r'^\s*campaign:\s*["\']?([^"\'\s#]+)', text, re.M):
+            out.append((os.path.relpath(path, ROOT), m.group(1), frozen))
+    return out
+
+
 def indexed_campaigns():
     readme = os.path.join(EXP, 'README.md')
     names = set()
@@ -101,6 +134,15 @@ def main():
             msgs += empty_problems(path)
         for msg in msgs:
             problems.append('%s: %s' % (name, msg))
+
+    # 配置里的 campaign 值：非法即红（不等它变成目录）。
+    # 冻结的历史预声明豁免：内容受 sha256 约束，改它等于伪造实验记录。
+    for rel, name, frozen in config_campaign_names():
+        if is_frozen_exempt(name, frozen, by_name):
+            continue
+        msgs = name_problems(name)
+        for msg in msgs:
+            problems.append('%s: campaign=%s %s' % (rel, name, msg))
 
     table = indexed_campaigns()
     if table is None:

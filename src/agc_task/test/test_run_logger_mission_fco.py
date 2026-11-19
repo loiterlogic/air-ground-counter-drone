@@ -52,14 +52,14 @@ def _run_logger(tmp_path):
     assert LOGGER.is_file(), 'run_logger executable missing; build agc_task first'
     root = Path(os.environ.get('AGC_TEST_EXPERIMENTS_ROOT', str(tmp_path)))
     run_id = 'node-fco-%d' % os.getpid()
-    run_dir = root / 'w8-p3-node-test' / run_id
+    run_dir = root / 'node-fco-budget' / run_id
     if run_dir.exists():
         pytest.skip('run dir already exists: %s' % run_dir)
 
     args = [
         str(LOGGER), '--ros-args', '-p', 'use_sim_time:=true',
         '-p', 'experiments_root:=%s' % root,
-        '-p', 'campaign:=w8-p3-node-test',
+        '-p', 'campaign:=node-fco-budget',
         '-p', 'scenario:=synthetic',
         '-p', 'seed:=7',
         '-p', 'run_id_override:=%s' % run_id,
@@ -76,6 +76,7 @@ def _run_logger(tmp_path):
         '-p', 'reset_retries_topic:=/agc_test/reset_retries',
         '-p', 'reset_failed_topic:=/agc_test/reset_failed',
         '-p', 'contact_topic:=/agc_test/contact',
+        '-p', 'planner_status_topic:=/agc_test/planner_status',
         '-p', 'mission_fco_budget_s:=60.0',
         '-p', 'mission_fco_max_gap_s:=1.0',
     ]
@@ -131,6 +132,9 @@ def _publish_case():
             Int32, '/agc_test/reset_retries', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
         'reset_failed': node.create_publisher(
             Bool, '/agc_test/reset_failed', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
+        'planner_status': node.create_publisher(
+            String, '/agc_test/planner_status',
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
     }
 
     def state(t, code, name, reason):
@@ -161,6 +165,8 @@ def _publish_case():
         msg = Odometry()
         msg.header.stamp = _stamp(t)
         msg.twist.twist.linear.x = 0.0
+        # 沿 x 匀速 0.5 m/s 前进：累计路程 = 0.5 * 覆盖时长（用于断言 travel_m 有源）。
+        msg.pose.pose.position.x = 0.5 * t
         pubs['odom'].publish(msg)
 
     def scan(t):
@@ -179,6 +185,12 @@ def _publish_case():
         msg = String()
         msg.data = '{"state":"PASS","driving":true,"v_out":0.0}'
         pubs['safety_status'].publish(msg)
+
+    def planner_status(t, failure, failed_attempts):
+        msg = String()
+        msg.data = ('{"success":%s,"failure":"%s","failed_attempts":%d}'
+                    % ('true' if failure == 'none' else 'false', failure, failed_attempts))
+        pubs['planner_status'].publish(msg)
 
     def twist(pub, t):
         msg = TwistStamped()
@@ -238,6 +250,13 @@ def _publish_case():
         if t >= 0.5 and t <= 5.0:
             target(t)
             pubs['envelope'].publish(Bool(data=True))
+
+        if abs(t - 2.0) < 1e-6:
+            planner_status(t, 'start_collision', 3)
+        if abs(t - 3.0) < 1e-6:
+            planner_status(t, 'start_collision', 5)
+        if abs(t - 4.0) < 1e-6:
+            planner_status(t, 'none', 5)
 
         if abs((t / 0.05) - round(t / 0.05)) < 1e-9:
             odom(t)
@@ -313,3 +332,12 @@ def test_run_logger_fixed_budget(tmp_path):
     assert summary['episode_window_metrics']['window_count'] >= 1
     assert (run_dir / 'config' / 'episode_id.txt').read_text().strip() == '7'
     assert summary['seed'] == 7
+
+    # 地面运动里程与规划失败计数：ADR-0058 的整链结论依赖这两项，必须在产物里有源。
+    motion = summary['ground_motion_metrics']
+    assert motion['definition_version'] == 'travel_odom_xy_v1'
+    # odom 从 t=0 起每 0.05 s 一拍、x = 0.5·t，累计路程 ≈ 0.5 × 5.95 s ≈ 2.97 m（首拍无增量）。
+    assert motion['travel_m'] == pytest.approx(0.5 * 5.95, abs=0.1)
+    # 两次 `failure=="start_collision"` 的 planner_status 必须各计一次，成功那次不计。
+    assert motion['start_collision_attempts'] == 2
+    assert motion['planner_failed_attempts'] == 5

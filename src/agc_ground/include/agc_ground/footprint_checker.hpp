@@ -166,10 +166,13 @@ inline double footprintClearance(
 // **为什么间隙从车体外缘量起而不是车心**：`gap = |u| - half_length - margin`。
 // 用「车心到障碍」会把车长算成净空，系统性乐观 0.5 m（半个车长）。
 // 再扣半格对角：格心到格边还有半个格对角的不确定（与安全层 `extra_half_diag` 同口径）。
+// `block_unknown`：提交门 / 近场执行用 `true`（未知格同样算阻挡，与安全层一致）；
+// 搜索内的乐观近似用 `false`（只挡 `kLethal`，否则未知前沿会让搜索无解）。
+// 两者是**同一个几何定义 + 同一份栅格分类**，差别只在未知格是否参与阻挡。
 inline double corridorClearance(
   const GridView & g, const Pose2D & pose,
   double half_length, double half_width, double margin,
-  double max_scan_m, double direction_sign)
+  double max_scan_m, double direction_sign, bool block_unknown = false)
 {
   if (!gridGeometryOk(g)) {return 0.0;}
   const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
@@ -194,7 +197,12 @@ inline double corridorClearance(
       const double lu = dir * u;      // `dir` 把前进方向翻到 +u
       const double px = pose.x + lu * c - v * s;
       const double py = pose.y + lu * s + v * c;
-      if (!corridorBlocks(classifyPlanningCell(cellValueAtWorld(g, px, py)))) {continue;}
+      const CellBand band_c = classifyPlanningCell(cellValueAtWorld(g, px, py));
+      if (!corridorBlocks(band_c) &&
+        !(block_unknown && band_c == CellBand::kUnknown))
+      {
+        continue;
+      }
       const double gap = std::max(0.0, u - half_length - half_diag);
       if (best < 0.0 || gap < best) {best = gap;}
       // 同一步上已有阻挡：更远的都不会更近，直接返回。

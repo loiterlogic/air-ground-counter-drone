@@ -201,3 +201,77 @@ def test_straight_path_points_degenerate_zero_length():
 def test_reason_text_covers_all_gate_reasons():
     for reason in (pc.NEVER_RECEIVED, pc.EMPTY, pc.TOO_SHORT, pc.FRAME_MISMATCH, pc.STALE):
         assert reason in pc.REASON_TEXT
+
+
+# --------------------------------------------------- 寿命限速与领航点绑定（ADR-0057）
+def test_life_speed_limit_matches_braking_model():
+    """`v·τ + v²/(2a) + margin = 剩余寿命` 时返回的速度必须正好用完剩余距离。"""
+    # 取一个**未被标称速度夹住**的年龄（age=7.6 → 剩余 1.2 m 的解约 1.33 m/s < 1.5）
+    a, tau, margin = 1.0, 0.2341, 0.20
+    v = pc.path_life_speed_limit(7.6, 9.0, 1.5, tau, a, margin)
+    used = v * tau + v * v / (2.0 * a) + margin
+    assert abs(used - (9.0 - 7.6)) < 1e-9
+    assert v < 1.5
+
+
+def test_life_speed_limit_is_monotone_in_age():
+    """越接近寿命截止，允许速度越低（不得随年龄上升）。"""
+    a, tau, margin = 1.0, 0.2341, 0.20
+    speeds = [pc.path_life_speed_limit(age, 9.0, 1.5, tau, a, margin)
+              for age in (0.0, 2.0, 4.0, 6.0, 7.5)]
+    assert speeds == sorted(speeds, reverse=True)
+
+
+def test_life_speed_limit_zero_when_remaining_below_margin():
+    """剩余寿命不足以覆盖裕量 → 0（调用方零速），不是负数、不是继续跑。"""
+    assert pc.path_life_speed_limit(8.9, 9.0, 1.5, 0.2341, 1.0, 0.20) == 0.0
+
+
+def test_life_speed_limit_disabled_and_unknown_age():
+    """`max_age_s<=0`（显式关闭）或 age 不可算 → 原样返回标称速度。"""
+    assert pc.path_life_speed_limit(5.0, 0.0, 1.2, 0.2341, 1.0, 0.20) == 1.2
+    assert pc.path_life_speed_limit(None, 9.0, 1.2, 0.2341, 1.0, 0.20) == 1.2
+
+
+def test_life_speed_limit_caps_at_nominal():
+    """寿命充裕时不得把速度抬到标称之上。"""
+    v = pc.path_life_speed_limit(0.0, 9.0, 0.4, 0.2341, 1.0, 0.20)
+    assert v == 0.4
+
+
+def test_pilot_binding_accepts_path_ending_at_bound_pilot():
+    """路径末端 == 接收时绑定的领航点 → 放行（即使实时目标已经移动）。"""
+    path = _Path([(0.0, 0.0), (5.0, 0.0)], frame_id=WORLD)
+    assert pc.pilot_binding_ok(3, (5.0, 0.0), path, 1.0) is True
+
+
+def test_pilot_binding_rejects_path_to_another_revision_point():
+    """路径末端离绑定的领航点超过容差 → 判不一致（指向别的目标）。"""
+    path = _Path([(0.0, 0.0), (5.0, 0.0)], frame_id=WORLD)
+    assert pc.pilot_binding_ok(3, (9.0, 0.0), path, 1.0) is False
+
+
+def test_pilot_binding_falls_back_when_no_revision():
+    """旧发布者不带 `rev`（None）→ 退化为无绑定、放行，不制造新的失效源。"""
+    path = _Path([(0.0, 0.0), (5.0, 0.0)], frame_id=WORLD)
+    assert pc.pilot_binding_ok(None, (99.0, 0.0), path, 1.0) is True
+
+
+def test_pilot_binding_rejects_missing_path():
+    assert pc.pilot_binding_ok(1, (0.0, 0.0), None, 1.0) is False
+
+
+def test_pilot_binding_keeps_approach_mode_for_best_approach_paths():
+    """目标在障碍上方时规划器只能给 `best_approach`（末端到不了领航点）：
+    接近模式必须仍然放行，否则整条接近语义被绑定判据废掉（实测 61 次零速）。"""
+    # 起点距领航点 30 m、末端距 12 m（末端比起点更近）→ approach_allow_m 放行
+    path = _Path([(0.0, 0.0), (18.0, 0.0)], frame_id=WORLD)
+    assert pc.pilot_binding_ok(3, (30.0, 0.0), path, 1.0, 30.0) is True
+    # 关闭接近模式时按精确容差判 → 拒绝（旧行为逐值不变）
+    assert pc.pilot_binding_ok(3, (30.0, 0.0), path, 1.0, 0.0) is False
+
+
+def test_pilot_binding_approach_still_rejects_reverse_paths():
+    """接近模式不得放行朝反方向走的路径（防退化条件仍在）。"""
+    path = _Path([(0.0, 0.0), (-5.0, 0.0)], frame_id=WORLD)   # 远离领航点
+    assert pc.pilot_binding_ok(3, (10.0, 0.0), path, 1.0, 30.0) is False

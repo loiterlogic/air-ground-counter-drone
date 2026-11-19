@@ -51,8 +51,17 @@ ground_policy_rl:
       enabled: true
       topic: "/agc/ground/path"
       frame_id: "world"
-      max_age_s: 5.0
+      # 寿命上限（仿真钟，从**真正提交**起算）：与规划器 `ground.yaml` 的
+      # `max_path_age_s` 必须同值 —— 两边口径不同会造出"规划器认为还有效、消费端已过期"
+      # 的窗口。它是上限，不代表可盲走这么久：下面三项把剩余寿命换成逐拍速度上界。
+      max_age_s: 9.0
       lookahead_m: 1.0
+      # 寿命限速 `v·τ + v²/(2a) + margin ≤ A − age` 的保守执行能力：
+      # τ = 实测 p95 (0.1841) + 0.05；a 取 1.0 m/s²（实测 3.2754 的保守下界）；
+      # margin 是纵向余量。三者都不是实测安全证明，是**执行预算**。
+      life_react_s: 0.2341
+      life_brake_accel_mps2: 1.0
+      life_margin_m: 0.20
       # 最近点搜索窗口（弧长，m）：ADR-0013 的**限界**语义，默认有限界。
       # 依据：发布侧车位位移 > replan_displacement_m(1.0 m) 才重发，故车距路径起点可达 ~1.0 m；
       # 叠加 lookahead_m(1.0 m) -> 2.0 m 覆盖“起点到前视”的完整相关段。
@@ -135,3 +144,19 @@ ground_policy_rl:
       # 净空 ≥ 此值视为充足（取 min_offset）；低于此值线性增大偏移至 max_offset。
       # 与 lidar_max_range（range 归一用的量程，无量纲）**无关**——改雷达量程不改变动作强度。
       clearance_ref_m: 1.0
+
+    # 路径跟踪律的时间参数化配额（`pursuit.speed_profile` / `tracking_command`）。
+    # 剖面在消费端按路径几何现算，**不进** `/agc/ground/path` 消息（ADR-0048 (n)）。
+    # 数值与规划器 `ground.yaml` 的 `v_cap / w_cap / a_acc_max / a_brake_max / a_lat_max / w_acc_max`
+    # 同源：控制器与规划器的能力口径必须是同一个数。
+    # 航向 / 横向增益**复用** `control.k_heading` / `control.k_lateral`，此处不重复声明。
+    tracking:
+      v_max: 1.5
+      w_max: 2.0
+      a_acc: 0.8
+      a_brake: 1.0
+      a_lat: 1.0
+      w_acc: 2.0
+      # `k_x`：纵向误差增益（参考点落后时追赶）；`k_y`：跨轨增益（乘 v_ref·sinc(e_θ)）。
+      k_x: 1.0
+      k_y: 1.0

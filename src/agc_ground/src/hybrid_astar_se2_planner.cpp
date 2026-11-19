@@ -76,10 +76,19 @@ public:
     require_task_auth_ = declare_parameter<bool>("require_task_auth", true);
 
     // ---- 重规划判据 ----
-    replan_period_s_ = declare_parameter<double>("replan_period_s", 2.0);
+    replan_period_s_ = declare_parameter<double>("replan_period_s", 4.0);
     replan_displacement_m_ = declare_parameter<double>("replan_displacement_m", 1.0);
-    max_path_age_s_ = declare_parameter<double>("max_path_age_s", 5.0);
+    max_path_age_s_ = declare_parameter<double>("max_path_age_s", 9.0);
     signature_free_delta_cells_ = declare_parameter<int>("signature_free_delta_cells", 200);
+    // 端到端**硬预算**（单调墙钟）：快照、地图预处理、搜索、优化、锚点回退与提交复核
+    // 共用同一个 deadline。内部 `search_time_budget_s` / `optimization_time_budget_s`
+    // 只是这段预算的**分配**，不是各自的独立上限。
+    // 为什么必须有外层预算：规划器 tick 同步搜索，一次 3 s 的搜索会让
+    // `replan_period_s` 在**搜索中途**就到点，而发布时刻打戳又让消费端看见"新路径"。
+    plan_budget_s_ = declare_parameter<double>("plan_budget_s", 3.6);
+    plan_budget_search_s_ = declare_parameter<double>("plan_budget_search_s", 3.0);
+    plan_budget_optimization_s_ = declare_parameter<double>("plan_budget_optimization_s", 0.35);
+    plan_budget_commit_s_ = declare_parameter<double>("plan_budget_commit_s", 0.25);
 
     // ---- 路径 ----
     goal_tol_m_ = declare_parameter<double>("goal_reached_tol_m", 0.3);
@@ -90,23 +99,29 @@ public:
     // 投影把 goal 挪到最近的**可通行**点，语义是「到目标附近」而不是「到目标正下方」。
     goal_projection_max_m_ = declare_parameter<double>("goal_projection_max_m", 3.0);
 
-    // ---- 重规划连续锚点（A 节；默认关闭，对拍后再开启）----
+    // ---- 重规划连续锚点（A 节；默认开启，置 false 即退回逐次当前位姿重算）----
     // 取「旧路径投影点 + 提前量」为后缀起点，桥段 + 后缀合成一条完整路径才发布。
-    replan_anchor_enabled_ = declare_parameter<bool>("replan_anchor_enabled", false);
+    replan_anchor_enabled_ = declare_parameter<bool>("replan_anchor_enabled", true);
     replan_anchor_ahead_m_ = declare_parameter<double>("replan_anchor_ahead_m", 2.0);
     replan_anchor_min_remaining_m_ = declare_parameter<double>(
       "replan_anchor_min_remaining_m", 3.0);
     replan_anchor_max_lateral_error_m_ = declare_parameter<double>(
-      "replan_anchor_max_lateral_error_m", 0.35);
+      "replan_anchor_max_lateral_error_m", 0.60);
     replan_anchor_max_heading_error_rad_ = declare_parameter<double>(
       "replan_anchor_max_heading_error_rad", 1.2);
     replan_anchor_bridge_step_m_ = declare_parameter<double>("replan_anchor_bridge_step_m", 0.1);
-    // 第二轮候选口径：`L = clamp(v*τ + margin, min, max)`；第一轮先用固定 ahead。
-    replan_anchor_adaptive_ = declare_parameter<bool>("replan_anchor_adaptive", false);
-    replan_anchor_tau_s_ = declare_parameter<double>("replan_anchor_tau_s", 0.5);
-    replan_anchor_margin_m_ = declare_parameter<double>("replan_anchor_margin_m", 0.5);
+    // 第二轮候选口径：`L = v·(τ + budget) + v²/(2a) + margin`（见 `anchorAheadFor`）。
+    // 固定 ahead 只在自适应关闭时使用；自适应开启时 `replan_anchor_ahead_m` 不生效。
+    replan_anchor_adaptive_ = declare_parameter<bool>("replan_anchor_adaptive", true);
+    replan_anchor_tau_s_ = declare_parameter<double>("replan_anchor_tau_s", 0.2341);
+    replan_anchor_margin_m_ = declare_parameter<double>("replan_anchor_margin_m", 0.20);
     replan_anchor_min_m_ = declare_parameter<double>("replan_anchor_min_m", 1.0);
-    replan_anchor_max_m_ = declare_parameter<double>("replan_anchor_max_m", 3.0);
+    replan_anchor_max_m_ = declare_parameter<double>("replan_anchor_max_m", 8.0);
+    // 锚点提前量公式里的**可保证执行能力**（不是实测名义值）：τ 取实测 p95 + 0.05 s，
+    // a 取 1.0 m/s²（实测 3.2754 的保守下界）。用它算"等待期间不会越过未提交锚点"。
+    replan_anchor_react_s_ = declare_parameter<double>("replan_anchor_react_s", 0.2341);
+    replan_anchor_brake_accel_ = declare_parameter<double>(
+      "replan_anchor_brake_accel_mps2", 1.0);
     // 投影限界窗口：只在上一次进度附近找，避免折返时选到后段。
     replan_track_back_m_ = declare_parameter<double>("replan_track_back_m", 1.0);
     replan_track_fwd_m_ = declare_parameter<double>("replan_track_fwd_m", 6.0);
@@ -138,6 +153,8 @@ public:
       "corridor_clearance_m", params_.corridor_clearance_m);
     params_.corridor_max_scan_m = declare_parameter<double>(
       "corridor_max_scan_m", params_.corridor_max_scan_m);
+    params_.commit_unknown_scan_m = declare_parameter<double>(
+      "commit_unknown_scan_m", params_.commit_unknown_scan_m);
     params_.optimization_enabled = declare_parameter<bool>(
       "optimization_enabled", params_.optimization_enabled);
     params_.optimization_max_iterations = declare_parameter<int>(
@@ -467,6 +484,20 @@ private:
 
   // 在**同一拍的地图快照**里复核旧路径前缀并选出锚点。
   // 任一条件不成立都如实拒绝，不硬凑提前量；调用方随后从当前位姿重算。
+  // 锚点提前量：等待期间**不得越过未提交的锚点**。
+  // 车在旧前缀上继续走的距离 ≤ v·(反应 + 规划预算) + v²/(2a)，再加纵向裕量；
+  // 取执行速度上界（本拍车速）而不是"起算瞬间的车速"，因为规划期间车仍在动。
+  // 固定 2 m 在 1.5 m/s 下不够（需 ≈7.45 m），故按速度算并夹到 `[min, max]`。
+  double anchorAheadFor(double speed) const
+  {
+    if (!replan_anchor_adaptive_) {return replan_anchor_ahead_m_;}
+    const double v = std::max(0.0, speed);
+    const double a = std::max(replan_anchor_brake_accel_, 1e-3);
+    const double l = v * (replan_anchor_react_s_ + plan_budget_s_) +
+      v * v / (2.0 * a) + replan_anchor_margin_m_;
+    return std::clamp(l, replan_anchor_min_m_, replan_anchor_max_m_);
+  }
+
   AnchorAttempt prepareAnchor(const planner::GridView & grid, double now_s)
   {
     AnchorAttempt a;
@@ -513,12 +544,7 @@ private:
       path_progress_s_ = pr.s;
       has_progress_ = true;
     }
-    double ahead = replan_anchor_ahead_m_;
-    if (replan_anchor_adaptive_) {
-      ahead = std::clamp(
-        car_speed_ * replan_anchor_tau_s_ + replan_anchor_margin_m_,
-        replan_anchor_min_m_, replan_anchor_max_m_);
-    }
+    const double ahead = anchorAheadFor(car_speed_);
     const planner::AnchorDecision ad = planner::selectAnchor(
       committed_path_, committed_arcs_, pr, ahead, replan_anchor_min_remaining_m_);
     a.ahead_m = ad.ahead_m;
@@ -629,7 +655,8 @@ private:
     if (dist_to_goal <= goal_tol_m_) {
       anchor_mode_ = "skipped";
       anchor_reject_ = "arrived";
-      publishDegeneratePath();
+      const rclcpp::Time commit_stamp = now();
+      publishDegeneratePath(commit_stamp);
       planned_goal_x_ = goal_x_;
       planned_goal_y_ = goal_y_;
       planned_car_x_ = car_x_;
@@ -637,7 +664,7 @@ private:
       planned_signature_ = planner::computeMapSignature(gridView());
       clearCommittedPath();          // 退化路径没有可复用前缀
       have_plan_ = true;
-      last_commit_s_ = now_s;
+      last_commit_s_ = commit_stamp.seconds();
       last_attempt_s_ = now_s;
       last_attempt_ok_ = true;
       last_plan_wall_ms_ = 0.0;
@@ -664,7 +691,7 @@ private:
     snap.start_speed = car_speed_;
     snap.replan_reason = replan_reason_;
 
-    // ---- 连续锚点（A1/A2；默认关闭）----
+    // ---- 连续锚点（A1/A2；默认开启，失败即回退当前位姿重算）----
     anchor_mode_ = "off";
     anchor_reject_.clear();
     anchor_ahead_m_ = 0.0;
@@ -684,6 +711,19 @@ private:
     anchor_lateral_m_ = anchor.lateral_m;
 
     const auto t_begin = std::chrono::steady_clock::now();
+    // 端到端硬预算：快照 / 预处理 / 搜索 / 优化 / 锚点回退 / 提交复核共用一个 deadline。
+    // 内部两段预算只是这段预算的**分配**，任一段用完即整次失败（不发布半成品）。
+    const auto elapsed = [&t_begin]() {
+        return std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - t_begin).count();
+      };
+    const auto remaining = [&]() {return plan_budget_s_ - elapsed();};
+    // 搜索 / 优化的分配不得超过硬预算，也不得吃掉提交复核的余量。
+    snap.params.search_time_budget_s = std::max(
+      0.0, std::min(params_.search_time_budget_s,
+      plan_budget_s_ - plan_budget_optimization_s_ - plan_budget_commit_s_));
+    snap.params.optimization_time_budget_s = std::max(
+      0.0, std::min(params_.optimization_time_budget_s, plan_budget_optimization_s_));
     planner::PathResult result;
     bool anchor_plan_failed = false;
     if (anchor.ok) {
@@ -739,15 +779,11 @@ private:
     }
 
     if (anchor_plan_failed) {
-      // 回退**共用**本次请求的总预算（不连跑两个完整搜索）。
-      const double total_budget =
-        params_.search_time_budget_s + params_.optimization_time_budget_s;
-      const double spent = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - t_begin).count();
-      const double remaining = total_budget - spent;
-      if (remaining > 0.05) {
+      // 回退**共用**同一个 deadline（不连跑两个完整搜索），并给提交复核留出余量。
+      const double left = remaining() - plan_budget_commit_s_;
+      if (left > 0.05) {
         planner::PlannerSnapshot fb = snap;
-        fb.params.search_time_budget_s = remaining;
+        fb.params.search_time_budget_s = left;
         fb.params.optimization_time_budget_s = 0.0;
         fb.replan_reason = replan_reason_ + "+fallback";
         result = planner_->plan(fb);
@@ -756,6 +792,15 @@ private:
         result.failure = planner::PlanFailure::kSearchTimeout;
         result.detail = "anchor rejected and fallback budget exhausted";
       }
+    }
+
+    // 端到端超时：**不发布**、不刷新旧路径戳（旧路径按自己的提交时刻继续计龄）。
+    // 内部两段预算各自满足也可能整次超时（锚点回退 + 拼接复核都要时间）。
+    if (result.success && elapsed() > plan_budget_s_) {
+      result.success = false;
+      result.failure = planner::PlanFailure::kSearchTimeout;
+      result.detail = "end-to-end budget " + std::to_string(plan_budget_s_) +
+        " s exhausted at " + std::to_string(elapsed()) + " s";
     }
 
     last_plan_wall_ms_ = std::chrono::duration<double>(
@@ -782,13 +827,14 @@ private:
       return;
     }
 
-    publishPath(result);
+    const rclcpp::Time commit_stamp = now();
+    publishPath(result, commit_stamp);
     planned_goal_x_ = goal_x_;
     planned_goal_y_ = goal_y_;
     planned_car_x_ = car_x_;
     planned_car_y_ = car_y_;
     planned_signature_ = planner::computeMapSignature(gridView());
-    commitPath(result.poses, now_s);
+    commitPath(result.poses, commit_stamp.seconds());
     consecutive_failures_ = 0;
     publishStatus(&result, replan_reason_);
 
@@ -821,10 +867,13 @@ private:
       static_cast<int>(state_));
   }
 
-  void publishPath(const planner::PathResult & result)
+  // `stamp` 必须是**真正提交**的时刻（与 `last_commit_s_` 同一个数），
+  // 不是发布时刻、更不是 tick 开始时刻：消费端按 stamp 判龄，
+  // 用发布时刻打戳会把一次 3 s 的搜索伪装成"刚生成的路径"。
+  void publishPath(const planner::PathResult & result, const rclcpp::Time & stamp)
   {
     nav_msgs::msg::Path path;
-    path.header.stamp = now();
+    path.header.stamp = stamp;
     path.header.frame_id = world_frame_;
     path.poses.reserve(result.poses.size());
     for (const planner::Pose2D & p : result.poses) {
@@ -843,10 +892,10 @@ private:
   }
 
   // 已到位：2 点同点位路径（保持「路径存在且末端==goal」，消费侧据此判完成）。
-  void publishDegeneratePath()
+  void publishDegeneratePath(const rclcpp::Time & stamp)
   {
     nav_msgs::msg::Path path;
-    path.header.stamp = now();
+    path.header.stamp = stamp;
     path.header.frame_id = world_frame_;
     for (int i = 0; i < 2; ++i) {
       geometry_msgs::msg::PoseStamped ps;
@@ -949,24 +998,31 @@ private:
   // ---- 时序 ----
   double rate_hz_{5.0}, map_timeout_s_{2.0}, odom_timeout_s_{0.5}, goal_timeout_s_{2.0};
   bool require_task_auth_{true};
-  double replan_period_s_{2.0}, replan_displacement_m_{1.0}, max_path_age_s_{5.0};
+  double replan_period_s_{4.0}, replan_displacement_m_{1.0}, max_path_age_s_{9.0};
   int signature_free_delta_cells_{200};
+  // 端到端硬预算（单调墙钟）；`search/optimization/commit` 是它的分配。
+  double plan_budget_s_{3.6};
+  double plan_budget_search_s_{3.0};
+  double plan_budget_optimization_s_{0.35};
+  double plan_budget_commit_s_{0.25};
   double goal_tol_m_{0.3};
   // goal 投影搜索半径（m）；0 = 关闭。见 projectGoalToPassable 的注释与 ADR-0013。
   double goal_projection_max_m_{3.0};
 
-  // ---- 重规划连续锚点（A 节；默认关闭）----
-  bool replan_anchor_enabled_{false};
+  // ---- 重规划连续锚点（A 节；默认开启）----
+  bool replan_anchor_enabled_{true};
   double replan_anchor_ahead_m_{2.0};
   double replan_anchor_min_remaining_m_{3.0};
-  double replan_anchor_max_lateral_error_m_{0.35};
+  double replan_anchor_max_lateral_error_m_{0.60};
   double replan_anchor_max_heading_error_rad_{1.2};
   double replan_anchor_bridge_step_m_{0.1};
-  bool replan_anchor_adaptive_{false};
-  double replan_anchor_tau_s_{0.5};
-  double replan_anchor_margin_m_{0.5};
+  bool replan_anchor_adaptive_{true};
+  double replan_anchor_tau_s_{0.2341};
+  double replan_anchor_margin_m_{0.20};
   double replan_anchor_min_m_{1.0};
-  double replan_anchor_max_m_{3.0};
+  double replan_anchor_max_m_{8.0};
+  double replan_anchor_react_s_{0.2341};
+  double replan_anchor_brake_accel_{1.0};
   double replan_track_back_m_{1.0};
   double replan_track_fwd_m_{6.0};
 

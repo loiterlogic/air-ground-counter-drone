@@ -1029,7 +1029,7 @@ def main():
     root = args.experiments_root or os.path.join(
         os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'experiments')
     run_id = args.run_id or time.strftime('%Y%m%d-%H%M%S')
-    out_dir = os.path.join(root, 'w5-ground-nav-safety', run_id, 'metrics')
+    out_dir = os.path.join(root, 'ground-nav-safety', run_id, 'metrics')
     os.makedirs(out_dir, exist_ok=True)
 
     rclpy.init()

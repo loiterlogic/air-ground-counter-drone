@@ -185,6 +185,61 @@ def tracking_reference(path, robot_xy, params):
     }
 
 
+def path_life_speed_limit(age_s, max_age_s, v_nominal, react_s, brake_accel, margin_m):
+    """按**路径剩余寿命**反解本拍可执行的速度上界（`A − age` 是剩余寿命）。
+
+ 要求 `v·τ + v²/(2a) + margin ≤ A − age`，解得
+
+     v_max_life = −aτ + √((aτ)² + 2a(A − age − margin))
+
+ 为什么需要它：`max_path_age_s` 是**上限**，不是"可以盲走这么久"。常规换路最晚在
+ 旧路年龄 `replan_period + plan_budget + handover` 附近才提交，若那时仍按 `v_max`
+ 跑，旧路会在车还在动的时候到期 —— 到期即零速，等于把「换路」变成「急停」。
+
+ 参数
+ ----
+ age_s : float 或 None，路径年龄（秒）；`None`（无法算）按**最保守**处理。
+ max_age_s : float，寿命上限；`<= 0` 表示不启用（返回 `v_nominal`）。
+ v_nominal : float，不限寿时的速度上界（通常是剖面 `v_ref` 或 `v_max`）。
+ react_s / brake_accel / margin_m : 保守执行能力（`a` 取下界、`τ` 取实测 p95 加余量）。
+
+ 返回 float ≥ 0：`0` 表示剩余寿命已不足以在该裕量下停住，调用方须零速。
+    """
+    if max_age_s is None or max_age_s <= 0.0 or age_s is None or age_s < 0.0:
+        return float(v_nominal)
+    remaining = float(max_age_s) - float(age_s) - max(0.0, float(margin_m))
+    if remaining <= 0.0:
+        return 0.0
+    a = max(float(brake_accel), 1e-6)
+    tau = max(float(react_s), 0.0)
+    v = -a * tau + math.sqrt((a * tau) ** 2 + 2.0 * a * remaining)
+    return max(0.0, min(float(v_nominal), v))
+
+
+def pilot_binding_ok(recv_rev, recv_pilot_xy, path, tol_m, approach_allow_m=0.0):
+    """路径是否仍绑定**接收时**那个领航点版本（不拿实时目标 XY 逐拍比对）。
+
+ 为什么不再拿实时 goal 比：移动目标每拍都在变，拿「路径末端 vs 当前目标」做一致性
+ 等于每拍都可能判不一致；路径刚发布就被拒绝，表现为周期性零速。
+
+ 绑定的是**接收时刻**的领航点（`rev` + 该版本的 XY），它在路径提交时已被规划器
+ 消费；此后目标再移动只影响下一次重规划，不影响这条路径的有效性。
+
+ **判据本身不变**：仍走 `goal_consistent_with_path`，包括 `approach_allow_m > 0` 的
+ 「接近未到达」模式 —— 目标机在高空飞越障碍区时规划器只能给 `best_approach` 路径，
+ 其末端本就到不了领航点；把它判成不一致等于把接近模式整条废掉（实测 61 次零速）。
+
+ 返回 bool：`recv_rev` 为 None（旧发布者 / 未收到伴随信息）时退化为「无绑定」→ 放行。
+    """
+    if path is None or not getattr(path, 'poses', None):
+        return False
+    if recv_rev is None:
+        return True
+    if recv_pilot_xy is None:
+        return True
+    return goal_consistent_with_path(path, recv_pilot_xy, tol_m, approach_allow_m)
+
+
 def goal_consistent_with_path(path, goal_xy, tol_m, approach_allow_m=0.0):
     """路径末端是否**朝 goal 推进**（ADR-0013 修订，2026-11-18）。
 

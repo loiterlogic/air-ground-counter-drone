@@ -11,7 +11,7 @@
 
 ## 运行
 
-1723 个 run，1718 个含 `metrics/`。关键 run：
+1743 个 run，1738 个含 `metrics/`。关键 run：
 
 | run_id | 场景 | 结论指向 |
 |---|---|---|
@@ -19,6 +19,8 @@
 | `20261016-w6-r026-0` | 场景轴载体核查 | `metrics/r026.json` |
 | `20261016-w6-r031-0` | 三层判定与 ABI | `metrics/r031.json` |
 | `20261016-c9-resetfail-0` | 复位失败 | 失败判据 |
+| `20261119-sparse_survey-0-151531-1867` | 地面自车排除开（`sparse_survey`） | [ADR-0058](../docs/adr/0058-perception-map-self-filter.md#top) |
+| `20261119-sparse_survey-0-151824-8961` | 地面自车排除关（同一场景对照） | [ADR-0058](../docs/adr/0058-perception-map-self-filter.md#top) |
 
 场景、种子与参数范围见各 run 的 `config/`（含 `scene_manifest.json`、`workspace_fingerprint.json`）。
 
@@ -33,6 +35,7 @@
 - 「名义 12 场景」可能只是少量配置变种：`dynamic` 无障碍驱动、`s06/s07` 无 drop/fov 参数等问题已如实登记。
 - r025 在同一 run 回答全部 5 问；r031 验证三层判定、缺 summary、空集合、报告三层全过与 9 消息 ABI。
 - 判据与边界见 [ADR-0018](../docs/adr/0018-acceptance-and-coverage-matrix.md#top)。
+- 地面自车排除的对照：开 / 关两次 run 的 `start_collision` 分别为 0 次与 1 次，均 `TRACKING_SUCCESS`；数字与口径见 [ADR-0058](../docs/adr/0058-perception-map-self-filter.md#top)。
 
 ## 保留理由
 

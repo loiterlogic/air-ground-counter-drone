@@ -16,6 +16,10 @@ setup(
         ('share/' + package_name + '/policies', glob('policies/*.json')),
     ],
     install_requires=['setuptools'],
+    # `src/agc_rl/test/` 是 pytest 风格离线单测（interface / path_consumer / pursuit /
+    # policy / recovery）。不声明 `tests_require` 时 `colcon test` 会报 NO TESTS RAN 并
+    # 以退出码 5 失败 —— 那等于这些判据从未被任何门槛执行。
+    tests_require=['pytest'],
     zip_safe=True,
     maintainer='AGC Dev',
     maintainer_email='agc@example.com',

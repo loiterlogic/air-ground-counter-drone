@@ -80,6 +80,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_log_odds_grid test/test_log_odds_grid.cpp)
   target_include_directories(test_log_odds_grid PRIVATE include)
 
+  # 本车排除判据（ADR-0058）：车体矩形判定 / 航向敏感性 / 边界。纯 header，不启 ROS。
+  ament_add_gtest(test_self_filter test/test_self_filter.cpp)
+  target_include_directories(test_self_filter PRIVATE include)
+
   ament_add_gtest(test_nadir_geometry test/test_nadir_geometry.cpp)
   ament_target_dependencies(test_nadir_geometry sensor_msgs image_geometry)
   target_include_directories(test_nadir_geometry PRIVATE include ${OpenCV_INCLUDE_DIRS})

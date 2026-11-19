@@ -25,7 +25,7 @@ experiments 4.2 G / 2 100+ run 目录、log 7.1 G / 430+ 目录。`scripts/tools
 
 1. **被文档引用**：`docs/`、`README.md`、`AGENTS.md`、`tests/`、`scripts/`
    里出现过该 run 路径（`experiments/<campaign>/<run_id>`）→ 证据链的一部分，删了即断链。
-2. **在不可删 campaign 里**：`experiments/_archive/`（不可变归档）、`w6-task-eval/`（验收证据）。
+2. **在不可删 campaign 里**：`experiments/_archive/`（不可变归档）、`mission-eval/`（验收证据）。
 3. **带完整证据链**：同时有 `metrics/summary.json` **和** `config/scene_manifest.json`
    的 run（可被证据核查读取，是判据来源）。
 4. **非本轮授权 campaign**：本脚本只动 `demo/`、`w7-rl-b/`、`log/`；其余一律不碰。
@@ -65,7 +65,7 @@ LOG = os.path.join(ROOT, 'log')
 AUTHORIZED_CAMPAIGNS = ('demo', 'w7-rl-b')
 
 # 永不回收的 campaign（不可删清单第 2 条）。
-PROTECTED_CAMPAIGNS = ('_archive', 'w6-task-eval')
+PROTECTED_CAMPAIGNS = ('_archive', 'mission-eval')
 
 # 文档 / 代码里出现 run 路径即视为「被引用」→ 不可删（不可删清单第 1 条）。
 REFERENCE_ROOTS = ('docs', 'tests', 'scripts', 'src', 'README.md', 'AGENTS.md')

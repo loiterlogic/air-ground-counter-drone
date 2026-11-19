@@ -85,6 +85,19 @@ map_adapter:
     world_frame: "world"
     rate_hz: 2.0
     map_topic: "/agc/map"
+    # ---- 本车排除（ADR-0058）----
+    # 下视相机把地面车自身轮廓也分割成障碍，写进 `/agc/map` 后规划器 `start_collision`、
+    # 安全层 `corridor d=0.000 < emergency`，车被钉死。这里按车体 footprint 清成**未知**
+    # （不是自由：车体轮廓不可信 ≠ 确认自由）。
+    self_filter_enabled: true
+    self_filter_odom_topic: "/agc/ground/odom"
+    # 车体半长 / 半宽与 `agc_sim` 碰撞盒、安全层 footprint 同源。
+    self_filter_half_length_m: 0.5037
+    self_filter_half_width_m: 0.28545
+    # 覆盖分割边缘抖动与位姿插值误差（33 m 画幅下实测轮廓比几何盒大约 0.15–0.3 m）。
+    self_filter_margin_m: 0.35
+    # 位姿过旧即**不排除**：用旧位姿挖洞会挖掉真实障碍（安全方向必须 fail-closed）。
+    self_filter_odom_max_age_s: 0.5
     # `dynamic_max_age_s` / `obstacles_file` 已随静态先验与动态轨集合退役（ADR-0035 (b)）：
     # 栅格内容只来自 log-odds 累积层，这两个参数不再有消费者，节点也不再声明它们。
     source_max_age_s: 1.0        # /agc/obstacles 源静默超过此值 → /agc/map/valid=false（知识时效）

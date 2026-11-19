@@ -90,7 +90,8 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`check_doc_counts.py`](checks/check_doc_counts.py) | 文档里的 6 类计数与本文件、ADR、分类实况一致 | ADR-0002 |
 | [`check_docs_current_state.py`](checks/check_docs_current_state.py) | ADR / conventions 只写当前态；superseded 篇压缩为一句指针 | ADR-0002 |
 | [`check_conventions_normative.py`](checks/check_conventions_normative.py) | conventions 有来源 ADR；无过程叙事 / 决策裁定 | ADR-0002、ADR-0050 |
-| [`check_plan_dir.py`](checks/check_plan_dir.py) | `docs/plan/` 只留 README；`docs/archive`、`docs/reviews`、根 `tests/` 不复活 | ADR-0002 |
+| [`check_pursuit_closed_loop.py`](checks/check_pursuit_closed_loop.py) | 路径跟踪律闭环收敛：直线 / 圆弧 / 大横向偏差三工况 | ADR-0056 |
+| [`check_plan_dir.py`](checks/check_plan_dir.py) | `docs/plan/` 只留 README 与在办 `*.md`（无子目录 / 其它文件）；`docs/archive`、`docs/reviews`、根 `tests/` 不复活 | ADR-0002 |
 | [`check_entry_syntax.py`](checks/check_entry_syntax.py) | 入口文件可解析（shell `bash -n` + Python 编译） | ADR-0052 |
 | [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名、README（问题/结论带数字/保留理由/ADR）、索引一致；`--static` 跳过本地 run | 实验产物规范 |
 | [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
@@ -109,7 +110,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 类 | 数量 | 判据 | 能否进**默认**冒烟 | 跑法 |
 |---|---|---|---|---|
-| `static` | **12** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
+| `static` | **13** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
 | `evidence` | **0** | 不 import `rclpy`，但接受 `--experiments-root` | 不能 | `run_evidence_checks.py` |
 | `needs_sim` | **4** | `import rclpy`：判定要活着的 ROS 图 / 仿真 | 不能 | `run_all.py --run <name>` |
 
@@ -119,7 +120,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 前提 | 数量 | 占比 | 说明 |
 |---|---|---|---|
-| **什么都不用准备** | **12** | **75.0%** | `static` 类；`git clone` 后直接跑 |
+| **什么都不用准备** | **13** | **76.5%** | `static` 类；`git clone` 后直接跑 |
 | 需 `experiments/` 历史证据 | **0** | **0.0%** | 现有判据不再依赖历史证据根 |
 | 需活着的仿真 / ROS 图 | **4** | **30.8%** | 要 `run_demo.sh` 先起链路 |
 

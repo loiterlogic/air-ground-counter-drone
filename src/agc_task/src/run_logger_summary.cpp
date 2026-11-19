@@ -225,6 +225,15 @@ void RunLogger::finalize()
         << (have_stopping_margin_ ? std::to_string(stopping_margin_min_m_) : std::string("null")) << ",\n"
         << "  \"stopping_margin_negative_ticks\": " << stopping_margin_negative_ticks_ << ",\n"
         << "  \"ticks_triggered_no_scan\": " << ticks_triggered_no_scan_ << ",\n"
+        // 地面运动里程与规划失败计数（ADR-0058 的整链结论依赖这两项；只增不改）。
+        // `start_collision_attempts` 只在 planner_status 可订阅时有意义 → 不可订阅时输出 null。
+        << "  \"ground_motion_metrics\": {\"travel_m\": "
+        << (have_travel_prev_ ? std::to_string(travel_m_) : std::string("null"))
+        << ", \"start_collision_attempts\": "
+        << (have_planner_status_ ? std::to_string(start_collision_attempts_) : std::string("null"))
+        << ", \"planner_failed_attempts\": "
+        << (have_planner_status_ ? std::to_string(planner_attempts_) : std::string("null"))
+        << ", \"definition_version\": \"travel_odom_xy_v1\"},\n"
         << "  \"true_shield_infeasible\": " << (true_shield_infeasible ? "true" : "false") << ",\n"
         << "  \"true_shield_infeasible_rate\": "
         << (trigger_events_ > 0 ?

@@ -290,7 +290,7 @@ def main():
 
 
 def _write(args, res):
-    out_dir = os.path.join(args.experiments_root, 'w5-ground-nav-safety',
+    out_dir = os.path.join(args.experiments_root, 'ground-nav-safety',
                            res['run_id'], 'metrics')
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, 'safety_tiers.json')

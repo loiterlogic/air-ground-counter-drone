@@ -1,0 +1,94 @@
+<a id="top"></a>
+# 地面路径跟踪：消费端现算速度剖面 + Samson 前馈-反馈律（不引 LQR / 不引 Nav2 控制器）
+
+> **结论**：地面命令源在路径可用时改用「时间参数化前馈 + Samson 指数收敛反馈」的跟踪律：速度剖面由 `pursuit.speed_profile()` 在**消费端**按路径几何与当前车速现算（曲率/角速度限速 + 前向-后向加速度传播），控制律 `v = clamp(v_ref·cos e_θ + k_x·e_x, 0, v_max)`、`ω = ω_ref + k_θ·e_θ + k_y·v_ref·sinc(e_θ)·e_y + k_lateral·lateral_bias`。航向与横向增益**复用**既有 `control.k_heading` / `control.k_lateral`。不新增话题、不改消息 ABI、速度剖面**不**进 `/agc/ground/path`（[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) (n) 继续有效），不引入 LQR（既有 LQR 仅在离线基线 `command_source=baseline` 内），不引入 Nav2 控制器插件（[ADR-0013](0013-ground-planning-path-contract.md#top) 的「不把 Nav2 controller 拉回在线主控」继续有效）。
+
+## Status
+
+accepted（2026-11-19）
+
+## 背景
+
+路径消费端原先把路径压成「一个前视点」再算航向误差，控制律是
+
+```
+v = reference_speed · cos(heading_err)
+ω = k_heading · heading_err + k_lateral · lateral
+```
+
+这有两个结构性缺口，与参数调优无关：
+
+1. **路径没有"该多快"的概念**。`nav_msgs/Path` 只有位姿序列；规划器的时间参数化结果按 [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) (n) 只落在 `PathResult::speed_profile`（诊断），不进消息。于是消费端只能拿一个与曲率无关的常数速度，弯道不减速、直道不加速。
+2. **航向对上 ≠ 在线上**。`ω` 只有航向项时，`heading_err = 0` 处横向偏差不受任何修正；车只能靠惯性横切出去再超调回来。差速车无法产生车体横向速度，这一项必须显式进控制律。
+
+同时，既有 `agc_control/LqrController` 是**世界系三自由度加速度**律（与空中共用），到差速车要截成 `clamp(bx,0,v_max)` + `atan2(by,bx)`，源码自述是运动学近似而非差速闭环；它只在离线基线里用。Nav2 的 MPPI / Regulated Pure Pursuit 虽是工程级方案，但要拉回 `nav2_core::Controller`，与 [ADR-0013](0013-ground-planning-path-contract.md#top) 的边界冲突，且会引入 costmap 进程。
+
+## 决策
+
+### (a) 速度剖面在消费端现算
+
+`pursuit.speed_profile(points, params)` 按与规划器**同一口径**的顺序传播：
+
+| 步 | 约束 | 式子 |
+|---|---|---|
+| ① | 曲率与角速度 | `v ≤ min(v_max, √(a_lat/κ), w_max/κ)` |
+| ② | 角加速度变化率 | `ω = κ·v ⇒ dω/ds = (dκ/ds)·v ⇒ v ≤ √(w_acc / \|dκ/ds\|)` |
+| ③ | 加速能力（前向） | `v[i+1] ≤ √(v[i]² + 2·a_acc·ds[i])` |
+| ④ | 制动能力（后向） | `v[i-1] ≤ √(v[i]² + 2·a_brake·ds[i-1])` |
+
+- **起点速度取当前车速**（`start_speed = odom_v`）。这是加速上限真正生效的前提：若首点按该点上限起步，`a_acc` 在整条路径上永不生效。
+- 曲率用折线估计 `κ ≈ Δθ/Δs`（与规划器同法），端点单侧差分。
+- **不做**：不发布、不缓存到消息、不替代规划器的动力学复核。规划器仍按真实车速在发布前复核；消费端剖面只回答"本拍该多快"。
+
+### (b) 控制律
+
+误差取**车体系**下的 `(e_x, e_y, e_θ)`：`e_x + i·e_y = (p_ref − p)·e^{−iθ}`，`e_θ = θ_path − θ`。
+
+```
+v = clamp(v_ref·cos(e_θ) + k_x·e_x, 0, v_max)
+ω = ω_ref + k_θ·e_θ + k_y·v_ref·sinc(e_θ)·e_y + k_lateral·lateral_bias
+```
+
+- **参考点与误差取法**（2026-11-19 修订）：最近点用**线段投影**（不是最近离散点），搜索窗口以**上次弧长进度** `progress_s` 为中心 `[s−back, s+search]`；参考点 = 投影点沿路径推进 `lookahead_m`，速度剖面在**参考点**按弧长插值取值。`e_x` 取「投影点 − 车」的**沿路径切向**分量（车在线上时恒为 0），不再用「最近离散点 − 车」——后者在车走出 2 m 窗口后把参考点留在车后，`k_x` 会把车刹停。末端 `v_ref` 由 `√(2·a_brake·remaining)` 显式压到 0。
+- **`sinc(e_θ) = sin(e_θ)/e_θ`，`e_θ→0` 取 1**。它使跨轨增益在航向对齐处**不退化**——这正是旧律缺的那一项；也让增益随速度线性增长（快车修正更狠）。
+- **不重复计入航向项**：节点只从 `action_to_twist` 取 `lateral_bias` 部分（`heading_err = 0` 时的 `ω / k_lateral`），航向修正完全交给律自己的 `e_θ` 项。两者都加会把同一误差算两遍。
+- **符号约定（改错会朝反方向跑）**：`e_y > 0` = 参考点在车**左侧** ⇒ `ω > 0`（左转），与 REP-103 一致。切向取最近点所在段，不用更远的前视切向（否则会把「车头到前视点」的偏差误算成路径偏差）。
+- **不倒车**：`v` 钳到 `[0, v_max]`，与第一版运动基元一致。
+
+### (c) 参数归属
+
+| 参数 | 位置 | 理由 |
+|---|---|---|
+| `v_max` / `w_max` / `a_acc` / `a_brake` / `a_lat` / `w_acc` | `rl.yaml` 的 `tracking.*` | 与 `ground.yaml` 的 `v_cap / w_cap / a_acc_max / a_brake_max / a_lat_max / w_acc_max` **同源同值**：控制器与规划器的能力口径必须是同一个数 |
+| `k_x` / `k_y` | `rl.yaml` 的 `tracking.*` | 跟踪律专有 |
+| `k_θ` / `k_lateral` | **复用** `control.k_heading` / `control.k_lateral` | 同一物理量（航向 P 增益、横向偏置增益），不设第二真源 |
+
+`path.lookahead_m` / `path.search_dist_m` 继续作为**最近点搜索窗口**使用；`path_consumer.tracking_reference` 仍负责 `finished` 与末端判据，职责不重叠。
+
+### (d) 与既有决策的边界
+
+- [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) (n)「速度剖面只做诊断、不进消息 ABI」**不变**：剖面在消费端现算，规划器侧的 `speed_profile` 仍只是诊断。
+- [ADR-0013](0013-ground-planning-path-contract.md#top) 的「不把 Nav2 planner / controller 拉回在线主控」**不变**：本律是自研纯逻辑，不是 `nav2_core::Controller` 插件。
+- [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top) 的「跨域跟踪能力只实现一次」需**重新表述**：`agc_control` 的 LQR 与 `agc_rl/pursuit` 是两套律，分属离线基线与在线命令源两条互斥臂。二者不共享实现，共享的是**误差定义与符号约定**（本篇 (b)）。
+
+验证方式：
+
+- `src/agc_rl/test/test_pursuit.py`（25 条；含进度窗口、`e_x` 符号、前视点取剖面、末端压零）：剖面的限速/传播方向、误差符号、前馈在误差为零时的纯净性、`sinc(0)=1`、不倒车、上限夹取。
+- `scripts/checks/check_pursuit_closed_loop.py`：直线（含 0.6 m 偏差 + 0.3 rad 航向）、圆弧（半径 3 m）、**大横向偏差 2.0 m** 三种工况的闭环收敛；最后一档是旧律修不回来的工况。
+- `src/agc_rl/test/` 全 86 条通过；`action_to_twist` 与 `interface` 冻结契约未改。
+
+## Consequences
+
+- **正面**：弯道自动降速、直道自动提速（剖面来自曲率与加速度，不是常数）；航向对齐后仍能消除横向偏差；大初始偏差收敛（实测 2.0 m → 0.000 m / 58 拍，旧律残留 0.236 m）；不新增话题、不改 ABI、不引外部控制器。
+- **代价 / 限制**：
+  - 剖面在**每拍**重算（20 Hz × 路径点数），O(n) 次三角运算；路径点数在 100–200 量级时开销可忽略，但长路径（>1000 点）需改为按弧长抽样或缓存。
+  - 律是**运动学**的：不含轮速/扭矩动力学，`a_acc` 等是配额不是保证；实际可达性仍由安全层与仿真接触真值兜底。
+  - 剖面口径与规划器复核口径**必须同步**——两处各写一份时，改一侧的限速式而另一侧不动会造成「规划通过但跟踪不减速」或反之。
+- **未决**：`k_x` / `k_y` 的标定值（现行 1.0 / 1.0 是收敛性起点，不是最优）；长路径的剖面缓存；是否需要把剖面峰值写进 `planner_status` 供对账。
+
+## 代码位置
+
+- 律与剖面：`src/agc_rl/agc_rl/pursuit.py`（`speed_profile` / `reference` / `tracking_command`）
+- 接线：`src/agc_rl/agc_rl/inference_node.py`（`_path_reference` 返回跟踪参考、`_tick` 走 `tracking_command`）
+- 参数：`src/agc_rl/config/rl.yaml`（`tracking.*`，复用 `control.k_heading` / `control.k_lateral`）
+- 测试：`src/agc_rl/test/test_pursuit.py`、`scripts/checks/check_pursuit_closed_loop.py`

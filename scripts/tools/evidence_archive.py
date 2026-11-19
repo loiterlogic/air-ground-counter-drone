@@ -20,7 +20,7 @@
 用法::
 
     python3 scripts/tools/evidence_archive.py                 # 全部 run
-    python3 scripts/tools/evidence_archive.py --campaign w6-task-eval
+    python3 scripts/tools/evidence_archive.py --campaign mission-eval
     python3 scripts/tools/evidence_archive.py --run-id 20261018-s06-geometry
     python3 scripts/tools/evidence_archive.py --force         # 重建既有 manifest / 归档
     python3 scripts/tools/evidence_archive.py --no-verify     # 跳过取回验证

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""临时物与退役目录：plan 目录只留 README；docs/archive、docs/reviews、根 tests/ 不得复活。
+"""临时物与退役目录：plan 目录只放 README 与在办任务文件；docs/archive、docs/reviews、根 tests/ 不得复活。
 
 只读。退出码 0 通过 / 1 违规 / 2 用法错误。
 """
@@ -15,12 +15,20 @@ RETIRED = (ROOT / 'docs' / 'archive', ROOT / 'docs' / 'reviews', ROOT / 'tests')
 
 def main() -> int:
     problems = []
+    tasks = []
     if not PLAN.is_dir():
         problems.append('plan 目录缺失')
     else:
-        entries = sorted(p.name for p in PLAN.iterdir())
-        if entries != ['README.md']:
-            problems.append('plan 目录只能有 README.md，实际：%s' % ', '.join(entries))
+        for entry in sorted(PLAN.iterdir()):
+            if entry.name == 'README.md' and entry.is_file():
+                continue
+            # 在办任务：目录顶层的 .md 文件（结档即删，见 plan/README.md#lifecycle）
+            if entry.is_file() and entry.suffix == '.md':
+                tasks.append(entry.name)
+                continue
+            # 子目录（assets/ 等）与其它文件类型不得留在临时工作区
+            problems.append('plan 目录不得有 %s（只允许 README.md 与在办 *.md）'
+                            % entry.name + ('/' if entry.is_dir() else ''))
     for path in RETIRED:
         if path.exists():
             problems.append('%s/ 不得存在（已退役目录）' % path.relative_to(ROOT))
@@ -29,7 +37,11 @@ def main() -> int:
         for p in problems:
             print('  ' + p)
         return 1
-    print('PASS：docs/plan 只有 README；退役目录未复活')
+    if tasks:
+        print('PASS：docs/plan 有 %d 个在办任务（%s）；退役目录未复活'
+              % (len(tasks), ', '.join(tasks)))
+    else:
+        print('PASS：docs/plan 只有 README；退役目录未复活')
     return 0
 
 
