@@ -202,23 +202,73 @@ def _load_truth():
             i1 = min(W - 1, int((cx + rad - OX) // RES) + 1)
             j0 = max(0, int((cy - rad - OY) // RES))
             j1 = min(H - 1, int((cy + rad - OY) // RES) + 1)
+            # 口径：格与形状**相交**（不是"格中心在形状内"）。
+            # 地图侧语义是"点落在格内即命中"，真值侧用中心判定会漏掉小障碍的
+            # 边缘格 —— 实测 `sparse_map` 真值格 647 → 943（+45.7%）。
             ca, sa = math.cos(-pang), math.sin(-pang)
+            half = RES / 2.0
             for j in range(j0, j1 + 1):
                 py = OY + (j + 0.5) * RES
                 for i in range(i0, i1 + 1):
                     px = OX + (i + 0.5) * RES
-                    dx, dy = px - cx, py - cy
-                    u, v = dx * ca - dy * sa, dx * sa + dy * ca
                     if shape in ('cylinder', 'sphere'):
-                        hit = u * u + v * v <= rx * rx
+                        hit = _cell_intersects_circle(cx, cy, rx, px, py, half)
                     else:
-                        hit = abs(u) <= rx and abs(v) <= ry
+                        hit = _cell_intersects_rect(
+                            cx, cy, rx, ry, pang, px, py, half, ca, sa)
                     if hit:
                         cells.add((i, j))
                         truth[j][i] = 1
         if cells:
             per_obstacle[oid] = cells
     return truth, per_obstacle
+
+
+
+# 相切判定的容差：重叠面积 > 0 才算命中（见 `_cell_intersects_rect`）。
+_TOUCH_EPS = 1e-9
+
+
+def _cell_intersects_rect(cx, cy, rx, ry, pang, px, py, half, ca=None, sa=None):
+    """格（轴对齐、边长 2·half、中心 (px,py)）与旋转矩形是否**相交**。
+
+    **为什么必须用相交而不是"格中心在形状内"**（2026-11-19 用户裁定）：
+    地图侧的语义是"点落在格内即命中"——一条边扫过某格就把它标成 occupied。
+    真值侧若用"格中心在形状内"，**小障碍**（尺寸接近或小于一格）会整片漏掉：
+    实测小障碍两种口径的格集合差 25.7%，正是误覆盖率 0.368–0.387 的主要来源。
+    换成相交判定后，两侧回答的是同一个问题："这个格里有没有障碍"。
+
+    判据用分离轴定理（SAT）：两轴对齐矩形只可能被两族的法线分开。
+    **相切不算相交**（`_TOUCH_EPS`）：恰好贴边时重叠面积为 0，算命中会让
+    一个 0.5 m 的障碍凭空占 9 格 —— 那是把"边界对齐"误读成"覆盖邻格"。
+    """
+    eps = _TOUCH_EPS
+    if pang == 0.0:
+        # 轴对齐：矩形本身的包围盒即分离轴（省掉三角运算，且避免 cos 的微小误差）
+        return (abs(px - cx) < rx + half - eps) and (abs(py - cy) < ry + half - eps)
+    if ca is None or sa is None:
+        ca, sa = math.cos(-pang), math.sin(-pang)
+    # 格中心转到矩形系
+    dx, dy = px - cx, py - cy
+    u, v = dx * ca - dy * sa, dx * sa + dy * ca
+    # 轴 u / v：矩形在 u 上占 [-rx, rx]，格在 u 上的半宽 = half·(|ca|+|sa|)
+    ext_u = half * (abs(ca) + abs(sa))
+    ext_v = half * (abs(ca) + abs(sa))
+    if abs(u) >= rx + ext_u - eps or abs(v) >= ry + ext_v - eps:
+        return False
+    # 轴 x / y（格自身的法线）：矩形在 x 上的半宽 = rx·|ca| + ry·|sa|
+    if abs(dx) >= rx * abs(ca) + ry * abs(sa) + half - eps:
+        return False
+    if abs(dy) >= rx * abs(sa) + ry * abs(ca) + half - eps:
+        return False
+    return True
+
+
+def _cell_intersects_circle(cx, cy, r, px, py, half):
+    """格与圆的相交判定（最近点法）。"""
+    nx = min(max(cx, px - half), px + half)
+    ny = min(max(cy, py - half), py + half)
+    return (nx - cx) ** 2 + (ny - cy) ** 2 < r * r - _TOUCH_EPS
 
 
 def _load_truth_at(resolution):
@@ -271,16 +321,16 @@ def _load_truth_at(resolution):
             j0 = max(0, int((cy - rad - oy) // resolution))
             j1 = min(h - 1, int((cy + rad - oy) // resolution) + 1)
             ca, sa = math.cos(-pang), math.sin(-pang)
+            half = resolution / 2.0
             for j in range(j0, j1 + 1):
                 py = oy + (j + 0.5) * resolution
                 for i in range(i0, i1 + 1):
                     px = ox + (i + 0.5) * resolution
-                    dx, dy = px - cx, py - cy
-                    u, v = dx * ca - dy * sa, dx * sa + dy * ca
                     if shape in ('cylinder', 'sphere'):
-                        hit = u * u + v * v <= rx * rx
+                        hit = _cell_intersects_circle(cx, cy, rx, px, py, half)
                     else:
-                        hit = abs(u) <= rx and abs(v) <= ry
+                        hit = _cell_intersects_rect(
+                            cx, cy, rx, ry, pang, px, py, half, ca, sa)
                     if hit:
                         cells.add(j * w + i)
                         truth[j][i] = 1
@@ -786,15 +836,14 @@ def _boundary_jitter_by_id(meta_frames, width=None, height=None, resolution=None
             cells_a = pa.get(sid)
             if not cells_a:
                 continue      # 新出现 / 上一帧没有：生命周期事件，不算抖动
-            ma = [False] * (w * h)
-            for idx in cells_a:
-                ma[idx] = True
-            mb = [False] * (w * h)
-            for idx in cells_b:
-                mb[idx] = True
+            # **只在两者包围盒并集上算**：全图掩码 + 全图距离场是这条链最贵的一步
+            # （实测 2 帧就 162 s，`distance_field_meters` 占 171 s）。
+            # 语义不变：`boundary_distance` 统计的是各自足迹格到对侧最近格的距离，
+            # 框外的格既不属于 a 也不属于 b，不可能成为任何足迹格的最近邻。
+            ma, mb, cw, ch, _ox, _oy = _pair_masks_in_bbox(cells_a, cells_b, w, h)
             # 双向各算一次，取较大的 p50（与 `boundary_distance` 的双向纪律一致）
-            ab = boundary_distance(ma, mb, w, h, res)
-            ba = boundary_distance(mb, ma, w, h, res)
+            ab = boundary_distance(ma, mb, cw, ch, res)
+            ba = boundary_distance(mb, ma, cw, ch, res)
             cand = [x for x in ((ab or {}).get('p50'), (ba or {}).get('p50'))
                     if x is not None]
             if cand:
@@ -813,6 +862,32 @@ def _cells_by_instance(frame, width, height):
             continue
         out.setdefault(sid, []).append(idx)
     return out
+
+
+def _pair_masks_in_bbox(comp_a, comp_b, width, height, pad=1):
+    """把一对连通域裁到**包围盒并集 + pad**，返回裁剪后的两张掩码与其几何。
+
+    语义等价：Hausdorff 取的是最大距离，裁剪掉的外侧格既不属于 a 也不属于 b，
+    不可能成为任一方向的最远点。`pad` 保证边界点仍能测到自己的最近邻。
+    """
+    xs = [i % width for i in comp_a] + [i % width for i in comp_b]
+    ys = [i // width for i in comp_a] + [i // width for i in comp_b]
+    x0 = max(0, min(xs) - pad)
+    x1 = min(width - 1, max(xs) + pad)
+    y0 = max(0, min(ys) - pad)
+    y1 = min(height - 1, max(ys) + pad)
+    cw, ch = x1 - x0 + 1, y1 - y0 + 1
+    m_a = [False] * (cw * ch)
+    m_b = [False] * (cw * ch)
+    for idx in comp_a:
+        i, j = idx % width, idx // width
+        if x0 <= i <= x1 and y0 <= j <= y1:
+            m_a[(j - y0) * cw + (i - x0)] = True
+    for idx in comp_b:
+        i, j = idx % width, idx // width
+        if x0 <= i <= x1 and y0 <= j <= y1:
+            m_b[(j - y0) * cw + (i - x0)] = True
+    return m_a, m_b, cw, ch, x0, y0
 
 
 def _boundary_jitter_known_region(frames, width=None, height=None, resolution=None,
@@ -874,14 +949,13 @@ def _boundary_jitter_known_region(frames, width=None, height=None, resolution=No
                 # 质心相距超过门限 ⇒ **不是同一个障碍**（一个消失、一个出现）。
                 # 把它算成"边界位移"会把"合法的新观测"记成抖动。
                 continue
-            # 配上的这一对是**同一个障碍**，此时 Hausdorff 才是边界位移
-            m_a = [False] * (w * h)
-            for idx in ca[best]:
-                m_a[idx] = True
-            m_b = [False] * (w * h)
-            for idx in comp_b:
-                m_b[idx] = True
-            hd = hausdorff(m_a, m_b, w, h, res)
+            # 配上的这一对是**同一个障碍**，此时 Hausdorff 才是边界位移。
+            # **只在两者包围盒的并集上算**：全图 400×400 各建一次距离场，
+            # 400 个实例两两配对会把一次评估推到十分钟量级（实测 n=2 帧 60 s）。
+            # 裁剪后语义不变 —— Hausdorff 是最大值，框外的点不可能成为最大值。
+            m_a, m_b, cw, ch, ox_c, oy_c = _pair_masks_in_bbox(
+                ca[best], comp_b, w, h)
+            hd = hausdorff(m_a, m_b, cw, ch, res)
             if hd is not None:
                 out.append(hd)
     return out
@@ -1156,6 +1230,12 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
     plan = [m for m in (_planning_usability_metrics(f, truth, reachable)
                         for f in steady_raw) if m is not None]
     inst = _instance_stability(steady_raw, truth)
+    # 边界抖动的**聚类口径**只算一次：主判据与诊断引用同一结果。
+    # 原先两处各自调用 `_boundary_jitter_known_region`（含逐对 Hausdorff），
+    # 等于把最贵的一步跑了两遍。
+    cluster_jitter_p90 = (
+        _pct(sorted(_boundary_jitter_known_region(geo_frames, geo_w, geo_h, geo_res)), 0.90)
+        if geo_frames else None)
     # ---- 栅格可达率（ADR-0041 (e)"规划成功率"）----
     #
     # **口径声明（不得省略）**：这是"在这个栅格上从起点到终点存不存在一条
@@ -1223,13 +1303,11 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
             # 降级为诊断。
             'boundary_jitter_p90_m': (
                 _pct(sorted(_boundary_jitter_by_id(meta_frames, meta_w, meta_h, meta_res)), 0.90)
-                if meta_frames else _pct(
-                    sorted(_boundary_jitter_known_region(geo_frames, geo_w, geo_h, geo_res)),
-                    0.90) if geo_frames else None),
+                if meta_frames else cluster_jitter_p90),
             'boundary_jitter_source': 'instance_id' if meta_frames else 'cluster',
-            'boundary_jitter_cluster_p90_m': (
-                _pct(sorted(_boundary_jitter_known_region(geo_frames, geo_w, geo_h, geo_res)),
-                     0.90) if geo_frames else None),
+            # 与上一行同源：**只算一次**。两次独立调用会把评估时间翻倍，
+            # 而两者本来就该是同一个数（同帧、同口径）。
+            'boundary_jitter_cluster_p90_m': cluster_jitter_p90,
             # 实例位移**优先用实例 id 口径**（跨帧身份稳定）。
             # 退回聚类配对（`inst.center_drift_p90_m`）只在没有元数据帧时发生，
             # 而那个口径已知会报出 1–5 m 的**配对伪影**（本轮实测），
