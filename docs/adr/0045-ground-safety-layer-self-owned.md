@@ -24,7 +24,7 @@ Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（
 | 输入 | 话题 | 必需 | 缺了怎么办 |
 |---|---|---|---|
 | 原始速度意图 | `/agc/ground/cmd_vel_raw`（车体系） | 必需 | 零速（`NO_COMMAND`） |
-| 车体状态 | `/agc/ground/odom` + `/agc/ground/odom_valid` | 必需 | 零速（`BODY_INVALID`） |
+| 车体状态 | `/agc/ground/odom` + `/agc/ground/odom_valid` | 必需 | 零速（`BODY_INVALID`）；**未收到 `odom_valid` 前按无效**（fail-closed，不以时间戳新鲜替代定位有效） |
 | 规划层地图 | `/agc/map`（`world`，transient_local + reliable，2 Hz） | 必需 | 零速（`MAP_MISSING` / `MAP_STALE`） |
 | 地图知识时效 | `/agc/map/valid` | 必需 | 零速（`MAP_INVALID`） |
 | 任务许可 | `/agc/task/state` | 必需 | 零速（`NO_PERMIT`） |
