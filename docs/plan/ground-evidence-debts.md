@@ -10,7 +10,7 @@
 |---|---|---|
 | [ADR-0055](../adr/0055-rviz-visual-baseline-and-episode-cleanup.md#top) | `yard` / `dense_map` 截图、三视角、30 s 残影、reset 后跨 episode 的 GUI 取证 | 尚未做；补做前**不得宣称视觉验收通过** |
 | [ADR-0045](../adr/0045-ground-safety-layer-self-owned.md#top) | "最小障碍场景"快速回归 | 缺失；须新建场景并按场景轴登记 |
-| [ADR-0031](../adr/0031-target-motion-and-speed-regime.md#known-gaps) | `irregular` 机体峰值 `1.18` 是**外推非实测** | s18 / s19 授权射击前必须重标 |
+| [ADR-0031](../adr/0031-target-motion-and-speed-regime.md#known-gaps) | `irregular` 机体峰值 | **已实测（水平 0.564）**；垂直振荡 1.685 已登记为未建模项 |
 
 <a id="scope"></a>
 ## 实施边界
@@ -24,7 +24,7 @@
 
 1. ADR-0055 取证：按已定的六层分组与语义色板，在 `yard` 与 `dense_map` 各出截图；补三视角、30 s 残影、reset 后跨 episode 三组证据；落 `experiments/`。
 2. ADR-0045 最小障碍场景：先过几何可行性闸门（障碍顶面高度、相机高度、像素尺寸、goal 在障碍另一侧、逼近段长度），再登记场景；判据只读 `/agc/ground/safety_status` 的 `state`，禁止从"速度变小"反推介入。
-3. ADR-0031 `irregular` 峰值重标：实测机体峰值速度，替换外推值 `1.18`，回写 ADR 的已知缺口条目。
+3. ADR-0031 `irregular` 峰值重标：**已完成**。整链实测水平峰值 0.564 m/s（低于解析上界 1.078），按水平口径回写；垂直振荡 1.685 m/s 作为未建模项登记（解析上界与火控提前量都只建模水平）。
 
 <a id="exit"></a>
 ## 出口判据
