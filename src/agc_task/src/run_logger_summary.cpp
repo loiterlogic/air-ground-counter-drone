@@ -64,6 +64,8 @@ void RunLogger::finalize()
     const double ratio = odom_valid_total_ > 0 ?
       static_cast<double>(odom_valid_true_) / odom_valid_total_ : 0.0;
     const double rate = dur > 0.0 ? cmd_count_ / dur : 0.0;
+    uint64_t safety_status_msgs = 0;
+    for (const auto & kv : safety_state_counts_) {safety_status_msgs += kv.second;}
     const double shield_rate = triggered_ticks_ > 0 ?
       static_cast<double>(infeasible_ticks_) / triggered_ticks_ : 0.0;
     const double reset_rate = reset_failed_ ? 1.0 : 0.0;
@@ -384,6 +386,65 @@ void RunLogger::finalize()
            "纯仿真对照臂，**不**用于实际部署（ADR-0022）；净空口径 scan_fresh_v2（ADR-0016 修订）："
            "无回波拍记入 clearance_no_return_ticks（范围内无遮挡），clearance_min_m 仅取有限回波最小值\"\n"
         << "  },\n"
+        << "  \"safety_diagnostics\": {\n"
+        << "    \"definition_version\": \"safety_status_counts_v1\",\n"
+        << "    \"status_msgs\": " << safety_status_msgs << ",\n"
+        << "    \"parse_failures\": " << safety_parse_failures_ << ",\n"
+        << "    \"state_ticks\": {";
+    bool first_safety_item = true;
+    for (const auto & kv : safety_state_counts_) {
+      out << (first_safety_item ? "" : ",") << jsonString(kv.first) << ":" << kv.second;
+      first_safety_item = false;
+    }
+    out << "},\n    \"reason_ticks\": {";
+    first_safety_item = true;
+    for (const auto & kv : safety_reason_counts_) {
+      out << (first_safety_item ? "" : ",") << jsonString(kv.first) << ":" << kv.second;
+      first_safety_item = false;
+    }
+    out << "}\n  },\n"
+        // 输入时效取证：`/agc/map/valid` 边沿 + `/agc/obstacles` 到达间隔。
+        // 只记录输入链路事实；不含任何判定阈值语义（停不停由安全层/规划器决定）。
+        << "  \"input_freshness_v1\": {\n"
+        << "    \"definition_version\": \"map_valid_edges_v1\",\n"
+        << "    \"map_valid\": {\"observed\": " << (map_valid_have_ ? "true" : "false")
+        << ", \"flips\": " << map_valid_flips_
+        << ", \"false_intervals\": " << map_valid_false_intervals_
+        << ", \"invalid_total_s\": " << jsonNumber(map_valid_false_total_s_)
+        << ", \"longest_invalid_s\": " << jsonNumber(map_valid_false_longest_s_)
+        << ", \"last_flip_s\": "
+        << (map_valid_last_flip_s_ >= 0.0 ? jsonNumber(map_valid_last_flip_s_) : std::string("null"))
+        << "},\n"
+        << "    \"obstacles\": {\"msgs\": " << obstacles_msgs_
+        << ", \"gaps\": " << obstacles_gaps_s_.size()
+        << ", \"source_max_age_s\": " << jsonNumber(obstacles_source_max_age_s_)
+        << ", \"gap_max_s\": " << jsonNumber(obstacles_gap_max_s_)
+        << ", \"gap_p50_s\": ";
+    if (obstacles_gaps_s_.empty()) {
+      out << "null";
+    } else {
+      auto gaps = obstacles_gaps_s_;
+      std::sort(gaps.begin(), gaps.end());
+      out << jsonNumber(gaps[gaps.size() / 2]);
+    }
+    out << ", \"gap_p95_s\": ";
+    if (obstacles_gaps_s_.empty()) {
+      out << "null";
+    } else {
+      auto gaps = obstacles_gaps_s_;
+      std::sort(gaps.begin(), gaps.end());
+      out << jsonNumber(gaps[std::min(gaps.size() - 1,
+        static_cast<size_t>(0.95 * static_cast<double>(gaps.size())))]);
+    }
+    out << ", \"gaps_over_source_max_age\": ";
+    {
+      size_t over = 0;
+      for (double g : obstacles_gaps_s_) {
+        if (g > obstacles_source_max_age_s_) {++over;}
+      }
+      out << over;
+    }
+    out << "}\n  },\n"
         // === ADR-0022 修订：可见性度量按**固定观测时长**（自首个 active 拍起
         // `obs_window_s` 秒；**不**随终态截断）——分母与"是否早成功"解耦（消除饱和 / 选择效应）===
         << "  \"visibility_metrics\": {\n"

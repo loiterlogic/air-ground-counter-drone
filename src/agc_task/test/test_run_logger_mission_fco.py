@@ -186,10 +186,19 @@ def _publish_case():
         msg.ranges = [float('inf')] * 21
         pubs['scan'].publish(msg)
 
+    safety_status_index = 0
+
     def safety_status():
-        # `PASS` = 未介入；`STOP_COLLISION` / `SLOW` 才计入 triggered。
+        nonlocal safety_status_index
         msg = String()
-        msg.data = '{"state":"PASS","driving":true,"v_out":0.0}'
+        statuses = [
+            '{"state":"PASS","driving":true,"reason":"clear","v_out":0.0}',
+            '{"state":"SLOW","driving":true,"reason":"slow corridor d=3.2","v_out":0.2}',
+            '{"state":"STOP_EMERGENCY","driving":false,"reason":"corridor emergency","v_out":0.0}',
+            '{"state":"STOP_COLLISION","driving":false,"reason":"swept unknown","v_out":0.0}',
+        ]
+        msg.data = statuses[safety_status_index % len(statuses)]
+        safety_status_index += 1
         pubs['safety_status'].publish(msg)
 
     def publish_path():
@@ -357,6 +366,16 @@ def test_run_logger_fixed_budget(tmp_path):
     assert summary['episode_window_metrics']['window_count'] >= 1
     assert (run_dir / 'config' / 'episode_id.txt').read_text().strip() == '7'
     assert summary['seed'] == 7
+    safety = summary['safety_diagnostics']
+    assert safety['definition_version'] == 'safety_status_counts_v1'
+    assert safety['parse_failures'] == 0
+    assert safety['status_msgs'] == sum(safety['state_ticks'].values())
+    assert safety['state_ticks']['PASS'] > 0
+    assert safety['state_ticks']['SLOW'] > 0
+    assert safety['state_ticks']['STOP_EMERGENCY'] > 0
+    assert safety['state_ticks']['STOP_COLLISION'] > 0
+    assert safety['reason_ticks']['clear'] > 0
+    assert safety['reason_ticks']['swept unknown'] > 0
 
     # 地面运动里程与规划失败计数：ADR-0058 的整链结论依赖这两项，必须在产物里有源。
     motion = summary['ground_motion_metrics']

@@ -51,7 +51,8 @@ from std_srvs.srv import Trigger
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'lib'))
 import checklib  # noqa: E402,F401
 
-ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+CHECKS_DIR = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(CHECKS_DIR))
 DEFAULT_SCENE = 'safety_tiers'
 TIER_ORDER = ('PASS', 'SLOW', 'STOP_COLLISION')
 
@@ -134,7 +135,7 @@ class SafetyChecker(Node):
 def _geometry_ok():
     """先跑纯静态几何闸门；不成立就**拒绝取证**（那时全程 PASS 是正确行为）。"""
     p = subprocess.run([sys.executable,
-                        os.path.join(ROOT, 'tests', 'check_safety_scene_geometry.py')],
+                        os.path.join(CHECKS_DIR, 'check_scene_geometry.py')],
                        capture_output=True, text=True)
     return p.returncode == 0, ((p.stdout or '') + (p.stderr or ''))[-1500:]
 

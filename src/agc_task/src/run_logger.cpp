@@ -45,19 +45,27 @@
 
 namespace fs = std::filesystem;
 
-// 从安全层 JSON 诊断里取 `"state":"X"`。只做这一件事：
-// 不解析整份 JSON（那会引入一个 JSON 依赖），也不猜"解析失败 = 未触发"。
-// 失败必须由调用方**显式计数**，否则介入会被静默记成 0（比缺数据更危险）。
-static bool parseSafetyState(const std::string & json, std::string * out)
+static bool parseSafetyFields(const std::string & json, std::string * state, std::string * reason)
 {
-  const std::string key = "\"state\":\"";
-  const auto k = json.find(key);
-  if (k == std::string::npos) {return false;}
-  const auto b = k + key.size();
-  const auto e = json.find('"', b);
-  if (e == std::string::npos || e <= b) {return false;}
-  *out = json.substr(b, e - b);
-  return !out->empty();
+  const std::string state_key = "\"state\":\"";
+  const auto state_pos = json.find(state_key);
+  if (state_pos == std::string::npos) {return false;}
+  const auto state_begin = state_pos + state_key.size();
+  const auto state_end = json.find('"', state_begin);
+  if (state_end == std::string::npos || state_end == state_begin) {return false;}
+  *state = json.substr(state_begin, state_end - state_begin);
+
+  *reason = "unspecified";
+  const std::string reason_key = "\"reason\":\"";
+  const auto reason_pos = json.find(reason_key);
+  if (reason_pos != std::string::npos) {
+    const auto reason_begin = reason_pos + reason_key.size();
+    const auto reason_end = json.find('"', reason_begin);
+    if (reason_end != std::string::npos) {
+      *reason = json.substr(reason_begin, reason_end - reason_begin);
+    }
+  }
+  return true;
 }
 
 // 证据 JSON 的标量序列化（见 agc_task/json_value.hpp）：本类不在 agc_task 命名空间内，
@@ -332,6 +340,14 @@ bool campaignNameOk(const std::string & name, std::string * why)
         // 累计路程：相邻拍世界系 XY 位移之和（reset 跳变由 ground_odom_adapter 清速度历史，
         // 但本处仍按真实位姿增量累计——跳变会把路程一次性抬高，故只用于量级对照，不作判据）。
         const double x = m->pose.pose.position.x, y = m->pose.pose.position.y;
+        pose_x_ = x;
+        pose_y_ = y;
+        pose_yaw_ = std::atan2(
+          2.0 * (m->pose.pose.orientation.w * m->pose.pose.orientation.z +
+          m->pose.pose.orientation.x * m->pose.pose.orientation.y),
+          1.0 - 2.0 * (m->pose.pose.orientation.y * m->pose.pose.orientation.y +
+          m->pose.pose.orientation.z * m->pose.pose.orientation.z));
+        pose_ok_ = true;
         if (have_travel_prev_) {travel_m_ += std::hypot(x - travel_prev_x_, y - travel_prev_y_);}
         travel_prev_x_ = x;
         travel_prev_y_ = y;
@@ -351,13 +367,19 @@ bool campaignNameOk(const std::string & name, std::string * why)
         // 安全层状态是**逐拍心跳**（自研层定时器无条件发布），不再有 Nav2 那种"边沿发布"问题。
         // 解析只认 `"state":"X"` 这一段；解析失败即保持上一个已知值并记诊断计数，
         // **不得**把"解析不出"当成"未触发"（那会把介入静默记成 0）。
-        std::string st;
-        if (parseSafetyState(m->data, &st)) {
+        std::string st, reason;
+        if (parseSafetyFields(m->data, &st, &reason)) {
           safety_state_ = st;
+          ++safety_state_counts_[st];
+          ++safety_reason_counts_[reason];
           have_safety_state_ = true;
           safety_rx_s_ = now().seconds();
           cm_action_ = (st == safety_slow_state) ? 2 : (st.rfind("STOP_", 0) == 0 ? 1 : 0);
           have_cm_state_ = true;
+          const bool driving = (st == safety_slow_state || st == "PASS");
+          if (have_prev_safety_ && prev_driving_ && !driving) {writeStopSnapshot(st, reason);}
+          prev_driving_ = driving;
+          have_prev_safety_ = true;
         } else {
           ++safety_parse_failures_;
         }
@@ -409,6 +431,11 @@ bool campaignNameOk(const std::string & name, std::string * why)
           std::smatch match;
           if (std::regex_search(m->data, match, failure_field)) {
             const std::string failure = match[1].str();
+            planner_last_failure_ = failure;
+            static const std::regex detail_field(R"json("detail"\s*:\s*"([^"]*)")json");
+            std::smatch detail_match;
+            planner_last_detail_ = std::regex_search(m->data, detail_match, detail_field) ?
+              detail_match[1].str() : std::string();
             if (failure != "none") {
               ++planner_failure_counts_[failure];
             }
@@ -432,6 +459,26 @@ bool campaignNameOk(const std::string & name, std::string * why)
         });
     }
 
+    // 输入时效取证（`input_freshness_v1`）：只观测输入链路，不参与任何判定。
+    map_valid_topic_ = declare_parameter<std::string>("map_valid_topic", "/agc/map/valid");
+    obstacles_topic_ = declare_parameter<std::string>("obstacles_topic", "/agc/obstacles");
+    obstacles_source_max_age_s_ = declare_parameter<double>("obstacles_source_max_age_s", 1.0);
+    map_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
+      map_valid_topic_, rclcpp::QoS(1).transient_local(),
+      [this](std_msgs::msg::Bool::SharedPtr m) {onMapValid(*m);});
+    obstacles_sub_ = create_subscription<agc_msgs::msg::ObstacleTrackArray>(
+      obstacles_topic_, rclcpp::QoS(10),
+      [this](agc_msgs::msg::ObstacleTrackArray::SharedPtr m) {onObstacleTrack(*m);});
+    // 停车快照需要"停车那一刻"的地图；只缓存最新一条，不参与任何判定。
+    map_topic_ = declare_parameter<std::string>("map_topic", "/agc/map");
+    stop_snapshot_radius_cells_ = static_cast<int>(
+      declare_parameter<std::int64_t>("stop_snapshot_radius_cells", 10));
+    stop_snapshot_max_ = static_cast<size_t>(
+      declare_parameter<std::int64_t>("stop_snapshot_max", 200));
+    map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+      map_topic_, rclcpp::QoS(1).transient_local(),
+      [this](nav_msgs::msg::OccupancyGrid::SharedPtr m) {latest_map_ = m;});
+
     start_wall_ = std::chrono::steady_clock::now();
     wall_start_unix_s_ = std::chrono::duration<double>(
       std::chrono::system_clock::now().time_since_epoch()).count();
@@ -454,6 +501,103 @@ bool RunLogger::isTerminalState(uint8_t s)
            s == agc_msgs::msg::AgcTaskState::MISSION_FAILED ||
            s == agc_msgs::msg::AgcTaskState::ABORTED ||
            s == agc_msgs::msg::AgcTaskState::INFRA_FAILURE;
+  }
+
+void RunLogger::onMapValid(const std_msgs::msg::Bool & m)
+  {
+    // 本函数只记账：失效时刻 / 翻转次数 / 失效累计时长。判定不在这里（ADR-0045 只裁剪）。
+    const double t = now().seconds();
+    const bool valid_now = m.data;
+    if (!map_valid_have_) {
+      map_valid_have_ = true;
+      map_valid_prev_ = valid_now;
+      if (!valid_now) {
+        map_valid_false_since_s_ = t;
+        ++map_valid_false_intervals_;
+      }
+      return;
+    }
+    if (valid_now == map_valid_prev_) {return;}
+    map_valid_prev_ = valid_now;
+    ++map_valid_flips_;
+    map_valid_last_flip_s_ = t;
+    if (!valid_now) {
+      map_valid_false_since_s_ = t;
+      ++map_valid_false_intervals_;
+      return;
+    }
+    if (map_valid_false_since_s_ >= 0.0) {
+      const double span = std::max(0.0, t - map_valid_false_since_s_);
+      map_valid_false_total_s_ += span;
+      map_valid_false_longest_s_ = std::max(map_valid_false_longest_s_, span);
+      map_valid_false_since_s_ = -1.0;
+    }
+  }
+
+void RunLogger::onObstacleTrack(const agc_msgs::msg::ObstacleTrackArray &)
+  {
+    // 源到达间隔：分辨"地图失效是启动时序还是 /agc/obstacles 间歇断流"。
+    const double t = now().seconds();
+    ++obstacles_msgs_;
+    if (obstacles_last_rx_s_ >= 0.0) {
+      const double gap = std::max(0.0, t - obstacles_last_rx_s_);
+      obstacles_gaps_s_.push_back(gap);
+      obstacles_gap_max_s_ = std::max(obstacles_gap_max_s_, gap);
+    }
+    obstacles_last_rx_s_ = t;
+  }
+
+void RunLogger::writeStopSnapshot(const std::string & state, const std::string & reason)
+  {
+    if (stop_snapshot_count_ >= stop_snapshot_max_) {return;}
+    if (!stop_log_.is_open()) {
+      std::error_code ec;
+      fs::create_directories(run_dir_ / "metrics", ec);
+      stop_log_.open(run_dir_ / "metrics" / "stop_snapshots.jsonl", std::ios::out | std::ios::app);
+      if (!stop_log_.is_open()) {return;}
+    }
+    ++stop_snapshot_count_;
+    const double t = now().seconds();
+    std::ostringstream line;
+    line << "{\"t\":" << jsonNumber(t)
+         << ",\"state\":" << jsonString(state)
+         << ",\"reason\":" << jsonString(reason)
+         << ",\"pose\":[" << jsonNumber(pose_x_) << "," << jsonNumber(pose_y_)
+         << "," << jsonNumber(pose_yaw_) << "],\"pose_ok\":" << jsonBool(pose_ok_)
+         << ",\"planner\":{\"failure\":" << jsonString(planner_last_failure_)
+         << ",\"detail\":" << jsonString(planner_last_detail_) << "}";
+    if (latest_map_ && latest_map_->info.width > 0 && latest_map_->info.height > 0 &&
+      latest_map_->data.size() ==
+      static_cast<size_t>(latest_map_->info.width) * latest_map_->info.height)
+    {
+      const auto & info = latest_map_->info;
+      const int w = info.width, hgt = info.height;
+      const int cx = static_cast<int>((pose_x_ - info.origin.position.x) / info.resolution);
+      const int cy = static_cast<int>((pose_y_ - info.origin.position.y) / info.resolution);
+      const int r = std::max(1, stop_snapshot_radius_cells_);
+      const int x0 = std::max(0, cx - r), x1 = std::min(w - 1, cx + r);
+      const int y0 = std::max(0, cy - r), y1 = std::min(hgt - 1, cy + r);
+      line << ",\"map\":{\"stamp\":" << jsonNumber(
+        rclcpp::Time(latest_map_->header.stamp).seconds())
+           << ",\"resolution\":" << jsonNumber(info.resolution)
+           << ",\"origin\":[" << jsonNumber(info.origin.position.x) << ","
+           << jsonNumber(info.origin.position.y) << "],\"cx\":" << cx
+           << ",\"cy\":" << cy << ",\"x0\":" << x0 << ",\"y0\":" << y0
+           << ",\"width\":" << (x1 - x0 + 1) << ",\"height\":" << (y1 - y0 + 1)
+           << ",\"cells\":[";
+      bool first = true;
+      for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+          if (!first) {line << ",";}
+          first = false;
+          line << static_cast<int>(latest_map_->data[static_cast<size_t>(y) * w + x]);
+        }
+      }
+      line << "]}";
+    }
+    line << "}\n";
+    stop_log_ << line.str();
+    stop_log_.flush();
   }
 
 void RunLogger::onScan(const sensor_msgs::msg::LaserScan & m)

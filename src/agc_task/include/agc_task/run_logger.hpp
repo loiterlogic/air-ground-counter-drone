@@ -27,8 +27,10 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <agc_msgs/msg/agc_task_state.hpp>
+#include <agc_msgs/msg/obstacle_track_array.hpp>
 #include <agc_msgs/msg/target_track_array.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <ros_gz_interfaces/msg/contacts.hpp>
@@ -128,6 +130,11 @@ private:
   // （进入 active 开窗、离开 active（终态 / IDLE）关窗）。active / 终态定义见
   // [#glossary] …… 与 task_manager 对齐：active = AIR_SEARCH|TARGET_ACQUIRED|GROUND_APPROACH。
   void onState(const agc_msgs::msg::AgcTaskState & m);
+  // 输入时效取证：`/agc/map/valid` 的翻转与失效时长、`/agc/obstacles` 的到达间隔。
+  void onMapValid(const std_msgs::msg::Bool & m);
+  void onObstacleTrack(const agc_msgs::msg::ObstacleTrackArray & m);
+  // 停车拍地图快照：把「这一停是哪段地图造成的」留成可离线复核的行式证据。
+  void writeStopSnapshot(const std::string & state, const std::string & reason);
 
   // （ADR-0010）：GZ contact 真值回调——逐帧判定**车↔非车**接触对，按**上升沿去重**计真实碰撞事件。
   // 车侧：名字含 `agc_car`；另一侧：名字非空且不含 `agc_car`（车↔车 / 非车↔非车 / 名缺失不计）。
@@ -211,6 +218,8 @@ private:
   uint8_t cm_action_{0};
   // 安全层状态字符串（自研层的逐拍心跳）+ 解析失败计数（诊断；解析失败**不得**当成未触发）。
   std::string safety_state_;
+  std::map<std::string, uint64_t> safety_state_counts_;
+  std::map<std::string, uint64_t> safety_reason_counts_;
   uint64_t safety_parse_failures_{0};
   bool have_safety_state_{false};
   double safety_rx_s_{0.0};
@@ -229,6 +238,35 @@ private:
   long planner_attempts_{0};          // planner_status 中 failed_attempts 的末值
   std::map<std::string, size_t> planner_failure_counts_;
   bool have_planner_status_{false};
+
+  // 输入时效取证（`input_freshness_v1`）：此前 `/agc/map/valid` 的边沿与 `/agc/obstacles`
+  // 的到达间隔只在 WARN 日志里（且被节流），无法判断"地图失效"是启动时序还是源断流。
+  std::string map_valid_topic_, obstacles_topic_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr map_valid_sub_;
+  rclcpp::Subscription<agc_msgs::msg::ObstacleTrackArray>::SharedPtr obstacles_sub_;
+  bool map_valid_have_{false}, map_valid_prev_{false};
+  uint64_t map_valid_flips_{0}, map_valid_false_intervals_{0};
+  double map_valid_false_since_s_{-1.0}, map_valid_false_total_s_{0.0};
+  double map_valid_false_longest_s_{0.0}, map_valid_last_flip_s_{-1.0};
+  double map_valid_last_s_{-1.0};
+  uint64_t obstacles_msgs_{0};
+  double obstacles_source_max_age_s_{1.0};
+  double obstacles_last_rx_s_{-1.0};
+  double obstacles_gap_max_s_{0.0};
+  std::vector<double> obstacles_gaps_s_;
+
+  // 停车拍地图快照：状态跳变进入非驱动档时落一行（车周窗格 + 位姿 + 触发原因）。
+  // 只在状态**边沿**记录，不给每拍写盘；上限由参数封顶，避免长跑无限增长。
+  std::string map_topic_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+  nav_msgs::msg::OccupancyGrid::SharedPtr latest_map_;
+  double pose_x_{0.0}, pose_y_{0.0}, pose_yaw_{0.0};
+  bool pose_ok_{false};
+  std::string planner_last_failure_, planner_last_detail_;
+  bool have_prev_safety_{false}, prev_driving_{false};
+  std::ofstream stop_log_;
+  size_t stop_snapshot_count_{0}, stop_snapshot_max_{200};
+  int stop_snapshot_radius_cells_{10};
 
   // 地面跟踪横向误差（|e_y|，车体系左正）：从已发布路径 + odom 现算投影。
   // 为什么不从消费端取：消费端逐拍算 e_y 供控制律，但不落盘；本节点纯诊断、不新增命令者。
