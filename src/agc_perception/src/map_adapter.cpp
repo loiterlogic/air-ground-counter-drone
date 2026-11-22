@@ -1112,7 +1112,11 @@ private:
       }
     };
     for (const auto & point : points) {add_occluder(point);}
-    for (const auto & point : self_points) {add_occluder(point);}
+    // 自车点**不参与**遮挡投影（ADR-0063 修订）：车是已知刚体，高度可算，
+    // 它在地面上遮出的只是车后一条窄带（14 m 高、0.3 m 车高时约 2% 距离）。
+    // 把这条窄带留成未知会让第 3 条规则下每拍制动扫掠都撞上未知 → ~1 Hz 停—走抖动；
+    // 车体自身占格仍由车体矩形证据处理，车外区域仍须自由观测。
+    (void)self_points;
 
     long rays_hit = 0, rays_edge = 0, shadow_skipped = 0;
     // ---- 2. 每个箱射一条 ----
