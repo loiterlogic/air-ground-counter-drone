@@ -326,10 +326,12 @@ inline bool insideSelfFootprint(
   return std::fabs(u) <= half_length_m && std::fabs(v) <= half_width_m;
 }
 
+// `require_observation=false`：车体已占据细格自身就是证据（ADR-0063 修订）。
+// 摄像机没看车时（例如车停在阴影带里），车体之外的细格**仍须**自由观测才允许标记。
 inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
   std::vector<int8_t> & fine, const MultiResGeometry & geometry,
   const std::vector<size_t> & observed, double cx, double cy, double yaw,
-  double half_length_m, double half_width_m)
+  double half_length_m, double half_width_m, bool require_observation = true)
 {
   const auto width = geometry.fine_width;
   const auto height = geometry.fine_height;
@@ -364,7 +366,28 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
     observed_self.push_back(idx);
     observed_coarse.push_back(static_cast<uint32_t>(y / factor) * coarse_width + x / factor);
   }
-  if (observed_self.empty()) {return candidates;}
+  if (!require_observation && observed_self.empty()) {
+    // 没有相机自车观测时，候选来源改为**车体覆盖的细格**：车已占据的格即证据。
+    const double reach = half_length_m + half_width_m + resolution;
+    const int x0 = std::max(0, static_cast<int>(std::floor(
+      (cx - reach - geometry.fine_origin_x) / resolution)));
+    const int x1 = std::min(width - 1, static_cast<int>(std::ceil(
+      (cx + reach - geometry.fine_origin_x) / resolution)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(
+      (cy - reach - geometry.fine_origin_y) / resolution)));
+    const int y1 = std::min(height - 1, static_cast<int>(std::ceil(
+      (cy + reach - geometry.fine_origin_y) / resolution)));
+    for (int y = y0; y <= y1; ++y) {
+      for (int x = x0; x <= x1; ++x) {
+        if (!inside(x, y)) {continue;}
+        const auto idx = static_cast<size_t>(y) * width + x;
+        if (fine[idx] > 0) {continue;}
+        observed_self.push_back(idx);
+        observed_coarse.push_back(static_cast<uint32_t>(y / factor) * coarse_width + x / factor);
+      }
+    }
+  }
+  if (observed_self.empty() && require_observation) {return candidates;}
 
   // 粗格是证据粒度：只处理含自车观测的粗格，且粗格内每个子格须为自由、
   // 本次观测到的自车格，或车体之外但仍有自由观测（ADR-0063）。
@@ -386,7 +409,11 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
       const auto idx = static_cast<size_t>(y) * width + x;
       if (inside(x, y)) {
         // 自车观测格本身可能是 unknown（正是要改写成自车标记的那批格）。
-        if (fine[idx] != 0 && !is_observed_self(idx)) {markable = false; break;}
+        // 不要求观测时，inside 且无外部正证据即可（车在那儿 = 该格自由）。
+        if (fine[idx] != 0 && !is_observed_self(idx) && require_observation) {
+          markable = false;
+          break;
+        }
         mask |= uint64_t{1} << k;
       } else if (fine[idx] != 0) {
         markable = false;

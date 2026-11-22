@@ -842,18 +842,24 @@ private:
   {
     ground_snapshot_.coarse_indices.clear();
     ground_snapshot_.self_masks.clear();
-    if (!have_self_ || self_observed_cells_.empty() ||
-      self_observation_stamp_.nanoseconds() <= 0) {return;}
+    if (!have_self_) {return;}
     const auto stamp = now();
     const double age = (stamp - self_stamp_).seconds();
-    const double observation_age = (stamp - self_observation_stamp_).seconds();
-    if (!(age >= 0.0 && age <= self_filter_odom_max_age_s_ &&
-      observation_age >= 0.0 && observation_age <= self_filter_odom_max_age_s_)) {return;}
+    if (!(age >= 0.0 && age <= self_filter_odom_max_age_s_)) {return;}
+    // 有新鲜的相机自车观测就按观测格标记；没有则退化为「车体覆盖的细格」
+    // （车已在那 = 该格自由，ADR-0063 修订）。车体之外的细格两种口径都要求自由观测。
+    const bool have_observation = !self_observed_cells_.empty() &&
+      self_observation_stamp_.nanoseconds() > 0 &&
+      (stamp - self_observation_stamp_).seconds() <= self_filter_odom_max_age_s_;
+    const std::vector<size_t> no_observation;
     const auto candidates = agc_perception::markObservedSelfOcclusion(
-      fine, perception_geo_, self_observed_cells_, self_x_, self_y_, self_yaw_,
-      self_filter_half_length_m_, self_filter_half_width_m_);
+      fine, perception_geo_,
+      have_observation ? self_observed_cells_ : no_observation,
+      self_x_, self_y_, self_yaw_,
+      self_filter_half_length_m_, self_filter_half_width_m_, have_observation);
     ground_snapshot_.odom_stamp = self_stamp_;
-    ground_snapshot_.observation_stamp = self_observation_stamp_;
+    ground_snapshot_.observation_stamp =
+      have_observation ? self_observation_stamp_ : self_stamp_;
     ground_snapshot_.half_length_m = self_filter_half_length_m_;
     ground_snapshot_.half_width_m = self_filter_half_width_m_;
     ground_snapshot_.fine_factor = static_cast<uint8_t>(perception_geo_.factor);

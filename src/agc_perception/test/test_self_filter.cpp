@@ -17,6 +17,9 @@ namespace
 // 车体半长 / 半宽（含外扩）取生产值：0.5037+0.35 / 0.28545+0.35。
 constexpr double kHL = 0.8537;
 constexpr double kHW = 0.63545;
+// 车体实际半长/半宽（ADR-0063）：粗格不完全被车体覆盖时不得标记。
+constexpr double kHLCar = 0.5037;
+constexpr double kHWCar = 0.28545;
 
 TEST(SelfFilter, CarCenterIsInside)
 {
@@ -88,6 +91,38 @@ TEST(SelfFilter, MarksOnlyObservedFineCellsWhollyInsideBody)
   EXPECT_EQ(cells[0], -1);
   EXPECT_EQ(cells[1], -1);
   EXPECT_EQ(cells[4], 0);
+}
+
+TEST(SelfFilter, BodyPresenceMarksWithoutObservation)
+{
+  // 没有相机自车观测时，车体覆盖的细格仍可标记（车在那 = 该格自由）。
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+  std::vector<int8_t> cells(16, 0);
+  const auto candidates = markObservedSelfOcclusion(
+    cells, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false);
+  ASSERT_FALSE(candidates.empty());
+  bool marked = false;
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      const size_t idx = static_cast<size_t>(y) * 4 + x;
+      if (cells[idx] != -1) {continue;}
+      marked = true;
+      // 只允许标记车体矩形内的细格。
+      EXPECT_TRUE(insideSelfFootprint(
+        (0.5 + x) * 0.25, (0.5 + y) * 0.25, 0.5, 0.0, 0.0, kHLCar, kHWCar));
+    }
+  }
+  EXPECT_TRUE(marked);
+
+  // 周边全未知：车体外子格无自由观测 → 不许标记（保守方向不变）。
+  std::vector<int8_t> unknown_all(16, -1);
+  EXPECT_TRUE(markObservedSelfOcclusion(
+    unknown_all, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false).empty());
+
+  // 周边有真实占据：同样不许标记。
+  std::vector<int8_t> occupied_all(16, 100);
+  EXPECT_TRUE(markObservedSelfOcclusion(
+    occupied_all, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false).empty());
 }
 
 TEST(SelfFilter, MixedCoarseCellKeepsUnknownOrObstacle)
