@@ -29,8 +29,7 @@ free-space carving、屋顶带过滤、相机 1152²）之后，必须能回答"
   * `coverage` 受**遮挡**限制（K5 判据）：UAV 高度不足时楼后地面本就看不清。
 
 用法：
-    python3 scripts/lib/perception_quality.py --bag <run_dir>     # 离线读采样
-    python3 scripts/lib/perception_quality.py --live --duration 60 # 实时订阅
+    python3 scripts/lib/perception_quality.py --live --run-dir <run_dir> --duration 60
 退出码：0 = 全部判据通过；1 = 有判据未通过。
 """
 from __future__ import annotations
@@ -38,7 +37,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
+import time
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +53,8 @@ import sys as _sys
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in _sys.path:
     _sys.path.insert(0, _HERE)
+from planning_metrics import distribution
+
 YARD = MAPS_DIR / 'yard.yaml'
 
 # 与 map_adapter / costmap 同一几何口径（只是复算参数，不另立几何来源）。
@@ -273,7 +277,7 @@ def _cell_intersects_circle(cx, cy, r, px, py, half):
     return (nx - cx) ** 2 + (ny - cy) ** 2 < r * r - _TOUCH_EPS
 
 
-def _load_truth_at(resolution):
+def _load_truth_at(resolution, expected_shape=None):
     """按**任意分辨率**把同一份地图几何栅格化成真值（ADR-0041 (e) ①）。
 
     **为什么必须能换分辨率**：ADR-0041 (e) 要求"在高分辨率层与高分辨率真值比较"。
@@ -293,6 +297,8 @@ def _load_truth_at(resolution):
     oy = float(wa.get('origin_y', OY))
     w = int(round(size_x / resolution))
     h = int(round(size_y / resolution))
+    if expected_shape is not None and (w, h) != expected_shape:
+        return None
     truth = [[0] * w for _ in range(h)]
     per_obstacle = {}
 
@@ -387,7 +393,11 @@ def _frame_metrics(grid: dict, truth, per_obstacle, reachable=None):
     不在该范围内的真值格**不计入分母**（既不算覆盖失败，也不算误覆盖）。
     """
     data = grid['data']
-    if len(data) != W * H:
+    resolution = grid.get('res')
+    if (len(data) != W * H or grid.get('w', W) != W or grid.get('h', H) != H
+            or not math.isclose(grid.get('ox', OX), OX, abs_tol=1e-6)
+            or not math.isclose(grid.get('oy', OY), OY, abs_tol=1e-6)
+            or (resolution is not None and not math.isclose(resolution, RES, rel_tol=1e-6))):
         # **报清楚是哪条口径错了**：规划层判据只能在 0.5 m 帧上算。
         # 传错（例如把 0.25 m 的证据层帧塞进来）时报"尺寸不符"看不出原因，
         # 而真正的修法可能是"该用 evidence_frames 参数"。
@@ -631,14 +641,20 @@ def _obstacle_components(per_obstacle, width=None):
     return out
 
 
+def _supported_truth_mask(truth, reachable):
+    return [bool(value and (reachable is None or reachable[y][x]))
+            for y, row in enumerate(truth) for x, value in enumerate(row)]
+
+
 def _evidence_geometry_metrics(frame, truth, reachable=None, resolution=RES,
-                               truth_components=None):
+                               truth_components=None, count_classes=False, *,
+                               truth_mask=None, dist_to_truth=None):
     """几何重建指标：precision / recall / IoU + 边界距离（米）。
 
     与 `_frame_metrics` 的差别：这里**不把 FP 归因于"感知错"**，只报几何量。
     边界距离用双向距离变换，抓"整体偏移"而不只是"多画了几格"。
     """
-    from grid_geometry import boundary_distance
+    from grid_geometry import boundary_distance, distance_distribution, obstacle_errors
 
     # **几何从真值自身取，不从全局常量取**（ADR-0041 (e) ①）：
     # 证据层是 0.25 m / 400×400，规划层是 0.5 m / 200×200。写死 `W/H` 会让
@@ -650,13 +666,12 @@ def _evidence_geometry_metrics(frame, truth, reachable=None, resolution=RES,
     if w <= 0 or h <= 0 or len(data) != w * h:
         return None
     occ = [1 if v >= 100 else 0 for v in data]
-    tru = [1 if truth[j][i] else 0 for j in range(h) for i in range(w)]
+    tru = _supported_truth_mask(truth, reachable) if truth_mask is None else truth_mask
     if reachable is not None:
         for j in range(h):
             for i in range(w):
                 if not reachable[j][i]:
                     occ[j * w + i] = 0
-                    tru[j * w + i] = 0
     tp = fp = fn = 0
     for k in range(w * h):
         if occ[k] and tru[k]:
@@ -670,13 +685,24 @@ def _evidence_geometry_metrics(frame, truth, reachable=None, resolution=RES,
     union = tp + fp + fn
     iou = (tp / union) if union else None
     # 边界距离：地图边界 → 真值边界，与 真值边界 → 地图边界
-    m2t = boundary_distance(occ, tru, w, h, resolution)
+    m2t = (boundary_distance(occ, tru, w, h, resolution) if dist_to_truth is None
+           else distance_distribution(occ, dist_to_truth))
     t2m = boundary_distance(tru, occ, w, h, resolution)
-    from grid_geometry import hausdorff, obstacle_errors
-    hd = hausdorff(occ, tru, w, h, resolution)
+    hd = max(m2t['max'], t2m['max']) if m2t is not None and t2m is not None else None
     oe = (obstacle_errors(occ, truth_components, w, h, resolution)
           if truth_components else None)
+    counts = None
+    if count_classes:
+        counts = [[0, 0, 0], [0, 0, 0]]
+        for j in range(h):
+            for i in range(w):
+                if reachable is not None and not reachable[j][i]:
+                    continue
+                v = data[j * w + i]
+                column = 0 if v >= 100 else 1 if v == 0 else 2
+                counts[0 if truth[j][i] else 1][column] += 1
     return {
+        'class_counts': counts,
         'precision': precision,
         'recall': recall,
         'iou': iou,
@@ -694,7 +720,7 @@ def _evidence_geometry_metrics(frame, truth, reachable=None, resolution=RES,
     }
 
 
-def _planning_usability_metrics(frame, truth, reachable=None, robot_radius_m=0.6):
+def _planning_usability_metrics(frame, truth_mask, dist_to_truth, robot_radius_m=0.6):
     """规划可用性指标：**漏掉危险障碍** 与 **误阻塞**。
 
     两个量回答的是完全不同的风险，不能合成一个数：
@@ -703,18 +729,11 @@ def _planning_usability_metrics(frame, truth, reachable=None, robot_radius_m=0.6
       * `over_blocked`：规划层占据，但**离真值障碍超过车半径** —— 明明能过却被挡。
         这是效率损失，不是安全风险。
     """
-    from grid_geometry import distance_field_meters
+    from grid_geometry import collision_and_clearance
 
     data = frame['data']
     if len(data) != W * H:
         return None
-    tru = [1 if truth[j][i] else 0 for j in range(H) for i in range(W)]
-    if reachable is not None:
-        for j in range(H):
-            for i in range(W):
-                if not reachable[j][i]:
-                    tru[j * W + i] = 0
-    dist_to_truth = distance_field_meters(W, H, RES, tru)
     missed = 0
     truth_n = 0
     over = 0
@@ -723,7 +742,7 @@ def _planning_usability_metrics(frame, truth, reachable=None, robot_radius_m=0.6
         v = data[k]
         known_free = (v == 0)
         occupied = (v >= 100)
-        if tru[k]:
+        if truth_mask[k]:
             truth_n += 1
             if known_free:
                 missed += 1
@@ -732,8 +751,8 @@ def _planning_usability_metrics(frame, truth, reachable=None, robot_radius_m=0.6
             d = dist_to_truth[k]
             if d > robot_radius_m:
                 over += 1
-    from grid_geometry import collision_and_clearance
-    cc = collision_and_clearance(data, tru, W, H, RES, robot_radius_m)
+    cc = collision_and_clearance(data, truth_mask, W, H, RES, robot_radius_m,
+                                 distance_field=dist_to_truth)
     return {
         'missed_danger_cells': missed,
         'missed_danger_ratio': (missed / truth_n) if truth_n else None,
@@ -1109,27 +1128,142 @@ def _reachable_mask(frames, cam_positions=None, resolution=None, width=None,
     mask = [[False] * w for _ in range(hh)]
     n = 0
     for (cx, cy, h) in cam_positions:
-        if not (h > 0.0):
+        if h <= 0.0 or not all(math.isfinite(value) for value in (cx, cy, h)):
             continue
         half = h * half_frac
         i0 = max(0, int((cx - half - OX) // res))
         i1 = min(w - 1, int((cx + half - OX) // res))
         j0 = max(0, int((cy - half - OY) // res))
         j1 = min(hh - 1, int((cy + half - OY) // res))
+        while i0 <= i1 and abs(OX + (i0 + 0.5) * res - cx) > half:
+            i0 += 1
+        while i1 >= i0 and abs(OX + (i1 + 0.5) * res - cx) > half:
+            i1 -= 1
+        n += 1
+        if i0 > i1:
+            continue
+        visible_row = [True] * (i1 - i0 + 1)
         for j in range(j0, j1 + 1):
             wy = OY + (j + 0.5) * res
             if abs(wy - cy) > half:
                 continue
-            row = mask[j]
-            for i in range(i0, i1 + 1):
-                wx = OX + (i + 0.5) * res
-                if abs(wx - cx) <= half:
-                    row[i] = True
-        n += 1
+            mask[j][i0:i1 + 1] = visible_row
     covered = sum(sum(1 for v in row if v) for row in mask)
     print('  可识别范围（%d 个相机位姿的并集，%.2f m）：%d 格 = %.1f%% 作业区' % (
         n, res, covered, 100.0 * covered / (w * hh)))
     return mask
+
+
+def _cadence(frames, key):
+    values = [frame.get(key) for frame in frames]
+    if len(values) < 2 or any(value is None or not math.isfinite(value) for value in values):
+        return {'intervals': 0, 'nonpositive_intervals': None, 'rate_hz': None,
+                'gap_p95_s': None, 'gap_p99_s': None}
+    gaps = [b - a for a, b in zip(values, values[1:])]
+    nonpositive = sum(gap <= 0.0 for gap in gaps)
+    tails = distribution(gaps if not nonpositive else ())
+    return {'intervals': len(gaps), 'nonpositive_intervals': nonpositive,
+            'rate_hz': len(gaps) / sum(gaps) if not nonpositive else None,
+            'gap_p95_s': tails['p95'], 'gap_p99_s': tails['p99']}
+
+
+def _read_map_timing(path: Path):
+    """按单次运行的 map_adapter DEBUG 日志统计整拍计时。"""
+    flag_keys = ('risk_evaluated', 'risk_initialized', 'distance_field_rebuilt')
+    count_keys = ('occupied_added', 'occupied_removed')
+    groups = defaultdict(list)
+    rows = []
+    with path.open(encoding='utf-8') as log:
+        for lineno, line in enumerate(log, 1):
+            _, marker, payload = line.partition('map timing ')
+            if not marker:
+                continue
+            payload = re.sub(r'\x1b\[[0-9;]*m', '', payload)
+            raw = dict(token.split('=', 1) for token in payload.split() if '=' in token)
+            try:
+                rebuild, publish = (float(raw[key]) for key in ('rebuild_ms', 'publish_ms'))
+                changed = int(raw['changed'])
+                if not all(math.isfinite(ms) and ms >= 0 for ms in (rebuild, publish)) or changed not in (0, 1):
+                    raise ValueError('无效耗时或地图变化标记')
+                rebuilt = None
+                if not any(key in raw for key in (*flag_keys, *count_keys)):
+                    group = 'legacy_unclassified'
+                else:
+                    evaluated, initialized, rebuilt = (int(raw[key]) for key in flag_keys)
+                    added, removed = (int(raw[key]) for key in count_keys)
+                    if (any(flag not in (0, 1) for flag in (evaluated, initialized, rebuilt))
+                            or min(added, removed) < 0
+                            or (not evaluated and any((initialized, rebuilt, added, removed)))
+                            or rebuilt != bool(initialized or added or removed)):
+                        raise ValueError('距离场状态与占据变化不一致')
+                    if not evaluated:
+                        group = 'risk_not_evaluated'
+                    elif initialized:
+                        group = 'cold_start'
+                    elif added and removed:
+                        group = 'occupied_added_and_removed'
+                    elif added:
+                        group = 'occupied_added'
+                    elif removed:
+                        group = 'occupied_removed'
+                    else:
+                        group = 'mask_unchanged'
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f'{path}:{lineno} 无法解释构图计时：{exc}') from exc
+            row = (rebuild, publish, changed, rebuilt)
+            groups[group].append(row)
+            rows.append(row)
+
+    def summarize(samples):
+        known = [row[3] for row in samples if row[3] is not None]
+        return {'n': len(samples), 'rebuild_ms': distribution(row[0] for row in samples),
+                'publish_ms': distribution(row[1] for row in samples),
+                'map_changed_frames': sum(row[2] for row in samples),
+                'distance_field_known_frames': len(known),
+                'distance_field_rebuilt_frames': sum(known) if known else None}
+
+    return {'source': str(path), 'window': 'log_file', 'all': summarize(rows),
+            'by_distance_field_state': {key: summarize(samples) for key, samples in groups.items()}}
+
+
+def _performance_metrics(geometry, geometry_scope, geometry_frames, planning_frames, layered):
+    counts = [row['class_counts'] for row in geometry if row['class_counts'] is not None]
+    spatial = None
+    support_count = 0
+    if counts:
+        tp, false_free, unknown_occupied = (sum(c[0][j] for c in counts) for j in range(3))
+        fp, tn, unknown_free = (sum(c[1][j] for c in counts) for j in range(3))
+
+        def ratio(numerator, denominator):
+            return numerator / denominator if denominator else None
+
+        true_occupied = tp + false_free + unknown_occupied
+        true_free = fp + tn + unknown_free
+        support_count = true_occupied + true_free
+        spatial = {
+            'truth_occupied': {'occupied': tp, 'free': false_free, 'unknown': unknown_occupied},
+            'truth_free': {'occupied': fp, 'free': tn, 'unknown': unknown_free},
+            'occupied_precision': ratio(tp, tp + fp),
+            'occupied_recall': ratio(tp, true_occupied),
+            'occupied_iou': ratio(tp, true_occupied + fp),
+            'occupied_as_free_rate': ratio(false_free, true_occupied),
+            'occupied_unknown_rate': ratio(unknown_occupied, true_occupied),
+            'known_coverage': ratio(tp + fp + tn + false_free, true_occupied + true_free),
+            'geometry_error': layered['geometry'],
+        }
+    return {
+        'data_support': {'scope': geometry_scope, 'evidence_frames': len(counts),
+                         'planning_frames': len(planning_frames),
+                         'supported_cell_frames': support_count if counts else None,
+                         'evidence_resolution_m': layered['geometry_resolution_m'] if counts else None},
+        'spatial_accuracy': spatial,
+        'temporal_stability': layered['stability_main'],
+        'planning_usability': layered['planning'],
+        'runtime': {layer: {'header': _cadence(frames, 'stamp'),
+                            'receiver_wall': _cadence(frames, 'received_monotonic_s')}
+                    for layer, frames in (('evidence', geometry_frames if counts else ()),
+                                          ('planning', planning_frames))},
+    }
 
 
 def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None):
@@ -1206,12 +1340,20 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
         meta_res = float(meta_frames[0].get('res') or RES)
         meta_frames = meta_frames[2:] if len(meta_frames) > 2 else meta_frames
     if evidence_frames:
-        ev_res = float(evidence_frames[0].get('res') or EVIDENCE_RES)
-        ev_truth, ev_per_obstacle, ev_w, ev_h = _load_truth_at(ev_res)
         ev_steady = evidence_frames[2:] if len(evidence_frames) > 2 else evidence_frames
-        # 证据层帧的尺寸必须与同分辨率真值一致；不一致说明几何参数没对齐，
-        # **不猜**——直接标 `unavailable` 而不是拿两张不同尺寸的图硬算。
-        if ev_steady and ev_w == ev_steady[0].get('w') and ev_h == ev_steady[0].get('h'):
+        ev_res = float(ev_steady[0].get('res') or EVIDENCE_RES)
+        width, height = ev_steady[0].get('w', 0), ev_steady[0].get('h', 0)
+        # 先验证整个窗口的尺度，再构建真值和跨帧指标。
+        valid_batch = width > 0 and height > 0 and math.isfinite(ev_res) and ev_res > 0 and all(
+            (frame.get('w'), frame.get('h')) == (width, height)
+            and len(frame['data']) == width * height
+            and math.isclose(frame.get('res') or ev_res, ev_res, rel_tol=1e-6)
+            and math.isclose(frame.get('ox', OX), OX, abs_tol=1e-6)
+            and math.isclose(frame.get('oy', OY), OY, abs_tol=1e-6)
+            for frame in ev_steady)
+        evidence_truth = _load_truth_at(ev_res, (width, height)) if valid_batch else None
+        if evidence_truth is not None:
+            ev_truth, ev_per_obstacle, ev_w, ev_h = evidence_truth
             geo_source = 'evidence'
             geo_frames = ev_steady
             geo_truth = ev_truth
@@ -1230,11 +1372,19 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
     # 非证据层口径下 `geo_reachable` 沿用规划层掩码（同尺度，可直接用）
     if geo_source != 'evidence':
         geo_reachable = reachable
+    from grid_geometry import distance_field_meters, planning_success_rate
+    planning_truth = _supported_truth_mask(truth, reachable)
+    planning_distance = distance_field_meters(W, H, RES, planning_truth)
+    geo_mask, geo_distance = planning_truth, planning_distance
+    if geo_source == 'evidence':
+        geo_mask = _supported_truth_mask(geo_truth, geo_reachable)
+        geo_distance = distance_field_meters(geo_w, geo_h, geo_res, geo_mask)
     geo = [m for m in (_evidence_geometry_metrics(
                            f, geo_truth, geo_reachable, geo_res,
-                           truth_components=geo_components)
+                           truth_components=geo_components, count_classes=geo_source == 'evidence',
+                           truth_mask=geo_mask, dist_to_truth=geo_distance)
                        for f in geo_frames) if m is not None]
-    plan = [m for m in (_planning_usability_metrics(f, truth, reachable)
+    plan = [m for m in (_planning_usability_metrics(f, planning_truth, planning_distance)
                         for f in steady_raw) if m is not None]
     inst = _instance_stability(steady_raw, truth)
     # 边界抖动的**聚类口径**只算一次：主判据与诊断引用同一结果。
@@ -1253,7 +1403,6 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
     # **为什么不能用"碰撞格=0"冒充**：碰撞格为 0 只说明"我没把障碍画成可通行"，
     # 完全不代表"存在一条通路"（可能整片区域被误阻塞，车根本出不去）。
     # 这两件事必须分开量。
-    from grid_geometry import planning_success_rate
     layout = _spawn_layout(_ACTIVE_MAP)
     reach = {'success_rate': None, 'n_frames': 0, 'n_success': 0,
              'path_len_p50_m': None, 'expansions_p50': None}
@@ -1268,6 +1417,8 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
         vals = [r[key] for r in rows if r.get(key) is not None]
         return (sum(vals) / len(vals)) if vals else None
 
+    instance_drift = (_instance_drift_by_id(meta_frames, meta_w, meta_h, meta_res)
+                      if meta_frames else [])
     layered = {
         'evidence_resolution_m': EVIDENCE_RES,
         # 几何指标实际用的口径与分辨率 —— **必须与数字一起读**：
@@ -1320,13 +1471,9 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
             # 而那个口径已知会报出 1–5 m 的**配对伪影**（本轮实测），
             # 所以它降级为诊断、不参与判定。
             # **主判据：p50**（ADR-0043）—— 不被少数大实例的边缘翻转支配
-            'instance_drift_p50_m': (
-                _pct(sorted(_instance_drift_by_id(meta_frames, meta_w, meta_h, meta_res)), 0.50)
-                if meta_frames else None),
+            'instance_drift_p50_m': _pct(instance_drift, 0.50),
             # **诊断**：p90 是"最坏那批实例抖了多少"，对定位有用但不进判定
-            'instance_drift_p90_m': (
-                _pct(sorted(_instance_drift_by_id(meta_frames, meta_w, meta_h, meta_res)), 0.90)
-                if meta_frames else None),
+            'instance_drift_p90_m': _pct(instance_drift, 0.90),
             'instance_drift_source': 'instance_id' if meta_frames else 'unavailable',
             # 聚类配对口径（**诊断**，不进判定）：已知含配对伪影
             'instance_drift_cluster_p90_m': inst.get('center_drift_p90_m'),
@@ -1337,6 +1484,10 @@ def evaluate(frames, cam_positions=None, evidence_frames=None, meta_frames=None)
         'stability_extra': _boundary_and_area_stability(steady_raw),
     }
     return {
+        'performance_v1': _performance_metrics(
+            geo, ('unavailable' if geo_source != 'evidence' else
+                  'full_map' if geo_reachable is None else 'camera_union_approximate'),
+            geo_frames, steady_raw, layered),
         'spatial': spatial,
         'stability': stab,
         'layered': layered,
@@ -1368,7 +1519,6 @@ def _dds_env():
 
 def _collect_live(duration_s: float, min_frames: int):
     """实时订阅 /agc/map（transient_local 会立刻给最后一帧，然后按更新收）。"""
-    import time
     policy = _dds_env()
     print('DDS 策略 = %s（已套用 demo 的传输配置）' % policy)
     import rclpy
@@ -1384,8 +1534,10 @@ def _collect_live(duration_s: float, min_frames: int):
 
     def cb(msg):
         frames.append({'data': list(msg.data),
+                       'received_monotonic_s': time.monotonic(),
                        'stamp': msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
                        'w': msg.info.width, 'h': msg.info.height,
+                       'ox': msg.info.origin.position.x, 'oy': msg.info.origin.position.y,
                        'res': msg.info.resolution})
 
     node.create_subscription(OccupancyGrid, '/agc/map', cb, qos)
@@ -1400,8 +1552,10 @@ def _collect_live(duration_s: float, min_frames: int):
 
     def ev_cb(msg):
         ev_frames.append({'data': list(msg.data),
+                          'received_monotonic_s': time.monotonic(),
                           'stamp': msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
                           'w': msg.info.width, 'h': msg.info.height,
+                          'ox': msg.info.origin.position.x, 'oy': msg.info.origin.position.y,
                           'res': msg.info.resolution})
 
     node.create_subscription(OccupancyGrid, '/agc/map/evidence', ev_cb, qos)
@@ -1444,8 +1598,8 @@ def _collect_live(duration_s: float, min_frames: int):
 
     node.create_subscription(Odometry, '/agc/air/odom', on_odom, 20)
 
-    t0 = time.time()
-    while time.time() - t0 < duration_s:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < duration_s:
         rclpy.spin_once(node, timeout_sec=0.1)
     node.destroy_node()
     rclpy.shutdown()
@@ -1469,43 +1623,128 @@ def _save_frames(frames, path: Path):
     存下来就能离线跑任意分析，不必每次重跑 —— 这是"先取证再下结论"的前提。
     """
     import numpy as np
+    defaults = {'w': W, 'h': H, 'res': RES, 'ox': OX, 'oy': OY}
+    geometry = {key: frames[0].get(key, value) for key, value in defaults.items()}
+    if any(frame.get(key, defaults[key]) != value for frame in frames
+           for key, value in geometry.items()):
+        raise ValueError('同一快照不能保存不同几何的栅格帧')
     arr = np.array([f['data'] for f in frames], dtype=np.int8)
     stamps = np.array([f['stamp'] for f in frames], dtype=np.float64)
     # 相机位姿（缺失填 NaN）—— 离线算"可识别范围"必需
     cams = np.array([f.get('cam') or (np.nan, np.nan, np.nan) for f in frames],
                     dtype=np.float64)
+    received = np.array([f.get('received_monotonic_s', np.nan) for f in frames])
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(path, data=arr, stamp=stamps, cam=cams,
-                        w=W, h=H, res=RES, ox=OX, oy=OY)
+    np.savez_compressed(path, data=arr, stamp=stamps, cam=cams, received_monotonic_s=received,
+                        **geometry)
     print('已存 %d 帧 → %s' % (len(frames), path))
+
+
+def _load_frames(path: Path):
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as saved:
+        w, h = int(saved['w']), int(saved['h'])
+        res = float(saved['res'])
+        if not (math.isclose(float(saved['ox']), OX, abs_tol=1e-6)
+                and math.isclose(float(saved['oy']), OY, abs_tol=1e-6)):
+            raise ValueError('栅格原点与所选地图不一致')
+        data, stamps = saved['data'], saved['stamp']
+        if w <= 0 or h <= 0 or data.shape != (len(stamps), w * h) or not len(stamps):
+            raise ValueError('栅格尺寸或帧数无效')
+        cams = saved.get('cam', np.full((len(stamps), 3), np.nan))
+        received = saved.get('received_monotonic_s', np.full(len(stamps), np.nan))
+        return [dict(data=row.tolist(), stamp=float(stamp), w=w, h=h, res=res,
+                     cam=tuple(cam) if np.isfinite(cam).all() else None,
+                     received_monotonic_s=float(rx) if math.isfinite(rx) else None)
+                for row, stamp, cam, rx in zip(data, stamps, cams, received, strict=True)]
+
+
+def _resolve_map(map_name: str | None, run_dir: Path | None) -> tuple[str, bool]:
+    fallback_map = map_name if map_name is not None else 'yard'
+    if run_dir is None:
+        print('警告：未提供 --run-dir，地图来源未验证（使用 %s）' % fallback_map,
+              file=sys.stderr)
+        return fallback_map, False
+
+    path = run_dir / 'config' / 'scene_manifest.json'
+    try:
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        print('警告：找不到 %s，地图来源未验证（使用 %s）' % (path, fallback_map),
+              file=sys.stderr)
+        return fallback_map, False
+    except (OSError, ValueError) as exc:
+        raise SystemExit('无法读取场景清单 %s：%s' % (path, exc)) from exc
+
+    world_map = manifest.get('world_map') if isinstance(manifest, dict) else None
+    if world_map is None and isinstance(manifest, dict):
+        effective = manifest.get('effective_params')
+        if isinstance(effective, dict):
+            world_map = effective.get('world_map')
+    if not isinstance(world_map, str) or not world_map.strip():
+        raise SystemExit('场景清单 %s 缺少有效的 world_map' % path)
+    if map_name is not None and map_name != world_map:
+        raise SystemExit('地图不一致：--map=%s，场景 world_map=%s（%s）。'
+                         '请用 --map 指定场景实际地图。' % (map_name, world_map, path))
+    return world_map, True
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--map', default='yard',
-                    help='真值/几何来源地图名（默认 yard；dense_map 等）')
-    ap.add_argument('--live', action='store_true', help='实时订阅 /agc/map')
+    ap.add_argument('--map', help='真值几何地图名（无场景清单时默认 yard）')
+    ap.add_argument('--run-dir', type=Path, help='从 run 的场景清单推断或校验地图')
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument('--live', action='store_true', help='实时订阅 /agc/map')
+    source.add_argument('--frames', type=Path, help='离线规划层 NPZ')
+    ap.add_argument('--evidence-frames', type=Path, help='离线证据层 NPZ，与 --frames 一起使用')
+    ap.add_argument('--map-timing-log', type=Path, help='单次运行的 map_adapter DEBUG 日志')
     ap.add_argument('--duration', type=float, default=60.0, help='实时采样时长（s）')
     ap.add_argument('--min-frames', type=int, default=5)
     ap.add_argument('--json', type=Path, help='把完整结果写到该文件')
     ap.add_argument('--save-frames', type=Path,
                     help='把原始栅格帧存成 .npz（供离线反复分析，不必重跑仿真）')
+    ap.add_argument('--save-evidence-frames', type=Path, help='保存证据层帧到 NPZ')
     args = ap.parse_args(argv)
-    _apply_map_geometry(args.map)
+    try:
+        timing = _read_map_timing(args.map_timing_log) if args.map_timing_log else None
+    except (OSError, ValueError) as exc:
+        ap.error(str(exc))
+    map_name, map_verified = _resolve_map(args.map, args.run_dir)
+    _apply_map_geometry(map_name)
 
-    if not args.live:
-        raise SystemExit('本脚本目前只支持 --live（离线 bag 读取待实现）')
-    frames, ev_frames, meta_frames = _collect_live(args.duration, args.min_frames)
-    if args.save_frames:
-        _save_frames(frames, args.save_frames)
+    if args.live:
+        if args.evidence_frames:
+            ap.error('--evidence-frames 需要 --frames')
+        frames, ev_frames, meta_frames = _collect_live(args.duration, args.min_frames)
+    else:
+        try:
+            frames = _load_frames(args.frames)
+            ev_frames = _load_frames(args.evidence_frames) if args.evidence_frames else []
+        except (OSError, ValueError, KeyError) as exc:
+            ap.error('无法读取栅格快照：%s' % exc)
+        meta_frames = []
+    try:
+        if args.save_frames:
+            _save_frames(frames, args.save_frames)
+        if args.save_evidence_frames and ev_frames:
+            _save_frames(ev_frames, args.save_evidence_frames)
+    except (OSError, ValueError) as exc:
+        ap.error('无法保存栅格快照：%s' % exc)
     cams = [f.get('cam') for f in frames]
     res = evaluate(frames, cams if all(c is not None for c in cams) else None,
                    evidence_frames=ev_frames or None,
                    meta_frames=meta_frames or None)
+    res['world_map'] = map_name
+    res['map_source_verified'] = map_verified
+    if timing is not None:
+        res['performance_v1']['runtime']['map_adapter_timing'] = timing
+    print('  新指标空间支持范围：%s' % res['performance_v1']['data_support']['scope'])
 
     sp, st, vd = res['spatial'], res['stability'], res['verdict']
     sm = (res.get('layered') or {}).get('stability_main') or {}
     print('感知栅格质量（%d 帧稳态，对 %s.yaml 几何真值）' % (sp['n_frames'], _ACTIVE_MAP))
+    print('  地图来源已验证' if map_verified else '  地图来源未验证')
     print('-' * 62)
     print('  真值占据格          %d' % sp['truth_cells'])
     print('  地图占据格（均值）  %.0f' % (sp['occupied_cells'] or 0))

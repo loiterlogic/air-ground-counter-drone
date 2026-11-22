@@ -30,8 +30,7 @@
 | 感知 | 真值派生（目标源：`gt_adapter`，**无几何门控、不分远近**） | `agc_perception` |
 | 任务 | 确定性状态机、终态裁决、指标落盘 | `agc_task` |
 
-**当前状态**：主场景 `s04_static_static_obs_track` 在 `yard` 地图上**可复现跑通**，
-终态 `TRACKING_SUCCESS`（"抵近并持续跟踪"，阶段 A）——**这不是"拦截完成"**。
+**默认配置**为 `yard` 上的静止目标与三实体协同。`TRACKING_SUCCESS` 表示抵近并持续跟踪（阶段 A）。
 阶段 B 的拦截（`INTERCEPT_CONFIRMED`）另有终态与判据，见
 [终态语义](docs/adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics)。
 
@@ -39,14 +38,14 @@
 
 ```bash
 ./run_demo.sh doctor # ① 环境自检（14 项，≤30 s，不启动任何仿真）
-./run_demo.sh # ② 跑默认演示（GUI + yard 地图 + 主场景 s04）
+./run_demo.sh # ② 跑默认演示（GUI + yard + 静止目标 + 三实体）
 ./run_demo.sh stop # ③ 停止（另一个终端也可；幂等）
 ```
 
 前提（三条，缺一不可）：
 
 1. **ROS 2 Jazzy** 已安装（`/opt/ros/jazzy/setup.bash` 存在）；
-2. **工作区已构建**：`colcon build --symlink-install`（首次约 5–6 分钟，9 个包）；
+2. **工作区已构建**：`colcon build --base-paths src --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release`；
 3. **`toolchain/` 已备**：PX4 SITL + uXRCE-DDS Agent。该目录**不纳入版本控制**（`.gitignore` 只放行
    `toolchain/README.md`），新 clone 里是空的—— 按 [toolchain/README](toolchain/README.md) 的
    pin 清单与构建配方自行构建。
@@ -57,6 +56,15 @@
 > **默认演示要等 45–60 秒才开始动**：`backend:=full` 的 PX4 要等 ROS 发现图稳定、己方 odom 新鲜后才启动
 > （就绪门，[ADR-0027](docs/adr/0027-uxrce-startup-reproducibility.md#top) / ADR-0038）。脚本分段打印进度，
 > 不是卡死。快速看效果用 `./run_demo.sh --backend lightweight`（几秒起，无空中链路）。
+
+## 本地仿真工作台
+
+在仿真主机安装 `python3-markdown-it`，然后在图形桌面终端运行 `python3 scripts/demo/workbench.py`，打开
+[本地仿真工作台](http://127.0.0.1:8787)。日常运行可直接选择地图、目标运动、实体组合和算法。菜单后部提供功能验证地图与预设。
+Gazebo GUI 可开关，两种模式均启动 RViz。工作台显示当前算法与实时诊断，运行结束后可点击生成本次报告。
+报告与原始归档位于 `experiments/demo/` 的本次运行目录。用 `--port` 可指定本地端口。
+在工作台点击「系统说明」即可阅读 [场景说明书](docs/manuals/scenes.md)、[地图说明书](docs/manuals/maps.md) 与 [目标运动规则说明书](docs/manuals/target-motion.md)。
+前端源码位于 `workbench_ui/`，配色见[网页开发规范](workbench_ui/网页开发规范.md#palette)。
 
 ## 演示看到什么
 
@@ -225,7 +233,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    > "等价 / 不等价"结论须**新任务 + 新预登记**（p50+p99 / 剔除饱和样本 /速度·高度误差）。
 7. **观测指向臂 = `track`（感知航迹指向，非 oracle）**：`observe_yaw_mode` 的 **launch 参数已于
    2026-11-04 清退**（对照臂结档），现在**只由 `air.yaml` 真源 + 场景覆盖**决定：
-   `air.yaml` 缺省 `velocity`，`s04` 场景覆盖为 **`track`**（机头对准 `/agc/targets` 感知航迹）。
+   `air.yaml` 缺省 `velocity`，`custom` 配置覆盖为 **`track`**（机头对准 `/agc/targets` 感知航迹）。
    ⇒ 主场景**不是** oracle 臂，机头指向消费的是与任务同源的感知航迹，**不读** `/agc/gt/*`。
    `target`（oracle 真值指向）与 `velocity` 两档仍保留在节点里供研究臂使用，
    但**没有** run 级 CLI 覆盖口。引用结果时须标注实际生效档（见 manifest / `summary.json`）
@@ -338,7 +346,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
      该风险由三档距离承担，不得再声称"安全带内会减速"。
    - **局部横向逃逸属 RL / 策略能力，不是安全层承诺**：安全层只承诺
      "在 `/agc/map` 覆盖范围内能在进入障碍之前停住"。
-   - 三档整链证据的形式：独立场景 `s19_static_static_safety_tiers`（`PASS → SLOW → STOP_COLLISION`
+   - 三档整链证据的形式：功能验证预设 `safety_tiers`（`PASS → SLOW → STOP_COLLISION`
      取自安全层自己的 `state`），且必须先过**几何可行性闸门**（`check_safety_scene_geometry.py`）。
      `STOP_EMERGENCY` 属故障注入（活节点核查覆盖），**不要求**在逐渐逼近中自然触发。
 
@@ -353,7 +361,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 | [FAQ](docs/faq.md#top) | 新人高频 8 条症状与处置 |
 | [实验产物规范](docs/conventions/实验产物规范.md#top) | 实验落点、命名、收录、证据归档与演示语义 |
 | [整链排障速查](docs/conventions/整链排障速查.md#preflight) | 故障判别顺序与处置（面向开发者） |
-| [协作规则](.coordination/README.md#protocol) | Leader / Worker 交接与批次授权 |
+| [交接工作区](.handoff/README.md#top) | Codex 与 dsh 分工、任务单与结果模板 |
 
 > README **不复述**契约条款，只给链接（[ADR-0002](docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)：
 > 每类信息只有一个家，下游只引用）。要改约束请改契约真源，不要改这里。

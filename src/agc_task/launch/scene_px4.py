@@ -125,7 +125,7 @@ def spawn_args(effective_spawn):
     """世界 spawn 的 launch 参数 —— **取自 `apply_spawn_layout()` 的返回值**。
 
     这样"世界 spawn == 复位位置"对**每个场景**都成立（场景覆盖出生位时，两侧一起变），
-    而不是只对默认场景成立。`car_z` 用**轮触地**口径（模型几何属性，与复位口径不同）。
+ 对所有场景使用世界生成与复位共用的车高。
     """
     car, tgt = effective_spawn['car'], effective_spawn['target']
     return {

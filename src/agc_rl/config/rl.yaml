@@ -157,6 +157,8 @@ ground_policy_rl:
       a_brake: 1.0
       a_lat: 1.0
       w_acc: 2.0
+      # 静止重接路径时先将航向误差收进此范围，由安全层核验转向与前进命令。
+      reacquire_heading_rad: 0.35
       # `k_x`：纵向误差增益（参考点落后时追赶）；`k_y`：跨轨增益（乘 v_ref·sinc(e_θ)）。
       k_x: 1.0
       k_y: 1.0

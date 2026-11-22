@@ -41,12 +41,13 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`grid_geometry.py`](lib/grid_geometry.py) | 栅格几何度量（可通行率、连通域），地图类判据共用 |
 | [`map_stability_recompute.py`](lib/map_stability_recompute.py) | 地图随机撒点的稳定性重算（判据本身可被测试守护） |
 | [`perception_quality.py`](lib/perception_quality.py) | 感知质量集合级诊断（分位数/质量分布） |
+| [`planning_metrics.py`](lib/planning_metrics.py) | 固定路点规划的矩阵、复核与度量 |
 
 ### `run/` — 入口
 
 | 文件 | 用途 | 何时跑 |
 |---|---|---|
-| [`run_smoke.py`](run/run_smoke.py) | **唯一**冒烟入口：9 组离线核查与单测，只读、不启仿真；`run_demo.sh test` 委托给它 | 每次提交 |
+| [`run_smoke.py`](run/run_smoke.py) | **唯一**冒烟入口：10 组离线核查与单测，只读、不启仿真；`run_demo.sh test` 委托给它 | 每次提交 |
 | [`run_all.py`](run/run_all.py) | 列出/逐个跑 `checks/` 下的判据（退出码语义） | 按需 |
 | [`run_evidence_checks.py`](run/run_evidence_checks.py) | 证据核查可选组的执行体（`--with-evidence`） | 有真实证据根时 |
 | [`run_full_regression.py`](run/run_full_regression.py) | 整链回归：3 场景，**启仿真**，按 `report.json` 判定 | 定时 |
@@ -64,6 +65,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`gui_renderer_evidence.py`](tools/gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe），**无 `__main__`** | ADR-0021 |
 | [`lock_px4_failsafe_params.sh`](tools/lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定 | ADR-0015 |
 | [`planner_replay_grid.py`](tools/planner_replay_grid.py) | 生产地图几何 → `planner_replay` 输入栅格（按 ADR-0041 分档；离线回放取证） | ADR-0048、ADR-0041 |
+| [`planning_metrics_report.py`](tools/planning_metrics_report.py) | 汇总固定路点规划评测 JSON | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) |
 | [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | 实验产物规范 |
 | [`target_driver.py`](tools/target_driver.py) | 目标驱动（直线 / 圆周）运行时驱动 | ADR-0031 |
 | [`third_party_asset_check.py`](tools/third_party_asset_check.py) | 第三方资产 provenance / 许可 / 哈希核对 | ADR-0005 |
@@ -84,6 +86,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 |---|---|---|
 | [`check_action_direction_escape.py`](checks/check_action_direction_escape.py) | 动作方向逃逸链路（节点级，需活图） | ADR-0045 |
 | [`check_adr_self_containment.py`](checks/check_adr_self_containment.py) | ADR 自足：Status 单行、必备小节、无合并史与临时物引用 | ADR-0050 |
+| [`check_build_type_consistency.py`](checks/check_build_type_consistency.py) | 核对已构建 CMake 包的构建类型 | 冒烟 `buildtype` 组 |
 | [`check_config_orphans.py`](checks/check_config_orphans.py) | `src/*/config` 下每个 YAML 都被引用 | ADR-0037 |
 | [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0028 |
 | [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0037 |
@@ -95,6 +98,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`check_entry_syntax.py`](checks/check_entry_syntax.py) | 入口文件可解析（shell `bash -n` + Python 编译） | ADR-0052 |
 | [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名、README（问题/结论带数字/保留理由/ADR）、索引一致；`--static` 跳过本地 run | 实验产物规范 |
 | [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
+| [`check_lifecycle_bond_stop.py`](checks/check_lifecycle_bond_stop.py) | 生命周期 bond 失联停机与再配置（L4，需 ROS 图、不需仿真） | [ADR-0019](../docs/adr/0019-lifecycle-and-startup-robustness.md#top) |
 | [`check_safety_calibration.py`](checks/check_safety_calibration.py) | 地面安全层三档标定台架（分阶段，需仿真） | ADR-0045 |
 | [`check_safety_layer_live.py`](checks/check_safety_layer_live.py) | 安全层节点级三档 + `STOP_EMERGENCY` | ADR-0045 |
 | [`check_safety_tiers_escape.py`](checks/check_safety_tiers_escape.py) | 三档整链逃逸判据 | ADR-0045 |
@@ -110,7 +114,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 类 | 数量 | 判据 | 能否进**默认**冒烟 | 跑法 |
 |---|---|---|---|---|
-| `static` | **13** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
+| `static` | **15** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
 | `evidence` | **0** | 不 import `rclpy`，但接受 `--experiments-root` | 不能 | `run_evidence_checks.py` |
 | `needs_sim` | **4** | `import rclpy`：判定要活着的 ROS 图 / 仿真 | 不能 | `run_all.py --run <name>` |
 
@@ -120,11 +124,11 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 前提 | 数量 | 占比 | 说明 |
 |---|---|---|---|
-| **什么都不用准备** | **13** | **76.5%** | `static` 类；`git clone` 后直接跑 |
+| **什么都不用准备** | **15** | **78.9%** | `static` 类；`git clone` 后直接跑 |
 | 需 `experiments/` 历史证据 | **0** | **0.0%** | 现有判据不再依赖历史证据根 |
-| 需活着的仿真 / ROS 图 | **4** | **30.8%** | 要 `run_demo.sh` 先起链路 |
+| 需活着的仿真 / ROS 图 | **4** | **21.1%** | 要 `run_demo.sh` 先起链路 |
 
-**真正的回归防线在哪**：`run_smoke.py` 的 9 组（纯静态 + 离线单测，`git clone` 后可全绿）
+**真正的回归防线在哪**：`run_smoke.py` 的 10 组（纯静态 + 离线单测，`git clone` 后可全绿）
 + `src/*/test/` 的 gtest（57 条，`colcon test` 可跑）+ `checks/self/` 的离线单测。
 `needs_sim` 的 4 个判据的价值是**证据可复核**，不是"每次提交都跑"。
 

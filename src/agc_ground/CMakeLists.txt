@@ -75,6 +75,8 @@ install(DIRECTORY include/
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_start_snapshot_wait test/test_start_snapshot_wait.py)
   # 未知空间规划策略：纯逻辑判定（不启 ROS / 不启仿真）。
   # 守护"未知不可走"这条口径 —— 它不依赖任何 Navfn 私有参数（与 Nav2 解绑）。
   ament_add_gtest(test_planning_unknown_policy test/test_planning_unknown_policy.cpp)
@@ -83,6 +85,9 @@ if(BUILD_TESTING)
   # 纯逻辑、不启 ROS：判定类若必须起 ROS 才能测，说明它没抽干净。
   ament_add_gtest(test_safety_policy test/test_safety_policy.cpp)
   target_include_directories(test_safety_policy PRIVATE include)
+  ament_add_gtest(test_ground_map_snapshot test/test_ground_map_snapshot.cpp)
+  target_include_directories(test_ground_map_snapshot PRIVATE include)
+  ament_target_dependencies(test_ground_map_snapshot agc_msgs geometry_msgs nav_msgs)
   # 规划器纯算法：13 项判据（数据模型 / 分类 / footprint / 基元 / 剪枝 / 启发式 /
   # 解析连接 / 绕障 / 距离场 / 优化 / 曲率动力学 / 失败分类 / 确定性）。
   # 全部合成小图，不启 ROS、不启仿真。
@@ -100,6 +105,12 @@ if(BUILD_TESTING)
   # 输出路径与诊断。供真实地图（dense_map / yard）的离线取证用。
   add_executable(planner_replay test/planner_replay.cpp)
   target_include_directories(planner_replay PRIVATE include)
+  target_compile_definitions(planner_replay PRIVATE AGC_GROUND_STATIC_REPLAY_GEOMETRY)
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES AND
+    CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND
+    NOT CMAKE_CXX_FLAGS MATCHES "(^|[ \t])-O")
+    target_compile_options(planner_replay PRIVATE -O2)
+  endif()
   install(TARGETS planner_replay DESTINATION lib/${PROJECT_NAME})
   # 离线重放器（不是测试，是可执行工具）：把录制的 SafetyInputs 序列喂给**生产判定类**，
   # 逐拍与在线对拍。装到 lib/ 下供联调用；它不订阅任何话题，不构成命令者。

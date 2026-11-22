@@ -2,9 +2,13 @@
 // 这是**可执行工具**，不是测试（与 `safety_replay` 同一定位）。它不订阅任何话题、。
 
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -25,6 +29,29 @@ int fail(const std::string & msg)
 
 #define ASSERT_VALID(cond, msg) do { if (!(cond)) {return fail(msg);} } while (0)
 
+void writeValidationJson(
+  std::ostream & out, const agc_ground::planner::PlannerSnapshot & snapshot,
+  const std::vector<agc_ground::planner::Pose2D> & poses)
+{
+  using namespace agc_ground::planner;
+  const auto started = std::chrono::steady_clock::now();
+  const auto checked = HybridAstarSe2Planner::validatePath(snapshot, poses);
+  const double elapsed_ms = std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - started).count();
+  out << "{\"validator_id\":\"agc_se2_sampled_grid_v1\",\"valid\":" <<
+    (checked.ok ? "true" : "false") << ",\"reason\":\"" << toString(checked.failure) <<
+    "\",\"elapsed_ms\":" << elapsed_ms;
+  if (checked.ok) {
+    out << ",\"clearance_scan_limit_m\":" << snapshot.params.clearance_target_m * 2.0;
+    if (std::isfinite(checked.clearance_min) && checked.clearance_min >= 0.0) {
+      out << ",\"clearance_status\":\"measured\",\"minimum_clearance_m\":" << checked.clearance_min;
+    } else {
+      out << ",\"clearance_status\":\"not_detected_within_scan\",\"minimum_clearance_m\":null";
+    }
+  }
+  out << '}';
+}
+
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -36,7 +63,8 @@ int main(int argc, char ** argv)
       stderr,
       "usage: %s <grid.txt> [--no-corridor] [--no-optimization] [--budget <s>]\n"
       "       [--smooth-window <m>] [--kappa-max <1/m>] [--w-acc-max <rad/s2>]\n"
-      "       [--anchor <ahead_m>] [--anchor-from <s>] [--start-speed <m/s>]\n", argv[0]);
+      "       [--anchor <ahead_m>] [--anchor-from <s>] [--start-speed <m/s>]\n"
+      "       [--benchmark-json <path>] [--validate-path <poses.txt>]\n", argv[0]);
     return 2;
   }
 
@@ -44,6 +72,8 @@ int main(int argc, char ** argv)
   double anchor_ahead = -1.0;
   double anchor_from_s = 1.0;
   double start_speed = 0.0;
+  std::string benchmark_json;
+  std::string validation_path;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--no-corridor") {
@@ -64,6 +94,12 @@ int main(int argc, char ** argv)
       anchor_from_s = std::atof(argv[++i]);
     } else if (a == "--start-speed" && i + 1 < argc) {
       start_speed = std::atof(argv[++i]);
+    } else if (a == "--benchmark-json" && i + 1 < argc) {
+      benchmark_json = argv[++i];
+    } else if (a == "--validate-path" && i + 1 < argc) {
+      validation_path = argv[++i];
+    } else {
+      return fail("unknown or incomplete option: " + a);
     }
   }
 
@@ -75,6 +111,7 @@ int main(int argc, char ** argv)
   if (!(f >> grid.resolution >> grid.origin_x >> grid.origin_y >> w >> h)) {
     return fail("bad header");
   }
+  ASSERT_VALID(w > 0 && h > 0, "nonpositive grid dimensions");
   grid.width = w;
   grid.height = h;
   grid.frame = "world";
@@ -100,8 +137,58 @@ int main(int argc, char ** argv)
   snap.params = params;
   snap.start_speed = start_speed;
 
+  if (!validation_path.empty()) {
+    ASSERT_VALID(benchmark_json.empty(), "--validate-path writes validation JSON to stdout");
+    ASSERT_VALID(gridGeometryOk(grid), "invalid validation grid geometry");
+    std::ifstream candidate(validation_path);
+    ASSERT_VALID(candidate, "cannot open candidate path");
+    std::vector<Pose2D> poses;
+    Pose2D pose;
+    while (candidate >> pose.x) {
+      ASSERT_VALID((candidate >> pose.y >> pose.yaw), "path must contain x y yaw triples");
+      ASSERT_VALID(
+        std::isfinite(pose.x) && std::isfinite(pose.y) && std::isfinite(pose.yaw),
+        "nonfinite path pose");
+      poses.push_back(pose);
+    }
+    ASSERT_VALID(candidate.eof(), "invalid path coordinates");
+    std::cout.imbue(std::locale::classic());
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
+    writeValidationJson(std::cout, snap, poses);
+    std::cout << '\n';
+    return 0;
+  }
+
   auto planner = createPlanner();
+  const auto started = std::chrono::steady_clock::now();
   const PathResult r = planner->plan(snap);
+  const double elapsed_ms = std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - started).count();
+  if (!benchmark_json.empty()) {
+    std::ofstream json(benchmark_json);
+    ASSERT_VALID(json, "cannot create benchmark JSON");
+    json.imbue(std::locale::classic());
+    json << std::setprecision(std::numeric_limits<double>::max_digits10);
+    const bool partial = r.success && r.search_outcome == PlanOutcome::kBestApproach;
+    const char * status = partial ? "partial" : r.success ? "candidate" :
+      r.failure == PlanFailure::kSearchTimeout ? "timeout" : "no_path";
+    json << "{\"status\":\"" << status << "\",\"elapsed_ms\":" << elapsed_ms <<
+      ",\"failure_reason\":\"" << toString(partial ? r.strict_search_failure : r.failure) <<
+      "\",\"search_outcome\":\"" << toString(r.search_outcome) << "\",\"expanded_nodes\":" <<
+      r.expanded_nodes << ",\"path\":[";
+    for (size_t i = 0; i < r.poses.size(); ++i) {
+      if (i) {json << ',';}
+      json << '[' << r.poses[i].x << ',' << r.poses[i].y << ']';
+    }
+    json << ']';
+    if (r.success) {
+      json << ",\"validation\":";
+      writeValidationJson(json, snap, r.poses);
+    }
+    json << "}\n";
+    json.close();
+    ASSERT_VALID(json, "cannot write benchmark JSON");
+  }
 
   std::printf("success=%d failure=%s outcome=%s points=%zu raw=%d length=%.3f\n",
     r.success ? 1 : 0, toString(r.failure), toString(r.outcome),

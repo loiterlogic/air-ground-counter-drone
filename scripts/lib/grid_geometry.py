@@ -137,7 +137,11 @@ def boundary_distance(src_mask, dst_mask, width, height, resolution=1.0):
     """
     if not src_mask or not dst_mask:
         return None
-    dist = distance_field_meters(width, height, resolution, dst_mask)
+    return distance_distribution(src_mask, distance_field_meters(width, height, resolution, dst_mask))
+
+
+def distance_distribution(src_mask, dist):
+    """汇总源掩码内的有限距离，距离场与掩码须使用同一栅格。"""
     vals = []
     for i, v in enumerate(src_mask):
         if v and math.isfinite(dist[i]):
@@ -354,7 +358,7 @@ def obstacle_errors(map_mask, truth_components, width, height, resolution=1.0):
 
 
 def collision_and_clearance(risk_values, truth_mask, width, height, resolution=1.0,
-                            robot_radius_m=0.6):
+                            robot_radius_m=0.6, *, distance_field=None):
     """规划可用性：**是否碰撞** 与 **安全间隙**（ADR-0041 (e)）。
 
     * `collision_cells`：风险图判为可通行（0）但**真值上是障碍**的格 —— 车开过去会撞。
@@ -368,7 +372,9 @@ def collision_and_clearance(risk_values, truth_mask, width, height, resolution=1
     """
     free = [1 if (v == 0) else 0 for v in risk_values]
     collision = sum(1 for i in range(width * height) if free[i] and truth_mask[i])
-    dist = distance_field_meters(width, height, resolution, truth_mask)
+    dist = distance_field
+    if dist is None:
+        dist = distance_field_meters(width, height, resolution, truth_mask)
     # **间隙只在"非碰撞"的自由格上统计**：碰撞格的间隙必然是 0（它自己就是障碍），
     # 把它算进去会让 `clearance_min_m` 恒为 0 —— 那个数字就失去区分力了。
     # 两个量回答两个不同问题："我有没有撞上去"（collision）与
@@ -398,9 +404,8 @@ def astar_grid(risk_values, width, height, start, goal, resolution=1.0,
     "未知不可走"，并解释过 Navfn 的 `allow_unknown` 默认 true 会与之互相抵消）。
     若这里默认放行未知，量出来的成功率会系统性虚高，而且与真实规划器不一致。
 
-    **参照结论**：ego-planner 的 `dyn_a_star.cpp` 里 `search()` 的邻居循环 ——
-    `getInflateOccupancy == 1` 即跳过，`!optimistic && getOccupancy == UNKNOWN` 也跳过。
-    本实现按同一口径（含"起点/终点先就近脱困"不做，那属于规划器策略，不是评价口径）。
+    **通行口径**：膨胀占据即跳过；`allow_unknown=False` 时未知也跳过。
+    不做"起点/终点先就近脱困"—— 那属于规划器策略，不是评价口径。
 
     **它回答什么、不回答什么（必须如实标注）**：
       * 回答：**在这个栅格上，从起点到终点存不存在一条可通行路径**。
@@ -442,7 +447,7 @@ def astar_grid(risk_values, width, height, start, goal, resolution=1.0,
         return base * (1.0 + risk / 10.0)
 
     def heuristic(x, y):
-        # 对角距离（与 ego-planner `getDiagHeu` 的二维情形同式）
+        # 对角距离（8 邻域、对角 √2 倍）
         dx = abs(x - gx)
         dy = abs(y - gy)
         diag = min(dx, dy)

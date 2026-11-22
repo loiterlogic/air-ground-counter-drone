@@ -226,7 +226,8 @@ private:
   bool have_travel_prev_{false};
   double travel_prev_x_{0.0}, travel_prev_y_{0.0};
   long start_collision_attempts_{0};  // planner_status 中 failure=="start_collision" 的次数
-  long planner_attempts_{0};          // planner_status 中 failed_attempts 的末值（累计规划尝试）
+  long planner_attempts_{0};          // planner_status 中 failed_attempts 的末值
+  std::map<std::string, size_t> planner_failure_counts_;
   bool have_planner_status_{false};
 
   // 地面跟踪横向误差（|e_y|，车体系左正）：从已发布路径 + odom 现算投影。
@@ -234,9 +235,11 @@ private:
   // 投影口径与 `agc_rl/pursuit.reference` 一致（线段投影 + 车体系横向分量）。
   std::vector<std::pair<double, double>> path_pts_;  // 最近一条路径的 XY 折线
   bool have_path_{false};
-  long lateral_samples_{0};
+  size_t lateral_samples_{0};
+  size_t lateral_sample_cap_{0};
   double lateral_sum_{0.0}, lateral_max_{0.0};
-  std::vector<double> lateral_abs_;   // 供 p50 / p95（样本量有上限，见实现）
+  std::vector<double> lateral_abs_;
+  std::mt19937_64 lateral_rng_;
 
 
   // （gz_contact_v1）：真实接触事件 + 触发事件 / 干预时长 / 剩余停车裕度 / 有效样本掩码
@@ -326,8 +329,7 @@ private:
   // **不再**依赖 nav2_msgs（ADR-0045）：安全层已自研，读它的消息类型等于把 Nav2 私有
   // 接口变成持久依赖。
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr safety_sub_;
-  // 规划器诊断话题（`/agc/ground/planner_status`，JSON 字符串，非命令者）。
-  // 只为把 `start_collision` 次数写进 summary——此前它只在 WARN 日志里，无法当事件计数。
+  // 规划器诊断话题（`/agc/ground/planner_status`，JSON 字符串）。
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr planner_status_sub_;
   // 地面路径（`nav_msgs/Path`）：只为算横向误差包络，**不**参与任何判定。
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr ground_path_sub_;

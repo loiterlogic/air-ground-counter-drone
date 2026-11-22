@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 场景几何单一真源、布局范式与物理驱动
 
-> **结论**：几何与飞行高度只有一份真源（地图 yaml），各域按派生链取得并受断言保护；出生位随地图派生、三图同坐标保证可比。
+> **结论**：各地图 YAML 是几何与飞行高度的真源，各域从中派生并校验。`yard` 与 `empty_field` 用于日常使用，`sparse_map`、`dense_map` 用于功能验证。
 
 ## Status
 
@@ -23,25 +23,18 @@ accepted（2026-11-02）
 同时保留世界位姿**真值旁路**供感知与评估对照。唯一执行口语义由「唯一写车体位姿者」重述为
 「**唯一命令车体运动者**」，唯一例外是场景复位的位姿写入（受运行期门控）。现行门禁不使用 `drive_backend == kinematic_sim`；车体轨迹数值按现行基线。
 
-### (b) 几何单一真源：`world_geometry.yaml`
-静态障碍实体 `id/x/y/z/yaw/size`（+ `color`，仅视觉保真、**非几何**）与作业区
-`resolution/size_x/size_y/origin_x/origin_y` 落在 `agc_sim/config/world_geometry.yaml`；三张图
-（`minimal` = 该文件、`maps/yard.yaml`、`maps/open_field.yaml`）同 schema。几何值逐值一致
-（`pole_1` @ (0,-6,1.5)、`pole_2` @ (6,6,1.5)，`0.3×0.3×3`）。
+### (b) 每张地图一份几何文件
+
+`agc_sim/config/maps/<地图 ID>.yaml` 保存 `work_area`（`resolution/size_x/size_y/origin_x/origin_y`）与静态障碍集合。障碍由 `id/x/y/z/yaw` 和形状、尺寸描述，`color` 与 `finish` 负责表面呈现。
+`agc_sim/launch/world_map.py` 登记地图 ID 与分组。省略地图且预设无地图时使用 `empty_field`。运行归档包含地图 ID、几何版本和生效参数。
 
 ### (c) 按域派生（派生链集中，不内联重复）
-- **物理世界**：`agc_world.sdf` 移除硬编码 `pole` 块、降为 base world；`world_bringup.launch.py`
-  改 `_inject_static_obstacles(src, dst, geometry)`——`world_obstacles: static` 注入 pole 生成临时世界、
-  `none` 直接用 base world。生成世界几何 == 真源逐值一致。
+- **物理世界**：`world_bringup.launch.py` 从 `agc_world.sdf` 派生地图地表。`world_obstacles: static` 注入该地图的障碍，`none` 保持空障碍集合。每个障碍的视觉与碰撞几何取自同一片段。
 - **composition 集中派生**：`composition.py` 读真源（`load_geometry`）并派生—— 感知障碍先验
   （`write_derived_obstacles`）、感知地图几何（`write_derived_map`）、`scenario_reset` 障碍 / 边界
   （`compose_params` 注入）、空中安全列表（`apply_air_geometry` 注入
-  `trajectory_tracker.safety.obstacle_names/x/y`）。`air.yaml` / `base.yaml` / `scenario_reset.cpp`
-  默认值中的障碍坐标与边界改派生入口 + 标注，**不**保留第二份硬编码几何；`obstacle_safety_radius` /
-  margin 等**安全余量**仍留 `air.yaml`（属安全参数，非几何）。
-- **standalone 回退副本**：`obstacles.yaml` / `obstacles_none.yaml` / `map.yaml` 保留给不经
-  composition 的 `perception_bringup` / `air_bringup`，文件头注明「几何真源 = `world_geometry.yaml`，
-  本文件须与其一致」；一致性由 `scripts/checks/check_scene_geometry.py` 保（长期可统一改为派生）。
+  `trajectory_tracker.safety.obstacle_names/x/y`）。空中安全余量仍由 `air.yaml` 提供。
+- **独立启动回退**：`perception_bringup` 的 `map.yaml`、`obstacles.yaml` 与 `scenario_reset` 的几何默认值对应 `empty_field`，供独立运行使用。选择其他地图时，主入口注入派生值。
 - **权限成文**：真源是**物理 / 真值**事实，**不等于**「所有算法都可读真值」；感知静态先验仍受
   [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top) 约束（不受空观测清除）。
 
@@ -64,26 +57,20 @@ accepted（2026-11-02）
 - 数据契约不变：`0=free / 100=occupied / -1=unknown`；`/agc/map/valid = geometry_ok_ &&
   knowledge_current`；静态先验永不被空观测清除；动态轨按 `dynamic_max_age_s` 过期覆盖为 unknown。
 
-### (f) 作业区 100×100 与场站式布局范式
-作业区 80×80 → **100×100** m（origin −50,−50），三张图统一，栅格 200×200 @0.5 m；`minimal` 的障碍
-几何逐值不变（只放大作业区，保核查基线）。`scenario_reset.cpp` 的 standalone 回退默认边界由 ±40 改
-±50（该默认值**不是**几何真源）。**8 字轨迹不改**：`rx=15 / ry=9 / h=2.5 / v=2.0` 属飞行包线，放大
-的是作业区。`yard` 按现实场站范式整体重做：**功能分区 + 网格对齐 + 道路留白 + 尺寸长尾 + 中央空场
-保留**（中央装卸 / 操纵场坪留给 8 字飞行区），周界为 30–34 m **分段长墙**（段间即门洞）。
-覆盖口径成文为**并集**（并集投影面积 / 作业区面积，目标 5%–12%）；实体数上限由
-≤20 放宽到 ≤32（视觉保真轮再放宽到 40）。视觉保真轮后规模为 36 实体 / 186 图元 / 19 小型件，并集
-覆盖 10.89%（仍在 5%–12%）。
+### (f) 作业区与地表
+
+- `empty_field` 的作业区和视觉、碰撞地面均为 200 × 200 m，原点为 (−100, −100)，规划栅格为 400 × 400 @ 0.5 m。地图声明 `obstacles: []` 与 `ground_style: untextured`，只生成无贴图的 `ground_plane`。这张图让目标运动、感知和基础运行可以在同一空旷条件下检查。
+- `yard`、`sparse_map` 与 `dense_map` 的作业区为 100 × 100 m，原点为 (−50, −50)，规划栅格为 200 × 200 @ 0.5 m。`yard` 采用场站式功能分区、道路留白和分段周界。`yard` 障碍投影并集覆盖率目标为 5%–12%。两张验证图的各自几何判据见 [ADR-0049](0049-sparse-map-and-dense-map-negative-control.md#top)。
 
 ### (g) 材质与视觉保真（`finish`）
 几何真源新增**可选**字段 `finish` ∈ {`concrete`,`steel`,`paint`,`glass`,`rust`,`asphalt`,`rubber`}
-（逐 part 可覆盖实体级；非法值**拒绝运行**；缺省不写 = 默认行为，保证 `minimal` / `open_field` 与既有
-证据逐字节不漂移）。`world_bringup._material_sdf` 由 `finish` 生成 `<ambient>/<diffuse>/<specular>` +
+（逐 part 可覆盖实体级；非法值拒绝运行，留空时使用默认材质）。`world_bringup._material_sdf` 由 `finish` 生成 `<ambient>/<diffuse>/<specular>` +
 `<pbr><metal>`（`sdformat 1.11` 的 `metalness` / `roughness` 是**标量**，不需要贴图）。**材质只进物理
 世界 `<material>`**，不进感知先验 / 占位栅格。地面分层（基层混凝土 + 沥青环路 + 支路 + 中央作业坪，
 抬升 2–6 mm 避免 z-fighting）写在 `agc_world.sdf`、**不是**障碍、不进几何真源。
 
 ### (h) 飞行高度随地图派生
-高度是**地图属性**，写在几何真源顶层（三张图同键），**不新建**独立高度文件：
+高度是地图属性，写在几何文件顶层：
 
 ```yaml
 flight_altitude:
@@ -99,10 +86,9 @@ flight_altitude:
 目标高度 + 0.5，**只升不降**）与 `apply_flight_altitude_air`（`standoff_follower.height`、
 `takeoff_controller.takeoff_altitude_m`），时序在 `compose_params` 之后、`apply_spawn_layout` /
 `assertions` 之前。`air.yaml` / `base.yaml` 同名键保留作 standalone / 单测兜底并注明「运行期由
-地图派生覆盖」。网弹道**条件派生**：`target_cruise_m ≤ (v0·sinθ)²/(2g)` 时逐值不变（`minimal` /
-`open_field` 的既有证据基线不被改写），否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
+地图派生覆盖」。网弹道**条件派生**：`target_cruise_m ≤ (v0·sinθ)²/(2g)` 时使用默认值，否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
 时刻 + 0.3 s」重标定（`yard`：`v0=15.81 / θ=85° / timeout=3.51 s`，apex 12.643 m）。
-capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field` 1.0 m、`yard` 2.5 m）。
+capture 场景的任务目标和目标机之间需要所选预设配置的水平偏移。
 四条启动断言并入 `assertions`、误配即拒绝运行：`flight_altitude_derived_matches_source`、
 `own_height_covers_h_max_env`、`dz_within_perception_range`、`target_within_capture_envelope`；
 四条与 backend 无关（lightweight 用地图声明值 + `air.yaml` 基线做判据，如实降级、不伪造通过）。
@@ -127,13 +113,13 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
 **三组设计距离**：车↔目标 **30.15 m**（判据 ≥30）、己方机↔目标 **26.17 m**（判据 ≥25）、
 车↔己方机 **4.00 m**（判据 3–8）。出生净空下限只增不减（由旧 11.85 m 提升到 30.15 m）。
 
-**为什么"坐标不随地图变"**：三图同坐标保证 s04 / 对照场景可直接比较；
-三图核查最小裕度 yard 3.19 / minimal 11.62 / open_field 8.65 m，安全层待机环带在三图均存在
-≥90° 连续可行弧，且**西侧（己方机来向）恒为可行**。
+`yard` 与 `empty_field` 使用以上默认坐标。验证图的出生位由 `spawn_layout.yaml` 的 `per_map` 指定。地图核查分别检查出生净空与待机环带可行解。
 
 **派生规则**：`spawn_layout.yaml` 同时喂三处—— 世界 spawn、复位位置（`/agc/scenario/reset`）、
 己方机起飞参考（`PX4_GZ_MODEL_POSE` / `origin_pose`），三处取**同一组坐标**，不可能漂移。
 固定任务目标的默认 goal = 目标出生位 + `goal_dx_m`（取 −2.5，落在目标以西 2.5 m）。
+
+车的生成和复位高度取 `agc_sim/config/car.yaml` 的平地轮触地根高 `0.143 m`，加上实际地表碰撞面的最高高度。`yard` 分层地表最高 `0.0075 m`，车高为 `0.1505 m`。其余现行地图为平地，车高为 `0.143 m`。统一高度覆盖随机出生点的地表变化。计算位置是 `agc_sim/launch/world_map.py` 的 `ground_car_spawn_z`。
 
 **已知边界（如实登记）**：核查口径 (g)（`_obb_clearance − footprint_radius`）对 yard 两侧 30–34 m 分段围墙极为保守（footprint 取实体水平外接圆 ≈ 半长 15 m），故该口径下最小裕度 3.19 m；**真实几何净空**（点到图元表面距离）同点位为 car 8.85 / target 10.36 / own 8.34 m，仍 > 0。
 
@@ -164,18 +150,17 @@ capture 场景 goal 必须与目标保持水平偏移（`minimal` / `open_field`
   3.45 m、`dz=2.0` ⇒ 水平预算 11.83 ≥ 10.2、三维斜距 10.39 ≤ 12、俯仰角 11.1° ≤ 35°，全部通过；
   视觉平面误差放大从 2.0× 降到 1.25×。
 - **代价 / 限制**：内容身份 hash 的字节序依赖**同机同架构**（本项目全链满足，跨架构须复核）；
-  `rebuild` 每次候选都做完整栅格化（地图规模小、可接受）；`minimal` / `open_field` 除真源位置外
-  行为等价（`static` 仍含两根立柱、`none` 仍无立柱，净空校验与 `safety_shield` 语义不变）。
-- **验证**：`scripts/checks/check_scene_geometry.py`（三图整体 PASS，含 `coverage_union_in_5_12` / `all_maps_uniform` / `is_100x100_origin_-50` / `material_finish_match`）与 `scripts/checks/check_dense_map_layout.py`；地图身份与序号的差异化行为由 `scripts/checks/self/test_map_stability_recompute.py` 与 `check_map_content_identity` 覆盖（同 `data` 不同 `origin_x` ⇒ 内容身份 hash 不同；跨格 ⇒ `update_seq` 递增；同内容反复输入 ⇒ 两者不变）。
+  `rebuild` 每次候选都做完整栅格化。相同分辨率下，空地地图的栅格单元数是其他地图的四倍。
+- **验证**：`scripts/checks/check_scene_geometry.py` 核对每图尺寸、原点、地表、障碍派生、材质与出生净空。地图身份与序号由 `scripts/checks/self/test_map_stability_recompute.py` 与 `check_map_content_identity` 覆盖。
 - **未决**：① standalone 回退副本现由检查器保一致，长期可统一改派生以彻底消除副本；② 长围墙在
   二维静态圆盘安全层下仍是**降级表达**（分段），安全层升级为多边形 / 线障碍后可改回通长围墙；
-  ③ 覆盖目标只对 `yard` 断言（`open_field` 是稀疏对照图，故意不达标）；④ 测绘相机正俯视**未实施、也未立项**：机载俯视须改 xacro 加 −90° 俯角，不能只改参数；
+  ③ 覆盖目标只对 `yard` 断言；④ 测绘相机正俯视**未实施、也未立项**：机载俯视须改 xacro 加 −90° 俯角，不能只改参数；
   且单目正俯视拿不到障碍高度 Z（需双视差）。该需求**当前无承载者**；⑤ GUI 窗口截图仍未取得（本机
   Wayland 无可用截屏工具），视觉取证改用同姿态相机传感器渲染并标注 `backend=gz-offscreen-camera`。
 
 ## 代码位置
 
-- 几何与高度真源：`src/agc_sim/config/world_geometry.yaml`、`src/agc_sim/config/maps/{yard,open_field,dense_map,sparse_map}.yaml`
+- 几何与高度真源：`src/agc_sim/config/maps/{yard,empty_field,dense_map,sparse_map}.yaml`
 - 出生布局：`src/agc_task/config/spawn_layout.yaml`
 - 派生链：`src/agc_task/launch/composition.py`（`load_geometry` / `write_derived_obstacles` / `write_derived_map` / `apply_air_geometry` / `apply_flight_altitude_params` / `apply_flight_altitude_air`）
 - 世界生成：`src/agc_sim/launch/world_bringup.launch.py`（`_inject_static_obstacles` / `_material_sdf`）

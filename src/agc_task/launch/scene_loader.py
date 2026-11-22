@@ -112,53 +112,33 @@ def coverage_status(entry, backend):
     return 'covered', ''
 
 
-# `epicycle` 的标定参数（配置文件 = s18 / ADR-0031 §(a)）。
-# CLI 覆盖到 epicycle 时必须一并对齐：base 的 `radius_m=6.0` 会让位移上界
-# A+r = 6.6 m ≫ d_track 3.0 → 必然 RANGE_EXCEEDED / TIMEOUT（s04 继承的是 base，
-# 不是 s18 的场景覆盖）。此处只收**与 base 不同**的项，避免复制第二份数值配置文件。
-EPICYCLE_PARAMS = {'radius_m': 1.8}
-
-
 def apply_target_motion_override(info, carriers, motion, backend):
-    """`target_motion:=` CLI 覆盖：把**本 run 的目标运动轴**整条链一次性对齐。
-
- `target_motion` 是 `scenario_carriers.yaml` 登记的**场景轴取值**（static/linear/
- maneuver/epicycle/irregular），不是路线分支（治理 2.1「场景轴」排除项）。CLI 覆盖的是该轴在
- 本 run 的取值，因此必须同步三处，缺一处就会"实际跑 epicycle、声明/manifest 写 static"：
-
- 1. `info['sc'].params.intruder_driver.motion` —— 实际注入节点参数（compose_params 读它）；
- 2. `info['axes']['target_motion']` —— 声明轴（assertions / build_manifest 读它）；
- 3. `info['entries']['target_motion']` —— 承载者登记（carriers 台账读它）。
-
- `epicycle` 额外补齐 `EPICYCLE_PARAMS`（radius_m=1.8）：ADR-0031 §(a) 的
- `A+r+goal_tol=2.70 < d_track 3.0` 只在 r=1.8 时成立；s04 继承 base 的 r=6.0，
- 不补齐就是必然 TIMEOUT。**不做**静默回落：这些是数值参数，不是路线分支。
-
-    为什么必须重取承载者：`carrier_entry()` 会在 `load_scene` 里按**原**声明轴校验，
- 覆盖后轴值变了，须按新值重新校验「有登记 / supported / 该 backend 承载」。
-
- 无覆盖（空串）时**逐值不改**：默认启动、历史研究脚本的既有场景语义完全不变。
-
- 轻量栈无 `intruder_driver`（`supported_axes` 不含 `target_motion`），显式覆盖一律
-    **拒绝运行**，而不是悄悄忽略——否则 `--escape` 在 lightweight 下会静默不逃逸。
-    """
+    """用登记规则覆盖运动参数、声明轴及其承载者。"""
     if not motion:
         return info
     if 'target_motion' not in BACKENDS[backend]['supported_axes']:
         raise RuntimeError(
             'backend=%s 不承载 target_motion 轴（无 intruder_driver）：'
             'target_motion:=%s 无法生效 → 拒绝运行（不静默忽略）' % (backend, motion))
-    if motion not in ('static', 'linear', 'maneuver', 'epicycle', 'irregular'):
+    catalog = carriers['target_motion']
+    if motion not in catalog:
         raise RuntimeError('未知 target_motion：%s' % motion)
-    scene = info['scene']
-    drv = info['sc'].setdefault('params', {}).setdefault('intruder_driver', {})
+    entry = carrier_entry(carriers, 'target_motion', motion, info['scene'])
+    params = info['sc'].setdefault('params', {})
+    drv = params.setdefault('intruder_driver', {})
+    # 运动改选应恢复规则缺省参数，避免继承上一预设的速度、包络或边界。
+    motion_keys = {key for rule in catalog.values() for key in rule.get('params', {})}
+    motion_keys.add('run_region_radius_m')
+    for key in motion_keys:
+        drv.pop(key, None)
+    drv.update(entry.get('params', {}))
     drv['motion'] = motion
-    if motion == 'epicycle':
-        drv.update(EPICYCLE_PARAMS)
+    if info['sc'].get('kind') == 'main':
+        params.setdefault('task_manager', {})['goal_follow_target'] = motion != 'static'
     info['axes'] = dict(info['axes'])
     info['axes']['target_motion'] = motion
     info['entries'] = dict(info['entries'])
-    info['entries']['target_motion'] = carrier_entry(carriers, 'target_motion', motion, scene)
+    info['entries']['target_motion'] = entry
     return info
 
 
@@ -212,7 +192,7 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
 地图解析**两级**（优先级从高到低）：
  1. `world_map` 参数**显式非空** → 用它（launch `world_map:=` 覆盖；未知值拒绝运行）；
  2. 否则用**场景登记**的 `sc.world_map`（`scenarios.yaml` 的 `world_map:` 键）；
- 3. 都没有 → `DEFAULT_WORLD_MAP`（minimal）。
+ 3. 都没有 → `DEFAULT_WORLD_MAP`。
  返回的 `world_map_source` 记明来源（`launch` / `scene` / `default`），供 manifest 审计。
     """
     token = token or new_run_token()
@@ -241,6 +221,13 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
     if str(support_status).startswith('unsupported'):
         raise RuntimeError(
             '场景 %s support_status=%s（声明轴无承载者）→ 拒绝运行' % (scene, support_status))
+
+    params = sc.setdefault('params', {})
+    driver = dict(entries['target_motion'].get('params', {}))
+    driver.update(params.get('intruder_driver', {}))
+    driver['motion'] = axes['target_motion']
+    params['intruder_driver'] = driver
+    params.setdefault('run_logger', {})['scenario'] = scene
 
     # 按轴选择承载者文件（`perception` 轴已于 退役，不再有 sensors_file）
     obstacles_file_name = entries['obstacle']['obstacles_file']

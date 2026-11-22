@@ -38,7 +38,7 @@ PIDS_FILE = os.path.join(STATE_DIR, 'pids')
 LOCK_FILE = os.path.join(STATE_DIR, 'instance.lock')
 
 # 主场景口径（用户 2026-10-29 裁定； 验收口径）——**脚本固定**，不对外暴露。
-DEFAULT_SCENE = 's04_static_static_obs_track'
+DEFAULT_SCENE = 'custom'
 DEFAULT_MAP = 'yard'
 DEFAULT_BACKEND = 'full'
 DEFAULT_SEED = 0
@@ -46,7 +46,7 @@ DEFAULT_SEED = 0
 #
 # 2026-11-04 修正：`observe_yaw_mode` 的 launch 参数已清退（对照臂结档），
 # 现只有「场景覆盖 > `air.yaml` 配置文件」两级，**没有** run 级 CLI 覆盖口。
-# 主场景 `s04` 在 `scenarios.yaml` 覆盖为 `track`（机头对准 `/agc/targets` 感知航迹，
+# 默认配置 `custom` 在 `scenarios.yaml` 设为 `track`（机头对准 `/agc/targets` 感知航迹，
 # **非** oracle）；`air.yaml` 缺省 `velocity`。
 # ⚠ 此前 demo 仍传 `observe_yaw_mode:=target`，而 ros2 launch 对**未声明**的
 # `name:=value` 是**静默忽略**（实测：加 `totally_bogus:=1` 也不报错），

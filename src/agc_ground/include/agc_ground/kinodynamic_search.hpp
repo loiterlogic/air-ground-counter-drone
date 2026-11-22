@@ -42,6 +42,7 @@ struct SearchInput
 struct SearchOutput
 {
   PlanFailure failure{PlanFailure::kNone};
+  PlanFailure strict_search_failure{PlanFailure::kNone};
   PlanOutcome outcome{PlanOutcome::kFailure};
   std::vector<Pose2D> poses;      // 起点→终点；兜底时末端 == goal
   int expanded_nodes{0};
@@ -792,6 +793,7 @@ public:
       open_empty = true;
     }
     if (out.failure != PlanFailure::kNone) {
+      out.strict_search_failure = out.failure;
       if (p.direct_link_enabled && frontier_index >= 0 && open_empty) {
         const SearchNode & fn = nodes_[static_cast<size_t>(frontier_index)];
         std::vector<Pose2D> path = backtrack(frontier_index);

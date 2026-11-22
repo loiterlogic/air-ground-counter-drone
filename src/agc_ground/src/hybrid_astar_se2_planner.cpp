@@ -6,18 +6,22 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/executors/multi_threaded_executor.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "agc_msgs/msg/agc_task_state.hpp"
 
+#include "agc_ground/ground_map_snapshot.hpp"
 #include "agc_ground/path_continuity.hpp"
 #include "agc_ground/planner_engine.hpp"
 #include "agc_ground/planner_interface.hpp"
@@ -28,12 +32,6 @@ namespace agc_ground
 
 namespace planner_ros
 {
-
-// 从四元数解 yaw（只取 z/w：地面车没有 roll/pitch 自由度）。
-inline double yawFromQuat(double z, double w)
-{
-  return std::atan2(2.0 * w * z, 1.0 - 2.0 * z * z);
-}
 
 // `goal_info` 的 `valid=` 解析（`valid=0` 表示失效）。
 inline bool parseGoalInfoValid(const std::string & s)
@@ -225,33 +223,49 @@ public:
 
     // ---- 订阅：只更新带时间戳的缓存，**不在回调里规划** ----
     const auto latched = rclcpp::QoS(1).transient_local();
+    input_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    planner_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions input_options;
+    input_options.callback_group = input_callback_group_;
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       map_topic_, latched,
-      [this](nav_msgs::msg::OccupancyGrid::SharedPtr msg) {onMap(msg);});
+      [this](nav_msgs::msg::OccupancyGrid::SharedPtr msg) {onMap(msg);}, input_options);
+    ground_snapshot_sub_ = create_subscription<GroundMapSnapshotView::Snapshot>(
+      map_topic_ + "/ground_snapshot", latched,
+      [this](GroundMapSnapshotView::Snapshot::ConstSharedPtr msg) {ground_snapshot_ = msg;}, input_options);
     map_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
       map_valid_topic_, latched,
       [this](std_msgs::msg::Bool::SharedPtr msg) {
         map_valid_ = msg->data;
         have_map_valid_ = true;
-      });
+        if (!map_valid_) {
+          deferred_start_.reset();
+          deferred_commit_.reset();
+        }
+      }, input_options);
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic_, 20,
-      [this](nav_msgs::msg::Odometry::SharedPtr msg) {onOdom(msg);});
+      [this](nav_msgs::msg::Odometry::SharedPtr msg) {onOdom(msg);}, input_options);
     odom_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
       odom_valid_topic_, 10,
       [this](std_msgs::msg::Bool::SharedPtr msg) {
         odom_valid_ = msg->data;
         have_odom_valid_ = true;
-      });
+        if (!odom_valid_) {
+          ground_snapshot_.reset();
+          deferred_start_.reset();
+          deferred_commit_.reset();
+        }
+      }, input_options);
     goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       goal_topic_, 20,
-      [this](geometry_msgs::msg::PoseStamped::SharedPtr msg) {onGoal(msg);});
+      [this](geometry_msgs::msg::PoseStamped::SharedPtr msg) {onGoal(msg);}, input_options);
     goal_info_sub_ = create_subscription<std_msgs::msg::String>(
       goal_info_topic_, latched,
       [this](std_msgs::msg::String::SharedPtr msg) {
         goal_info_valid_ = planner_ros::parseGoalInfoValid(msg->data);
         have_goal_info_ = true;
-      });
+      }, input_options);
     replan_request_sub_ = create_subscription<std_msgs::msg::String>(
       replan_request_topic_, rclcpp::QoS(1),
       [this](std_msgs::msg::String::SharedPtr msg) {
@@ -259,21 +273,25 @@ public:
         replan_requested_ = true;
         ++replan_requests_;
         last_replan_request_ = msg->data;
-      });
+      }, input_options);
     state_sub_ = create_subscription<agc_msgs::msg::AgcTaskState>(
       state_topic_, 20,
       [this](agc_msgs::msg::AgcTaskState::SharedPtr msg) {
         state_ = msg->state;
         state_stamp_ = now();
         have_state_ = true;
-      });
+        if (state_ != agc_msgs::msg::AgcTaskState::GROUND_APPROACH) {
+          deferred_start_.reset();
+          deferred_commit_.reset();
+        }
+      }, input_options);
 
     planner_ = planner::createPlanner();
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3));
     timer_ = create_wall_timer(
       std::chrono::duration_cast<std::chrono::nanoseconds>(period),
-      std::bind(&HybridAstarSe2PlannerNode::tick, this));
+      std::bind(&HybridAstarSe2PlannerNode::tick, this), planner_callback_group_);
 
     RCLCPP_INFO(
       get_logger(),
@@ -289,25 +307,25 @@ private:
 
   void onMap(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
   {
+    have_map_ = true;
+    if (!planner::gridStorageMatches(msg->info.width, msg->info.height, msg->data.size())) {
+      map_.reset();
+      force_replan_ = true;
+      return;
+    }
     // **不在回调里规划**：地图 2 Hz 发布，规划可能跑数百毫秒到数秒；
     // 在这里规划会把地图发布线程（以及同执行器里的其它回调）阻塞。
-    map_data_ = msg->data;
-    map_width_ = static_cast<int>(msg->info.width);
-    map_height_ = static_cast<int>(msg->info.height);
-    map_resolution_ = msg->info.resolution;
-    map_origin_x_ = msg->info.origin.position.x;
-    map_origin_y_ = msg->info.origin.position.y;
-    map_frame_ = msg->header.frame_id;
+    map_ = msg;
     map_stamp_ = rclcpp::Time(msg->header.stamp);
-    have_map_ = true;
   }
 
   void onOdom(const nav_msgs::msg::Odometry::SharedPtr msg)
   {
     car_x_ = msg->pose.pose.position.x;
     car_y_ = msg->pose.pose.position.y;
-    car_yaw_ = planner_ros::yawFromQuat(
-      msg->pose.pose.orientation.z, msg->pose.pose.orientation.w);
+    car_yaw_ = groundYaw(msg->pose.pose.orientation);
+    odom_source_header_ = msg->header;
+    odom_orientation_valid_ = validGroundOrientation(msg->pose.pose.orientation);
     // 当前车速 = 时间参数化的**起点速度**。不接它时 `a_acc_max` 在生产链上
     // 事实上永不生效（剖面凭空假设从静止起步），加速约束等于没有。
     car_speed_ = std::max(0.0, msg->twist.twist.linear.x);
@@ -346,17 +364,18 @@ private:
     return state_ == agc_msgs::msg::AgcTaskState::GROUND_APPROACH;
   }
 
-  // 地图视图（**不拷贝**数据：单线程下 map_data_ 在本拍不会被改）。
+  // 地图视图借用本拍缓存，供签名与不使用自车豁免的查询。
   planner::GridView gridView() const
   {
     planner::GridView g;
-    g.cells = map_data_.empty() ? nullptr : map_data_.data();
-    g.width = map_width_;
-    g.height = map_height_;
-    g.resolution = map_resolution_;
-    g.origin_x = map_origin_x_;
-    g.origin_y = map_origin_y_;
-    g.frame = map_frame_;
+    if (!map_) {return g;}
+    g.cells = map_->data.data();
+    g.width = static_cast<int>(map_->info.width);
+    g.height = static_cast<int>(map_->info.height);
+    g.resolution = map_->info.resolution;
+    g.origin_x = map_->info.origin.position.x;
+    g.origin_y = map_->info.origin.position.y;
+    g.frame = map_->header.frame_id;
     g.stamp_s = map_stamp_.seconds();
     return g;
   }
@@ -608,9 +627,125 @@ private:
     return len;
   }
 
+  GroundMapFootprint groundFootprint() const
+  {
+    return {
+      car_x_, car_y_, car_yaw_, params_.footprint_half_length, params_.footprint_half_width,
+      odom_source_header_.stamp, odom_source_header_.frame_id};
+  }
+
+  planner::GridView planningGrid(const GroundMapFootprint & body, const rclcpp::Time & stamp)
+  {
+    auto grid = gridView();
+    if (have_odom_valid_ && odom_valid_ && odom_orientation_valid_ && grid.frame == world_frame_) {
+      grid.cells = ground_map_view_.cells(*map_, ground_snapshot_.get(), body, stamp.nanoseconds());
+    }
+    return grid;
+  }
+
+  bool startPassable(const planner::GridView & grid, const GroundMapFootprint & body) const
+  {
+    const auto center = planner::classifyPlanningCell(
+      planner::cellValueAtWorld(grid, body.x, body.y));
+    return center == planner::CellBand::kFree &&
+           !planner::footprintCollides(
+             grid, {body.x, body.y, body.yaw}, body.half_length, body.half_width,
+             params_.footprint_margin);
+  }
+
+  bool startBlockedByKnownRisk(
+    const planner::GridView & grid, const GroundMapFootprint & body) const
+  {
+    const auto center = planner::classifyPlanningCell(
+      planner::cellValueAtWorld(grid, body.x, body.y));
+    return (center != planner::CellBand::kFree && center != planner::CellBand::kUnknown) ||
+           planner::footprintHits(
+      grid, {body.x, body.y, body.yaw}, body.half_length, body.half_width,
+      params_.footprint_margin, [](planner::CellBand band) {
+        return band == planner::CellBand::kInscribed || band == planner::CellBand::kLethal;
+      });
+  }
+
+  static void applyPathValidation(
+    planner::PathResult & result, planner::HybridAstarSe2Planner::ValidateResult valid)
+  {
+    result.curvature = std::move(valid.curvature);
+    result.speed_profile = std::move(valid.time_param.profile);
+    result.clearance_min_m = valid.clearance_min;
+    result.max_curvature = valid.time_param.max_curvature;
+    result.max_linear_accel = valid.time_param.max_linear_accel;
+    result.max_linear_decel = valid.time_param.max_linear_decel;
+    result.max_angular_accel = valid.time_param.max_angular_accel;
+    result.max_angular_velocity = valid.time_param.max_angular_velocity;
+    result.final_path_points = static_cast<int>(result.poses.size());
+    result.path_length_m = pathLengthOf(result.poses);
+  }
+
+  void resumeDeferredCommit(const rclcpp::Time & tick_stamp)
+  {
+    auto & candidate = *deferred_commit_;
+    rclcpp::Time commit_stamp = tick_stamp;
+    const auto elapsed = [&candidate]() {
+        return std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - candidate.started).count();
+      };
+    auto & result = candidate.result;
+    const auto & start = result.poses.front();
+    if (elapsed() + plan_budget_commit_s_ >= plan_budget_s_) {
+      result.success = false;
+      result.failure = planner::PlanFailure::kMapStale;
+      result.detail = "no fresh self occlusion snapshot within the commit budget";
+    } else if (replan_requested_ ||
+      std::hypot(goal_x_ - candidate.goal_x, goal_y_ - candidate.goal_y) > replan_displacement_m_ ||
+      std::hypot(car_x_ - start.x, car_y_ - start.y) > params_.footprint_margin)
+    {
+      result.success = false;
+      result.failure = planner::PlanFailure::kValidationFailed;
+      result.detail = "pose or goal moved while waiting for self occlusion evidence";
+    } else {
+      const auto body = groundFootprint();
+      planner::PlannerSnapshot verify;
+      verify.grid = planningGrid(body, tick_stamp);
+      if (!startPassable(verify.grid, body)) {return;}
+      const bool used_self_occlusion = verify.grid.cells != map_->data.data();
+      if (used_self_occlusion &&
+        rclcpp::Time(ground_snapshot_->observation_stamp) <= candidate.observation_stamp)
+      {
+        return;
+      }
+      verify.params = params_;
+      verify.start_speed = car_speed_;
+      result.poses.front() = {body.x, body.y, body.yaw};
+      result.poses = planner::removeDuplicates(result.poses);
+      planner::KinodynamicSearch::normalizeTerminalHeading(&result.poses);
+      auto valid = planner::HybridAstarSe2Planner::validatePath(verify, result.poses);
+      if (!valid.ok) {
+        result.success = false;
+        result.failure = valid.failure;
+        result.detail = "fresh snapshot revalidation: " + valid.detail;
+      } else {
+        applyPathValidation(result, std::move(valid));
+        result.map_signature = planner::blockedSignature(verify.grid);
+        result.detail = "committed after fresh self occlusion revalidation";
+      }
+      commit_stamp = now();
+      if (result.success && (elapsed() >= plan_budget_s_ || (used_self_occlusion &&
+        !GroundMapSnapshotView::fresh(*ground_snapshot_, body, commit_stamp.nanoseconds()))))
+      {
+        result.success = false;
+        result.failure = planner::PlanFailure::kMapStale;
+        result.detail = "self occlusion evidence expired during commit revalidation";
+      }
+    }
+    auto completed = std::move(candidate);
+    deferred_commit_.reset();
+    finishPlan(completed.result, commit_stamp, completed.request_stamp, completed.started);
+  }
+
   void tick()
   {
-    const double now_s = now().seconds();
+    const rclcpp::Time tick_stamp = now();
+    const double now_s = tick_stamp.seconds();
 
     // episode 边界：离开 GROUND_APPROACH（reset / 终态）即作废旧路径前缀 —— 锚点不跨 episode。
     if (have_state_ && state_ != last_task_state_) {
@@ -633,6 +768,7 @@ private:
     // 现在每项拒绝都记一条**节流**诊断（原因变化时才打），既不刷屏也能定位。
     const char * blocked = nullptr;
     if (!have_map_) {blocked = "no_map";}
+    else if (!map_) {blocked = "map_invalid_size";}
     else if (!have_odom_) {blocked = "no_odom";}
     else if (!have_goal_) {blocked = "no_goal";}
     else if (!fresh(odom_stamp_, odom_timeout_s_)) {blocked = "odom_stale";}
@@ -643,12 +779,60 @@ private:
     else if (!authorized()) {blocked = "not_authorized";}
     else if (!fresh(map_stamp_, map_timeout_s_)) {blocked = "map_stale";}
     if (blocked != nullptr) {
+      deferred_start_.reset();
+      deferred_commit_.reset();
       logBlocked(blocked);
       return;
     }
     last_blocked_reason_.clear();
 
-    if (!needReplan(now_s)) {return;}
+    if (deferred_commit_) {
+      resumeDeferredCommit(tick_stamp);
+      return;
+    }
+
+    auto t_begin = std::chrono::steady_clock::now();
+    double request_stamp = now_s;
+    const bool resumed_start = deferred_start_.has_value();
+    if (resumed_start) {
+      const auto & waiting = *deferred_start_;
+      t_begin = waiting.started;
+      request_stamp = waiting.request_stamp;
+      const double waited = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t_begin).count();
+      if (waited + plan_budget_optimization_s_ + plan_budget_commit_s_ >= plan_budget_s_) {
+        planner::PathResult timeout;
+        timeout.failure = planner::PlanFailure::kSearchTimeout;
+        timeout.detail = "no usable paired start snapshot within planning budget";
+        start_snapshot_wait_ms_ = waited * 1000.0;
+        deferred_start_.reset();
+        finishPlan(timeout, tick_stamp, request_stamp, t_begin);
+        return;
+      }
+      const auto body = groundFootprint();
+      if (!have_odom_valid_ || !odom_valid_ || !odom_orientation_valid_)
+      {
+        return;
+      }
+      const auto grid = planningGrid(body, tick_stamp);
+      const bool passable = startPassable(grid, body);
+      if (!passable && !startBlockedByKnownRisk(grid, body)) {return;}
+      start_snapshot_wait_ms_ = waited * 1000.0;
+      deferred_start_.reset();
+      if (!passable) {
+        const auto center = planner::classifyPlanningCell(
+          planner::cellValueAtWorld(grid, body.x, body.y));
+        planner::PathResult failure;
+        failure.failure = center == planner::CellBand::kFree ?
+          planner::PlanFailure::kStartCollision : planner::PlanFailure::kStartNotFree;
+        failure.detail = "known risk at start while waiting for self occlusion evidence";
+        finishPlan(failure, tick_stamp, request_stamp, t_begin);
+        return;
+      }
+    } else {
+      if (!needReplan(now_s)) {return;}
+      start_snapshot_wait_ms_ = 0.0;
+    }
 
     // ---- 已到位：发布退化但合法的 2 点同点路径 ----
     const double dist_to_goal = std::hypot(goal_x_ - car_x_, goal_y_ - car_y_);
@@ -665,16 +849,24 @@ private:
       clearCommittedPath();          // 退化路径没有可复用前缀
       have_plan_ = true;
       last_commit_s_ = commit_stamp.seconds();
-      last_attempt_s_ = now_s;
+      last_attempt_s_ = request_stamp;
       last_attempt_ok_ = true;
       last_plan_wall_ms_ = 0.0;
       publishStatus(nullptr, "arrived");
       return;
     }
 
-    // ---- 规划快照（当前位姿为 start；锚点模式会另建一份以锚点为 start 的快照）----
+    // 锚点切换仅改变搜索起点，自车遮挡仍按本拍里程计位姿验证。
     planner::PlannerSnapshot snap;
-    snap.grid = gridView();
+    const auto body = groundFootprint();
+    snap.grid = planningGrid(body, tick_stamp);
+    planning_map_stamp_ns_ = map_stamp_.nanoseconds();
+    const bool checked_self_occlusion = snap.grid.cells != map_->data.data();
+    planning_self_map_stamp_ns_ = ground_snapshot_ ?
+      rclcpp::Time(ground_snapshot_->map.header.stamp).nanoseconds() : 0;
+    planning_self_observation_stamp_ns_ = ground_snapshot_ ?
+      rclcpp::Time(ground_snapshot_->observation_stamp).nanoseconds() : 0;
+    planning_self_used_ = checked_self_occlusion;
     snap.start.x = car_x_;
     snap.start.y = car_y_;
     snap.start.yaw = car_yaw_;
@@ -710,7 +902,6 @@ private:
     anchor_ahead_m_ = anchor.ahead_m;
     anchor_lateral_m_ = anchor.lateral_m;
 
-    const auto t_begin = std::chrono::steady_clock::now();
     // 端到端硬预算：快照 / 预处理 / 搜索 / 优化 / 锚点回退 / 提交复核共用一个 deadline。
     // 内部两段预算只是这段预算的**分配**，任一段用完即整次失败（不发布半成品）。
     const auto elapsed = [&t_begin]() {
@@ -721,7 +912,7 @@ private:
     // 搜索 / 优化的分配不得超过硬预算，也不得吃掉提交复核的余量。
     snap.params.search_time_budget_s = std::max(
       0.0, std::min(params_.search_time_budget_s,
-      plan_budget_s_ - plan_budget_optimization_s_ - plan_budget_commit_s_));
+      remaining() - plan_budget_optimization_s_ - plan_budget_commit_s_));
     snap.params.optimization_time_budget_s = std::max(
       0.0, std::min(params_.optimization_time_budget_s, plan_budget_optimization_s_));
     planner::PathResult result;
@@ -745,19 +936,10 @@ private:
         } else {
           // 拼接路径必须走**与规划器相同**的发布前复核（footprint / 走廊 / 曲率 /
           // 时间参数化按真实车速），而不是在节点里另写一套更松的检查。
-          const auto val = planner::HybridAstarSe2Planner::validatePath(snap, asm_res.poses);
+          auto val = planner::HybridAstarSe2Planner::validatePath(snap, asm_res.poses);
           if (val.ok) {
             result.poses = asm_res.poses;
-            result.curvature = val.curvature;
-            result.speed_profile = val.time_param.profile;
-            result.clearance_min_m = val.clearance_min;
-            result.max_curvature = val.time_param.max_curvature;
-            result.max_linear_accel = val.time_param.max_linear_accel;
-            result.max_linear_decel = val.time_param.max_linear_decel;
-            result.max_angular_accel = val.time_param.max_angular_accel;
-            result.max_angular_velocity = val.time_param.max_angular_velocity;
-            result.final_path_points = static_cast<int>(asm_res.poses.size());
-            result.path_length_m = pathLengthOf(asm_res.poses);
+            applyPathValidation(result, std::move(val));
             result.detail += "; anchored bridge";
             anchor_mode_ = "accepted";
           } else {
@@ -803,9 +985,36 @@ private:
         " s exhausted at " + std::to_string(elapsed()) + " s";
     }
 
+    const rclcpp::Time commit_stamp = now();
+    if (!resumed_start && have_odom_valid_ && odom_valid_ && odom_orientation_valid_ &&
+      snap.grid.frame == world_frame_ &&
+      (result.failure == planner::PlanFailure::kStartNotFree ||
+      result.failure == planner::PlanFailure::kStartCollision) &&
+      !startPassable(snap.grid, body) && !startBlockedByKnownRisk(snap.grid, body))
+    {
+      deferred_start_ = DeferredStart{t_begin, request_stamp};
+      RCLCPP_INFO(
+        get_logger(), "起步等待有效的自车遮挡快照（%s）", planner::toString(result.failure));
+      return;
+    }
+    if (result.success && checked_self_occlusion &&
+      !GroundMapSnapshotView::fresh(*ground_snapshot_, body, commit_stamp.nanoseconds()))
+    {
+      deferred_commit_ = DeferredCommit{
+        std::move(result), t_begin, request_stamp, rclcpp::Time(ground_snapshot_->observation_stamp),
+        goal_x_, goal_y_};
+      return;
+    }
+    finishPlan(result, commit_stamp, request_stamp, t_begin);
+  }
+
+  void finishPlan(
+    const planner::PathResult & result, const rclcpp::Time & commit_stamp, double request_stamp,
+    std::chrono::steady_clock::time_point started)
+  {
     last_plan_wall_ms_ = std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - t_begin).count() * 1e3;
-    last_attempt_s_ = now_s;
+      std::chrono::steady_clock::now() - started).count() * 1e3;
+    last_attempt_s_ = request_stamp;
     last_attempt_ok_ = result.success;
 
     if (!result.success) {
@@ -827,7 +1036,6 @@ private:
       return;
     }
 
-    const rclcpp::Time commit_stamp = now();
     publishPath(result, commit_stamp);
     planned_goal_x_ = goal_x_;
     planned_goal_y_ = goal_y_;
@@ -958,6 +1166,12 @@ private:
     json += ",\"anchor_seam_jump_rad\":" + planner::fmt(anchor_seam_jump_rad_);
     json += ",\"anchor_lateral_m\":" + planner::fmt(anchor_lateral_m_);
     json += ",\"plan_wall_ms\":" + planner::fmt(last_plan_wall_ms_);
+    json += ",\"start_snapshot_wait_ms\":" + planner::fmt(start_snapshot_wait_ms_);
+    json += ",\"planning_map_stamp_ns\":" + std::to_string(planning_map_stamp_ns_);
+    json += ",\"planning_self_map_stamp_ns\":" + std::to_string(planning_self_map_stamp_ns_);
+    json += ",\"planning_self_observation_stamp_ns\":" +
+      std::to_string(planning_self_observation_stamp_ns_);
+    json += ",\"planning_self_used\":" + std::string(planning_self_used_ ? "true" : "false");
     json += ",\"anchor_suspended\":" +
       std::string(anchor_suspend_ ? "true" : "false");
     json += ",\"map_signature\":\"" +
@@ -1027,14 +1241,15 @@ private:
   double replan_track_fwd_m_{6.0};
 
   // ---- 输入缓存 ----
-  std::vector<int8_t> map_data_;
-  int map_width_{0}, map_height_{0};
-  double map_resolution_{0.0}, map_origin_x_{0.0}, map_origin_y_{0.0};
-  std::string map_frame_;
+  nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_;
+  GroundMapSnapshotView::Snapshot::ConstSharedPtr ground_snapshot_;
+  GroundMapSnapshotView ground_map_view_;
   rclcpp::Time map_stamp_{0, 0, RCL_ROS_TIME};
   bool have_map_{false};
   bool map_valid_{true}, have_map_valid_{false};
   double car_x_{0.0}, car_y_{0.0}, car_yaw_{0.0}, car_speed_{0.0};
+  std_msgs::msg::Header odom_source_header_;
+  bool odom_orientation_valid_{false};
   rclcpp::Time odom_stamp_{0, 0, RCL_ROS_TIME};
   bool have_odom_{false};
   bool odom_valid_{true}, have_odom_valid_{false};
@@ -1045,6 +1260,23 @@ private:
   uint8_t state_{agc_msgs::msg::AgcTaskState::IDLE};
   rclcpp::Time state_stamp_{0, 0, RCL_ROS_TIME};
   bool have_state_{false};
+
+  struct DeferredStart
+  {
+    std::chrono::steady_clock::time_point started;
+    double request_stamp;
+  };
+  std::optional<DeferredStart> deferred_start_;
+
+  struct DeferredCommit
+  {
+    planner::PathResult result;
+    std::chrono::steady_clock::time_point started;
+    double request_stamp;
+    rclcpp::Time observation_stamp;
+    double goal_x, goal_y;
+  };
+  std::optional<DeferredCommit> deferred_commit_;
 
   // ---- 绑定 ----
   double planned_goal_x_{0.0}, planned_goal_y_{0.0};
@@ -1076,6 +1308,10 @@ private:
   double anchor_ahead_m_{0.0}, anchor_bridge_m_{0.0};
   double anchor_seam_jump_rad_{0.0}, anchor_lateral_m_{0.0};
   double last_plan_wall_ms_{0.0};   // 本次请求**总**墙钟（含锚点拼接与复核）
+  double start_snapshot_wait_ms_{0.0};
+  int64_t planning_map_stamp_ns_{0};
+  int64_t planning_self_map_stamp_ns_{0}, planning_self_observation_stamp_ns_{0};
+  bool planning_self_used_{false};
   uint8_t last_task_state_{agc_msgs::msg::AgcTaskState::IDLE};
 
   planner::PlannerParams params_;
@@ -1084,6 +1320,7 @@ private:
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+  rclcpp::Subscription<GroundMapSnapshotView::Snapshot>::SharedPtr ground_snapshot_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr map_valid_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr odom_valid_sub_;
@@ -1092,6 +1329,8 @@ private:
   rclcpp::Subscription<agc_msgs::msg::AgcTaskState>::SharedPtr state_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr replan_request_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::CallbackGroup::SharedPtr input_callback_group_;
+  rclcpp::CallbackGroup::SharedPtr planner_callback_group_;
 };
 
 }  // namespace agc_ground
@@ -1099,7 +1338,11 @@ private:
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<agc_ground::HybridAstarSe2PlannerNode>());
+  // 节点必须由 main 持有：executor 只存 weak_ptr，临时 shared_ptr 会让节点当场析构。
+  auto node = std::make_shared<agc_ground::HybridAstarSe2PlannerNode>();
+  rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 4);
+  executor.add_node(node);
+  executor.spin();
   rclcpp::shutdown();
   return 0;
 }

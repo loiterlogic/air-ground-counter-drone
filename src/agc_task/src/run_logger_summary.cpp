@@ -151,7 +151,13 @@ void RunLogger::finalize()
       (evaluation_applicable && agg_ticks_total > 0) ?
       std::to_string(static_cast<double>(agg_ticks_intervened) / agg_ticks_total) : std::string("null");
 
-    std::ofstream out(run_dir_ / "metrics" / "summary.json");
+    const auto summary_path = run_dir_ / "metrics" / "summary.json";
+    const auto pending_path = run_dir_ / "metrics" / "summary.json.tmp";
+    std::ofstream out(pending_path);
+    if (!out) {
+      RCLCPP_ERROR(get_logger(), "无法打开摘要临时文件: %s", pending_path.c_str());
+      return;
+    }
     out << "{\n"
         << "  \"run_id\": \"" << run_id_ << "\",\n"
         << "  \"episode_id\": " << (have_episode_ ? std::to_string(episode_id_) : std::string("null")) << ",\n"
@@ -233,10 +239,18 @@ void RunLogger::finalize()
         << (have_planner_status_ ? std::to_string(start_collision_attempts_) : std::string("null"))
         << ", \"planner_failed_attempts\": "
         << (have_planner_status_ ? std::to_string(planner_attempts_) : std::string("null"))
-        << ", \"definition_version\": \"travel_odom_xy_v1\", "
+        << ", \"planner_failure_counts\": {";
+    const char * failure_separator = "";
+    for (const auto & [name, count] : planner_failure_counts_) {
+      out << failure_separator << jsonString(name) << ": " << count;
+      failure_separator = ", ";
+    }
+    out << "}, \"definition_version\": \"travel_odom_xy_v1\", "
         // 地面跟踪横向误差包络（|e_y|，车体系左正）：口径与 `pursuit.reference` 同式。
         // 样本 = 车在路径 5 m 内的 odom 拍；不足以给分位时输出 null，不用 0 冒充。
         << "\"lateral_error_m\": {\"n\": " << lateral_samples_
+        << ", \"n_total\": " << lateral_samples_
+        << ", \"sampled\": " << jsonBool(lateral_samples_ > lateral_abs_.size())
         << ", \"mean\": "
         << (lateral_samples_ > 0 ? std::to_string(lateral_sum_ / lateral_samples_)
                                  : std::string("null"))
@@ -396,5 +410,17 @@ void RunLogger::finalize()
            "shield_infeasible_rate 为**进程全时长**口径（含预热 / 关闭），与 episode_window_metrics 的 "
            "episode 窗口口径互不冒充。\"\n"
         << "}\n";
-    RCLCPP_INFO(get_logger(), "summary written: %s", (run_dir_ / "metrics" / "summary.json").c_str());
+    out.close();
+    if (!out) {
+      RCLCPP_ERROR(get_logger(), "写入摘要失败: %s", pending_path.c_str());
+      return;
+    }
+    std::error_code error;
+    fs::rename(pending_path, summary_path, error);
+    if (error) {
+      RCLCPP_ERROR(get_logger(), "发布摘要失败: %s (%s)",
+        summary_path.c_str(), error.message().c_str());
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "summary written: %s", summary_path.c_str());
   }

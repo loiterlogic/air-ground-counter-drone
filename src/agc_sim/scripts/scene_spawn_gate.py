@@ -35,6 +35,7 @@
 """
 
 import argparse
+import math
 import sys
 import time
 
@@ -66,20 +67,19 @@ class Gate:
         self.clock_samples = []
 
     # ---- 世界就绪 ----------------------------------------------------------
-    def await_create_service(self):
+    def await_create_service(self, deadline):
         """等 create 服务被**发现**（gz 服务器已起且已注册 UserCommands 服务）。"""
-        deadline = time.monotonic() + self.timeout_s
         while time.monotonic() < deadline:
             try:
                 if self.create_srv in self.node.service_list():
                     return True
             except Exception as exc:                     # noqa: BLE001 —— 发现层异常按未就绪处理
                 log('service discovery error: %s' % exc)
-            time.sleep(self.poll_s)
+            time.sleep(max(0.0, min(self.poll_s, deadline - time.monotonic())))
         log('create 服务 %.1f s 内未出现（%s）' % (self.timeout_s, self.create_srv))
         return False
 
-    def await_clock_advancing(self):
+    def await_clock_advancing(self, deadline):
         """等仿真时钟**推进**（≥2 帧且 sim 时间严格增大）。
 
         只判"时钟话题有帧"不够：gz 以 `-r` 之外的方式启动时世界是**暂停**的，
@@ -93,33 +93,34 @@ class Gate:
             self.clock_samples.append((msg.sim.sec, msg.sim.nsec))
 
         self.node.subscribe(clock_pb.Clock, self.clock_topic, _cb)
-        deadline = time.monotonic() + self.timeout_s
         while time.monotonic() < deadline:
             if len(self.clock_samples) >= 2:
                 first, last = self.clock_samples[0], self.clock_samples[-1]
                 if last > first:
                     return True
-            time.sleep(self.poll_s)
-        log('世界时钟 %.1f s 内未推进（%s，样本 %d）'
+            time.sleep(max(0.0, min(self.poll_s, deadline - time.monotonic())))
+        log('世界就绪预算 %.1f s 已用完，时钟未推进（%s，样本 %d）'
             % (self.timeout_s, self.clock_topic, len(self.clock_samples)))
         return False
 
     # ---- 实体存在 ----------------------------------------------------------
-    def model_names(self):
+    def model_names(self, timeout_ms):
         ok, reply = self.node.request(
-            self.scene_srv, empty_pb.Empty(), empty_pb.Empty, scene_pb.Scene, 3000)
+            self.scene_srv, empty_pb.Empty(), empty_pb.Empty, scene_pb.Scene, timeout_ms)
         if not ok:
             return None
         return {m.name for m in reply.model}
 
     def await_entity(self, name, timeout_s=30.0):
         deadline = time.monotonic() + float(timeout_s)
-        while time.monotonic() < deadline:
-            names = self.model_names()
-            if names is not None and name in names:
+        while True:
+            timeout_ms = int(min(3.0, deadline - time.monotonic()) * 1000)
+            if timeout_ms <= 0:
+                return False
+            names = self.model_names(timeout_ms)
+            if names is not None and name in names and time.monotonic() <= deadline:
                 return True
-            time.sleep(self.poll_s)
-        return False
+            time.sleep(max(0.0, min(self.poll_s, deadline - time.monotonic())))
 
     # ---- 创建 --------------------------------------------------------------
     def spawn(self, entity, pose, sdf, attempts=20, per_try_ms=4000):
@@ -172,7 +173,6 @@ def parse_pose(text):
         vals = [float(p) for p in parts[:6]]
     except ValueError:
         raise SystemExit('pose %r 含非数值分量' % (text,))
-    import math
     if not all(math.isfinite(v) for v in vals):
         raise SystemExit('pose %r 含非有限值（NaN/±Inf）' % (text,))
     x, y, z, roll, pitch, yaw = vals
@@ -237,17 +237,22 @@ def main(argv=None):
     own = [a for a in argv if not a.startswith('--entity=') and
            not a.startswith('--pose=') and not a.startswith('--sdf=')]
     args = ap.parse_args(own)
+    for flag, seconds in (('--timeout-s', args.timeout_s),
+                          ('--verify-timeout-s', args.verify_timeout_s)):
+        if not math.isfinite(seconds) or seconds <= 0:
+            ap.error('%s 必须为有限正数' % flag)
     entities = parse_entities(argv)
     if not entities:
         log('没有要创建的实体（--entity 未给出）→ 只做世界就绪门')
 
     gate = Gate(args.world, args.timeout_s)
+    world_deadline = time.monotonic() + args.timeout_s
     log('等待 create 服务 %s（上界 %.0f s）' % (gate.create_srv, args.timeout_s))
-    if not gate.await_create_service():
+    if not gate.await_create_service(world_deadline):
         return publish_and_exit(args.ready_topic, False, 'create_service_unavailable')
     log('create 服务已可用')
     log('等待世界时钟推进 %s' % gate.clock_topic)
-    if not gate.await_clock_advancing():
+    if not gate.await_clock_advancing(world_deadline):
         return publish_and_exit(args.ready_topic, False, 'world_clock_not_advancing')
 
     for ent in entities:

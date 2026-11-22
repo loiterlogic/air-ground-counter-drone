@@ -13,11 +13,11 @@
 namespace agc_perception
 {
 
-// log-odds 参数与判据（默认值取自 ego-planner 的工程经验，本仓按其含义重新推导见注释）。
+// log-odds 参数与判据（本仓按概率含义自行推导，见下方逐项注释）。
 struct LogOddsParams
 {
   // p_hit / p_miss：单次观测把该格推向占据 / 空闲的力度。
-  // ego-planner 取 0.70 / 0.35；本仓沿用——0.7 意味着"一次命中就相当可信"，
+  // 取 0.70：意味着"一次命中就相当可信"；
   // 0.35 意味着"一次漏观测只是弱证据"，正好符合"FOV 边缘可能被切掉"的现实。
   double p_hit{0.70};
   // ** 用户裁定 **：0.35 → 0.25。
@@ -45,7 +45,7 @@ struct LogOddsParams
   // 需要约 3 次连续 miss（0.30→0.13）才从初始掉到 free，即"明确看到空"才写 0。
   double free_threshold{0.20};
   // **全局时间衰减**的力度（与 p_miss 分开）。
-  // 为什么必须分开：ego-planner 的 p_miss 是"射线穿过该格"的**真实负证据**（含信息量）；
+  // 为什么必须分开：p_miss 是"射线穿过该格"的**真实负证据**（含信息量）；
   // 我们的 decayMiss 是"本帧没看到"的**时间流逝**（几乎无信息量，可能只是被画幅边缘切掉）。
   // 若沿用 p_miss=0.35（logit −0.62），维持占据需要 **42% 的观测占空比**（推导），
   // 障碍边缘的格子达不到，就忽明忽暗 → 框边界以 0.5 m 步长漂移（ sx 跨度 2.5 m）。
@@ -257,8 +257,7 @@ public:
     // 每帧去重槽位（**证据单位 = 每格每帧一次**）：-1 = 本帧尚未记账。
     hit_frame_.assign(n, -1);
     neg_frame_.assign(n, -1);
-    // 快照缓冲**预分配并复用**：发布拍只改写内容，不再每拍新建整张 vector。
-    snapshot_.assign(n, -1);
+    snapshot_.clear();
     // 有证据格索引（hit 过 / 被 carve 成 free）。markStale 与衰减只遍历它，
     // 不再每帧扫全图。**只增不减**：hit_count 单调不减，被 carve 的格也需要
     // 继续衰减回 unknown，故不做删除（上界 = 整图格数，不会无界增长）。
@@ -705,23 +704,18 @@ public:
   // 把没看过的地方当成自由空间是规划安全性的直接威胁。
   std::vector<int8_t> snapshot() const
   {
-    std::vector<int8_t> out(logodds_.size(), -1);
-    // **迟滞（用户裁定）**：进入 occupied 用 `occupied_threshold`（0.60），
-    // 退出用更低的 `occupied_exit_threshold`（0.45）。
-    //
-    // **为什么需要**：单门限下，概率在 0.60 附近抖动的格会在 100 与 1–99 之间反复翻转，
-    //  |Δoccupied| p99 = 343 格（判据 ≤50），这是"形状一直在变"的主要来源。
-    // 迟滞把"进"和"出"分开，抖动带内的格保持原状态不变。
-    //
-    // 用 `occupied_now_`（上一次快照的结果）判定是否已在 occupied 态 ——
-    // 所以本重载**更新**该缓存。为保持既有调用方兼容，保留 const 语义（缓存是 mutable），
-    // 但**推进时机的责任在调用方**：地图端只在发布拍调用它，证据更新拍不调用。
-    // 单测里连续调用是合法的（等价于"每次都发布"）。
+    std::vector<int8_t> out;
+    writeSnapshot(out);
+    return out;
+  }
+
+  // 写入调用方缓冲，同时推进占据迟滞一次。地图端只在地图拍调用。
+  void writeSnapshot(std::vector<int8_t> & out) const
+  {
+    out.resize(logodds_.size());
     const double enter = params_.occupied_threshold;
     const double exit = params_.occupied_exit_threshold;
-    // **跨帧确认门槛**（ADR-0039）：进入 occupied 除了概率过门限，还要累计够
-    // `min_hits_for_occupied` 次**跨帧** hit。把"至少两帧"写成独立的门，参数标定
-    // 就无法通过调 p_hit / 门限把它静默绕成"单帧即画"。
+    // 确认门使用跨地图拍命中数（ADR-0039）。
     const int need_hits = std::max(1, params_.min_hits_for_occupied);
     for (size_t i = 0; i < logodds_.size(); ++i) {
       const double p = fromLogOdds(logodds_[i]);
@@ -742,41 +736,12 @@ public:
         out[i] = -1;
       }
     }
-    return out;
   }
 
-  // **复用缓冲的快照**（发布热路径用）：内容写入内部的 `snapshot_` 并返回它的 const 引用。
-  //
-  // 为什么单独一个重载而不是让 `snapshot` 返回引用：`snapshot` 的既有调用方
-  // （单测、一次性查询）按值取用、可自由持有；发布端每拍都要一整张栅格，
-  // 按值返回等于每拍分配 4 万字节。这里让发布端零分配，语义不变。
-  //
-  // **注意**：返回的引用在下一次调用本函数或 `reset` 后失效 —— 调用方必须
-  // 在拍内用完（地图端就是 `std::copy` 进消息）。
+  // 引用的内容在下次写入内部缓冲或 reset 时失效。
   const std::vector<int8_t> & snapshotIntoBuffer() const
   {
-    const double enter = params_.occupied_threshold;
-    const double exit = params_.occupied_exit_threshold;
-    const int need_hits = std::max(1, params_.min_hits_for_occupied);
-    const size_t n = logodds_.size();
-    if (snapshot_.size() != n) {snapshot_.assign(n, -1);}
-    for (size_t i = 0; i < n; ++i) {
-      const double p = fromLogOdds(logodds_[i]);
-      const bool was_occ = occupied_now_[i] != 0;
-      const bool enough_hits = map_frame_hits_[i] >= need_hits;
-      const bool is_occ = enough_hits && (was_occ ? (p >= exit) : (p >= enter));
-      occupied_now_[i] = is_occ ? 1 : 0;
-      if (is_occ) {
-        snapshot_[i] = 100;
-      } else if (p <= params_.free_threshold) {
-        snapshot_[i] = 0;
-      } else if (hit_count_[i] > 0 || logodds_[i] < init_lo_) {
-        int q = static_cast<int>(std::lround(p * 100.0));
-        snapshot_[i] = static_cast<int8_t>(std::min(99, std::max(1, q)));
-      } else {
-        snapshot_[i] = -1;
-      }
-    }
+    writeSnapshot(snapshot_);
     return snapshot_;
   }
 
@@ -800,7 +765,7 @@ public:
   // 表达不了"**明确看到这格是空的**"。没有负证据，地图就只会单调生长：
   // 障碍的旧形状永远不会被擦除，物体移动/视角变化留下的残影会永久驻留。
   //
-  // 做法（与 ego-planner `plan_env/src/raycast.cpp` 同一思路，只是 2D）：
+  // 做法（射线途经格记负证据，本仓在 2D 栅格上实现）：
   // 从观测点（相机地面投影）到障碍落点做 Bresenham 遍历，**途经的格**调用 observeMiss，
   // **终点格**不 carve（那是障碍本身）。
   //

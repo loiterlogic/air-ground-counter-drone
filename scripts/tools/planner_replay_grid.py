@@ -31,8 +31,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'lib'))
+sys.path.insert(0, os.path.join(ROOT, 'src', 'agc_sim', 'launch'))
 
 import grid_geometry as G  # noqa: E402
+from world_map import WORLD_MAPS  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     'pq', os.path.join(ROOT, 'scripts', 'lib', 'perception_quality.py'))
@@ -43,9 +45,6 @@ _spec.loader.exec_module(pq)
 ROBOT_RADIUS_M = 0.6
 INFLATION_RADIUS_M = 1.0
 COST_SCALING = 3.0
-
-MAPS = ('sparse_map', 'yard', 'dense_map', 'minimal')
-
 
 def risk_values(truth, width, height, resolution):
     """几何真值 → `/agc/map` 的取值（0 / 1–98 / 99 / 100）。"""
@@ -71,7 +70,7 @@ def risk_values(truth, width, height, resolution):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--map', required=True, choices=MAPS, help='生产地图名')
+    ap.add_argument('--map', required=True, choices=WORLD_MAPS, help='生产地图名')
     ap.add_argument('--out', required=True, help='输出 txt（喂给 planner_replay）')
     args = ap.parse_args(argv)
 

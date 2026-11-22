@@ -693,14 +693,14 @@ def test_snapshot_state_advances_only_on_map_frames():
     adapter = _code(MAP_ADAPTER)
     body = adapter[adapter.index('void onFootprints'):]
     body = body[:body.index('stale_after_frames() const')]
-    assert 'rebuild()' not in body, (
+    assert not re.search(r'\brebuild\s*\(', body), (
         '感知回调不得调 rebuild()：它内含 snapshot()，会把迟滞状态按感知帧推进；'
         '证据更新与地图拍必须分离（rebuild 只在 tick 里调）')
     assert 'evidence_frames_' in body, '证据更新拍必须单独计数（诊断用）'
     # tick 里必须仍然 rebuild
     tick = adapter[adapter.index('void tick()'):]
     tick = tick[:tick.index('struct Grid')]
-    assert 'rebuild()' in tick, '地图拍必须调 rebuild()（快照生成只在这里发生）'
+    assert re.search(r'\brebuild\s*\(', tick), '地图拍必须调 rebuild（快照生成只在这里发生）'
 
 
 def test_confirmation_gate_counts_map_frames_not_sensor_frames():
@@ -726,7 +726,7 @@ def test_confirmation_gate_counts_map_frames_not_sensor_frames():
     body = body[:body.index('stale_after_frames() const')]
     assert 'beginMapFrame' not in body, (
         '感知回调不得推进地图帧：那会让确认门槛回到按感知帧计数')
-    rebuild = adapter[adapter.index('bool rebuild()'):]
+    rebuild = adapter[adapter.index('bool rebuild('):]
     rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
     assert 'beginMapFrame' in rebuild, (
         '地图帧必须在 rebuild()（发布拍）里推进，与 occupied_now_ 同一个时钟')
@@ -799,18 +799,18 @@ def test_hit_and_carve_share_observation_pose_and_stamp():
     body = adapter[start:end]
     assert 'msg.header.stamp' in body and 'poseAtTime' in body
     pose_at = body.index('poseAtTime')
-    carve_at = body.index('carveNegativeEvidence(msg.points, pose)')
+    carve_at = body.index('carveNegativeEvidence(msg.points, msg.self_occlusion_points, pose)')
     assert pose_at < carve_at
     assert 'if (!have_pose)' in body
     no_pose = body[body.index('if (!have_pose)'):body.index('agc_perception::Vec3 cam_origin')]
-    assert 'if (carve_enabled_) {carveNegativeEvidence(msg.points, pose);}' not in adapter
+    assert 'carveNegativeEvidence(' not in no_pose
     assert '无有效观测时刻位姿' in _text(MAP_ADAPTER)
 
 
 def test_instances_are_online_rebuild_input_but_not_history_overlay():
     """实例确认必须在 rebuild 当前快照中并入，不得从轨迹历史直接补画。"""
     adapter = _code(MAP_ADAPTER)
-    rebuild = adapter[adapter.index('bool rebuild()'):adapter.index('std::string contentIdentityHash')]
+    rebuild = adapter[adapter.index('bool rebuild('):adapter.index('std::string contentIdentityHash')]
     assert 'stampConfirmedInstances' in rebuild
     assert 'fine[idx] = 100' in rebuild
     assert 'planningSnapshot' in rebuild
@@ -843,7 +843,7 @@ def test_planning_layer_is_derived_from_evidence_layer():
     说明 0.5 m 又变回感知表达了。
     """
     adapter = _code(MAP_ADAPTER)
-    rebuild = adapter[adapter.index('bool rebuild()'):]
+    rebuild = adapter[adapter.index('bool rebuild('):]
     rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
     assert 'planningSnapshot' in rebuild, (
         '规划层必须经 planningSnapshot 派生（max-pool + 保守四态合并）')
@@ -856,7 +856,7 @@ def test_planning_layer_is_derived_from_evidence_layer():
 def test_inflation_is_metric_not_cell_count():
     """膨胀半径必须是**米**参数，不得出现 `ceil(radius / res)` 的格数写法。
 
-    **为什么**：参照实现里 ego-planner 的 `inf_step = ceil(0.099/0.1) = 1` 是
+    **为什么**：`inf_step = ceil(0.099/0.1) = 1` 这类按格数算的膨胀是
     分辨率绑定的；换到 0.5 m 会静默变成 0.5 m 余量（2.5 倍设计意图）。
     Nav2 的 `computeCost(distance)` 才是与分辨率无关的写法。
     """
@@ -959,7 +959,7 @@ def test_instances_are_merged_into_evidence_layer_not_replacing_it():
     adapter = _code(MAP_ADAPTER)
     assert 'updateInstances' in adapter, 'map_adapter 必须消费实例层'
     assert 'stampConfirmedInstances' in adapter, '必须把已确认实例栅格化'
-    rebuild = adapter[adapter.index('bool rebuild()'):]
+    rebuild = adapter[adapter.index('bool rebuild('):]
     rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
     assert 'fine[idx] = 100' in rebuild, (
         '实例格必须写进**证据层**（fine），再与逐点证据一起派生规划层')
@@ -1127,7 +1127,7 @@ def test_fully_visible_cleared_every_frame():
                       if 'std::fill(visible_mask_.begin()' in ln), None)
     assert clear_idx is not None, '清空必须发生在 onFootprints 的正常路径里'
     carve_idx = next((i for i, ln in enumerate(lines)
-                      if 'carveNegativeEvidence(msg.points, pose);' in ln
+                      if 'carveNegativeEvidence(msg.points, msg.self_occlusion_points, pose);' in ln
                       and 'carve_enabled_' not in ln), None)
     assert carve_idx is not None, '正常路径必须调用 carve'
     assert clear_idx < carve_idx, (

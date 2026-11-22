@@ -13,6 +13,7 @@ import pytest
 MESSAGES = [
     "AgcTaskState",
     "AirObservationArray",
+    "GroundMapSnapshot",
     "ObstacleObservation",
     "ObstacleFootprintArray",
     "ObstacleTrack",

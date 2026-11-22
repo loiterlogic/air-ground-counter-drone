@@ -30,8 +30,12 @@ UnboundLocalError: cannot access local variable 'stable_detail'
 """
 
 import ast
+import base64
+import json
 import os
 import sys
+from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 
@@ -39,6 +43,104 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'demo'))
 
 CAPTURE = os.path.join(ROOT, 'scripts', 'demo', 'capture_run.py')
+
+
+def test_camera_pose_timeout_with_zero_exit_does_not_capture(tmp_path, monkeypatch):
+    import capture_run
+
+    service = '/gui/move_to/pose'
+    monkeypatch.setattr(capture_run, 'gui_services', lambda **_: ([service], [service], service))
+    monkeypatch.setattr(capture_run.shutil, 'which', lambda _: 'gz')
+    monkeypatch.setattr(capture_run.subprocess, 'run', lambda *_, **__: CompletedProcess(
+        args=[], returncode=0, stdout='Service call timed out\n', stderr=''))
+    monkeypatch.setattr(capture_run.gui_capture, 'snap', lambda *_, **__: pytest.fail('pose not acknowledged'))
+
+    result = capture_run.probe_topdown(tmp_path)['move_to_pose']
+    assert result['called'] is False
+    assert result['forced_topdown'] is None
+    assert result['request'].startswith('pose { position {')
+    assert result['response'] == 'Service call timed out'
+
+
+@pytest.mark.parametrize(('pose_json', 'skyband', 'status', 'forced'), [
+    ('{"position":{"z":50},"orientation":{"w":1}}\n'
+     '{"position":{"z":118},"orientation":{"x":-0.5,"y":0.5,"z":0.5,"w":0.5}}',
+     0.1292, 'matched', True),
+    ('{"position":{"z":118},"orientation":{"x":0.5,"y":-0.5,"z":-0.5,"w":-0.5}}',
+     0.1292, 'matched', True),
+    ('{"position":{"z":50},"orientation":{"x":-0.5,"y":0.5,"z":0.5,"w":0.5}}',
+     0.01, 'mismatch', False),
+    ('{"position":{"z":118},"orientation":{"w":1}}', 0.01, 'mismatch', False),
+    ('{"position":{"z":118},"orientation":{}}', 0.01, 'invalid', None),
+    ('', 0.01, 'unavailable', None),
+    (None, 0.01, 'unavailable', None),
+])
+def test_camera_pose_acknowledges_guicamera_and_captures(
+        tmp_path, monkeypatch, pose_json, skyband, status, forced):
+    import capture_run
+
+    service = '/gui/move_to/pose'
+    env = {'GZ_PARTITION': 'test_partition'}
+    monkeypatch.setattr(capture_run, 'gui_services', lambda **_: ([service], [service], service))
+    monkeypatch.setattr(capture_run.shutil, 'which', lambda _: 'gz')
+    monkeypatch.setattr(capture_run.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(capture_run, '_skyband', lambda _: {'skyband': skyband})
+
+    def gz_call(argv, **options):
+        assert options['env'] == env
+        if argv[1] == 'topic':
+            assert argv[2:] == ['-e', '-t', '/gui/camera/pose', '-d', '2', '--json-output']
+            if pose_json is None:
+                raise TimeoutExpired(argv, options['timeout'])
+            return CompletedProcess(argv, 0, pose_json, '')
+        assert argv[argv.index('--reqtype') + 1] == 'gz.msgs.GUICamera'
+        assert argv[-2:] == ['--req', 'pose { position { x: 0 y: 0 z: 118 } '
+                                      'orientation { x: -0.5 y: 0.5 z: 0.5 w: 0.5 } }']
+        return CompletedProcess(argv, 0, 'data: true\n', '')
+
+    def snap(path, **options):
+        assert options['env'] == env
+        assert Path(path).parent == tmp_path
+        return True, 'captured'
+
+    monkeypatch.setattr(capture_run.subprocess, 'run', gz_call)
+    monkeypatch.setattr(capture_run.gui_capture, 'snap', snap)
+    result = capture_run.probe_topdown(tmp_path, env=env)['move_to_pose']
+    assert result['called'] is True
+    assert result['request_type'] == 'gz.msgs.GUICamera'
+    assert result['camera_pose_readback']['status'] == status
+    assert result['forced_topdown'] is forced
+    assert result['skyband_after'] == [skyband, skyband]
+    assert len(result['frames']) == 2
+
+
+@pytest.mark.parametrize('complete', [False, True])
+def test_snapshot_publishes_only_completed_png(monkeypatch, tmp_path, complete):
+    import gui_capture
+
+    output = tmp_path / 'shot.png'
+    output.write_bytes(b'previous frame')
+    payload = base64.b64decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZ0AAAAASUVORK5CYII=')
+    if not complete:
+        payload = payload[:-12]
+    env = {'GZ_PARTITION': 'test_capture'}
+
+    def service_call(cmd, **kwargs):
+        assert kwargs['env'] == env
+        request = cmd[cmd.index('--req') + 1]
+        staging = Path(json.loads(request.removeprefix('data: ')))
+        assert staging.parent == tmp_path
+        assert staging != tmp_path
+        (staging / 'gazebo.png').write_bytes(payload)
+        return CompletedProcess(cmd, 0, 'data: true\n', '')
+
+    monkeypatch.setattr(gui_capture, '_gz', lambda: 'gz')
+    monkeypatch.setattr(gui_capture.subprocess, 'run', service_call)
+    ok, _ = gui_capture.snap(output, retries=0, wait_s=0.2, check_service=False, env=env)
+    assert ok is complete
+    assert output.read_bytes() == (payload if complete else b'previous frame')
+    assert list(tmp_path.iterdir()) == [output]
 
 
 def _main_fn():
@@ -121,3 +223,22 @@ def test_pick_frames_returns_three_keys():
     out = C.pick_frames([], [])
     assert set(out) >= {'start', 'tracking', 'terminal', 'notes'}
     assert out['start'] is None and out['tracking'] is None and out['terminal'] is None
+
+
+def test_pick_frames_keeps_terminal_frame_when_top_gray_band_changes(tmp_path):
+    import capture_run as C
+    from PIL import Image
+
+    start, terminal = (tmp_path / name for name in ('start.png', 'terminal.png'))
+    image = Image.new('RGB', (16, 16), (0, 0, 0))
+    image.save(start)
+    image.paste((218, 218, 218), (0, 0, 16, 4))
+    image.save(terminal)
+    frames = [(1.0, str(start)), (9.0, str(terminal))]
+    timeline = [(3.0, 'AIR_SEARCH'), (8.0, 'MISSION_FAILED')]
+
+    assert C._skyband(str(start))['skyband'] == 0.0
+    assert C._skyband(str(terminal))['skyband'] == 0.25
+    picked = C.pick_frames(frames, timeline, prefer_size=image.size)
+    assert picked['start'] == str(start)
+    assert picked['terminal'] == str(terminal)

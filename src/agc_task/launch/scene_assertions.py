@@ -18,6 +18,7 @@ from scene_geometry import (
     geometry_xs,
     geometry_ys,
     geometry_z_tops,
+    obstacle_footprint_radius,
     work_area_bounds,
 )
 from scene_spawn import spawn_layout_distances
@@ -45,6 +46,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
     gys = geometry_ys(geometry)
     bounds = work_area_bounds(geometry)
     sr = merged.get('scenario_reset', {})
+    entities = info.get('runtime', {}).get('entities', 'all')
     obs_ids = info['derived_obstacles_ids']
     res = {
         'target_motion_effective_equals_declared':
@@ -65,17 +67,18 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
         'derived_obstacles_match_axis':
             (obs_ids == gids) if info['world_obstacles'] == 'static' else (obs_ids == []),
     }
-    if effective_spawn is not None:
+    if effective_spawn is not None and entities == 'all':
         car, tgt = effective_spawn['car'], effective_spawn['target']
         # 「复位位置 == 世界 spawn」：世界 spawn 用的就是这组 eff_*，故这里是同一判据的两侧。
         res['scenario_reset_spawn_equals_world_spawn'] = (
             abs(float(sr.get('car_x', 1e9)) - car['x']) < 1e-9
             and abs(float(sr.get('car_y', 1e9)) - car['y']) < 1e-9
             and abs(float(sr.get('car_z', 1e9)) - car['reset_z']) < 1e-9
+            and abs(car['reset_z'] - car['world_z']) < 1e-9
             and abs(float(sr.get('target_x', 1e9)) - tgt['x']) < 1e-9
             and abs(float(sr.get('target_y', 1e9)) - tgt['y']) < 1e-9
             and abs(float(sr.get('target_z', 1e9)) - tgt['z']) < 1e-9)
-    if layout is not None:
+    if layout is not None and entities == 'all':
         # （ADR-0012）不变量：车↔目标出生距离不得低于标定下限（本任务只许拉大，不许削弱）。
         car = effective_spawn['car'] if effective_spawn is not None else layout['car']
         tgt = effective_spawn['target'] if effective_spawn is not None else layout['target']
@@ -111,6 +114,27 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
             d_track = float((merged.get('task_manager') or {}).get('d_track_m', 3.0))
             res['derived_goal_within_track_range'] = (
                 math.hypot(gx - tgt['x'], gy - tgt['y']) <= d_track)
+    if effective_spawn is not None and entities != 'all':
+        active = {'target': effective_spawn['target']}
+        if entities == 'air':
+            active['own_uav'] = effective_own
+        uav_radius = float(sr['clearance_radius_uav_m'])
+        obstacle_min = float(sr['clearance_min_target_obstacle_m'])
+        obstacles = geometry.get('obstacles', []) if info['world_obstacles'] == 'static' else []
+        for name, pose in active.items():
+            x, y = pose['x'], pose['y']
+            res[f'spawn_{name}_within_work_area'] = (
+                bounds['map_x_min'] + uav_radius <= x <= bounds['map_x_max'] - uav_radius
+                and bounds['map_y_min'] + uav_radius <= y <= bounds['map_y_max'] - uav_radius)
+            res[f'spawn_{name}_obstacle_clearance'] = all(
+                math.hypot(x - float(ob['x']), y - float(ob['y'])) >= max(
+                    obstacle_min, uav_radius + obstacle_footprint_radius(ob, sim_share))
+                for ob in obstacles)
+        if entities == 'air':
+            target, own = active['target'], active['own_uav']
+            pair_min = max(2.0 * uav_radius, float(sr['clearance_min_target_own_uav_m']))
+            res['spawn_uav_pair_clearance'] = math.hypot(
+                target['x'] - own['x'], target['y'] - own['y']) >= pair_min
     # ADR-0014 不变量：**已授权射击**的场景必须关闭「跟踪里程碑即终态」——
     # 否则 `capture_adjudicator` 的交火窗口（`task_state == GROUND_APPROACH`）会在
     # `TRACKING_SUCCESS` 锁存时被提前关闭，捕获（`INTERCEPT_CONFIRMED/CAPTURE_NET`）**永不发生**

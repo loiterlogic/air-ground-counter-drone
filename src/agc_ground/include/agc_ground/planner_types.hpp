@@ -290,6 +290,8 @@ struct PathResult
   bool success{false};
   PlanFailure failure{PlanFailure::kNone};
   PlanOutcome outcome{PlanOutcome::kFailure};
+  PlanOutcome search_outcome{PlanOutcome::kFailure};
+  PlanFailure strict_search_failure{PlanFailure::kNone};
 
   std::vector<Pose2D> poses;             // world 系，起点→终点，末端 == goal
   std::vector<double> curvature;         // 与 poses 等长（端点用单侧差分）

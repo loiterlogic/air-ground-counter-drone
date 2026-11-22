@@ -4,8 +4,7 @@
 > **迁移说明（2026-10-31，任务 `20261031-015-map-design-skill`）**：本文件是仓库根目录
 > `MAP_DESIGN_PLAYBOOK.md` 的**内容快照**，已迁入 map-design 技能的按需资源，根目录不再保留副本。
 > 迁移时**只做两处改动**：① 相对链接前缀改为本文件所在深度（`../../../../`），目标文件不变；
-> ② 增加本段说明。**正文一字未改**，包括文中"本文暂放根目录…应迁走"的位置说明——
-> 那是迁移**之前**的状态，保留它是为了不伪造历史（[ADR-0002](../../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)）。
+> ② 增加本段说明。正文保留当时表述，已移除文件以历史路径标注（[ADR-0002](../../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)）。
 >
 > **它是历史快照，不是现行约束**：文中所有数字（实体数 / 覆盖率 / 净空 / 内存占用）都是
 > **当时**的实测值，会漂移；现行值一律跑 `python3 scripts/checks/check_scene_geometry.py` 读 JSON。
@@ -510,8 +509,8 @@ car 8.67 / target 6.48 / own_uav 9.07 m car↔target 11.85 m
 
 | # | 位置 | 漂移内容 | 实际 |
 |---|---|---|---|
-| 1 | [`world_geometry.yaml:11`](../../../../src/agc_sim/config/world_geometry.yaml) | 写 yard 是"29 实体 / 107 图元" | **36 / 186**（R5 已改，注释未跟上） |
-| 2 | [`world_geometry.yaml:13`](../../../../src/agc_sim/config/world_geometry.yaml) | 引用 `composition.resolve_geometry_file` | 该函数**不存在**，实际是 `world_map.geometry_path` |
+| 1 | 历史文件 `src/agc_sim/config/world_geometry.yaml:11` | 写 yard 是"29 实体 / 107 图元" | **36 / 186**（R5 已改，注释未跟上） |
+| 2 | 历史文件 `src/agc_sim/config/world_geometry.yaml:13` | 引用 `composition.resolve_geometry_file` | 该函数**不存在**，实际是 `world_map.geometry_path` |
 | 3 | [`check_scene_geometry.py:8`](../../../../scripts/checks/check_scene_geometry.py) | docstring 写 `shape ∈ {box, cylinder}` | 代码用 `SHAPES`（**3 类**，含 sphere） |
 | 4 |规格（已删除，见 [ADR-0025](../../../../docs/adr/0025-publishing-boundary-and-retirement.md#top)）值 6.49 / 9.04 | 与实测 6.48 / 9.07 有 0.01–0.03 偏差 | 实测优先 |
 | 5 | [`world_bringup.launch.py:380`](../../../../src/agc_sim/launch/world_bringup.launch.py) | `plugin_dir` 算成 `install/agc_sim/share/lib`（**不存在**） | 真实插件在 `install/agc_sim/lib`；详见 [14.2](#run) |

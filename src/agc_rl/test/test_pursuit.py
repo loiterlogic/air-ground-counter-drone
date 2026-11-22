@@ -207,6 +207,28 @@ def test_heading_error_reduces_speed():
     assert v < 1.0
 
 
+def test_stopped_car_turns_toward_the_path_before_driving_into_the_corridor():
+    start = (-10.274117, 2.191879)
+    tangent = 0.0164
+    path = _Path([(start[0] + i * math.cos(tangent), start[1] + i * math.sin(tangent))
+                  for i in range(9)])
+    params = dict(PARAMS, reacquire_heading_rad=0.35, lookahead_m=1.0,
+                  start_speed=0.0, robot_yaw=0.451906)
+    ref = pursuit.reference(path, start, params)
+    previous_v, previous_w = pursuit.tracking_command(ref, params)
+    assert previous_v == pytest.approx(1.147, abs=0.002)
+    assert previous_w < 0.0
+
+    v, w = pursuit.tracking_command(ref, params, lateral_bias=0.5, settled=True)
+    assert v == 0.0
+    assert w == pytest.approx(1.5 * (tangent - params['robot_yaw']))
+
+    ref = pursuit.reference(path, start, dict(params, robot_yaw=0.36))
+    v, w = pursuit.tracking_command(ref, params, settled=True)
+    assert v > 1.0
+    assert w < 0.0
+
+
 # ---------------------------------------------- 弧长进度投影与纵向误差（ADR-0056 修订）
 def test_reference_progress_window_keeps_reference_ahead_of_car():
     """车已走出起点 2 m 窗口后，参考点仍必须落在车**前方**（旧律会留在车后）。"""

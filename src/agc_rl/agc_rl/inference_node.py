@@ -95,11 +95,15 @@ class GroundPolicyRL(Node):
             'a_brake': self.declare_parameter('tracking.a_brake', 1.0).value,
             'a_lat': self.declare_parameter('tracking.a_lat', 1.0).value,
             'w_acc': self.declare_parameter('tracking.w_acc', 2.0).value,
+            'reacquire_heading_rad': self.declare_parameter(
+                'tracking.reacquire_heading_rad', 0.35).value,
             'k_x': self.declare_parameter('tracking.k_x', 1.0).value,
             'k_y': self.declare_parameter('tracking.k_y', 1.0).value,
             'k_theta': self.control['k_heading'],
             'k_lateral': self.control['k_lateral'],
         }
+        if not 0.0 < self.tracking['reacquire_heading_rad'] <= math.pi / 2.0:
+            raise ValueError('tracking.reacquire_heading_rad must be in (0, pi/2]')
 
         # 四类必需输入的**独立寿命**（秒，由 config 单一注入）。到达时刻按
         # **单调时钟**记（与 同口径：不受 ROS 时钟冻结 / 回拨影响）。
@@ -625,7 +629,9 @@ class GroundPolicyRL(Node):
             _v_bias, w_bias = interface.action_to_twist(
                 action, 0.0, forward_clearance_m, self.control)
             lateral_bias = w_bias / max(self.control['k_lateral'], 1e-9)
-            v, w = pursuit.tracking_command(track, self.tracking, lateral_bias)
+            v, w = pursuit.tracking_command(
+                track, self.tracking, lateral_bias,
+                settled=abs(self.odom_v) <= self.recovery_params.decay_speed_mps)
             # 逐拍寿命限速：剩余寿命不足以在该裕量下停住时先降速（见 `path_life_speed_limit`）。
             # 它**不**替代安全层，也不放宽任何硬门 —— 只把"到期即零速"提前成"到期前减速"。
             v_life = path_consumer.path_life_speed_limit(

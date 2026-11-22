@@ -77,6 +77,9 @@ public:
     KinodynamicSearch search;
     const SearchOutput so = search.search(si);
     res.expanded_nodes = so.expanded_nodes;
+    res.search_outcome = so.outcome;
+    res.strict_search_failure = so.strict_search_failure == PlanFailure::kNone ?
+      so.failure : so.strict_search_failure;
     if (so.failure != PlanFailure::kNone) {
       res.planning_time_s = elapsed(t0);
       return fail(res, so.failure, so.detail);
@@ -104,23 +107,36 @@ public:
     // 重采样也要**带碰撞守卫**：它在原折线上插值取点，弦切内角。
     // `sparse_map` 的绕障拐角会因此被切进障碍 —— 那会把一条本来已复核通过的
     // 搜索路径判成 `footprint collision`（原因不在搜索、不在平滑）。
-    std::vector<Pose2D> search_path =
+    auto sampled =
       resampleByArcLengthGuarded(so.poses, p.resample_spacing_m, collides);
-    if (search_path.size() < 2) {search_path = so.poses;}
-    // **带碰撞守卫**：平滑是质量改善，不得以牺牲可行性为代价。
-    //  sparse_map：不带守卫时平滑把路径推进障碍（index 106）。
-    search_path = smoothPathMovingAverageGuarded(
-      search_path, p.smoothing_passes, smooth_hw, collides, p.resample_spacing_m);
-    // **平滑后必须再重采样一次**：移动平均把内部点挪动了，但端点固定，
-    // 于是首尾附近的弧长间隔变得极不均匀（ 0.41 m 与 0.11 m 相邻）。
-    // 时间参数化用 `dt = 2*ds/(v_i+v_{i-1})` 算角加速度，`ds` 一不均匀，
-    // `dω/dt` 就被小 `ds` 放大 —— 把 0.23 /m 的曲率算成 5.9 rad/s² 的角加速度，
-    // 导致本来可行的路径被判 `kDynamicsInfeasible`。
-    // 重采样把点距恢复均匀，这是「平滑」与「时间参数化」之间的必要一步。
-    search_path = resampleByArcLengthGuarded(search_path, p.resample_spacing_m, collides);
+    if (sampled.size() < 2) {sampled = so.poses;}
+    const auto smooth_and_resample = [&](int half_window) {
+        auto smoothed = smoothPathMovingAverageGuarded(
+          sampled, p.smoothing_passes, half_window, collides, p.resample_spacing_m);
+        return resampleByArcLengthGuarded(smoothed, p.resample_spacing_m, collides);
+      };
+    auto search_path = smooth_and_resample(smooth_hw);
 
     // 搜索路径必须先通过最终复核，否则谈不上「优化失败时回退」。
-    const ValidateResult raw_val = validatePath(snap, search_path);
+    auto raw_val = validatePath(snap, search_path);
+    const double budget = p.search_time_budget_s + p.optimization_time_budget_s;
+    std::string smoothing_fallback;
+    if (!raw_val.ok) {
+      const int smaller_window = smooth_hw / 2;
+      for (const int half_window : {smaller_window, 0}) {
+        if (elapsed(t0) >= budget) {break;}
+        auto alternative = half_window > 0 ? smooth_and_resample(half_window) : sampled;
+        auto alternative_val = validatePath(snap, alternative);
+        if (alternative_val.ok) {
+          search_path = std::move(alternative);
+          raw_val = std::move(alternative_val);
+          smoothing_fallback = half_window > 0 ? "reduced smoothing window" :
+            "validated unsmoothed search path";
+          break;
+        }
+        if (half_window == 0) {break;}
+      }
+    }
     if (!raw_val.ok) {
       res.planning_time_s = elapsed(t0);
       return fail(res, raw_val.failure, "search path failed validation: " + raw_val.detail);
@@ -137,12 +153,13 @@ public:
     TimeParamResult tp = raw_val.time_param;
 
     // 优化只有在**总墙钟预算还够**时才起跑（搜索 + 优化两段预算是硬上限）。
-    const double budget_left =
-      p.search_time_budget_s + p.optimization_time_budget_s - elapsed(t0);
+    const double budget_left = budget - elapsed(t0);
     SplineOptimizer2D::Result opt_res;
     if (p.optimization_enabled && df.valid() && budget_left > 1e-3) {
       SplineOptimizer2D opt;
-      opt_res = opt.optimize(search_path, df, snap.grid, p, collides);
+      auto opt_params = p;
+      opt_params.optimization_time_budget_s = std::min(p.optimization_time_budget_s, budget_left);
+      opt_res = opt.optimize(search_path, df, snap.grid, opt_params, collides);
       res.optimization_ran = true;
       res.optimization_time_s = opt_res.elapsed_s;
       res.optimization_iterations = opt_res.iterations;
@@ -179,6 +196,9 @@ public:
         res.optimization_stopped_reason) + "); fell back to search path";
     } else if (p.optimization_enabled && df.valid() && budget_left <= 1e-3) {
       res.detail = "optimization skipped (wall-clock budget exhausted)";
+    }
+    if (!smoothing_fallback.empty()) {
+      res.detail = res.detail.empty() ? smoothing_fallback : smoothing_fallback + "; " + res.detail;
     }
 
     // ================= 阶段 E 已完成（时间参数化在 validatePath 里） =================

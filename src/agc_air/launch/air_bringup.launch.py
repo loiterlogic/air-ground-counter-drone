@@ -46,8 +46,7 @@ def _generate(context, *args, **kwargs):
     params_file = os.path.join(share, 'config', 'air.yaml')
     # （ADR-0007）：静态障碍几何来自**配置文件**，注入空中安全列表
     # （`trajectory_tracker.safety.obstacle_*`）；air.yaml 不再硬编码几何。
-    # 配置文件按**地图**分文件——`world_map`（minimal | yard | open_field）选文件；
-    # 清单与形状规范化在 `agc_sim/launch/world_map.py`（**单一实现**，本文件不复制表）。
+    # 由地图登记解析所选几何（ADR-0007）。
     sys.path.insert(0, os.path.join(sim_share, 'launch'))
     import world_map as agc_world_map  # noqa: E402  （与 world_bringup 同目录安装）
     map_name, geom_path = agc_world_map.geometry_path(
@@ -269,9 +268,8 @@ def generate_launch_description():
                                           'gt_adapter | none（air_fusion 已退役；none 用于无目标源的流程验证）'),
         DeclareLaunchArgument('seed', default_value='0',
                               description='实验随机种子（注入 PX4 GPS 仿真；原 air_perception 已于 2026-11-06 退役）'),
-        # 地图（配置文件选择）；缺省 minimal = 既有行为（几何逐值不变）。
-        DeclareLaunchArgument('world_map', default_value='minimal',
-                              description='地图（几何来源选择）：minimal（默认）| yard | open_field'),
+        DeclareLaunchArgument('world_map', default_value='',
+                              description='地图几何，留空时使用地图登记默认项'),
         # ADR-0038：PX4 就绪门（等实体存在 + gz create 服务）的墙钟上界；
         # 就绪即启动，不空等——本参数只表达"愿意等多久"。
         DeclareLaunchArgument('px4_ready_timeout_s', default_value='240.0',

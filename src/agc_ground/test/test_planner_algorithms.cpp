@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "agc_ground/distance_field_2d.hpp"
@@ -114,6 +115,8 @@ TEST(PlannerGrid, WorldToCellUsesFloorAndRejectsOutside)
   EXPECT_FALSE(worldToCell(g, x_hi, 0.0, &ix, &iy));
   EXPECT_FALSE(worldToCell(g, kOrigin - 0.01, 0.0, &ix, &iy));
   EXPECT_FALSE(worldToCell(g, 0.0, kOrigin - 0.01, &ix, &iy));
+  EXPECT_FALSE(worldToCell(g, 1e20, 0.0, &ix, &iy));
+  EXPECT_FALSE(worldToCell(g, 0.0, 1e20, &ix, &iy));
 }
 
 TEST(PlannerGrid, CellToWorldGivesCellCenterAndRejectsOutOfRange)
@@ -129,6 +132,14 @@ TEST(PlannerGrid, CellToWorldGivesCellCenterAndRejectsOutOfRange)
   EXPECT_NEAR(y, kOrigin + (kDim - 0.5) * kRes, 1e-12);
   EXPECT_FALSE(cellToWorld(g, kDim, 0, &x, &y));
   EXPECT_FALSE(cellToWorld(g, -1, 0, &x, &y));
+}
+
+TEST(PlannerGrid, RejectsTruncatedStorageAndOversizedDimensions)
+{
+  EXPECT_TRUE(gridStorageMatches(20, 12, 240));
+  EXPECT_FALSE(gridStorageMatches(20, 12, 239));
+  EXPECT_FALSE(gridStorageMatches(0, 12, 0));
+  EXPECT_FALSE(gridStorageMatches(std::numeric_limits<uint32_t>::max(), 1, 0));
 }
 
 TEST(PlannerGrid, GeometryValidationRejectsBadResolutionAndNullData)
@@ -332,6 +343,29 @@ TEST(PlannerFootprint, SweepChecksEveryPoseNotJustEndpoints)
       g, poses, p.footprint_half_length, p.footprint_half_width,
       p.footprint_margin, 2.0, &clr));
   EXPECT_DOUBLE_EQ(clr, 0.0);
+}
+
+TEST(PlannerFootprint, SweepPreservesClearanceAndInvalidGridSemantics)
+{
+  Grid grid;
+  grid.setWorld(2.0, 0.0, 100);
+  const GridView g = grid.view();
+  DistanceField2D field;
+  field.build(g);
+  std::vector<Pose2D> poses(2);
+  poses[0].x = -1.0;
+  double clearance = -1.0;
+  EXPECT_FALSE(sweepCollides(g, poses, 0.2, 0.1, 0.05, 3.0, &clearance, &field));
+  EXPECT_EQ(clearance, footprintClearanceFromField(field, poses[1], 0.2 + 0.05, 0.1 + 0.05));
+  EXPECT_FALSE(sweepCollides(g, poses, 0.2, 0.1, 0.05, 3.0, &clearance));
+  EXPECT_EQ(clearance, footprintClearance(g, poses[1], 0.2, 0.1, 0.05, 3.0));
+
+  poses[1].yaw = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_TRUE(sweepCollides(g, poses, 0.2, 0.1, 0.05, 3.0, nullptr, &field));
+  EXPECT_TRUE(sweepCollides(GridView{}, poses, 0.2, 0.1, 0.05, 3.0, &clearance));
+  EXPECT_EQ(clearance, 0.0);
+  EXPECT_FALSE(sweepCollides(GridView{}, {}, 0.2, 0.1, 0.05, 3.0, &clearance));
+  EXPECT_EQ(clearance, std::numeric_limits<double>::infinity());
 }
 
 // ---------------------------------------------------------------------------------
@@ -1553,6 +1587,24 @@ TEST(PlannerCorridor, InscribedBandDoesNotCountAsCorridorBlocker)
   EXPECT_LT(c, 0.0) << "99 不应计入走廊净空（dense_map 上会把规划变成无解）";
 }
 
+TEST(PlannerCorridor, SamplesKeepGridBoundaryAndUnknownPolicy)
+{
+  Grid grid;
+  GridView g = grid.view();
+  g.resolution = 0.3;
+  g.origin_x = 0.0;
+  grid.setCell(1, 8, 100);
+  Pose2D pose;
+  pose.y = g.origin_y + 8.5 * g.resolution;
+  pose.x = std::nextafter(g.resolution, 0.0);
+  EXPECT_EQ(corridorClearance(g, pose, 0.0, 0.0, 0.0, 0.0, 1.0), -1.0);
+  pose.x = g.resolution;
+  EXPECT_EQ(corridorClearance(g, pose, 0.0, 0.0, 0.0, 0.0, 1.0), 0.0);
+  pose.x = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(corridorClearance(g, pose, 0.0, 0.0, 0.0, 0.0, -1.0), -1.0);
+  EXPECT_EQ(corridorClearance(g, pose, 0.0, 0.0, 0.0, 0.0, -1.0, true), 0.0);
+}
+
 
 // ---------------------------------------------------------------------------------
 // 14. 时间参数化边界：两点路径 / 原地旋转 / 起始速度非零
@@ -1885,6 +1937,7 @@ TEST(PlannerSearchBudget, FrontierFallbackFiresOnlyWhenOpenSetEmpties)
   const SearchOutput so = search.search(si);
   ASSERT_EQ(so.failure, PlanFailure::kNone) << so.detail;
   EXPECT_EQ(so.outcome, PlanOutcome::kDirectLink);
+  EXPECT_EQ(so.strict_search_failure, PlanFailure::kSearchExhausted);
   EXPECT_NE(so.detail.find("open set empty"), std::string::npos) << so.detail;
   ASSERT_GE(so.poses.size(), 2u);
   // 兜底路径的净空必须可观测（否则诊断里「离障」一列等于没有）
@@ -2192,6 +2245,59 @@ TEST(PlannerLayered, SearchLayerIsFeasibleWithoutOptimization)
   ASSERT_TRUE(r.success) << planner::toString(r.failure) << " " << r.detail;
   EXPECT_EQ(r.outcome, PlanOutcome::kSearchPath);
   EXPECT_FALSE(anyFootprintCollision(snap.grid, r.poses, snap.params));
+}
+
+TEST(PlannerLayered, RecoversWhenDefaultSmoothingInvalidatesADetour)
+{
+  // 障碍和车位取自稀疏图录包的局部回归用例。
+  constexpr int width = 60;
+  constexpr int height = 40;
+  const std::string_view obstacles[] = {
+    ".++.............................",
+    "+XX+............................",
+    "+XX+............................",
+    ".++.............................",
+    "......................+++.......",
+    ".....................+XXX+......",
+    ".....................+XXX+......",
+    ".....................+XXX+......",
+    "............++........+++.......",
+    "...........+XX+.................",
+    "..........+XXXX+................",
+    "..........+XXX+.................",
+    "...........+++...............++.",
+    "............................+XX+",
+    ".............................+X+",
+    "..............................+.",
+  };
+  std::vector<int8_t> data(width * height, 0);
+  for (size_t y = 0; y < std::size(obstacles); ++y) {
+    for (size_t x = 0; x < obstacles[y].size(); ++x) {
+      const char cell = obstacles[y][x];
+      data[(y + 10) * width + x + 13] = cell == 'X' ? 100 : cell == '+' ? 99 : 0;
+    }
+  }
+  PlannerSnapshot snap;
+  snap.grid.cells = data.data();
+  snap.grid.width = width;
+  snap.grid.height = height;
+  snap.grid.resolution = 0.5;
+  snap.grid.origin_x = -30.0;
+  snap.grid.origin_y = -12.0;
+  snap.grid.frame = "world";
+  snap.start = {-26.267, -5.274, 0.065};
+  snap.goal = {-2.5, 0.0, 0.0};
+  snap.goal_valid = true;
+  snap.authorized = true;
+  snap.params.optimization_enabled = false;
+
+  const auto result = createPlanner()->plan(snap);
+  ASSERT_TRUE(result.success) << result.detail;
+  EXPECT_EQ(result.detail, "reduced smoothing window");
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, result.poses).ok);
+  ASSERT_FALSE(result.poses.empty());
+  EXPECT_NEAR(result.poses.back().x, snap.goal.x, 1e-6);
+  EXPECT_NEAR(result.poses.back().y, snap.goal.y, 1e-6);
 }
 
 TEST(PlannerLayered, OptimizationLayerImprovesGeometryWithoutBreakingIt)

@@ -21,9 +21,9 @@
 
 ## 依赖
 
-- `--scene` 只接受**已登记且几何已核查**的场景（默认 `s19_static_static_safety_tiers`）；
+- `--scene` 只接受**已登记且几何已核查**的场景（默认 `safety_tiers`）；
 - 须在整链运行中执行（独占仿真）：
-  `ros2 launch agc_task main.launch.py backend:=full scene:=s19_static_static_safety_tiers …`
+  `ros2 launch agc_task main.launch.py backend:=full scene:=safety_tiers …`
 - 本脚本**自带**几何闸门；闸门不过直接返回 2，不消耗一次仿真。
 
 退出码：0 = 三档顺序成立；1 = 断言不成立（含 TIMEOUT，**超时也算失败**）；2 = 基础设施 / 几何前提不满足。
@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import checklib  # noqa: E402,F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-DEFAULT_SCENE = 's19_static_static_safety_tiers'
+DEFAULT_SCENE = 'safety_tiers'
 TIER_ORDER = ('PASS', 'SLOW', 'STOP_COLLISION')
 
 

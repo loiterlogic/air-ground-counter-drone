@@ -17,7 +17,7 @@
 set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 YAML="${ROOT}/src/agc_task/config/px4_failsafe_lock.yaml"
 ETC_DIR="${AGC_PX4_ETC_DIR:-${ROOT}/toolchain/PX4-Autopilot/build/px4_sitl_default/etc}"
 PARAMS_DIR="${ETC_DIR}/init.d-posix"
@@ -50,7 +50,7 @@ dll = cfg['nav_dll_act']
 synct = cfg.get('uxrce_dds_synct')
 magsim = cfg.get('sensor_en_magsim')
 lines = (
-    "# 本文件由 scripts/lock_px4_failsafe_params.sh 生成（ADR-0010）。\n"
+    "# 本文件由 scripts/tools/lock_px4_failsafe_params.sh 生成（ADR-0010）。\n"
     "# 单一来源：src/agc_task/config/px4_failsafe_lock.yaml（勿手改本文件）。\n"
     "param set COM_OF_LOSS_T %s\n"
     "param set COM_OBL_RC_ACT %s\n"

@@ -16,7 +16,9 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -228,6 +230,11 @@ bool campaignNameOk(const std::string & name, std::string * why)
     // 地面路径话题：只为现算跟踪横向误差包络（纯诊断，空 = 不订阅）。
     const auto ground_path_topic =
       declare_parameter<std::string>("ground_path_topic", "/agc/ground/path");
+    const auto lateral_sample_cap = declare_parameter<int>("lateral_sample_cap", 20000);
+    if (lateral_sample_cap <= 0) {
+      throw std::invalid_argument("lateral_sample_cap must be positive");
+    }
+    lateral_sample_cap_ = static_cast<size_t>(lateral_sample_cap);
     // 口径阈值（可标定；与 碰撞档 2.0 m 对齐）
     contact_dist_m_ = declare_parameter<double>("contact_dist_m", 2.0);
     ttc_min_s_ = declare_parameter<double>("ttc_min_s", 1.0);
@@ -392,15 +399,22 @@ bool campaignNameOk(const std::string & name, std::string * why)
         });
     }
 
-    // 规划器诊断（非命令者）：把 `start_collision` 变成可计数的产物字段。
-    // 为什么不从日志数：日志逐拍重复，且 WARN 有节流，数出来的不是事件数。
+    // 按规划诊断消息统计失败事件，避免 WARN 节流造成漏计。
     if (!planner_status_topic.empty()) {
       planner_status_sub_ = create_subscription<std_msgs::msg::String>(
         planner_status_topic, rclcpp::QoS(1).transient_local(),
         [this](std_msgs::msg::String::SharedPtr m) {
           have_planner_status_ = true;
-          if (m->data.find("\"failure\":\"start_collision\"") != std::string::npos) {
-            ++start_collision_attempts_;
+          static const std::regex failure_field(R"json("failure"\s*:\s*"([a-z0-9_]+)")json");
+          std::smatch match;
+          if (std::regex_search(m->data, match, failure_field)) {
+            const std::string failure = match[1].str();
+            if (failure != "none") {
+              ++planner_failure_counts_[failure];
+            }
+            if (failure == "start_collision") {
+              ++start_collision_attempts_;
+            }
           }
           const std::string key = "\"failed_attempts\":";
           const auto k = m->data.find(key);
@@ -756,8 +770,13 @@ void RunLogger::accumulateLateralError(
   ++lateral_samples_;
   lateral_sum_ += abs_e;
   if (abs_e > lateral_max_) {lateral_max_ = abs_e;}
-  // 样本上限：p50/p95 只需分布形状，不保存全部拍（长 run 可达上万拍）。
-  if (lateral_abs_.size() < 20000) {lateral_abs_.push_back(abs_e);}
+  if (lateral_abs_.size() < lateral_sample_cap_) {
+    lateral_abs_.push_back(abs_e);
+    return;
+  }
+  // 蓄水池采样使每个已接收样本都有相同的保留概率。
+  const auto index = std::uniform_int_distribution<size_t>(0, lateral_samples_ - 1)(lateral_rng_);
+  if (index < lateral_sample_cap_) {lateral_abs_[index] = abs_e;}
 }
 
 std::string RunLogger::lateralPercentile(double q) const

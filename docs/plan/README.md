@@ -59,10 +59,10 @@
 <a id="discipline"></a>
 ## 4. 纪律
 
-- **一次只推进一个任务链**；独立链并行须用户授权（[协作边界](../../.coordination/README.md#parallel)）。
+- **一次只推进一个任务链**，独立链并行须用户授权。Codex 与 dsh 按[交接流程](../adr/0059-codex-dsh-handoff.md#flow)接续。
 - **先学后做**：先查同版本可运行实现 → 社区文档 → 外部搜索，再改自己的实现；允许新解法，不得把未验证假设当结论。
 - **未决事项不得静默假设**：挂到对应任务，或进 ADR。
-- **不弱化**：契约红线、独立验收、失败证据留痕（[协作协议](../../.coordination/README.md#protocol)）。
+- 遵守[契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，复核验收证据并记录失败。
 - **失败如实登记**：`TIMEOUT` 就是失败（[硬约束 hc-4](../adr/0020-package-boundaries-and-runtime-topology.md#hc-4)）。
 
 <a id="assets"></a>

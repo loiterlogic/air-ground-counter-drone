@@ -25,16 +25,28 @@ sys.path.insert(0, os.path.join(ROOT, 'scripts', 'tools'))
 import episode_runner as er  # noqa: E402
 
 
+@pytest.mark.parametrize('invalid_rate', [None, True, float('nan'), float('inf'), -0.1, 1.1])
+def test_acceptance_requires_valid_rate(invalid_rate):
+    from agc_rl.termination import classify_acceptance_layers
+
+    result = dict(started=True, proc_exit_confirmed=True, summary_present=True,
+                  same_run_verified=True, state_run_verified=True, expected_match=True,
+                  shield_infeasible_rate=0.0, reset_failure_rate=0.5)
+    assert classify_acceptance_layers(result)['pass']
+    result['reset_failure_rate'] = invalid_rate
+    assert not classify_acceptance_layers(result)['pass']
+
+
 # ---------------- 1. backend / 命题标注 ----------------
 
 def test_proposition_labels_full_chain():
-    p = er.build_proposition('full', 'headless', 's08_static_none_nominal_capture',
+    p = er.build_proposition('full', 'headless', 'capture_check',
                              'INTERCEPT_CONFIRMED', 'CAPTURE_NET')
     assert '整链' in p and '轻量栈' not in p
 
 
 def test_proposition_labels_lightweight():
-    p = er.build_proposition('lightweight', 'headless', 's01_static_none_nominal_track',
+    p = er.build_proposition('lightweight', 'headless', 'custom',
                              'TRACKING_SUCCESS', 'tracking_milestone')
     assert '轻量栈' in p and '非整链' in p
 
@@ -72,7 +84,7 @@ def test_mixed_backend_coverage_is_rejected():
 
 def test_axis_coverage_air_axes_covered_on_full():
     reg, car = er._registry(), er._carriers()
-    scene = 's08_static_none_nominal_capture'
+    scene = 'capture_check'
     _, full = er.axis_coverage(scene, reg, car, 'full')
     _, lite = er.axis_coverage(scene, reg, car, 'lightweight')
     # 整链：无 not_carried（空中链路在位）

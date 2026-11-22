@@ -42,6 +42,7 @@
 """
 
 import argparse
+import math
 import sys
 import time
 
@@ -68,12 +69,6 @@ class RosProbe:
 
     def __init__(self, service_specs, topic_specs):
         import rclpy
-        from rclpy.qos import (
-            DurabilityPolicy,
-            HistoryPolicy,
-            QoSProfile,
-            ReliabilityPolicy,
-        )
         from std_srvs.srv import Trigger
 
         self.rclpy = rclpy
@@ -91,6 +86,8 @@ class RosProbe:
         """话题出现后才建订阅（类型由 graph 动态解析；解析不到就保持未就绪）。"""
         if not self.topic_specs:
             return
+        from rclpy.qos import qos_profile_sensor_data
+
         graph = dict(self.node.get_topic_names_and_types())
         for name, _ in self.topic_specs:
             if name in self.subs or name in self.unresolved:
@@ -100,19 +97,9 @@ class RosProbe:
             if msg_cls is None:
                 continue
             self.unresolved.discard(name)
-            # QoS 必须**同时兼容**两类发布者，否则会静默收不到（本仓踩过两次）：
-            #  * PX4 uXRCE 的 `/fmu/out/*`：BEST_EFFORT + TRANSIENT_LOCAL；
-            #  * 普通 ROS 节点：RELIABLE + VOLATILE。
-            # ROS 2 的兼容规则是"订阅者不得比发布者更强"：RELIABLE 订阅者收不到
-            # BEST_EFFORT 发布者的数据（不报错、不告警，`create_subscription` 照样成功）。
-            # 判据只需要"有没有消息"，故取**最弱**组合：BEST_EFFORT + VOLATILE，
-            # 这样两类发布者都能匹配上。
-            qos = QoSProfile(depth=10)
-            qos.reliability = ReliabilityPolicy.BEST_EFFORT
-            qos.durability = DurabilityPolicy.VOLATILE
-            qos.history = HistoryPolicy.KEEP_LAST
+            # BEST_EFFORT + VOLATILE 同时兼容 PX4 和普通 ROS 发布者。
             self.subs[name] = self.node.create_subscription(
-                msg_cls, name, self._make_cb(name), qos)
+                msg_cls, name, self._make_cb(name), qos_profile_sensor_data)
 
     def _make_cb(self, name):
         def _cb(_msg):
@@ -218,8 +205,8 @@ def parse_awaits(specs):
                 window = float(win) if win else 1.0
             except ValueError:
                 raise SystemExit('topic 判据的新鲜窗口非数值：%r' % spec)
-            if window <= 0:
-                raise SystemExit('topic 判据的新鲜窗口必须为正：%r' % spec)
+            if not math.isfinite(window) or window <= 0:
+                raise SystemExit('topic 判据的新鲜窗口必须为有限正数：%r' % spec)
             ros_topics.append((name, window))
         elif kind == 'entity':
             world, _, model = rest.partition(':')
@@ -237,7 +224,7 @@ def parse_awaits(specs):
                 need = int(min_nodes)
             except ValueError:
                 raise SystemExit('graph-stable 判据需要 <sec>:<min_nodes>：%r' % spec)
-            if hold_s <= 0 or need < 0:
+            if not math.isfinite(hold_s) or hold_s <= 0 or need < 0:
                 raise SystemExit('graph-stable 判据参数必须为正：%r' % spec)
             graph_stable.append((hold_s, need))
         else:
@@ -280,6 +267,9 @@ def main(argv=None):
     ap.add_argument('--poll-s', type=float, default=0.2)
     ap.add_argument('--name', default='startup_gate', help='日志标识（哪一段门）')
     args = ap.parse_args(argv)
+    for flag, seconds in (('--timeout-s', args.timeout_s), ('--poll-s', args.poll_s)):
+        if not math.isfinite(seconds) or seconds <= 0:
+            ap.error('%s 必须为有限正数' % flag)
 
     ros_services, ros_topics, gz_services, gz_entities, graph_stable = parse_awaits(
         args.await_)

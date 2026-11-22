@@ -34,7 +34,7 @@ public:
     world_name_ = declare_parameter<std::string>("world_name", "agc_world");
     car_x_ = declare_parameter<double>("car_x", -4.0);
     car_y_ = declare_parameter<double>("car_y", -3.0);
-    car_z_ = declare_parameter<double>("car_z", 0.010);
+    car_z_ = declare_parameter<double>("car_z", 0.143);
     car_yaw_ = declare_parameter<double>("car_yaw", 0.0);
     target_x_ = declare_parameter<double>("target_x", 6.5);
     target_y_ = declare_parameter<double>("target_y", 2.5);
@@ -53,25 +53,21 @@ public:
     clearance_min_car_obstacle_m_ = declare_parameter<double>("clearance_min_car_obstacle_m", -1.0);
     clearance_min_target_obstacle_m_ =
       declare_parameter<double>("clearance_min_target_obstacle_m", -1.0);
-    // 出生净空统一候选校验（ADR-0012）：实体几何外伸 + 实体对下限 + 作业区边界。
-    // （ADR-0007）：作业区边界（map_*）与静态障碍清单（obstacle_*）的**配置文件**为
-    // `agc_sim/config/world_geometry.yaml`，由 w6_composition 派生注入；此处默认值
-    // **仅**为 standalone 回退，不构成第二份配置文件（修改几何只改配置文件文件）。
-    // 用户裁定作业区 80×80 → **100×100（origin −50,−50）**，回退默认值随之同步。
-    map_x_min_ = declare_parameter<double>("map_x_min", -50.0);
-    map_x_max_ = declare_parameter<double>("map_x_max", 50.0);
-    map_y_min_ = declare_parameter<double>("map_y_min", -50.0);
-    map_y_max_ = declare_parameter<double>("map_y_max", 50.0);
+    // 主入口按地图注入几何。独立启动使用空地边界（ADR-0007）。
+    map_x_min_ = declare_parameter<double>("map_x_min", -100.0);
+    map_x_max_ = declare_parameter<double>("map_x_max", 100.0);
+    map_y_min_ = declare_parameter<double>("map_y_min", -100.0);
+    map_y_max_ = declare_parameter<double>("map_y_max", 100.0);
     // 显式运行模式（同 air_present 原则：不得由实体缺席推定）
     own_uav_present_ = declare_parameter<bool>("own_uav_present", false);
     own_uav_x_ = declare_parameter<double>("own_uav_x", 0.0);
     own_uav_y_ = declare_parameter<double>("own_uav_y", 0.0);
     obstacle_names_ = declare_parameter<std::vector<std::string>>(
-      "obstacle_names", std::vector<std::string>{"pole_1", "pole_2"});
+      "obstacle_names", std::vector<std::string>{});
     obstacle_x_ = declare_parameter<std::vector<double>>(
-      "obstacle_x", std::vector<double>{0.0, 6.0});
+      "obstacle_x", std::vector<double>{});
     obstacle_y_ = declare_parameter<std::vector<double>>(
-      "obstacle_y", std::vector<double>{-6.0, 6.0});
+      "obstacle_y", std::vector<double>{});
     spawn_randomize_ = declare_parameter<bool>("spawn_randomize", false);
     spawn_seed_ = declare_parameter<int>("spawn_seed", 0);
     spawn_search_radius_m_ = declare_parameter<double>("spawn_search_radius_m", 4.0);
@@ -313,21 +309,33 @@ private:
     }
   }
 
-  // （tasks 3.3）：写后读回校验——等待 gt 缓存**更新到写入之后**且 XY 欧氏距 ≤ 容差，有界等待。
+  // 车的写后读回要求连续两帧位姿证实已静止，目标只需读回预期 XY。
   bool awaitReadback(bool is_car, double x, double y, const rclcpp::Time & write_time)
   {
     const auto deadline = std::chrono::steady_clock::now() +
       std::chrono::duration<double>(readback_timeout_s_);
+    PoseStamped previous_car;
+    rclcpp::Time previous_rx = write_time;
     while (std::chrono::steady_clock::now() < deadline) {
       {
         std::lock_guard<std::mutex> lk(gt_mtx_);
         const PoseStamped & p = is_car ? car_gt_ : target_gt_;
         const bool have = is_car ? have_car_gt_ : have_target_gt_;
         const rclcpp::Time rx = is_car ? car_gt_rx_ : target_gt_rx_;
-        if (have && rx > write_time &&
+        if (have && rx > previous_rx &&
           std::hypot(p.pose.position.x - x, p.pose.position.y - y) <= readback_tolerance_m_)
         {
-          return true;
+          if (!is_car) {return true;}
+          const auto & pos = p.pose.position;
+          const auto & prev = previous_car.pose.position;
+          if (previous_rx > write_time &&
+            std::hypot(pos.x - prev.x, pos.y - prev.y, pos.z - prev.z) <=
+            quiescence_eps_ * (rx - previous_rx).seconds())
+          {
+            return true;
+          }
+          previous_car = p;
+          previous_rx = rx;
         }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -539,7 +547,7 @@ private:
   double clearance_radius_obstacle_m_{0.15};
   double clearance_min_car_own_uav_m_{-1.0}, clearance_min_target_own_uav_m_{-1.0};
   double clearance_min_car_obstacle_m_{-1.0}, clearance_min_target_obstacle_m_{-1.0};
-  double map_x_min_{-50.0}, map_x_max_{50.0}, map_y_min_{-50.0}, map_y_max_{50.0};
+  double map_x_min_, map_x_max_, map_y_min_, map_y_max_;
   bool own_uav_present_{false};
   double own_uav_x_{0.0}, own_uav_y_{0.0};
   std::vector<std::string> obstacle_names_;

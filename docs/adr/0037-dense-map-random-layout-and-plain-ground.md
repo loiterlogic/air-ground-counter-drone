@@ -1,7 +1,7 @@
 <a id="top"></a>
-# `dense_map`：能力图定位、随机布局、间距与出生位派生
+# `dense_map`：压力图定位、随机布局、间距与出生位派生
 
-> **结论**：`dense_map` 是能力 / 压测图（不顶替演示主地图）；布局为固定种子的随机撒点，最小间距 `2.645 m`、实体数 `486`、撒点区 `70×70 m`；出生位是**地图属性**；环带判据用门控口径。
+> **结论**：`dense_map` 用于压力测试和几何负例。布局为固定种子的随机撒点，最小间距 `2.645 m`、实体数 `486`、撒点区 `70×70 m`。出生位是地图属性，环带判据用门控口径。
 
 ## Status
 
@@ -9,11 +9,11 @@ accepted（2026-11-10）
 
 ## 决策
 
-### (a) 定位：能力 / 压测图
+### (a) 定位：压力图与几何负例
 
-`src/agc_sim/config/maps/dense_map.yaml` 在 `world_map.MAP_GEOMETRY_FILES` 登记。用途是承载高密度规划实验、压测安全层在密排小件下的行为。**演示主地图仍是 `yard`**，`s04` 的终态基线不动。
+`src/agc_sim/config/maps/dense_map.yaml` 在 `world_map.MAP_GEOMETRY_FILES` 登记。用途是压测密排小件下的感知和安全行为，以及验证几何负例。高密度实验场景见 [ADR-0049](0049-sparse-map-and-dense-map-negative-control.md#scenarios)。演示主地图是 `yard`。
 
-场景 `dense_scene`：`world_map: dense_map`，`expected_terminal: MISSION_FAILED` / `TIMEOUT`。本图不留走廊 ⇒ 车辆无法直连到目标 ⇒ 跟踪终态几何上不可达，这是**设计意图**。
+`dense_scene` 使用 `world_map: dense_map`，`expected_terminal` 为 `MISSION_FAILED` / `TIMEOUT`。该图允许几何负例出现无法通行的结果，验收边界见 [ADR-0049](0049-sparse-map-and-dense-map-negative-control.md#top)。
 
 ### (b) 布局：固定种子的随机撒点
 
@@ -26,14 +26,9 @@ accepted（2026-11-10）
 - 面积是硬约束：`70×70 m` 内 gap=2.645 的容量上限约 490；要同时保住 620 个实体只能扩到 90×90，当前不做。
 - `TARGET_OBSTACLES` 取不到即**报错退出**，不静默少放。
 
-### (c) 地面按地图纯色化
+### (c) 地表按地图派生
 
-新增地图级可选字段 `ground_style`，取值 `layered`（缺省）/ `plain`：
-
-- `layered` 保留全部地表分层模型（`minimal` / `yard` / `open_field` 不变）；
-- `plain` 在生成世界时按**模型名前缀**剥离地表装饰族（`road_` / `apron_` / `curb_` / `bay_` / `drain_` / `gravel_` / `green_`），只留 `ground_plane` 纯色；非法值拒绝运行。
-- 用文本块剥离而非 XML 重写，避免丢注释、破坏逐字节对比。
-- 纯视觉，不改物理：地表装饰不进障碍几何 / 空中安全层 / 占位栅格。
+地图字段 `ground_style` 取值为 `layered`（默认）、`plain` 或 `untextured`，非法值拒绝运行。`layered` 保留基础世界地表，`plain` 按模型名前缀剥离地表装饰族并保留 `ground_plane` 的基层材质。`untextured` 进一步移除基层贴图，供 [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) 的 `empty_field` 使用。地表选择独立于静态障碍开关。
 
 ### (d) 出生位是地图属性
 
@@ -41,8 +36,8 @@ accepted（2026-11-10）
 
 - 顶层 `car` / `target` / `own_uav` 是完整缺省；`per_map.<map>` 只写要覆盖的键（深合并一层）。
 - 解析单一实现 `load_spawn_layout(world_map=…)`；`per_map` 结构无条件校验，拼错实体段拒绝运行。
-- 未登记的地图回落顶层缺省 ⇒ `minimal` / `yard` / `open_field` 逐值不变。
-- `dense_map` 坐标：车 `(-40,-6)`、目标 `(0,0)`、己方机 `(-40,-2)`；派生任务目标 `(-2.5,0)`。车↔目标 `40.45 m ≥ 30`、己方机↔目标 `40.05 m ≥ 25`、车↔己方机 `4.00 m ∈ [3,8]`。
+- 没有逐地图出生覆盖时使用顶层坐标。
+- `dense_map` 的车位为 `(-40,-6)`，目标位为 `(0,0)`，己方机位为 `(-34,-2)`，派生任务目标为 `(-2.5,0)`。车↔目标 40.45 m，己方机↔目标 34.06 m，车↔己方机 7.21 m。
 - 场景不得覆盖出生位。
 
 ### (e) 环带判据用门控口径
@@ -65,14 +60,13 @@ accepted（2026-11-10）
 
 ### (g) 地图白名单只有一份
 
-地图清单一律经 `world_map.MAP_GEOMETRY_FILES` / `WORLD_MAPS` 派生，禁止在入口、测试或核查里再写死一份元组。新图不进清单 = 加了图但没被任何断言覆盖。
+地图清单由 `world_map.WORLD_MAP_GROUPS` 派生为 `MAP_GEOMETRY_FILES` 与 `WORLD_MAPS`。工作台、入口、测试与核查使用同一登记，`dense_map` 属于功能验证组。
 
 > 操作规则正文：[地图设计技能](../../.agents/skills/map-design/SKILL.md)、[实验产物规范](../conventions/实验产物规范.md#top)。
 
 ## 不做什么
 
-- **不**改 `yard` / `minimal` / `open_field` 的几何、出生位、高度、地面。
-- **不**改 `s04` 的主地图与终态基线；`dense_map` 不顶替演示位。
+- `dense_map` 的压力测试与 `yard` 的日常使用分开。
 - **不**为某张地图开例外判据；判据是全局改，不按图开洞。
 - **不**在场景层覆盖出生位。
 - **不**把 `dense_scene` 的 `MISSION_FAILED` 读成能力缺陷。

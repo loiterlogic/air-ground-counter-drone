@@ -25,7 +25,6 @@ scenario_reset:
     # 车置于 pole_1（0,-6）前方 5 m，朝 -y（yaw=-π/2）
     car_x: 0.0
     car_y: -1.0
-    car_z: 0.010
     car_yaw: -1.5707963267948966
     # 目标机远离作业点（出生间距 ≥2.4m）
     target_x: 20.0

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """`run_demo.sh stop` —— 按记录的 PID / PGID 回收本次演示（可跨终端；幂等）。
 
-派工单要求（[](../../ADR-0026) 第 3 条 /
-[](../../ADR-0026) 继续交付）：
+回收要求：
 
  * **独立进程组 + PID/PGID 归属**：只回收 `current.json` 里登记的 PGID；
  * **不能 `pkill -f`**、**不清他人进程**、**不删证据**；

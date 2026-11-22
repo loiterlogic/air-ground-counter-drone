@@ -62,6 +62,28 @@ TEST(LogOdds, StartsUnknown)
   EXPECT_EQ(g.occupiedCount(), 0);
 }
 
+TEST(LogOdds, WriteSnapshotOverwritesAndReusesOutput)
+{
+  LogOddsGrid g;
+  g.reset(4, 4, defaults());
+  std::vector<int8_t> reuse(16, 100);
+  const auto * storage = reuse.data();
+  g.writeSnapshot(reuse);
+  EXPECT_EQ(reuse.data(), storage);
+  EXPECT_EQ(reuse, std::vector<int8_t>(16, -1));
+
+  hitNext(g, 5);
+  hitNext(g, 5);
+  g.writeSnapshot(reuse);
+  EXPECT_EQ(reuse[5], 100);
+  EXPECT_EQ(reuse.data(), storage);
+
+  g.reset(2, 3, defaults());
+  g.writeSnapshot(reuse);
+  EXPECT_EQ(reuse.data(), storage);
+  EXPECT_EQ(reuse, std::vector<int8_t>(6, -1));
+}
+
 // **核心判据**：单帧毛刺不得**被判为障碍**（FOV 边缘"这帧有下帧没有"的格子）。
 //
 // 判据反转（用户裁定）：改造后快照是 0–100 的**占据概率×100**，

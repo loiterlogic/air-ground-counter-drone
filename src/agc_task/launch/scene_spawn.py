@@ -15,6 +15,8 @@ import os
 
 import yaml
 
+from scene_geometry import load_geometry, world_map_module
+
 SPAWN_LAYOUT_FILE = 'spawn_layout.yaml'
 
 
@@ -75,7 +77,18 @@ def _merge_map_override(layout, world_map, path):
     return merged
 
 
-def load_spawn_layout(task_share, path=None, world_map=None):
+def load_ground_car_z(sim_share, world_map=None, override=None):
+    """用仿真包的轮触地参数和地表碰撞几何派生车高。"""
+    maps = world_map_module(sim_share)
+    sim_share = sim_share or os.path.dirname(os.path.dirname(maps.__file__))
+    with open(os.path.join(sim_share, 'config', 'car.yaml')) as f:
+        wheel_contact_z = yaml.safe_load(f)['agc_sim']['car']['spawn']['z']
+    return maps.ground_car_spawn_z(
+        os.path.join(sim_share, 'worlds', 'agc_world.sdf'),
+        load_geometry(sim_share, world_map), wheel_contact_z, override=override)
+
+
+def load_spawn_layout(task_share, path=None, world_map=None, sim_share=None):
     """读出生布局文件；缺键 / 非数值 / **非有限值（NaN·±Inf）** → `RuntimeError`（拒绝运行）。
 
  `path` 仅供测试注入（缺省即配置文件文件），避免测试为造非法值去改配置文件。
@@ -96,7 +109,7 @@ def load_spawn_layout(task_share, path=None, world_map=None):
     layout = _merge_map_override(layout, world_map, path)
     out = {}
     for entity, keys in (
-            ('car', ('x', 'y', 'yaw', 'world_z', 'reset_z')),
+            ('car', ('x', 'y', 'yaw')),
             ('target', ('x', 'y', 'z', 'yaw')),
             ('own_uav', ('x', 'y', 'z', 'yaw'))):
         sec = layout.get(entity)
@@ -141,6 +154,7 @@ def load_spawn_layout(task_share, path=None, world_map=None):
                 '出生布局文件 %s 的 `goal_offset_m.%s`=%r 非有限值 → 拒绝运行' % (path, k, raw))
         goal_off[k] = val
     out['goal_offset_m'] = goal_off
+    out['car']['z'] = load_ground_car_z(sim_share, world_map)
     out['source'] = path
     return out
 
@@ -214,8 +228,7 @@ def apply_spawn_layout(merged, layout, sc=None):
  * 为什么这不破坏"三者一致"：世界 spawn 取的是**本函数的返回值**（`main.launch.py` 用它喂
  `world_bringup` 的 `car_x/target_x…`），而复位参数也是同一份 `merged`。二者同源，
  所以"世界 spawn == 复位位置"对**任何**场景都成立，而不只是默认场景。
- * `z` 分两种口径：世界 spawn 的车 z = **轮触地**（布局 `world_z`，模型几何属性，不随场景变），
- 复位车 z = 布局 `reset_z`（`scenario_reset` 既有口径 0.010）。
+ * 车 z 由轮触地根高与地图支承高度派生，世界生成与复位使用同一个值。
 
  返回 `{'car': {x,y,yaw,world_z,reset_z}, 'target': {x,y,z,yaw}, 'source': 'scene'|'layout'}`；
  `source` 记明该 run 的出生位来自布局配置文件还是场景覆盖，写入 manifest 供审查区分。
@@ -224,13 +237,15 @@ def apply_spawn_layout(merged, layout, sc=None):
     sr = merged.setdefault('scenario_reset', {})
     scene_sr = ((sc or {}).get('params') or {}).get('scenario_reset') or {}
     use_scene = bool(scene_sr)
+    car_z = float(scene_sr.get('car_z', car['z']))
+    if not math.isfinite(car_z) or car_z < car['z'] - 1e-9:
+        raise RuntimeError('车出生高度 %r m 无效或低于地图支承下限 %.6f m' % (car_z, car['z']))
     eff_car = {
         'x': float(scene_sr.get('car_x', car['x'])),
         'y': float(scene_sr.get('car_y', car['y'])),
         'yaw': float(scene_sr.get('car_yaw', car['yaw'])),
-        # 轮触地高度是模型几何属性，不随出生点变；场景若显式给 car_z，那只是复位口径。
-        'world_z': car['world_z'],
-        'reset_z': float(scene_sr.get('car_z', car['reset_z'])),
+        'world_z': car_z,
+        'reset_z': car_z,
     }
     eff_tgt = {
         'x': float(scene_sr.get('target_x', tgt['x'])),

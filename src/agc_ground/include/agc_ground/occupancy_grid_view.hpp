@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,13 @@ struct GridView
   std::string frame;      // 必须是 `world`
   double stamp_s{0.0};
 };
+
+inline bool gridStorageMatches(uint32_t width, uint32_t height, size_t cells)
+{
+  constexpr auto max_dimension = static_cast<uint32_t>(std::numeric_limits<int>::max());
+  return width > 0 && height > 0 && width <= max_dimension && height <= max_dimension &&
+         static_cast<uint64_t>(width) * height == cells;
+}
 
 // 视图自洽性：数据指针、尺寸、分辨率、原点都必须合法。
 //
@@ -57,12 +65,10 @@ inline bool worldToCell(const GridView & g, double x, double y, int * ix, int * 
   const double fx = (x - g.origin_x) / g.resolution;
   const double fy = (y - g.origin_y) / g.resolution;
   if (!std::isfinite(fx) || !std::isfinite(fy)) {return false;}
-  if (fx < 0.0 || fy < 0.0) {return false;}
-  const int cx = static_cast<int>(std::floor(fx));
-  const int cy = static_cast<int>(std::floor(fy));
-  if (cx < 0 || cy < 0 || cx >= g.width || cy >= g.height) {return false;}
-  *ix = cx;
-  *iy = cy;
+  if (fx < 0.0 || fy < 0.0 || fx >= g.width || fy >= g.height) {return false;}
+  // 非负坐标截断等价于 floor，且转换前已确认 int 范围。
+  *ix = static_cast<int>(fx);
+  *iy = static_cast<int>(fy);
   return true;
 }
 

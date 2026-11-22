@@ -21,6 +21,7 @@ import os
 import re
 import socket
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,7 +44,7 @@ import start as demo_start   # noqa: E402
 def test_defaults_are_locked_to_verified_arm():
     assert common.DEFAULT_BACKEND == 'full'
     assert common.DEFAULT_MAP == 'yard'
-    assert common.DEFAULT_SCENE == 's04_static_static_obs_track'
+    assert common.DEFAULT_SCENE == 'custom'
     assert common.DEFAULT_SEED == 0
     # 2026-11-04：指向臂改为如实反映**场景覆盖值**（s04 → track），不再声称 target
     assert common.DEFAULT_OBSERVE_YAW_MODE == 'track'
@@ -53,7 +54,7 @@ def test_default_launch_argv_passes_oracle_mode_explicitly():
     argv = demo_start.launch_argv(backend=common.DEFAULT_BACKEND, scene=common.DEFAULT_SCENE,
                                   world_map=common.DEFAULT_MAP, headless=False)
     joined = ' '.join(argv)
-    for token in ('backend:=full', 'scene:=s04_static_static_obs_track',
+    for token in ('backend:=full', 'scene:=custom',
                   'world_map:=yard', 'seed:=0',
                   'viz:=true', 'agc_task', 'main.launch.py'):
         assert token in joined, '默认命令行缺少 %s：%s' % (token, joined)
@@ -61,6 +62,26 @@ def test_default_launch_argv_passes_oracle_mode_explicitly():
     # 继续传会让产物声称一个并未生效的模式（实测过的假象）。
     assert 'observe_yaw_mode:=' not in joined, (
         'observe_yaw_mode 的 launch 参数已删除，不得再传（会被静默忽略）：%s' % joined)
+
+
+def test_validation_motion_start_requires_this_run():
+    from types import SimpleNamespace
+
+    monitor = demo_start.TaskMonitor.__new__(demo_start.TaskMonitor)
+    monitor.entities = 'air'
+    monitor.validation_run_id = 'current-run'
+    monitor.validation_epoch = None
+    monitor.gt_tgt = demo_start.time.monotonic()
+    monitor.air = None
+    monitor._on_validation_epoch(SimpleNamespace(data='{"run_id":"other-run","epoch":0}'))
+    assert not monitor.ready_report(require_air=True)['target_motion_started']
+    monitor._on_validation_epoch(SimpleNamespace(data='{"run_id":"current-run","epoch":0}'))
+    assert not all(monitor.ready_report(require_air=True).values())
+    monitor.air = demo_start.time.monotonic()
+    assert all(monitor.ready_report(require_air=True).values())
+    monitor.entities = 'target'
+    monitor.air = None
+    assert all(monitor.ready_report(require_air=False).values())
 
 
 # --------------------------------------------------------------------------------------
@@ -512,7 +533,7 @@ def _prereg():
 
 def _summary(**over):
     base = {
-        'run_id': 'x-s04_static_static_obs_track-0-120000-0000',
+        'run_id': 'x-custom-0-120000-0000',
         'terminal_state': 'TRACKING_SUCCESS',
         'terminal_reason_code': 'tracking_milestone',
         'reset_failed': False, 'reset_retries': 0,
@@ -546,7 +567,7 @@ def test_preregistration_is_well_formed_and_specific():
 
 def test_compare_equivalent_when_all_match():
     gui = _run(_summary())
-    head = _run(_summary(run_id='h-s04_static_static_obs_track-0-130000-0000', rtf=0.88),
+    head = _run(_summary(run_id='h-custom-0-130000-0000', rtf=0.88),
                 mode='headless')
     out = compare.compare(gui, head, _prereg())
     assert out['verdict'] == 'EQUIVALENT', out['reasons']
@@ -741,6 +762,69 @@ def test_duration_branch_is_recorded_even_when_not_reached():
         '先到终态时必须留下 duration_branch_taken=False（分支未触达）')
     assert 'duration_not_reached_note' in src, (
         '未触达时必须写明"本次不能作为 duration_limit 分支的证据"')
+
+
+@pytest.mark.parametrize('state,reason', [
+    ('GROUND_APPROACH', 'duration_limit'), ('MISSION_FAILED', 'terminal'),
+])
+def test_follow_classifies_terminal_seen_at_deadline(monkeypatch, state, reason):
+    run = demo_start.DemoRun({'duration': '1', 'follow_timeout_s': 5})
+    elapsed = 0.0
+
+    def spin(_timeout):
+        nonlocal elapsed
+        elapsed = 1.0
+
+    run.monitor = SimpleNamespace(spin=spin, state_name=state, reason='TIMEOUT', dist_m=None)
+    run.progress = SimpleNamespace(line=lambda *_: None, step=lambda *_: None)
+    monkeypatch.setattr(demo_start.time, 'monotonic', lambda: elapsed)
+    run._phase_follow()
+
+    assert run.result['exit_reason'] == reason
+    assert run.result['duration_branch_taken'] == (reason == 'duration_limit')
+
+
+def test_summary_requires_exact_logger_run_id(tmp_path):
+    run_id = '20261119-example-0-102030-1234'
+    another = tmp_path / '20261119-example-0-102030-5678' / 'metrics' / 'summary.json'
+    another.parent.mkdir(parents=True)
+    another.write_text(json.dumps({'run_id': another.parent.parent.name}))
+    assert demo_start.find_summary(tmp_path, run_id)[:2] == (None, None)
+
+    summary = tmp_path / run_id / 'metrics' / 'summary.json'
+    summary.parent.mkdir(parents=True)
+    summary.write_text(another.read_text())
+    assert demo_start.find_summary(tmp_path, run_id)[:2] == (None, None)
+
+    summary.write_text(json.dumps({'run_id': run_id}))
+    assert demo_start.find_summary(tmp_path, run_id) == (str(summary), {'run_id': run_id}, '')
+
+
+def test_run_preserves_follow_watchdog_exit_reason(tmp_path, monkeypatch):
+    run = demo_start.DemoRun({'follow_timeout_s': 1})
+    run.run_dir = str(tmp_path)
+    elapsed = 0.0
+    finalized = []
+
+    def spin(_timeout):
+        nonlocal elapsed
+        elapsed = 1.0
+
+    run.monitor = SimpleNamespace(spin=spin, state_name='GROUND_APPROACH', reason='', dist_m=None,
+                                  destroy=lambda: None)
+    progress = SimpleNamespace(line=lambda *_: None, step=lambda *_: None, boot_stage=lambda *_, **__: None)
+    monkeypatch.setattr(demo_start, 'Progress', lambda *_, **__: progress)
+    monkeypatch.setattr(demo_start.time, 'monotonic', lambda: elapsed)
+    for stage in ('install_signal_handlers', '_open_presentation', '_phase_launch', '_phase_wait_ready',
+                  '_phase_start_task', '_teardown'):
+        monkeypatch.setattr(run, stage, lambda *_: None)
+    monkeypatch.setattr(run, '_finalize', lambda exit_code: finalized.append(exit_code))
+
+    assert run.run() == 7
+    assert finalized == [7]
+    assert run.result['exit_reason'] == 'follow_timeout'
+    assert run.result['failure_stage'] == 'follow'
+    assert run.result['terminal_reached'] is False
 
 
 # --------------------------------------------------------------------------------------

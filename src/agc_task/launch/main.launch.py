@@ -9,18 +9,20 @@
  * backend:=full —— 双 PX4 整链：`world_bringup` + `perception_bringup` + `ground_bringup`
     (command_source=rl) + 2×uXRCE-DDS Agent（8888/8889）+ 己方 PX4(实例0) + 入侵者 PX4(实例1, attach)
  + 空中链路 4 节点 + `lifecycle_manager_air` + 任务层 5 节点 + `intruder_driver`。
+ full 亦支持 `entities:=target` 和 `entities:=air`，用于目标运动与感知验证。
 
 场景配置解析（base/registry/carriers 加载、carrier 校验、参数合并、轴断言、manifest 生成）
 **配置文件**在共享模块 `launch/composition.py`；本入口不含重复解析逻辑。约束类信息
 （参数入口 / 唯一执行口 / 命名空间 / 硬约束）**只引用不复述**——约束条文见 `docs/adr/0020-package-boundaries-and-runtime-topology.md`。
 
 用法：
-  ros2 launch agc_task main.launch.py backend:=lightweight scene:=s01_static_none_nominal_track
-  ros2 launch agc_task main.launch.py backend:=full scene:=s02_linear_none_nominal_track \\
- gz_args:="-s -r -v 3 <world>"
+  ros2 launch agc_task main.launch.py backend:=lightweight world_map:=empty_field
+  ros2 launch agc_task main.launch.py backend:=full entities:=target target_motion:=linear
 """
 
 import os
+import secrets
+import shutil
 import sys
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from ament_index_python.packages import get_package_prefix, get_package_share_di
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    EmitEvent,
     ExecuteProcess,
     IncludeLaunchDescription,
     OpaqueFunction,
@@ -37,6 +40,7 @@ from launch.actions import (
     TimerAction,
 )
 from launch.event_handlers import OnProcessExit, OnProcessStart
+from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import FindExecutable, LaunchConfiguration
 from launch_ros.actions import Node
@@ -95,6 +99,13 @@ def _resolve(context):
     # （R5/R6）：命令源单一选择由本入口透传至 ground_bringup——
     # rl（RL 主控，默认）| baseline（Navfn + 自研 LQR 离线对照基线）| train（外部训练/评估适配层作命令源）。
     command_source = LaunchConfiguration('command_source').perform(context)
+    entities = LaunchConfiguration('entities').perform(context)
+    if entities != 'all' and backend != 'full':
+        raise RuntimeError('实体子集验证需要 full 后端')
+    planner = LaunchConfiguration('planner').perform(context)
+    tracker = LaunchConfiguration('trajectory_tracker').perform(context)
+    if (planner or tracker) and command_source != 'rl':
+        raise RuntimeError('工作台规划和跟踪算法只适用于主导航实现')
     # （P1，ADR-0022）：`target_source` **覆盖**——P1 的自变量 α（协同程度）：
     # 缺省（空）= 用 backend 能力表值（** 起两 backend 都恒为 gt_adapter**）；
     # 显式 `gt_adapter` = 地面直取真值（空中域不参与观测 → **非协同**臂）。
@@ -113,9 +124,7 @@ def _resolve(context):
             '未知 backend: %s（可用：%s）→ 拒绝运行' % (backend, list(BACKENDS)))
     scene = LaunchConfiguration('scene').perform(context)
     seed = int(LaunchConfiguration('seed').perform(context))
-    # 地图（配置文件选择）——minimal（核查基线）| yard（演示主地图）| open_field。
-    # 解析**两级**且只在 `load_scene` 一处实现（launch 显式非空 > 场景登记 > 缺省 minimal）；
-    # 未知值在 `resolve_world_map` 内拒绝运行（不静默回退）。此处**不**先行解析空串。
+    # 显式地图优先，留空由 load_scene 取运行配置里的默认值。
     world_map = LaunchConfiguration('world_map').perform(context).strip()
 
     # ---- 视觉定位路径已于 退役（用户裁定）----
@@ -129,6 +138,21 @@ def _resolve(context):
             'px4_sim_model 不得为空（默认 gz_agc_x500_nadir）→ 拒绝运行')
 
     info = load_scene(task_share, sim_share, scene, seed, world_map=world_map)
+    ground = entities == 'all'
+    own = backend == 'full' and entities != 'target'
+    implementations = {
+        'rl': ('hybrid_astar', 'onboard'),
+        'baseline': ('navfn', 'lqr'),
+        'train': (None, None),
+    }
+    running_planner, running_tracker = implementations.get(command_source, (None, None))
+    info['runtime'] = {
+        'entities': entities,
+        'spawned': (['intruder_uav'] + (['own_uav'] if own else [])
+                    + (['agc_car'] if ground else [])),
+        'planner': running_planner if ground else None,
+        'trajectory_tracker': running_tracker if ground else None,
+    }
 
     # `target_motion:=` CLI 覆盖（`--escape`）：必须在 **load_scene 之后、两个 backend 分支之前**
     # 一次性对齐「生效参数 / 声明轴 / 承载者」三处，否则启动期断言
@@ -146,8 +170,8 @@ def _resolve(context):
     # ④ 出生净空校验坐标（scenario_reset.own_uav_x/y 由 ③ 派生，见 compose_params）。
     # 显式 launch 参数（px4_own_pose）仍可覆盖 ③（保留旧的覆盖能力），但**不再默默取默认值 0,0,0.2**。
     # ADR-0037：出生位是**地图属性**——按 `info['world_map']`（已解析生效值，非空串）取
-    # `spawn_layout.per_map.<map>` 覆盖；未登记的地图回落顶层缺省（minimal/yard/open_field 逐值不变）。
-    layout = load_spawn_layout(task_share, world_map=info['world_map'])
+    # `spawn_layout.per_map.<map>` 覆盖；未登记的地图使用顶层缺省布局。
+    layout = load_spawn_layout(task_share, world_map=info['world_map'], sim_share=sim_share)
     layout_sha256 = spawn_layout_sha256(task_share)
     own_pose_override = (LaunchConfiguration('px4_own_pose').perform(context) or '').strip()
     own_pose = own_uav_pose_string(layout, override=own_pose_override)
@@ -167,6 +191,8 @@ def _resolve(context):
         'gui_render_backend': gui_render_backend,
         'backend': backend, 'command_source': command_source,
         'target_source': target_source, 'spawn_randomize': spawn_randomize,
+        'entities': entities, 'ground': ground, 'own': own,
+        'evidence_config_dir': LaunchConfiguration('evidence_config_dir').perform(context),
         'goal_follow_target': goal_follow_target, 'scene': scene, 'seed': seed,
         'world_map': world_map, 'px4_sim_model': px4_sim_model,
         'info': info, 'layout': layout, 'layout_sha256': layout_sha256,
@@ -205,6 +231,7 @@ def _compose_lightweight(ctx):
                        own_pose=ctx['own_pose'], effective_spawn=effective_spawn,
                        effective_own=ctx['effective_own']),
         backend, scene, seed)
+    _copy_runtime_config(ctx, tmp, manifest_path)
     return [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -258,14 +285,23 @@ def _full_params(ctx, agc_root):
     # ADR-0007：高度随地图派生注入（任务侧：巡航高度 / 网弹道 / 起飞完成判据）。
     # 时序纪律：compose_params 之后、apply_spawn_layout / assertions 之前。
     apply_flight_altitude_params(merged, info)
+    if not ctx['ground']:
+        merged['intruder_driver']['validation_entities'] = ctx['entities']
+        validation_id = LaunchConfiguration('run_id_override').perform(ctx['context'])
+        validation_id = validation_id or secrets.token_hex(12)
+        merged['intruder_driver']['validation_run_id'] = validation_id
+        info['runtime']['validation_run_id'] = validation_id
     # F1：出生位注入（场景覆盖优先；否则用布局配置文件），返回值即世界 spawn 的唯一来源。
     effective_spawn = apply_spawn_layout(merged, ctx['layout'], info['sc'])
     world_spawn_args = spawn_args(effective_spawn)
-    tmp = write_temp_params(merged, backend, scene, seed)
+    running_params = merged if ctx['ground'] else {'intruder_driver': merged['intruder_driver']}
+    tmp = write_temp_params(running_params, backend, scene, seed)
 
     # 空中链路节点参数 = air.yaml 基参 + 场景覆盖 + 几何/高度派生（**唯一**合并入口在 composition）。
     air_merged = merge_air_params(ctx['air_share'], info['sc'].get('params'),
                                   info['geometry'], sim_share=sim_share)
+    if ctx['entities'] == 'air':
+        air_merged['takeoff_controller']['release_at_hover'] = True
     air_tmp = write_air_params(air_merged, backend, scene, seed)
 
     # + 断言（含空中安全列表 == 配置文件）在 air 合并后做；不符即拒绝运行。
@@ -284,9 +320,21 @@ def _full_params(ctx, agc_root):
                        vision_plane=None,
                        detector_backend=None),
         backend, scene, seed)
+    _copy_runtime_config(ctx, tmp, manifest_path, air_tmp if ctx['own'] else None)
     return {'merged': merged, 'tmp': tmp, 'air_merged': air_merged,
             'air_tmp': air_tmp, 'manifest_path': manifest_path,
             'world_spawn_args': world_spawn_args, 'effective_spawn': effective_spawn}
+
+
+def _copy_runtime_config(ctx, params, manifest, air_params=None):
+    if not ctx['evidence_config_dir']:
+        return
+    directory = Path(ctx['evidence_config_dir'])
+    directory.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(manifest, directory / 'scene_manifest.json')
+    shutil.copyfile(params, directory / 'params_applied.yaml')
+    if air_params:
+        shutil.copyfile(air_params, directory / 'air_params_applied.yaml')
 
 
 def _px4_env(ctx, agc_root):
@@ -425,7 +473,7 @@ def _compose_full(ctx, agc_root):
     # ADR-0027：sacrificial SIH warmup——只创建 participant，不参与任务。
     # `timeout` 保证它在 own PX4 启动前后被收回；warmup 自身失败不影响 own PX4。
     warmup_action = None
-    if e['warmup_enable']:
+    if e['warmup_enable'] and ctx['own']:
         warmup_action = TimerAction(period=e['warmup_delay_s'], actions=[ExecuteProcess(
             cmd=['timeout', ('%.1f' % e['warmup_timeout_s'])] + _px4_cmd(3),
             cwd=px4_build,
@@ -440,7 +488,7 @@ def _compose_full(ctx, agc_root):
         # （ADR-0015）：运行时 PX4 failsafe 参数锁定——须在 PX4 启动**之前**执行，
         # 写入 SITL 启动参数文件 `px4-rc.params`（由 rcS source），使每次 SITL 启动确定化。
         ExecuteProcess(
-            cmd=['bash', str(agc_root / 'scripts' / 'lock_px4_failsafe_params.sh')],
+            cmd=['bash', str(agc_root / 'scripts' / 'tools' / 'lock_px4_failsafe_params.sh')],
             # 隔离模式下把锁定写入 worker 私有 etc（空 root 时保持既有共享 build 行为）。
             additional_env=({'AGC_PX4_ETC_DIR': str(px4_root / 'etc')}
                             if px4_root is not None else None),
@@ -453,11 +501,11 @@ def _compose_full(ctx, agc_root):
             launch_arguments=dict({
                 'gz_args': ctx['gz_args'], 'use_sim_time': use_sim_time,
                 'target_controlled': 'true',
+                'spawn_car': 'true' if ctx['ground'] else 'false',
                 # / ADR-0021：GUI 渲染后端由单一 launch 参数下发（auto | d3d12 | software）。
                 'gui_render_backend': ctx['gui_render_backend'],
                 # 按障碍轴选择世界（none 生成不含任何障碍的世界）
                 'world_obstacles': info['world_obstacles'],
-                # 按地图选择配置文件（minimal | yard | open_field）
                 'world_map': info['world_map'],
             }, **world_spawn_args,
                 **{'spawn_verify_timeout_s': LaunchConfiguration(
@@ -467,6 +515,7 @@ def _compose_full(ctx, agc_root):
                 os.path.join(perc_share, 'launch', 'perception_bringup.launch.py')),
             launch_arguments={
                 'use_sim_time': use_sim_time,
+                'entities': ctx['entities'],
                 # ：`target_source` 恒为 gt_adapter（air_fusion 退役）；仍保留透传口，
                 # 因为 gt_adapter 用该参数决定自己是否发布 `/agc/targets`。
                 # ：`sensors_file` / `perception` 轴已退役，不再透传。
@@ -477,15 +526,16 @@ def _compose_full(ctx, agc_root):
                 # 视觉定位路径已于 退役（`perception_path` / `target_plane_z_m` /
                 # `obstacles_source` 的 vision 特判一并删除）。`/agc/targets` 的发布者恒为 gt_adapter。
             }.items()),
-        IncludeLaunchDescription(
+        *([IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(ground_share, 'launch', 'ground_bringup.launch.py')),
             launch_arguments={'use_sim_time': use_sim_time,
                               'command_source': ctx['command_source'],
                               # ：安全层开关透传（缺省 true；false = 无 shield 对照臂）
-                              }.items()),
+                              }.items())] if ctx['ground'] else []),
         # 两个 uXRCE-DDS Agent（实例各一，端口独立）
-        ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent0_port], output='screen'),
+        *([ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent0_port], output='screen')]
+          if ctx['own'] else []),
         ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent1_port], output='screen'),
         *([warmup_action] if warmup_action is not None else []),
     ]
@@ -498,14 +548,16 @@ def _compose_full(ctx, agc_root):
     #    PX4 侧 1 s 硬预算超时 → `create entities failed: participant: 255`）。
     # 现在两者都由可观测信号表达：① 车/目标**已在世界中**（gz `scene/info` 实查）；
     # ② 入侵者 PX4 等**己方 PX4 原始链路**新鲜（`/fmu/out/vehicle_odometry`，不经 lifecycle）。
-    actions.extend(_px4_startup_gates(
-        ctx, e, own_px4, intruder_px4, agents_started=True))
-
-    actions.extend(_air_and_task_actions(ctx, common, air_common, intruder_px4))
+    actions.extend(_target_actions(ctx, common, intruder_px4))
+    actions.extend(_px4_startup_gates(ctx, e, own_px4, intruder_px4))
+    if ctx['own']:
+        actions.extend(_air_actions(ctx, air_common))
+    if ctx['ground']:
+        actions.extend(_task_actions(ctx, common))
     return actions
 
 
-def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
+def _px4_startup_gates(ctx, e, own_px4, intruder_px4):
     """按就绪事件依次启动：己方 PX4 → 入侵者 PX4（**永不并发**创建 uXRCE 参与者）。
 
     链路（每段都有墙钟上界与显式失败，见 ADR-0038）：
@@ -523,6 +575,14 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
     # 可选下限（默认 0）：仅供极端负载下人工加保险；**正确性不依赖它**。
     own_floor = float(e['own_px4_delay_s'])
     intruder_floor = float(e['intruder_px4_delay_s'])
+    world_ready = ['--await', 'entity:agc_world:intruder_uav',
+                   '--await', 'gzservice:/world/agc_world/create']
+    if ctx['ground']:
+        world_ready.extend(['--await', 'entity:agc_world:agc_car'])
+    min_nodes = {'target': '2', 'air': '7'}.get(
+        ctx['entities'], LaunchConfiguration('px4_graph_stable_min_nodes'))
+    graph_ready = ['--await', ['graph-stable:',
+                               LaunchConfiguration('px4_graph_stable_hold_s'), ':', min_nodes]]
 
     # ① 世界实体就绪 → 己方 PX4
     own_gate = ExecuteProcess(
@@ -533,9 +593,7 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
              # 为什么不用 `/agc/sim/entities_ready` 话题：那是给外部（run_demo / 排障）
              # 读的呈现层信号；若本门依赖它，就把"实体是否存在"这个事实二次转发成了
              # 一次可能错过的消息投递。查实体本身是同一个事实的更短路径。
-             '--await', 'entity:agc_world:agc_car',
-             '--await', 'entity:agc_world:intruder_uav',
-             '--await', 'gzservice:/world/agc_world/create',
+             *world_ready,
              # **必须**等 DDS 发现图稳定（节点集合连续数秒不再变化）。
              # 这是旧的 `own_px4_delay_s=25` 真正在保护的东西：整链启动时十几个节点 +
              # 两个 uXRCE Agent 同时上线，此时启动 PX4 会让其 participant 创建撞上发现
@@ -544,9 +602,7 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
              # 即命中该故障）。判据是可观测的"图不再变化"，不是"过了 25 秒"。
              # 嵌套列表：前缀 + 两个替换必须拼成**同一个** argv 元素
              # （`'…%s…' % LaunchConfiguration(...)` 只会拼出替换对象的 repr）。
-             '--await', ['graph-stable:',
-                         LaunchConfiguration('px4_graph_stable_hold_s'), ':',
-                         LaunchConfiguration('px4_graph_stable_min_nodes')]],
+             *graph_ready],
         output='screen')
     own_actions = [own_px4] if own_floor <= 0 else [
         TimerAction(period=own_floor, actions=[own_px4])]
@@ -555,7 +611,7 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
     intruder_gate = ExecuteProcess(
         cmd=[FindExecutable(name='python3'), gate_bin,
              '--name', 'px4_intruder_gate',
-             '--timeout-s', odom_timeout_s,
+             '--timeout-s', odom_timeout_s if ctx['own'] else gate_timeout_s,
              # 判据 = **己方 PX4 的原始链路已在发数据**（`/fmu/out/vehicle_odometry`）。
              # 这一刻之后才创建第二个参与者，二者不会并发（ADR-0027 的错峰理由在此保留）。
              #
@@ -563,28 +619,31 @@ def _px4_startup_gates(ctx, e, own_px4, intruder_px4, agents_started=False):
              # **on_activate 之后**才发布的，而 activate 依赖 lifecycle_manager，manager 又
              # 排在本门之后 ⇒ 循环等待。`/fmu/out/*` 由 PX4 经 uXRCE 直发，不经任何 lifecycle
              # 节点，因此它是"own 参与者已建立"的**最短可达**证据。
-             '--await', 'topic:/fmu/out/vehicle_odometry:3.0',
-             '--await', 'entity:agc_world:intruder_uav'],
+             *(['--await', 'topic:/fmu/out/vehicle_odometry:3.0',
+                '--await', 'entity:agc_world:intruder_uav'] if ctx['own']
+               else world_ready + graph_ready)],
         output='screen')
     intruder_actions = [intruder_px4] if intruder_floor <= 0 else [
         TimerAction(period=intruder_floor, actions=[intruder_px4])]
 
-    return [
-        own_gate,
-        RegisterEventHandler(OnProcessExit(target_action=own_gate, on_exit=own_actions)),
-        intruder_gate,
-        RegisterEventHandler(OnProcessExit(target_action=intruder_gate,
-                                          on_exit=intruder_actions)),
-    ]
+    actions = _start_after_gate(intruder_gate, intruder_actions, '目标 PX4')
+    if ctx['own']:
+        actions = _start_after_gate(own_gate, own_actions, '己方 PX4') + actions
+    return actions
 
 
-def _air_and_task_actions(ctx, common, air_common, intruder_px4):
-    """空中链路节点 + lifecycle manager + 任务层 + 入侵者驱动 + 起飞守卫（**顺序即语义**）。
+def _start_after_gate(gate, actions, label):
+    def on_gate_exit(event, context):
+        if context.is_shutdown:
+            return []
+        if event.returncode != 0:
+            return [EmitEvent(event=Shutdown(reason=f'{label} 就绪失败'))]
+        return actions
 
-    顺序敏感：lifecycle prewarm 必须在 manager 之前、intruder_driver 由 intruder_px4 的
-    start 事件驱动、target_takeoff_guard 必须在最后。改动顺序会改变启动时序语义。
-    """
-    info = ctx['info']
+    return [RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=on_gate_exit)), gate]
+
+
+def _air_actions(ctx, air_common):
     actions = []
     # ADR-0038：空中 lifecycle 的启动门墙钟上界（就绪即通过，不是等待时长）。
     air_lifecycle_timeout_s = float(
@@ -661,12 +720,13 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
              '--await', 'topic:/fmu/out/vehicle_odometry:3.0'],
         output='screen')
     actions.append(prewarm)
-    actions.append(air_link_gate)
-    # prewarm 与就绪门**并行**跑；两者都结束后才起 manager（prewarm 只为暖连接，不构成正确性前提）。
-    actions.append(RegisterEventHandler(OnProcessExit(
-        target_action=air_link_gate, on_exit=[lifecycle_manager])))
+    actions.extend(_start_after_gate(air_link_gate, [lifecycle_manager], '空中生命周期'))
+    return actions
 
-    # 任务层（地面侧）
+
+def _task_actions(ctx, common):
+    actions = []
+    info = ctx['info']
     for exe in ('scenario_reset', 'task_manager', 'run_logger', 'capture_adjudicator', 'jammer'):
         # run_logger 另注入世界模型文件路径（记 sha256 作工具链 / 世界身份）
         extra = ([{'world_file': info['world_file']}] if exe == 'run_logger' else [])
@@ -706,7 +766,11 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
         params = common + extra
         actions.append(Node(package='agc_task', executable=exe, name=exe,
                             parameters=params, output='screen'))
+    return actions
 
+
+def _target_actions(ctx, common, intruder_px4):
+    actions = []
     # 入侵者驱动：**就绪依赖**（事件驱动）替代绝对时间盲计时——入侵者 PX4 进程 start 即起
     # intruder_driver；其自身已就绪门控（无 odom 先 no-op），故无需再叠加延时。
     actions.append(RegisterEventHandler(
@@ -725,7 +789,7 @@ def _air_and_task_actions(ctx, common, air_common, intruder_px4):
     # 故用真值 gt_z 做**独立**守卫：未起飞就大声报 + 非零退出。
     # 阈值为**地图派生巡航高度的一半**（不在此写死第二份高度配置文件）；仅 full 后端有意义
     # （lightweight 不起空中链路，`own_uav_present=false`，目标也不由 PX4 驱动）。
-    _fa_guard = (info.get('flight_altitude') or {})
+    _fa_guard = (ctx['info'].get('flight_altitude') or {})
     _tgt_cruise = float(_fa_guard.get('target_cruise_m') or 2.0)
     actions.append(Node(
         package='agc_task', executable='target_takeoff_guard', name='target_takeoff_guard',
@@ -821,17 +885,23 @@ def generate_launch_description():
         'backend', default_value='lightweight',
         description='后端：lightweight（轻量栈，无 PX4）| full（双 PX4 整链）'))
     ld.add_action(DeclareLaunchArgument(
-        'scene', default_value='s01_static_none_nominal_track',
-        description='场景 id（见 config/scenarios.yaml）'))
+        'scene', default_value='custom',
+        description='运行配置或功能验证预设（见 config/scenarios.yaml）'))
+    ld.add_action(DeclareLaunchArgument(
+        'entities', default_value='all', choices=['target', 'air', 'all'],
+        description='生成实体：目标、双方无人机、三实体'))
+    ld.add_action(DeclareLaunchArgument(
+        'planner', default_value='', choices=['', 'hybrid_astar'],
+        description='地面路径规划算法'))
+    ld.add_action(DeclareLaunchArgument(
+        'trajectory_tracker', default_value='', choices=['', 'onboard'],
+        description='地面轨迹跟踪算法'))
+    ld.add_action(DeclareLaunchArgument('evidence_config_dir', default_value=''))
     ld.add_action(DeclareLaunchArgument('seed', default_value='0',
                                         description='episode 种子（run_logger 记录 + spawn 生成）'))
-    # 地图覆盖（配置文件选择）。**缺省空** = 按场景登记解析：
-    # `scenarios.yaml` 的 `world_map:` 键（s04 = yard，其余 = minimal）；显式给出
-    # （minimal | yard | open_field）则强制该地图。未知值在 _compose 内拒绝运行。
     ld.add_action(DeclareLaunchArgument(
         'world_map', default_value='',
-        description='地图覆盖（几何来源选择）：空=按场景登记（s04→yard，其余→minimal）；'
-                    '显式 minimal | yard | open_field 则强制该地图'))
+        description='地图覆盖，留空时由运行配置决定，可用地图见地图说明书'))
     ld.add_action(DeclareLaunchArgument(
         'run_id_override', default_value='',
         description='ADR-0024：run_logger run_id 覆盖（多 worker 唯一性；空=默认生成）'))

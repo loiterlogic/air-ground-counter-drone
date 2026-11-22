@@ -15,9 +15,9 @@
 
 | 场景 | 期望终态 | 覆盖什么 |
 |---|---|---|
-| `s01_static_none_nominal_track` | `TRACKING_SUCCESS` | 静态目标 + 跟踪里程碑（整链最快路径） |
-| `s08_static_none_nominal_capture` | `INTERCEPT_CONFIRMED` | 拦截捕获终态 + 火控链 |
-| `s10_maneuver_none_fov_timeout` | `MISSION_FAILED` | **负例**：机动目标置远 + 不跟随 → T_max 超时（防"假成功"）。ID 名中的 `fov` 为历史遗留标签，`perception` 轴已于 2026-11-06 退役 |
+| `custom` | `TRACKING_SUCCESS` | 空地上的静态跟踪基线 |
+| `capture_check` | `INTERCEPT_CONFIRMED` | 捕获终态 |
+| `timeout_check` | `MISSION_FAILED` | 超时失败负例 |
 
 ## 判据（退出码与 tests/ 约定一致）
 
@@ -31,7 +31,7 @@
 ```bash
 python3 scripts/run/run_full_regression.py                 # 默认 3 场景 × seed 0
 python3 scripts/run/run_full_regression.py --list          # 只列场景与命令
-python3 scripts/run/run_full_regression.py --scenes s01_static_none_nominal_track
+python3 scripts/run/run_full_regression.py --scenes custom
 python3 scripts/run/run_full_regression.py --timeout 180 --keep-going
 ```
 
@@ -53,9 +53,9 @@ WS_SETUP = os.path.join(ROOT, 'install', 'setup.bash')
 
 # (scene, expected_terminal, 覆盖说明)
 SCENES = [
-    ('s01_static_none_nominal_track', 'TRACKING_SUCCESS', '静态目标 + 跟踪里程碑'),
-    ('s08_static_none_nominal_capture', 'INTERCEPT_CONFIRMED', '拦截捕获终态 + 火控链'),
-    ('s10_maneuver_none_fov_timeout', 'MISSION_FAILED', '负例：出视场应判失败'),
+    ('custom', 'TRACKING_SUCCESS', '空地上的静态跟踪基线'),
+    ('capture_check', 'INTERCEPT_CONFIRMED', '捕获终态'),
+    ('timeout_check', 'MISSION_FAILED', '超时失败负例'),
 ]
 
 # 单场景墙钟预算：实测 s01 约 71 s（RTF≈0.90）；留足余量给 PX4 错峰与就绪门。
@@ -98,6 +98,8 @@ def run_scene(scene, expected, timeout_s, campaign, seed, verbose):
             '--mode', 'headless', '--campaign', campaign, '--run-id',
             '%s-%d' % (run_id, int(time.time())),
             '--timeout', str(timeout_s), '--ready-timeout-s', str(READY_TIMEOUT_S)]
+    if scene == 'custom':
+        argv.extend(('--world-map', 'empty_field'))
     t0 = time.monotonic()
     try:
         proc = subprocess.run(['bash', '-c', _shell(argv)], cwd=ROOT, env=_env(),
@@ -169,7 +171,8 @@ def main(argv=None):
         for s, t, d in todo:
             print('\n[%s] 期望 %s — %s' % (s, t, d))
             print('  python3 scripts/tools/episode_runner.py --scenes %s --seeds %d '
-                  '--backend full --mode headless' % (s, args.seed))
+                  '--backend full --mode headless%s' % (
+                      s, args.seed, ' --world-map empty_field' if s == 'custom' else ''))
         return 0
 
     color = sys.stdout.isatty() and os.environ.get('NO_COLOR') is None

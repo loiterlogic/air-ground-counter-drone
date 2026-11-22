@@ -78,7 +78,7 @@ protected:
     bond_formed_ = false;
     bond_ = std::make_shared<bond::Bond>(
       std::string("bond"), get_name(), shared_from_this(),
-      [this]() {on_bond_broken();},
+      nullptr,  // 失联由看门狗判定，且仅在 bond 曾建立后触发（ADR-0019）。
       [this]() {
         bond_formed_ = true;
         RCLCPP_INFO(get_logger(), "已与 lifecycle_manager 建立 bond（bond formed）");

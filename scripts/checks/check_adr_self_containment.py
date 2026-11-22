@@ -34,7 +34,7 @@ FORBIDDEN = (
     (re.compile(r'§\s*\d'), '章节号引用'),
 )
 
-REQUIRED_HEADINGS = ('## Status', '## 决策', '## 代码位置')
+REQUIRED_BODY_HEADINGS = ('## 决策', '## 代码位置')
 
 
 def read(path):
@@ -69,13 +69,8 @@ def check_one(path):
     problems = []
     warnings = []
 
-    # 1) 必备小节
-    for h in REQUIRED_HEADINGS:
-        if not re.search(r'^%s\s*$' % re.escape(h), text, re.M):
-            problems.append('缺必备小节 %r' % h)
-
-    # 2) Status 单行且取值合法
     body = status_block(text)
+    superseded = False
     if body is None:
         problems.append('缺 ## Status')
     else:
@@ -86,8 +81,14 @@ def check_one(path):
             if len(lines) > 1:
                 problems.append('Status 不是一行（%d 行）' % len(lines))
             first = lines[0]
+            superseded = first.startswith('superseded by ADR-')
             if not first.startswith(ALLOWED_STATUS):
                 problems.append('Status 取值非法：%r' % first[:40])
+
+    if not superseded:
+        for heading in REQUIRED_BODY_HEADINGS:
+            if not re.search(r'^%s\s*$' % re.escape(heading), text, re.M):
+                problems.append('缺必备小节 %r' % heading)
 
     # 3) 结论行（索引读这一行，缺即失败；ADR-0050 (a)）
     if not re.search(r'^>\s*\*\*结论\*\*', text, re.M):

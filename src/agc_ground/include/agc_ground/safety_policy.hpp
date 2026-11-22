@@ -365,27 +365,32 @@ struct Point2
   double y{0.0};
 };
 
-// 车体足迹（有向矩形）：中心、朝向、半长、半宽。`extra` 为各向外扩量（离散误差）。
+struct FootprintPose
+{
+  Point2 center;
+  double cosine;
+  double sine;
+};
+
+// `extra` 为各向外扩量（离散误差）。
 inline bool insideFootprint(
-  const Point2 & p, const Point2 & center, double yaw,
+  const Point2 & p, const FootprintPose & pose,
   double half_length, double half_width, double extra)
 {
-  const double c = std::cos(yaw), s = std::sin(yaw);
-  const double dx = p.x - center.x, dy = p.y - center.y;
-  const double u = dx * c + dy * s;      // 沿车头方向
-  const double v = -dx * s + dy * c;     // 车体左侧
+  const double dx = p.x - pose.center.x, dy = p.y - pose.center.y;
+  const double u = dx * pose.cosine + dy * pose.sine;
+  const double v = -dx * pose.sine + dy * pose.cosine;
   return std::fabs(u) <= half_length + extra && std::fabs(v) <= half_width + extra;
 }
 
 // 点到有向矩形外缘的距离（点在内部 → 0）。用于"净空"这一距离量。
 inline double distanceToFootprint(
-  const Point2 & p, const Point2 & center, double yaw,
+  const Point2 & p, const FootprintPose & pose,
   double half_length, double half_width)
 {
-  const double c = std::cos(yaw), s = std::sin(yaw);
-  const double dx = p.x - center.x, dy = p.y - center.y;
-  const double u = dx * c + dy * s;
-  const double v = -dx * s + dy * c;
+  const double dx = p.x - pose.center.x, dy = p.y - pose.center.y;
+  const double u = dx * pose.cosine + dy * pose.sine;
+  const double v = -dx * pose.sine + dy * pose.cosine;
   const double du = std::fabs(u) - half_length;
   const double dv = std::fabs(v) - half_width;
   if (du <= 0.0 && dv <= 0.0) {return 0.0;}
@@ -694,32 +699,28 @@ private:
     // 朝向按 ω 变化（保守取"一直在以 ω 转向"，不假设 ω 会减小）。
     const int n = std::max(1, p.sweep_pose_samples);
     const double t_stop = (p.t_react + std::fabs(v) / p.a_brake);
-    std::vector<Point2> centers;
-    std::vector<double> yaws;
-    centers.reserve(static_cast<size_t>(n) + 1);
-    yaws.reserve(static_cast<size_t>(n) + 1);
+    std::vector<FootprintPose> poses;
+    poses.reserve(static_cast<size_t>(n) + 1);
     const double dir = (v >= 0.0) ? 1.0 : -1.0;
     for (int k = 0; k <= n; ++k) {
       const double frac = static_cast<double>(k) / static_cast<double>(n);
       const double travelled = s_brake * frac;
       const double psi = in.body.yaw + w * t_stop * frac;
-      Point2 c;
-      c.x = in.body.x + dir * travelled * std::cos(psi);
-      c.y = in.body.y + dir * travelled * std::sin(psi);
-      centers.push_back(c);
-      yaws.push_back(psi);
+      const double cosine = std::cos(psi), sine = std::sin(psi);
+      poses.push_back({{in.body.x + dir * travelled * cosine,
+          in.body.y + dir * travelled * sine}, cosine, sine});
     }
-    out->poses = static_cast<int>(centers.size());
+    out->poses = static_cast<int>(poses.size());
 
     // 扫掠闭包：所有位姿 footprint 的轴对齐包围盒（按最大外接半径保守展开）。
     const double r_fp = std::hypot(p.footprint_half_length, p.footprint_half_width);
     double min_x = std::numeric_limits<double>::infinity(), max_x = -min_x;
     double min_y = min_x, max_y = -min_x;
-    for (size_t i = 0; i < centers.size(); ++i) {
-      min_x = std::min(min_x, centers[i].x - r_fp);
-      max_x = std::max(max_x, centers[i].x + r_fp);
-      min_y = std::min(min_y, centers[i].y - r_fp);
-      max_y = std::max(max_y, centers[i].y + r_fp);
+    for (const auto & pose : poses) {
+      min_x = std::min(min_x, pose.center.x - r_fp);
+      max_x = std::max(max_x, pose.center.x + r_fp);
+      min_y = std::min(min_y, pose.center.y - r_fp);
+      max_y = std::max(max_y, pose.center.y + r_fp);
     }
     // **搜索区 = 扫掠闭包 ∪ 当前位姿的 d_safety 邻域**。
     // 只搜扫掠闭包是不够的：距离档（SLOW / STOP_COLLISION / STOP_EMERGENCY）由"车体外缘到
@@ -734,17 +735,6 @@ private:
 
     const MapView & m = in.map;
     const double extra = p.cell_epsilon;
-    auto cellOf = [&](double x, double y, int * cx, int * cy) {
-        const double fx = (x - m.origin_x) / m.resolution;
-        const double fy = (y - m.origin_y) / m.resolution;
-        if (fx < 0.0 || fy < 0.0) {return false;}
-        const int ix = static_cast<int>(std::floor(fx));
-        const int iy = static_cast<int>(std::floor(fy));
-        if (ix < 0 || iy < 0 || ix >= m.width || iy >= m.height) {return false;}
-        *cx = ix;
-        *cy = iy;
-        return true;
-      };
 
     // 判据只在**地图内**成立；地图外按未知处理（不是"地图外就安全"）。
     // 先把包围盒换成格索引区间，再与地图求交；**求交为空即不可证明**。
@@ -778,6 +768,11 @@ private:
     long blocked = 0, unknown = 0, cost = 0;
     double d_min = std::numeric_limits<double>::infinity();
     int dmin_x = -1, dmin_y = -1;
+    double d_corridor = -1.0;
+    int cor_x = -1, cor_y = -1;
+    const auto & current_pose = poses.front();
+    const bool moving = std::fabs(v) > 1e-6;
+    const double corridor_half_width = p.footprint_half_width + extra;
     // 净空只按**当前**位姿量（不含制动轨迹）——"我看到它多远"与"我能不能停住"是两件事，
     // 混成一个量会让 STOP/SLOW 的归因分不清（前者是距离档，后者是可停性）。
     const double extra_half_diag = std::hypot(m.resolution * 0.5, m.resolution * 0.5);
@@ -791,9 +786,9 @@ private:
         pc.x = m.origin_x + (static_cast<double>(ix) + 0.5) * m.resolution;
         pc.y = m.origin_y + (static_cast<double>(iy) + 0.5) * m.resolution;
         bool inside_sweep = false;
-        for (size_t k = 0; k < centers.size(); ++k) {
+        for (const auto & pose : poses) {
           if (insideFootprint(
-              pc, centers[k], yaws[k],
+              pc, pose,
               p.footprint_half_length, p.footprint_half_width, extra))
           {
             inside_sweep = true;
@@ -803,7 +798,7 @@ private:
         // 净空：车体外缘到**格中心**的距离再扣半格对角 —— 格的占据范围从它自己的边开始，
         // 用格中心会系统性高估净空（最多半个格对角），安全方向必须扣掉。
         double d0 = distanceToFootprint(
-          pc, centers[0], yaws[0], p.footprint_half_length, p.footprint_half_width) -
+          pc, current_pose, p.footprint_half_length, p.footprint_half_width) -
           extra_half_diag;
         d0 = std::max(0.0, d0);
         if (d0 < d_min) {
@@ -818,6 +813,21 @@ private:
         } else if (risk == CellRisk::kCost && d0 <= p.d_safety) {
           ++cost;   // 距离带内的代价格：只影响限速
         }
+
+        // 方向化净空仅使用当前运动方向、车体宽度带内的阻挡与未知格（ADR-0047）。
+        if (!moving || risk == CellRisk::kCost) {continue;}
+        const double dx = pc.x - current_pose.center.x;
+        const double dy = pc.y - current_pose.center.y;
+        const double longitudinal = dx * current_pose.cosine + dy * current_pose.sine;
+        const double lateral = -dx * current_pose.sine + dy * current_pose.cosine;
+        if (std::fabs(lateral) > corridor_half_width || longitudinal * dir <= 0.0) {continue;}
+        const double gap = std::fabs(longitudinal) - p.footprint_half_length - extra_half_diag;
+        const double clearance = std::max(0.0, gap);
+        if (d_corridor < 0.0 || clearance < d_corridor) {
+          d_corridor = clearance;
+          cor_x = ix;
+          cor_y = iy;
+        }
       }
     }
 
@@ -830,58 +840,6 @@ private:
     out->d_min_cell_x = dmin_x;
     out->d_min_cell_y = dmin_y;
 
-    // —— 方向化净空：只量「沿当前运动方向、车体宽度带内」的阻挡 ——
-    //
-    // 为什么不能再用各向同性的 `d_min_m` 定档（ADR-0047）：`d_min_m` 是"车体外缘到
-    // **任意方向**最近阻挡格"的距离。用它当停车判据等于给车套一个**各向同性的圆形禁行区**：
-    // 侧面 2 m 外有个柱子，即使车正笔直沿走廊走、永远不会碰到它，也会被判 `STOP_COLLISION`。
-    // 后果（`dense_map`，面积覆盖仅 7.2%、相邻间隙中位数 4.54 m、车宽仅 0.57 m）：
-    // 出生点侧向净空 1.75 m ⇒ 一启动即零速，整链 0 次到达。**几何上能过，判据不让过。**
-    //
-    // 口径（用户 裁定）：
-    // * 前方：按**当前运动方向**上的纵向间隙量（车体宽度带内），与 `d_collision` 比；
-    // * 侧方：**不参与**定档 —— 它只在"当前转向/旋转会扫到它"时才生效，
-    // 而那条路径已由上面的制动扫掠（含 ω 引起的偏航变化与纯旋转）覆盖；
-    // * 原地旋转：扫掠位姿里 `psi` 随 ω 变化，纯旋转时 `travelled=0` 但朝向在转，
-    //   ⇒ 车角扫到障碍仍判 `swept_blocked`（既有用例 `PureRotationIsAlsoConstrained` 守此）。
-    //
-    // `d_corridor_m < 0` 表示"运动方向上车体宽度带内没有任何阻挡"（= 无穷净空）。
-    double d_corridor = -1.0;
-    int cor_x = -1, cor_y = -1;
-    const double v_cmd = in.command.v;
-    if (std::fabs(v_cmd) > 1e-6 && !centers.empty()) {
-      const double dir_sign = (v_cmd >= 0.0) ? 1.0 : -1.0;
-      const double yaw0 = yaws[0];
-      const double cy = std::cos(yaw0), sy = std::sin(yaw0);
-      // 车体宽度带 + 离散误差：落在带外的格**不算**前方障碍。
-      const double band = p.footprint_half_width + extra;
-      for (int iy = gy0; iy <= gy1; ++iy) {
-        for (int ix = gx0; ix <= gx1; ++ix) {
-          const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(m.width) +
-            static_cast<size_t>(ix);
-          // `kCost`（1..98）是"有代价但可通行"，不是前方阻挡 —— 它只经 `swept_cost`
-          // 参与限速，不参与走廊净空定档。
-          const CellRisk risk_c = classifyCellRisk(static_cast<int>(m.data[idx]));
-          if (risk_c == CellRisk::kFree || risk_c == CellRisk::kCost) {continue;}
-          Point2 pc;
-          pc.x = m.origin_x + (static_cast<double>(ix) + 0.5) * m.resolution;
-          pc.y = m.origin_y + (static_cast<double>(iy) + 0.5) * m.resolution;
-          const double dx = pc.x - centers[0].x, dy = pc.y - centers[0].y;
-          const double u = dx * cy + dy * sy;    // 沿车头
-          const double w_ = -dx * sy + dy * cy;  // 车体左侧
-          if (std::fabs(w_) > band) {continue;}  // 侧向带外：不是前方障碍
-          // 只取**运动方向**那一侧；反向的格不算前方。
-          if (u * dir_sign <= 0.0) {continue;}
-          const double gap = std::fabs(u) - p.footprint_half_length - extra_half_diag;
-          const double g = std::max(0.0, gap);
-          if (d_corridor < 0.0 || g < d_corridor) {
-            d_corridor = g;
-            cor_x = ix;
-            cor_y = iy;
-          }
-        }
-      }
-    }
     out->d_corridor_m = d_corridor;
     out->d_corridor_cell_x = cor_x;
     out->d_corridor_cell_y = cor_y;

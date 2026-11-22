@@ -16,12 +16,36 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 
 import perception_quality as pq  # noqa: E402
 
 W, H = pq.W, pq.H
+
+
+@pytest.mark.parametrize('manifest', [
+    '{"world_map":"sparse_map"}',
+    '{"effective_params":{"world_map":"sparse_map"}}',
+])
+def test_run_dir_resolves_scene_map(tmp_path, manifest):
+    config = tmp_path / 'config'
+    config.mkdir()
+    (config / 'scene_manifest.json').write_text(manifest, encoding='utf-8')
+    assert pq._resolve_map(None, tmp_path) == ('sparse_map', True)
+    assert pq._resolve_map('sparse_map', tmp_path) == ('sparse_map', True)
+    with pytest.raises(SystemExit, match=r'--map=yard.*world_map=sparse_map.*用 --map'):
+        pq.main(['--live', '--run-dir', str(tmp_path), '--map', 'yard'])
+
+
+def test_missing_manifest_leaves_map_unverified(tmp_path, capsys):
+    assert pq._resolve_map(None, tmp_path) == ('yard', False)
+    assert pq._resolve_map('sparse_map', tmp_path) == ('sparse_map', False)
+    warning = capsys.readouterr().err
+    assert 'config/scene_manifest.json' in warning
+    assert '地图来源未验证' in warning
 
 
 def _frame(cells):
@@ -254,6 +278,81 @@ def test_evidence_resolution_is_declared_and_matches_config():
     ratio = pq.RES / per
     assert abs(ratio - round(ratio)) < 1e-9, (
         '证据层必须是规划层的整数分之一（非整数倍会引入随坐标漂移的半格错位）')
+
+
+def test_mixed_evidence_scales_are_not_aggregated():
+    frame = dict(_frame({(10, 10)}), w=pq.W, h=pq.H, res=pq.RES)
+    mismatched = dict(frame, res=pq.RES * 2)
+    result = pq.evaluate([frame, frame], evidence_frames=[frame, mismatched])
+    assert result['layered']['geometry_source'] == 'unavailable'
+    assert result['layered']['geometry']['iou'] is None
+
+
+def test_new_evidence_metrics_distinguish_false_free_from_unknown():
+    from grid_geometry import distance_field_meters
+
+    frame = {'data': [100, 0, 50, -1, 100, 0]}
+    truth = [[1, 1, 1], [1, 0, 0]]
+    reachable = [[True, True, True], [False, True, True]]
+    evidence = pq._evidence_geometry_metrics(
+        frame, truth, reachable, resolution=0.25, count_classes=True)
+    mask = pq._supported_truth_mask(truth, reachable)
+    distances = distance_field_meters(3, 2, 0.25, mask)
+    assert pq._evidence_geometry_metrics(
+        frame, truth, reachable, resolution=0.25, count_classes=True,
+        truth_mask=mask, dist_to_truth=distances) == evidence
+    layered = dict(geometry={}, geometry_resolution_m=0.25, stability_main={}, planning={})
+    frames = [{'stamp': 1.0}, {'stamp': 1.5}]
+    report = pq._performance_metrics([evidence], 'test', frames, frames, layered)
+    spatial = report['spatial_accuracy']
+    assert spatial['truth_occupied'] == {'occupied': 1, 'free': 1, 'unknown': 1}
+    assert spatial['truth_free'] == {'occupied': 1, 'free': 1, 'unknown': 0}
+    assert spatial['occupied_as_free_rate'] == spatial['occupied_unknown_rate'] == pytest.approx(1 / 3)
+    assert spatial['known_coverage'] == pytest.approx(4 / 5)
+    assert report['runtime']['evidence']['header']['rate_hz'] == 2.0
+    missing_receipts = report['runtime']['evidence']['receiver_wall']
+    assert missing_receipts['rate_hz'] is None
+    assert missing_receipts['gap_p99_s'] is None
+
+
+def test_runtime_cadence_keeps_tail_gap_and_rejects_duplicate_stamps():
+    frames = [{'stamp': timestamp} for timestamp in [*range(20), 24]]
+    cadence = pq._cadence(frames, 'stamp')
+    assert cadence['intervals'] == 20
+    assert cadence['gap_p95_s'] == 1
+    assert cadence['gap_p99_s'] == 5
+
+    duplicate = pq._cadence([{'stamp': 1.0}] * 2, 'stamp')
+    assert duplicate['nonpositive_intervals'] == 1
+    assert duplicate['gap_p95_s'] is duplicate['gap_p99_s'] is None
+
+
+def test_snapshot_replay_retains_frame_geometry_and_wall_receipt(tmp_path):
+    pytest.importorskip('numpy')
+    path = tmp_path / 'frames.npz'
+    frame = dict(data=[0, 100], stamp=1.0, w=2, h=1, res=0.25,
+                 cam=(0.0, 0.5, 1.0), received_monotonic_s=2.0)
+    pq._save_frames([frame], path)
+    assert pq._load_frames(path) == [frame]
+
+
+def test_map_timing_separates_content_changes_from_field_rebuilds(tmp_path):
+    path = tmp_path / 'map_adapter.log'
+    path.write_text(
+        'map timing rebuild_ms=5.0 publish_ms=12.0 changed=1\n'
+        'map timing rebuild_ms=6.0 publish_ms=11.0 changed=1 risk_evaluated=1 '
+        'risk_initialized=0 distance_field_rebuilt=0 occupied_added=0 occupied_removed=0\n'
+        'map timing rebuild_ms=9.0 publish_ms=10.0 changed=0 risk_evaluated=1 '
+        'risk_initialized=0 distance_field_rebuilt=1 occupied_added=0 occupied_removed=4\n',
+        encoding='utf-8')
+    result = pq._read_map_timing(path)
+    assert result['all']['map_changed_frames'] == 2
+    assert result['all']['distance_field_known_frames'] == 2
+    assert result['all']['distance_field_rebuilt_frames'] == 1
+    groups = result['by_distance_field_state']
+    assert groups['legacy_unclassified']['distance_field_rebuilt_frames'] is None
+    assert groups['mask_unchanged']['distance_field_rebuilt_frames'] == 0
+    assert groups['occupied_removed']['rebuild_ms']['p95'] == 9.0
 
 
 # ---------------------------------------------------------------------------

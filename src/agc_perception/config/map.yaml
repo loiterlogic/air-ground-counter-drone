@@ -1,16 +1,6 @@
-# 地图几何（供 map_adapter 构建 OccupancyGrid；契约参数见 perception.yaml）
-#
-# ---- 配置文件（ADR-0007）----
-# 作业区几何的配置文件为所选地图文件的 `work_area`（`minimal` = `agc_sim/config/world_geometry.yaml`；
-# 其余地图见 `agc_sim/config/maps/`，清单 `agc_sim/launch/world_map.py`）。本文件是
-# **standalone 回退副本**，**只与 `minimal` 配置文件一致**（由 `scripts/checks/check_scene_geometry.py` 断言 (c) 校验）。
-# w6 运行路径的地图几何由所选配置文件**派生生成**（`composition.write_derived_map`），不读本副本。
-#
-# 对齐旧树行为：旧 map_adapter 由场景文件的 map 段取几何。 收敛到本文件。
-# 作业区为 **100×100 m**（用户 2026-10-29 裁定由 80×80 放大），故栅格覆盖 [-50,50]²
-# （200×200 单元 @0.5 m，容纳作业区与全部障碍）。本副本**只**同步 `minimal`。
-resolution: 0.5      # m/cell
-size_x: 100.0        # m
-size_y: 100.0        # m
-origin_x: -50.0      # 栅格左下角 x（world 系）
-origin_y: -50.0      # 栅格左下角 y（world 系）
+# 独立启动的空地栅格，几何取自 agc_sim/config/maps/empty_field.yaml（ADR-0007）。
+resolution: 0.5
+size_x: 200.0
+size_y: 200.0
+origin_x: -100.0
+origin_y: -100.0

@@ -78,6 +78,7 @@ def _run_logger(tmp_path):
         '-p', 'contact_topic:=/agc_test/contact',
         '-p', 'planner_status_topic:=/agc_test/planner_status',
         '-p', 'ground_path_topic:=/agc_test/path',
+        '-p', 'lateral_sample_cap:=8',
         '-p', 'mission_fco_budget_s:=60.0',
         '-p', 'mission_fco_max_gap_s:=1.0',
     ]
@@ -170,7 +171,7 @@ def _publish_case():
         msg.twist.twist.linear.x = 0.0
         # 沿 x 匀速 0.5 m/s 前进：累计路程 = 0.5 * 覆盖时长（用于断言 travel_m 有源）。
         msg.pose.pose.position.x = 0.5 * t
-        msg.pose.pose.position.y = 0.3
+        msg.pose.pose.position.y = 0.3 if t < 1.1 else 0.35
         msg.pose.pose.orientation.w = 1.0
         pubs['odom'].publish(msg)
 
@@ -192,7 +193,7 @@ def _publish_case():
         pubs['safety_status'].publish(msg)
 
     def publish_path():
-        # 沿 y = 0 的直线路径；odom 以 y = 0.3 前进 ⇒ |e_y| 恒为 0.3 m（可断言的定值）。
+        # 直线路径使 |e_y| 等于 odom 的 y。
         msg = Path()
         msg.header.frame_id = 'world'
         for i in range(60):
@@ -272,9 +273,13 @@ def _publish_case():
             publish_path()
 
         if abs(t - 2.0) < 1e-6:
-            planner_status(t, 'start_collision', 3)
+            planner_status(t, 'start_collision', 2)
+        if abs(t - 2.5) < 1e-6:
+            planner_status(t, 'goal_collision', 3)
         if abs(t - 3.0) < 1e-6:
-            planner_status(t, 'start_collision', 5)
+            planner_status(t, 'start_collision', 4)
+        if abs(t - 3.5) < 1e-6:
+            planner_status(t, 'dynamics_infeasible', 5)
         if abs(t - 4.0) < 1e-6:
             planner_status(t, 'none', 5)
 
@@ -361,9 +366,14 @@ def test_run_logger_fixed_budget(tmp_path):
     # 两次 `failure=="start_collision"` 的 planner_status 必须各计一次，成功那次不计。
     assert motion['start_collision_attempts'] == 2
     assert motion['planner_failed_attempts'] == 5
-    # 横向误差：odom 恒偏 0.3 m，路径在 y=0 ⇒ |e_y| = 0.3（投影到线段，不是最近点）。
+    assert motion['planner_failure_counts'] == {
+        'start_collision': 2, 'goal_collision': 1, 'dynamics_infeasible': 1,
+    }
     lat = motion['lateral_error_m']
     assert lat['definition_version'] == 'ground_lateral_ey_v1'
     assert lat['n'] > 10, lat
-    assert lat['max'] == pytest.approx(0.3, abs=0.02), lat
-    assert lat['p95'] == pytest.approx(0.3, abs=0.02), lat
+    assert lat['n_total'] == lat['n']
+    assert lat['sampled'] is True
+    assert 0.3 < lat['mean'] < 0.35
+    assert lat['max'] == pytest.approx(0.35)
+    assert lat['p95'] == pytest.approx(0.35)

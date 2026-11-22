@@ -90,8 +90,11 @@ def classify_acceptance_layers(result):
         and result.get('same_run_verified')
         and result.get('state_run_verified'))
     proposition = bool(result.get('expected_match'))
-    metrics_ok = (isinstance(result.get('shield_infeasible_rate'), (int, float))
-                  and isinstance(result.get('reset_failure_rate'), (int, float)))
+    rates = (result.get('shield_infeasible_rate'), result.get('reset_failure_rate'))
+    metrics_ok = all(
+        isinstance(rate, (int, float)) and not isinstance(rate, bool)
+        and 0.0 <= rate <= 1.0
+        for rate in rates)
     return {
         'layer_integrity': integrity,
         'layer_proposition': proposition,

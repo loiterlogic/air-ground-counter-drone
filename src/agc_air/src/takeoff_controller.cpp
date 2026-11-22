@@ -31,6 +31,7 @@ protected:
   {
     takeoff_altitude_m_ = declare_param_idempotent<double>("takeoff_altitude_m", 2.5);
     hover_tolerance_m_ = declare_param_idempotent<double>("hover_tolerance_m", 0.25);
+    release_at_hover_ = declare_param_idempotent<bool>("release_at_hover", false);
     rate_hz_ = declare_param_idempotent<double>("setpoint_rate_hz", 50.0);
     odom_timeout_s_ = declare_param_idempotent<double>("odom_timeout_s", 0.5);
     arm_after_n_ = declare_param_idempotent<int>("arm_after_setpoints", 50);
@@ -109,14 +110,19 @@ private:
       res->message = "控制权已移交";
       return;
     }
+    releaseControl();
+    res->success = true;
+    res->message = "已移交控制权给 trajectory_tracker";
+  }
+
+  void releaseControl()
+  {
     released_ = true;
     state_ = State::kReleased;   // 立即停止发 setpoint：跟踪器在下一拍接管（交接窗口 ≈ 一拍）
     // （交权顺序，见 ADR-0010）：先**销毁** setpoint / OCM 发布器（真正让出唯一发布者地位），
     // **再**在 active_controller 上显式指定 tracker —— tracker 据此推导唯一授权（**不**凭发布者计数）。
     offboard_->releaseSetpointPublishers();   // 真正让出唯一发布者地位（见该函数注释）
     publishActive("trajectory_tracker");
-    res->success = true;
-    res->message = "已移交控制权给 trajectory_tracker";
     RCLCPP_INFO(get_logger(), "release_control：控制权移交 trajectory_tracker");
   }
 
@@ -166,6 +172,7 @@ private:
       if (std::abs(pos.z() - (launch_point_.z() + takeoff_altitude_m_)) < hover_tolerance_m_) {
         state_ = State::kHover;
         RCLCPP_INFO(get_logger(), "起飞完成，悬停（相对地面 %.2f m）", pos.z() - launch_point_.z());
+        if (release_at_hover_) {releaseControl();}
       }
     } else if (state_ == State::kHover) {
       // 保持悬停（setpoint 已在上方按高度给出）
@@ -182,6 +189,7 @@ private:
 
   double takeoff_altitude_m_{2.5};
   double hover_tolerance_m_{0.25};
+  bool release_at_hover_{false};
   double rate_hz_{50.0};
   double odom_timeout_s_{0.5};
   int arm_after_n_{50};
