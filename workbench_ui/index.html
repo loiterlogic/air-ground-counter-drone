@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AGC 仿真工作台</title>
+  <link rel="stylesheet" href="/workbench.css">
+  <script src="/theme.js" defer></script>
+  <script src="/workbench.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="brand" aria-hidden="true">AGC</span>
+      <nav class="topbar-nav" aria-label="系统导航">
+        <a href="/" aria-current="page">仿真工作台</a>
+        <a href="/manuals">系统说明</a>
+      </nav>
+      <label class="sr-only" for="theme">配色</label>
+      <select id="theme" class="theme-picker">
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+        <option value="eye">护眼</option>
+      </select>
+    </div>
+  </header>
+  <main>
+    <h1 class="sr-only">AGC 仿真工作台</h1>
+    <p id="notice" class="notice" role="alert" hidden></p>
+    <div class="layout">
+      <section class="setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">运行配置</h2>
+        <form id="config">
+          <fieldset id="inputs" disabled>
+            <div class="field">
+              <label for="scene">场景预设</label>
+              <select id="scene" required></select>
+            </div>
+            <div class="field">
+              <label for="map">地图</label>
+              <select id="map" required></select>
+            </div>
+            <div class="field">
+              <label for="target-motion">目标运动规则</label>
+              <select id="target-motion" required></select>
+            </div>
+            <div class="field">
+              <label for="entities">实体组合</label>
+              <select id="entities" aria-describedby="entities-note" required></select>
+              <p id="entities-note" class="field-note" hidden></p>
+            </div>
+            <div class="field">
+              <label for="planner">路径规划算法</label>
+              <select id="planner" required></select>
+            </div>
+            <div class="field">
+              <label for="trajectory-tracker">轨迹跟踪算法</label>
+              <select id="trajectory-tracker" required></select>
+            </div>
+            <fieldset class="window-mode" aria-describedby="rviz-note mode-note">
+              <legend>Gazebo GUI</legend>
+              <div class="choices">
+                <label><input type="radio" name="mode" value="gui" checked><span>开启</span></label>
+                <label><input type="radio" name="mode" value="headless"><span>关闭</span></label>
+              </div>
+              <p id="rviz-note" class="field-note"></p>
+              <p id="mode-note" class="field-note" hidden>Headless 规模统计受等价验证约束。</p>
+            </fieldset>
+            <div class="launch-controls">
+              <p class="meta" id="defaults"></p>
+              <button class="primary" type="submit" id="start">开始仿真</button>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+
+      <div class="monitor">
+        <section class="task" aria-labelledby="task-heading">
+          <div class="section-bar">
+          <h2 id="task-heading">运行状态</h2>
+            <button type="button" class="secondary" id="stop" hidden>停止本次运行</button>
+          </div>
+          <div class="task-main" aria-live="polite">
+            <p id="stage" class="stage" data-tone="neutral">等待启动</p>
+            <p id="task-state" class="task-state" hidden></p>
+            <p id="task-reason" class="muted" hidden></p>
+          </div>
+          <ol class="lifecycle" aria-label="运行阶段">
+            <li data-phase="preparing">启动准备</li>
+            <li data-phase="executing">任务执行</li>
+            <li data-phase="archiving">收尾归档</li>
+          </ol>
+          <dl class="run-meta" id="run-meta" hidden></dl>
+        </section>
+
+        <section class="module-section" aria-labelledby="modules-heading">
+          <h2 id="modules-heading">模块诊断</h2>
+          <div class="modules">
+            <article data-module="map">
+              <h3>感知地图</h3><p class="algorithm"></p>
+              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            </article>
+            <article data-module="planner">
+              <h3>地面规划</h3><p class="algorithm"></p>
+              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            </article>
+            <article data-module="tracking">
+              <h3>地面跟踪与恢复</h3><p class="algorithm"></p>
+              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            </article>
+            <article data-module="safety">
+              <h3>地面安全层</h3><p class="algorithm"></p>
+              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="report" id="report" aria-labelledby="report-heading" hidden>
+          <div class="section-bar">
+            <h2 id="report-heading">本次报告</h2>
+            <button type="button" class="primary" id="generate">生成本次报告</button>
+            <a class="secondary" id="download" hidden>下载 Markdown</a>
+          </div>
+          <p id="report-state" class="muted" aria-live="polite"></p>
+          <dl class="metrics" id="metrics" hidden></dl>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

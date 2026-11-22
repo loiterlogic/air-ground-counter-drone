@@ -16,6 +16,7 @@
 """
 
 import argparse
+import math
 import os
 import sys
 
@@ -25,27 +26,20 @@ import common          # noqa: E402
 import doctor          # noqa: E402
 
 
-def _world_maps():
-    """可用地图名——取自 `agc_sim/launch/world_map.py` 的**单一清单**（ADR-0007）。
-
- 为什么不在本文件里自持白名单：`MAP_GEOMETRY_FILES` 是地图登记的唯一家（核查 (m) 守着
- "消费方不得各写一份文件名表"）。此前这里写死 `('yard','open_field','minimal')`，
- 每加一张图都要改两处，且漂移不会被任何断言抓到（ADR-0037 起 dense_map 暴露了这一点）。
- 解析失败时**退回**旧白名单并如实报错，不静默放行任意字符串。
-    """
+def world_map_catalog(*, grouped=False):
+    """从地图登记读取所有地图和缺省值，工作台同时读取用途分组。"""
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     path = os.path.join(root, 'src', 'agc_sim', 'launch', 'world_map.py')
-    try:
-        spec = importlib.util.spec_from_file_location('_world_map_registry', path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        names = list(mod.WORLD_MAPS)
-        if names:
-            return names
-    except Exception:  # noqa: BLE001
-        pass
-    return ['minimal', 'yard', 'open_field']
+    spec = importlib.util.spec_from_file_location('_world_map_registry', path)
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    maps = registry.WORLD_MAP_GROUPS if grouped else list(registry.WORLD_MAPS)
+    return maps, registry.DEFAULT_WORLD_MAP
+
+
+def _world_maps():
+    return world_map_catalog()[0]
 
 
 # --------------------------------------------------------------------------------------
@@ -124,6 +118,18 @@ def cmd_start(args):
     if wmap and wmap not in _available:
         return common.fail('未知地图：%s' % wmap, ['可用：%s' % ' | '.join(_available)])
     scene = (args.scene or '').strip() or common.DEFAULT_SCENE
+    entities = (getattr(args, 'entities', '') or '').strip() or 'all'
+    motion = (getattr(args, 'target_motion', '') or '').strip()
+    planner = (getattr(args, 'planner', '') or '').strip()
+    tracker = (getattr(args, 'trajectory_tracker', '') or '').strip()
+    if entities not in ('target', 'air', 'all'):
+        return common.fail('未知实体组合：%s' % entities, ['可用：target | air | all'])
+    if motion and motion not in ('static', 'linear', 'maneuver', 'epicycle', 'irregular'):
+        return common.fail('未知目标运动规则：%s' % motion)
+    if planner not in ('', 'hybrid_astar') or tracker not in ('', 'onboard'):
+        return common.fail('未知地面导航算法', ['可用：hybrid_astar | onboard'])
+    if backend == 'lightweight' and (entities != 'all' or motion):
+        return common.fail('实体子集与显式目标运动需要 full 后端')
     # GUI 渲染后端（ADR-0021(d)）：空 → auto。取值校验交给 gui_render_backend 模块的
     # 配置文件（它 raise ValueError），此处只做早失败，避免把非法值传到 launch 才炸。
     gui_render_backend = (args.gui_render_backend or '').strip() or 'auto'
@@ -137,6 +143,10 @@ def cmd_start(args):
         'backend': backend,
         'map': wmap,
         'scene': scene,
+        'entities': entities,
+        'target_motion': motion,
+        'planner': planner,
+        'trajectory_tracker': tracker,
         'duration': (args.duration or '').strip() or None,
         'gui_render_backend': gui_render_backend,
         'ready_timeout_s': 180.0,
@@ -166,6 +176,8 @@ def cmd_start(args):
         elif e.startswith('follow-timeout:'):
             opts['follow_timeout_s'] = float(e.split(':', 1)[1])
         elif e == 'escape':
+            if motion:
+                return common.fail('--escape 和 --target-motion 只能指定一个')
             # 目标逃逸：只由显式参数触发，默认 static 语义不变。
             # `target_motion:=epicycle` 走 ADR-0031 的漂移轨道（参数由
             # composition.apply_target_motion_override 配置文件补齐 radius_m=1.8 等）；
@@ -178,20 +190,21 @@ def cmd_start(args):
             opts['extra'].append(e)
     if opts['duration']:
         try:
-            float(opts['duration'])
+            duration = float(opts['duration'])
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError
         except ValueError:
-            return common.fail('--duration 需要秒数：%r' % opts['duration'],
+            return common.fail('--duration 需要有限的正秒数：%r' % opts['duration'],
                                ['例：./run_demo.sh --duration 120'])
 
     # 横幅：**必须**如实打出观测指向臂（实际由场景覆盖决定，不是 CLI 传入）
     print('=' * 74)
-    print('[run_demo] AGC 一键演示 · 后端=%s 地图=%s 场景=%s 形态=%s'
-          % (backend, wmap or '(场景登记)', scene,
+    print('[run_demo] AGC · 后端=%s 地图=%s 配置=%s 实体=%s 形态=%s'
+          % (backend, wmap or '(场景登记)', scene, entities,
              'headless' if opts['headless'] else 'GUI'))
     print('[run_demo] 形态口径：headless = gz 无渲染客户端（-s）；RViz 语义层两种形态都起（固定）')
-    print('[run_demo] 观测指向臂：observe_yaw_mode=%s（场景覆盖值：机头对准 /agc/targets 感知航迹）'
-          % common.DEFAULT_OBSERVE_YAW_MODE)
-    print('[run_demo]   **非** oracle 臂（不读 /agc/gt/*）；目标测量由 gt_adapter 直取真值')
+    if backend == 'full' and entities != 'target':
+        print('[run_demo] 观测偏航由运行配置决定，生效值写入 scene_manifest.json')
     print('[run_demo] 停止：Ctrl-C 或另一个终端 ./run_demo.sh stop')
     print('=' * 74, flush=True)
 
@@ -230,6 +243,10 @@ def main(argv=None):
     p.add_argument('--scene', default='')
     p.add_argument('--duration', default='')
     p.add_argument('--backend', default='')
+    p.add_argument('--entities', default='')
+    p.add_argument('--target-motion', default='')
+    p.add_argument('--planner', default='')
+    p.add_argument('--trajectory-tracker', default='')
     p.add_argument('--gui-render-backend', default='')
     p.add_argument('--argv', default='')
     p.add_argument('extra', nargs='*')

@@ -15,15 +15,21 @@
 """
 
 import os
+import sys
 
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, SetLaunchConfiguration,
+)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scene_spawn import load_ground_car_z  # noqa: E402
 
 
 def generate_launch_description():
@@ -34,6 +40,12 @@ def generate_launch_description():
     world_file = os.path.join(sim_share, 'worlds', 'agc_world.sdf')
     default_params = os.path.join(task_share, 'config', 'skeleton.yaml')
 
+    def _resolve_car_height(context):
+        height = load_ground_car_z(
+            sim_share, LaunchConfiguration('world_map').perform(context),
+            override=LaunchConfiguration('car_z').perform(context).strip())
+        return [SetLaunchConfiguration('car_z', str(height))]
+
     world_bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(sim_share, 'launch', 'world_bringup.launch.py')),
@@ -42,11 +54,9 @@ def generate_launch_description():
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             # 按障碍轴选择世界（none 生成不含任何障碍的世界）
             'world_obstacles': LaunchConfiguration('world_obstacles'),
-            # 按地图选择配置文件（minimal | yard | open_field）
+            # 按地图选择配置文件。
             'world_map': LaunchConfiguration('world_map'),
-            # F1：世界 spawn 由**出生布局配置文件**派生后经 w6 透传。
-            # 缺省 'auto' = 不覆盖 world_bringup 自己的 car.yaml / target.yaml 缺省
-            # （即 standalone 行为不变）；w6 会显式传入**与复位同值**的坐标。
+            # 主入口传入出生布局。车高在本层验证后同时用于生成和复位。
             'car_x': LaunchConfiguration('car_x'),
             'car_y': LaunchConfiguration('car_y'),
             'car_z': LaunchConfiguration('car_z'),
@@ -110,6 +120,7 @@ def generate_launch_description():
              # 密障碍地图（dense_map，数百个）实体上线需 90 s+，默认 60 次 × 1 s
              # 必然失败；两个上界都要放大（它们取先到者）。
              parameters=common + [{
+                 'car_z': ParameterValue(LaunchConfiguration('car_z'), value_type=float),
                  'startup_reset_max_attempts': ParameterValue(
                      LaunchConfiguration('startup_reset_max_attempts'), value_type=int),
                  'startup_reset_timeout_s': ParameterValue(
@@ -160,15 +171,13 @@ def generate_launch_description():
         description='障碍轴世界生成：static | none（由上层按场景轴传入）'))
     # 地图（配置文件选择）；缺省 minimal = 既有行为。
     ld.add_action(DeclareLaunchArgument(
-        'world_map', default_value='minimal',
-        description='地图（几何来源选择）：minimal（默认）| yard | open_field（由上层传入）'))
-    # F1：出生布局透传口。缺省 **'auto'** = 不改 world_bringup 的缺省
-    # （car.yaml / target.yaml 的值）→ standalone 行为逐字不变；main.launch.py 显式传入
-    # 布局配置文件派生值（或场景覆盖值），两侧（世界 spawn / 复位）同源。
+        'world_map', default_value='',
+        description='地图几何，留空时使用地图登记默认项'))
+    # 出生布局透传口，auto 从仿真包配置与地表派生。
     for _arg, _desc in (
             ('car_x', '车 spawn x（world ENU，m；auto=用 agc_sim car.yaml 缺省）'),
             ('car_y', '车 spawn y（world ENU，m；auto=用 agc_sim car.yaml 缺省）'),
-            ('car_z', '车 spawn z（轮触地，m；auto=用 agc_sim car.yaml 缺省）'),
+            ('car_z', '车生成和复位 z（m；auto=按地图支承面和车轮派生）'),
             ('car_yaw', '车 spawn yaw（rad；auto=用 agc_sim car.yaml 缺省）'),
             ('target_x', '目标 spawn x（world ENU，m；auto=用 agc_sim target.yaml 缺省）'),
             ('target_y', '目标 spawn y（world ENU，m；auto=用 agc_sim target.yaml 缺省）'),
@@ -190,6 +199,7 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'world_file', default_value=world_file,
         description='世界模型文件路径（run_logger 记 sha256；缺省 = agc_world.sdf）'))
+    ld.add_action(OpaqueFunction(function=_resolve_car_height))
     ld.add_action(world_bringup)
     ld.add_action(perception)
     ld.add_action(ground_bringup)

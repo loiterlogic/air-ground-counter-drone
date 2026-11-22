@@ -43,6 +43,7 @@ GROUND_LAUNCH = ROOT / 'src' / 'agc_ground' / 'launch' / 'ground_bringup.launch.
 # 5.2.2 批次：登记「已删除」的退役物路径（相对 ROOT）
 # --------------------------------------------------------------------------------------
 DELETED_PATHS = (
+    '.coordination',  # ADR-0059
     'src/agc_perception/src/air_perception.cpp',
     'src/agc_perception/config/perception_sensors.yaml',
     'src/agc_perception/config/perception_sensors_dropout.yaml',
@@ -237,7 +238,7 @@ def test_manifest_keeps_sensors_file_key_with_fixed_value():
 
     obstacles = ROOT / 'src' / 'agc_perception' / 'config' / 'obstacles_none.yaml'
     info = {
-        'scene': 's01_static_none_nominal_track', 'seed': 0,
+        'scene': 'custom', 'seed': 0,
         'axes': {}, 'entries': {}, 'sc': {}, 'support_status': {},
         'world_obstacles': 'none', 'obstacles_file_name': 'obstacles_none.yaml',
         'obstacles_file': str(obstacles), 'world_file': 'world.sdf',

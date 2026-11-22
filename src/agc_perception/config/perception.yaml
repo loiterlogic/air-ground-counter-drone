@@ -85,17 +85,12 @@ map_adapter:
     world_frame: "world"
     rate_hz: 2.0
     map_topic: "/agc/map"
-    # ---- 本车排除（ADR-0058）----
-    # 下视相机把地面车自身轮廓也分割成障碍，写进 `/agc/map` 后规划器 `start_collision`、
-    # 安全层 `corridor d=0.000 < emergency`，车被钉死。这里按车体 footprint 清成**未知**
-    # （不是自由：车体轮廓不可信 ≠ 确认自由）。
+    # ADR-0063：按专用标签保留实际车体内的自车遮挡来源。
     self_filter_enabled: true
     self_filter_odom_topic: "/agc/ground/odom"
     # 车体半长 / 半宽与 `agc_sim` 碰撞盒、安全层 footprint 同源。
     self_filter_half_length_m: 0.5037
     self_filter_half_width_m: 0.28545
-    # 覆盖分割边缘抖动与位姿插值误差（33 m 画幅下实测轮廓比几何盒大约 0.15–0.3 m）。
-    self_filter_margin_m: 0.35
     # 位姿过旧即**不排除**：用旧位姿挖洞会挖掉真实障碍（安全方向必须 fail-closed）。
     self_filter_odom_max_age_s: 0.5
     # `dynamic_max_age_s` / `obstacles_file` 已随静态先验与动态轨集合退役（ADR-0035 (b)）：
@@ -118,7 +113,7 @@ map_adapter:
     # （实测 42 个障碍 0 个能拍全、38 个在视场外）。改为累积"这格被反复观测为占据"的证据：
     #   * 观测到的格 +hit；本帧未观测的格缓慢 −miss（不清零，容忍画幅边缘切掉）
     #   * 只有累积置信度 ≥ occupied_threshold 才画成 occupied ⇒ 单帧毛刺画不出来
-    # p_hit/p_miss 沿用 ego-planner 工程经验（plan_env/src/grid_map.cpp）。
+    # p_hit/p_miss 由本仓按概率含义推导（见 log_odds_grid.hpp 的 LogOddsParams）。
     # occupied_threshold=0.60：从 p_init=0.30 起步需约 2 次连续命中才跨过。
     log_odds_p_hit: 0.70
     # **2026-11-09 修正**：此处曾写 0.35，而头文件默认值与设计推导都是 0.25 ——
@@ -170,8 +165,8 @@ map_adapter:
     # 规划层安全膨胀（**米**，不是格）。与 agc_ground/config/costmap.yaml 的
     # robot_radius: 0.6 / inflation_radius: 1.0 同值 —— 两个消费者对"车多大、让多远"
     # 必须同口径，否则规划与安全层的净空不一致。
-    # **为什么不用格数**：参照实现里 ego-planner 的 inf_step = ceil(0.099/0.1) = 1 格
-    # 是**分辨率绑定**的；换到 0.5 m 就静默变成 0.5 m 余量（2.5 倍设计意图）。
+    # **为什么不用格数**：按格数算膨胀是**分辨率绑定**的（ceil(0.099/0.1)=1 格）；
+    # 换到 0.5 m 就静默变成 0.5 m 余量（2.5 倍设计意图）。
     # Nav2 的 computeCost(distance) 才是与分辨率无关的写法，本仓按它做。
     # ---- 规划风险图（ADR-0041，temp.md 方向四 C）----
     # `/agc/map` 不再输出"裸占据"，而是**风险分档**：几何占据 + 米制安全膨胀
@@ -270,7 +265,7 @@ map_adapter:
     # 只有"障碍点"观测时，地图**只能单调生长**：旧形状永不擦除，物体移动/视角变化
     # 留下的残影永久驻留 —— 这正是"障碍面积只增不减、形状一直在变"的根因。
     # 有了相机地面投影，就能对「相机 → 障碍近边」的射线途经格打**真实负证据**（observeMiss）。
-    # 参照 ego-planner plan_env/src/raycast.cpp（同思路，本仓降到 2D）。
+    # 射线途经格记负证据，本仓在 2D 栅格上实现（见 LogOddsParams::carveRay）。
     #
     # carve_enabled=false 仅用于对照（关闭后地图退回"只增不减"的旧行为）。
     carve_enabled: true

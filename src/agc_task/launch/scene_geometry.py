@@ -18,12 +18,12 @@ import os
 import yaml
 
 # 静态障碍 + 作业区几何的**配置文件**（位于 agc_sim share 的 config/ 下）。
-GEOMETRY_FILE = 'world_geometry.yaml'
+GEOMETRY_FILE = os.path.join('maps', 'empty_field.yaml')
 
 # 配置文件按**地图**分文件。**单一清单**在 `agc_sim/launch/world_map.py`（随包安装到
 # `share/agc_sim/launch`，与 `world_bringup.launch.py` 同目录）。本模块经 `sim_share` 解析后
 # import 该模块，**不再自持第二份文件名表**。
-DEFAULT_WORLD_MAP = 'minimal'
+DEFAULT_WORLD_MAP = 'empty_field'
 
 # 源码树定位（未 source 安装环境时的回退）：本文件位于 `src/agc_task/launch/`，
 # 同级 `src/agc_sim/launch/world_map.py` 即源码副本（与安装副本同一符号链接目标）。
@@ -60,12 +60,12 @@ def world_map_module(sim_share=None):
 
 
 def resolve_world_map(world_map, sim_share=None):
-    """校验并规范化 `world_map`；未知值**拒绝运行**（不静默回退 minimal）。"""
+    """校验并规范化 `world_map`，未知值拒绝运行。"""
     return world_map_module(sim_share).resolve(world_map)
 
 
 def geometry_path(sim_share, world_map=DEFAULT_WORLD_MAP):
-    """按地图解析几何源文件的绝对路径。`minimal` → `config/world_geometry.yaml`。"""
+    """按地图解析几何源文件的绝对路径。"""
     return world_map_module(sim_share).geometry_path(sim_share, world_map)
 
 

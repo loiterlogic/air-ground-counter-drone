@@ -5,6 +5,8 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -44,8 +46,12 @@ public:
   }
   int getInt(const std::string & name, int default_value) override
   {
-    return static_cast<int>(
-      value(name, rclcpp::ParameterValue(static_cast<std::int64_t>(default_value))).get<std::int64_t>());
+    const auto parameter = value(name, rclcpp::ParameterValue(static_cast<std::int64_t>(default_value)));
+    const auto integer = parameter.get<std::int64_t>();
+    if (integer < std::numeric_limits<int>::min() || integer > std::numeric_limits<int>::max()) {
+      throw std::out_of_range("整数参数超出 int 范围: " + prefix_ + name);
+    }
+    return static_cast<int>(integer);
   }
   bool getBool(const std::string & name, bool default_value) override
   {

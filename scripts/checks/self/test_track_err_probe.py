@@ -41,7 +41,7 @@ FROZEN_9 = {
 # 新增消息登记表（**加消息必须在这里登记**，否则与"误加"无法区分）。
 #   ObstacleFootprintArray —— 2026-11-08，足迹点（ADR-0041）
 #   PerceptionCellMeta     —— 2026-11-11，逐格元数据（ADR-0042）
-ADDED_MESSAGES = {'ObstacleFootprintArray', 'PerceptionCellMeta'}
+ADDED_MESSAGES = {'ObstacleFootprintArray', 'PerceptionCellMeta', 'GroundMapSnapshot'}
 
 
 def _text(p):

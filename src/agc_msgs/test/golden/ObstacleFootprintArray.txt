@@ -83,3 +83,9 @@ geometry_msgs/Point observer_origin
 	float64 x
 	float64 y
 	float64 z
+
+# 同一观测帧中由独立标签识别的自车遮挡点（world，ADR-0063）。
+geometry_msgs/Point[] self_occlusion_points
+	float64 x
+	float64 y
+	float64 z

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <limits>
@@ -26,6 +27,7 @@
 
 #include <agc_msgs/msg/obstacle_track_array.hpp>
 #include <agc_msgs/msg/obstacle_footprint_array.hpp>
+#include <agc_msgs/msg/ground_map_snapshot.hpp>
 #include <agc_msgs/msg/perception_cell_meta.hpp>
 
 #include "agc_perception/camera_geometry.hpp"
@@ -153,20 +155,13 @@ public:
     risk_cost_scaling_ = declare_parameter<double>("risk_cost_scaling", 3.0);
     inflation_robot_radius_m_ = declare_parameter<double>("inflation_robot_radius_m", 0.6);
     inflation_radius_m_ = declare_parameter<double>("inflation_radius_m", 1.0);
-    // ---- 本车排除（ADR-0058）----
-    // 下视相机在 12 m 高度、33 m 画幅上把**地面车自己**的 1.0×0.57 m 轮廓也分割成障碍，
-    // 写进 `/agc/map` 后：规划器 `start_collision`、安全层 `corridor d=0.000 < emergency`，
-    // 车被钉在原地直到 TIMEOUT（实测单 run 内 2146 拍 start_collision、位置恒定）。
-    // 排除点选在**证据快照之后**：逐点证据与实例层两条来源都已并入，一处覆盖两者。
+    // 自车标签与当前车体内的格同时成立时才发布遮挡证据（ADR-0063）。
     self_filter_enabled_ = declare_parameter<bool>("self_filter_enabled", true);
     self_filter_odom_topic_ = declare_parameter<std::string>(
       "self_filter_odom_topic", "/agc/ground/odom");
     // 车体半长 / 半宽（与 `agc_sim` 碰撞盒、安全层 footprint 同源）。
     self_filter_half_length_m_ = declare_parameter<double>("self_filter_half_length_m", 0.5037);
     self_filter_half_width_m_ = declare_parameter<double>("self_filter_half_width_m", 0.28545);
-    // 外扩：覆盖分割边缘抖动与位姿插值误差。取一个格宽（0.5 m）不够——
-    // 实测车的分割轮廓比几何盒大 1–2 像素（33 m 画幅下约 0.15–0.3 m），故取 0.35。
-    self_filter_margin_m_ = declare_parameter<double>("self_filter_margin_m", 0.35);
     // 位姿最大允许年龄（s）：超过即**不排除**（宁可把车当障碍，也不能用旧位姿挖错地方）。
     self_filter_odom_max_age_s_ = declare_parameter<double>(
       "self_filter_odom_max_age_s", 0.5);
@@ -189,7 +184,7 @@ public:
     // 同帧碎片在栅格层天然合并（落在同一个连通证据里），不需要物体级打包；
     // 留一个没有消费者的参数等于留一个"顺手接回来"的入口。
     // ---- log-odds 增量累积参数----
-    // p_hit=0.70 / p_miss=0.35 沿用 ego-planner 的工程经验（plan_env/src/grid_map.cpp）。
+    // p_hit=0.70：一次命中即相当可信；p_miss 见 LogOddsParams 的推导（0.25）。
     // occupied 门限 0.60：从 p_init=0.30 起步，需约 2 次连续命中才跨过 ⇒ 单帧毛刺画不出来。
     log_odds_p_hit_ = declare_parameter<double>("log_odds_p_hit", 0.70);
     log_odds_p_miss_ = declare_parameter<double>("log_odds_p_miss", 0.25);
@@ -277,19 +272,24 @@ public:
     // 内参是相机自己报的，换机型/改分辨率自动跟随。
     cam_info_topic_ = declare_parameter<std::string>(
       "cam_info_topic", "/agc/air/nadir/seg/camera_info");
-    // 本车位姿：**只用于把车自身从地图里排除**，不参与任何几何派生（ADR-0058）。
+    // 本车位姿用于核验语义自车观测是否落在当前车体内（ADR-0063）。
     if (self_filter_enabled_) {
+      ground_map_pub_ = create_publisher<agc_msgs::msg::GroundMapSnapshot>(
+        map_topic_ + "/ground_snapshot", latched);
       sub_self_odom_ = create_subscription<nav_msgs::msg::Odometry>(
         self_filter_odom_topic_, rclcpp::QoS(20),
         [this](nav_msgs::msg::Odometry::SharedPtr m) {
           self_x_ = m->pose.pose.position.x;
           self_y_ = m->pose.pose.position.y;
           const auto & q = m->pose.pose.orientation;
+          const double q_norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
           self_yaw_ = std::atan2(
             2.0 * (q.w * q.z + q.x * q.y),
             1.0 - 2.0 * (q.y * q.y + q.z * q.z));
           self_stamp_ = rclcpp::Time(m->header.stamp);
-          have_self_ = true;
+          have_self_ = m->header.frame_id == world_frame_ && self_stamp_.nanoseconds() > 0 &&
+            std::isfinite(self_x_) && std::isfinite(self_y_) && std::isfinite(self_yaw_) &&
+            std::fabs(q_norm - 1.0) <= 1e-2;
         });
     }
     sub_cam_info_ = create_subscription<sensor_msgs::msg::CameraInfo>(
@@ -397,6 +397,8 @@ private:
   // 不给"哪里确定是空的"；负证据仍来自射线穿透。
   void onFootprints(const agc_msgs::msg::ObstacleFootprintArray & msg)
   {
+    self_observed_cells_.clear();
+    self_observation_stamp_ = rclcpp::Time(msg.header.stamp);
     have_source_ = true;
     last_source_s_ = now().seconds();
     // 帧率（指数滑动平均）：供"空窗 3 秒"换算成帧数用。
@@ -460,6 +462,7 @@ private:
       accum_.markStale(frame_idx_, stale_after_frames());
       // **不 rebuild**：证据更新拍不推进迟滞状态（见本函数末尾说明）。
       ++evidence_frames_;
+      refreshGroundSnapshot();
       return;
     }
 
@@ -555,22 +558,35 @@ private:
     const bool have_cov = msg.point_cov_xx.size() == n_pts_msg &&
       msg.point_cov_xy.size() == n_pts_msg && msg.point_cov_yy.size() == n_pts_msg;
     if (have_cov) {++frames_with_cov_;}
-    // 第一段：逐点落格 + 累加本帧点数与 z 极值（**不记账**）。过滤口径不变。
-    for (size_t pi = 0; pi < n_pts_msg; ++pi) {
-      const auto & p = msg.points[pi];
+    const auto add_point = [&](const geometry_msgs::msg::Point & p, double sigma_m, bool self) {
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {return;}
       // 只接受**可信测量范围内**的点（与 carve 同口径）。
       // 超出它，单个像素对应的地面尺寸已大于格宽，点的落位不可信。
       if (trusted_r > 0.0 &&
         std::hypot(p.x - cam_origin.x, p.y - cam_origin.y) > trusted_r)
       {
         ++hit_rejected;
-        continue;
+        return;
       }
       const int ix = agc_perception::worldToGrid(p.x, ox_, fres);
       const int iy = agc_perception::worldToGrid(p.y, oy_, fres);
-      if (ix < 0 || iy < 0 || ix >= width || iy >= height) {continue;}
-      ++hit_raw;
+      if (ix < 0 || iy < 0 || ix >= width || iy >= height) {return;}
       const size_t idx = static_cast<size_t>(iy) * width + ix;
+      if (self && self_filter_enabled_) {
+        if (!obstacle_mask_[idx] && msg.header.frame_id == world_frame_) {
+          self_observed_cells_.push_back(idx);
+        }
+        obstacle_mask_[idx] = 1;
+        return;
+      }
+      ++hit_raw;
+      accum_.addFramePoint(idx, p.z, sigma_m);
+      if (obstacle_mask_[idx]) {++hit_dup; return;}
+      obstacle_mask_[idx] = 1;
+      candidate_cells_.push_back(idx);
+    };
+    // 外部命中先登记，同一格同时收到外部观测时优先保留外部证据。
+    for (size_t pi = 0; pi < n_pts_msg; ++pi) {
       // 主方向 1σ：协方差最大特征值的平方根（见 `Cov2::sigmaMajor`）。
       // **-1 = 无该信息**，不是 0（0 会被读成"非常准"）。
       double sigma_m = -1.0;
@@ -581,10 +597,10 @@ private:
         c.yy = static_cast<double>(msg.point_cov_yy[pi]);
         sigma_m = c.sigmaMajor();
       }
-      accum_.addFramePoint(idx, p.z, sigma_m);
-      if (obstacle_mask_[idx]) {++hit_dup; continue;}   // 本帧该格已登记
-      obstacle_mask_[idx] = 1;                          // 同时供 carve 保护障碍格
-      candidate_cells_.push_back(idx);
+      add_point(msg.points[pi], sigma_m, false);
+    }
+    for (const auto & point : msg.self_occlusion_points) {
+      add_point(point, -1.0, true);
     }
     // 第二段：对**本帧被碰过的格**判一次空间支持（每格每帧只判一次）。
     for (size_t idx : candidate_cells_) {
@@ -651,7 +667,7 @@ private:
       std::fill(visible_mask_.begin(), visible_mask_.end(), static_cast<char>(0));
     }
     if (carve_enabled_) {
-      carveNegativeEvidence(msg.points, pose);
+      carveNegativeEvidence(msg.points, msg.self_occlusion_points, pose);
     }
     accum_.markStale(frame_idx_, stale_after_frames());
     // **视野外不衰减**（用户裁定）：只有本帧画幅覆盖的格才允许"时间流逝"
@@ -718,6 +734,15 @@ private:
     // 现在迟滞状态**按地图帧（发布拍）推进**，与 `perception_quality.py`
     // 按 `/agc/map` 帧统计稳定性的口径一致。
     ++evidence_frames_;
+    if (!pending_external_.empty()) {
+      const int factor = perception_geo_.factor;
+      const int coarse_width = perception_geo_.coarseWidth();
+      for (const size_t idx : candidate_cells_) {
+        const size_t coarse = (idx / width / factor) * coarse_width + idx % width / factor;
+        pending_external_[coarse] = true;
+      }
+    }
+    refreshGroundSnapshot();
   }
 
   // ---- 实例级累积（ADR-0041）----
@@ -813,45 +838,86 @@ private:
   //
   // **仍偏保守**：椭圆外接于矩形之外的部分（四个角）会被多算，但量级与矩形相当，
   // 且方向安全（只会高估、不会漏掉真实占据）。
-  // 把**本车车体所在格**从证据层清成未知（`-1`），返回清掉的格数。
-  //
-  // 为什么是未知而不是自由：这是"这格的车体轮廓不可信"，不是"这格确认自由"。
-  // 写 0 等于凭空给出负证据，会把车身后的真实障碍也擦掉。
-  //
-  // 为什么在证据快照之后：逐点证据与实例层两条来源此时都已并入 `fine`，
-  // 在派生之前清一次即可覆盖两者；放在更上游要改两处且容易漏。
-  long clearSelfFootprint(std::vector<int8_t> & fine, int width, int height)
+  void updateSelfOcclusion(std::vector<int8_t> & fine)
   {
-    if (!self_filter_enabled_ || !have_self_) {return 0;}
-    // 位姿过旧就不排除：用旧位姿挖洞会把真实障碍挖掉（安全方向必须 fail-closed）。
-    const double age = (now() - self_stamp_).seconds();
-    if (!(age >= 0.0 && age <= self_filter_odom_max_age_s_)) {return 0;}
-    const double hl = self_filter_half_length_m_ + self_filter_margin_m_;
-    const double hw = self_filter_half_width_m_ + self_filter_margin_m_;
-    // 车体外接圆半径决定格搜索范围（比逐格点判定便宜且不会漏格）。
-    const double r = std::hypot(hl, hw);
-    const int gx0 = std::max(0, static_cast<int>(std::floor((self_x_ - r - ox_) / res_)));
-    const int gx1 = std::min(
-      width - 1, static_cast<int>(std::ceil((self_x_ + r - ox_) / res_)));
-    const int gy0 = std::max(0, static_cast<int>(std::floor((self_y_ - r - oy_) / res_)));
-    const int gy1 = std::min(
-      height - 1, static_cast<int>(std::ceil((self_y_ + r - oy_) / res_)));
-    long cleared = 0;
-    for (int iy = gy0; iy <= gy1; ++iy) {
-      for (int ix = gx0; ix <= gx1; ++ix) {
-        const double px = ox_ + (static_cast<double>(ix) + 0.5) * res_;
-        const double py = oy_ + (static_cast<double>(iy) + 0.5) * res_;
-        if (!agc_perception::insideSelfFootprint(px, py, self_x_, self_y_, self_yaw_, hl, hw)) {
-          continue;
+    ground_snapshot_.coarse_indices.clear();
+    ground_snapshot_.self_masks.clear();
+    if (!have_self_ || self_observed_cells_.empty() ||
+      self_observation_stamp_.nanoseconds() <= 0) {return;}
+    const auto stamp = now();
+    const double age = (stamp - self_stamp_).seconds();
+    const double observation_age = (stamp - self_observation_stamp_).seconds();
+    if (!(age >= 0.0 && age <= self_filter_odom_max_age_s_ &&
+      observation_age >= 0.0 && observation_age <= self_filter_odom_max_age_s_)) {return;}
+    const auto candidates = agc_perception::markObservedSelfOcclusion(
+      fine, perception_geo_, self_observed_cells_, self_x_, self_y_, self_yaw_,
+      self_filter_half_length_m_, self_filter_half_width_m_);
+    ground_snapshot_.odom_stamp = self_stamp_;
+    ground_snapshot_.observation_stamp = self_observation_stamp_;
+    ground_snapshot_.half_length_m = self_filter_half_length_m_;
+    ground_snapshot_.half_width_m = self_filter_half_width_m_;
+    ground_snapshot_.fine_factor = static_cast<uint8_t>(perception_geo_.factor);
+    for (const auto & [index, mask] : candidates) {
+      ground_snapshot_.coarse_indices.push_back(index);
+      ground_snapshot_.self_masks.push_back(mask);
+    }
+  }
+
+  bool pendingExternalRisk(size_t index, const agc_perception::InflationParams & ip) const
+  {
+    if (pending_external_.empty()) {return false;}
+    const int width = perception_geo_.coarseWidth();
+    const int height = perception_geo_.coarseHeight();
+    const int x = static_cast<int>(index % width);
+    const int y = static_cast<int>(index / width);
+    const int radius = risk_enabled_ ?
+      static_cast<int>(std::ceil(std::max(ip.robot_radius_m, ip.inflation_radius_m) / res_)) : 0;
+    for (int ny = std::max(0, y - radius); ny <= std::min(height - 1, y + radius); ++ny) {
+      for (int nx = std::max(0, x - radius); nx <= std::min(width - 1, x + radius); ++nx) {
+        if (pending_external_[static_cast<size_t>(ny) * width + nx] &&
+          ((nx == x && ny == y) || agc_perception::classifyRisk(
+          std::hypot(nx - x, ny - y) * res_, ip) != agc_perception::PlanRisk::kFree))
+        {
+          return true;
         }
-        const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(width) +
-          static_cast<size_t>(ix);
-        if (idx >= fine.size() || fine[idx] == -1) {continue;}
-        fine[idx] = -1;
-        ++cleared;
       }
     }
-    return cleared;
+    return false;
+  }
+
+  void filterGroundSnapshot(const std::vector<int8_t> & map)
+  {
+    agc_perception::InflationParams ip;
+    ip.robot_radius_m = inflation_robot_radius_m_;
+    ip.inflation_radius_m = inflation_radius_m_;
+    size_t kept = 0;
+    for (size_t i = 0; i < ground_snapshot_.coarse_indices.size(); ++i) {
+      const auto index = ground_snapshot_.coarse_indices[i];
+      if (index >= map.size() || map[index] != -1 ||
+        (risk_enabled_ && (index >= risk_distances_.size() || agc_perception::classifyRisk(
+        risk_distances_[index], ip) != agc_perception::PlanRisk::kFree)) ||
+        pendingExternalRisk(index, ip))
+      {
+        continue;
+      }
+      ground_snapshot_.coarse_indices[kept] = index;
+      ground_snapshot_.self_masks[kept] = ground_snapshot_.self_masks[i];
+      ++kept;
+    }
+    ground_snapshot_.coarse_indices.resize(kept);
+    ground_snapshot_.self_masks.resize(kept);
+  }
+
+  void refreshGroundSnapshot()
+  {
+    if (!ground_map_pub_ || !geometry_ok_ || !grid_.valid || ground_snapshot_.map.data.empty()) {
+      return;
+    }
+    // 新观测只更新原图配套的自车证据。地图帧和占据迟滞仍由地图定时器推进。
+    self_refresh_fine_ = ground_base_fine_;
+    updateSelfOcclusion(self_refresh_fine_);
+    filterGroundSnapshot(ground_snapshot_.map.data);
+    ground_map_pub_->publish(ground_snapshot_);
   }
 
   void stampConfirmedInstances()
@@ -947,7 +1013,9 @@ private:
   // **不是障碍**（规划器可以走，直连兜底就是为此设的），只是不享受"已确认安全"的待遇。
   // 标成 free 等于对规划器承诺"这条路我确认过"，那是过度承诺。
   void carveNegativeEvidence(
-    const std::vector<geometry_msgs::msg::Point> & points, const agc_perception::CamPose & pose)
+    const std::vector<geometry_msgs::msg::Point> & points,
+    const std::vector<geometry_msgs::msg::Point> & self_points,
+    const agc_perception::CamPose & pose)
   {
     // 画幅必须有效才能算边界；内参未到时**只做障碍方向的射线**（退化为旧行为，
     // 不会误标自由）—— 宁可少标安全，也不要在不知道看多远时乱标。
@@ -1019,10 +1087,11 @@ private:
     // 而阴影长度对高度极敏感（`d_o·H/(H−h)` 在 h→H 时发散）。
     std::vector<std::vector<double>> bin_z(static_cast<size_t>(n_bins));
     const double two_pi = 2.0 * M_PI;
-    for (const auto & p : points) {
+    const auto add_occluder = [&](const geometry_msgs::msg::Point & p) {
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {return;}
       const double dx = p.x - cam_gx, dy = p.y - cam_gy;
       const double d2 = dx * dx + dy * dy;
-      if (!(d2 > 0.0)) {continue;}
+      if (!(d2 > 0.0)) {return;}
       double ang = std::atan2(dy, dx);
       if (ang < 0.0) {ang += two_pi;}
       int b = static_cast<int>(ang / two_pi * n_bins);
@@ -1035,7 +1104,9 @@ private:
         best_y[bi] = p.y;
         best_z[bi] = p.z;
       }
-    }
+    };
+    for (const auto & point : points) {add_occluder(point);}
+    for (const auto & point : self_points) {add_occluder(point);}
 
     long rays_hit = 0, rays_edge = 0, shadow_skipped = 0;
     // ---- 2. 每个箱射一条 ----
@@ -1270,7 +1341,16 @@ private:
   //   * 证据更新拍（感知回调）：只改累积层与诊断计数，**不生成快照、不推进迟滞**；
   //   * 地图拍（timer，`rate_hz`）：`rebuild` 生成快照 → 比较 → 必要时发布。
   // 迟滞状态**按地图帧推进**，与 `perception_quality.py` 按 `/agc/map` 帧统计稳定性的口径一致。
-  bool rebuild()
+  struct RiskRebuildStats
+  {
+    bool evaluated{false};
+    bool initialized{false};
+    bool field_rebuilt{false};
+    size_t occupied_added{0};
+    size_t occupied_removed{0};
+  };
+
+  bool rebuild(RiskRebuildStats * stats = nullptr)
   {
     const int width = static_cast<int>(std::lround(sx_ / res_));
     const int height = static_cast<int>(std::lround(sy_ / res_));
@@ -1286,16 +1366,16 @@ private:
     // 栅格内容**只来自累积层**（log-odds 证据）。静态先验 / 动态轨集合已随
     // ADR-0035 (b) 整体退役（它们曾只用于诊断计数，不再决定任何栅格内容，
     // 保留成员等于留一个"顺手接回来"的入口）。
+    ground_snapshot_.coarse_indices.clear();
+    ground_snapshot_.self_masks.clear();
     std::vector<int8_t> data;
     if (!accum_.empty() && perception_geo_.valid()) {
       // **地图帧推进**（ADR-0039 补正）：`min_hits_for_occupied` 的计数单位是地图帧，
       // 不是感知帧。这里（`rebuild` = 发布拍）与 `occupied_now_` 是同一个时钟，
       // 确认门槛的语义因此与对外 `/agc/map` 一致（2 Hz 下的"K 帧"真的是 K 次发布）。
       accum_.beginMapFrame(++map_frame_idx_);
-      // **复用缓冲的快照**：发布热路径不再每拍新建整张栅格（零分配）。
-      // 这里是**证据层**快照（0.25 m），不是对外地图。
-      const std::vector<int8_t> & snap = accum_.snapshotIntoBuffer();
-      std::vector<int8_t> fine(snap.begin(), snap.end());
+      auto & fine = evidence_msg_.data;
+      accum_.writeSnapshot(fine);
       // **发布值量化（deadband）**（用户裁定）：中间概率按 `publish_deadband`
       // 的步长量化后再比较/发布。否则任一格从 48 变 47 就让整图"变化"并重新发布。
       // 两端语义不受影响：0 / 100 / -1 原样保留（量化只作用于 1–99）。
@@ -1325,19 +1405,10 @@ private:
           if (idx < fine.size()) {fine[idx] = 100;}
         }
       }
-      // ---- 本车排除（ADR-0058）----
-      // 必须在**实例层并入之后、派生之前**：两条障碍来源此时都已写进 `fine`，
-      // 一处清理即可覆盖；清成未知而不是自由（车体轮廓不可信 ≠ 确认自由）。
-      self_filtered_cells_ = clearSelfFootprint(
-        fine, static_cast<int>(std::lround(sx_ / res_)),
-        static_cast<int>(std::lround(sy_ / res_)));
-      // 证据层快照**留到发布**（ADR-0042）：`fine` 是几何重建的权威表达，
-      // 评价必须能在它上面做，而不是永远只看 0.5 m 的派生结果。
-      // 拷贝到成员缓冲（不 move）：下面派生还要读它。
-      evidence_snapshot_ = fine;
+      if (ground_map_pub_) {ground_base_fine_ = fine;}
+      updateSelfOcclusion(fine);
       // **派生规划层**（ADR-0035）：max-pool + 保守四态合并，尺寸回到 0.5 m。
-      std::vector<int8_t> occupied_grid =
-        agc_perception::planningSnapshot(perception_geo_, fine);
+      data = agc_perception::planningSnapshot(perception_geo_, fine);
       // ---- 规划风险图（ADR-0041，temp.md 方向四 C）----
       //
       // `/agc/map` 不再输出"裸占据"，而是**风险分档**：几何占据 + 米制安全膨胀
@@ -1347,23 +1418,37 @@ private:
       //
       // **未知格必须保持 -1**：距离场只对有占据的图有意义；把未观测区按距离
       // 判成 free 是对规划器的过度承诺（与 ADR-0035 的三态纪律一致）。
-      data = occupied_grid;
-      if (risk_enabled_ && occupied_grid.size() == static_cast<size_t>(width) * height) {
-        std::vector<uint8_t> occupied_mask(occupied_grid.size(), 0);
-        for (size_t i = 0; i < occupied_grid.size(); ++i) {
-          occupied_mask[i] = (occupied_grid[i] >= 100) ? 1 : 0;
+      if (risk_enabled_ && data.size() == static_cast<size_t>(width) * height) {
+        const bool initialized = data.size() != risk_occupied_mask_.size();
+        size_t occupied_added = 0;
+        size_t occupied_removed = 0;
+        risk_occupied_mask_.resize(data.size());
+        for (size_t i = 0; i < data.size(); ++i) {
+          const uint8_t occupied = data[i] >= 100;
+          const uint8_t previous = risk_occupied_mask_[i];
+          occupied_added += occupied && !previous;
+          occupied_removed += !occupied && previous;
+          risk_occupied_mask_[i] = occupied;
         }
-        const std::vector<float> dist = agc_perception::distanceFieldMeters(
-          width, height, res_, occupied_mask);
+        // 地图几何在初始化后固定。未知与自由间的变化不影响到障碍的距离。
+        const bool field_rebuilt = initialized || occupied_added != 0 || occupied_removed != 0;
+        if (field_rebuilt) {
+          risk_distances_ = agc_perception::distanceFieldMeters(
+            width, height, res_, risk_occupied_mask_);
+        }
+        if (stats != nullptr) {
+          *stats = {true, initialized, field_rebuilt, occupied_added, occupied_removed};
+        }
         agc_perception::InflationParams ip;
         ip.robot_radius_m = inflation_robot_radius_m_;
         ip.inflation_radius_m = inflation_radius_m_;
         for (size_t i = 0; i < data.size(); ++i) {
-          const int8_t geom = occupied_grid[i];
+          const int8_t geom = data[i];
           if (geom < 0) {data[i] = -1; continue;}   // 未知保持未知
+          const float distance = risk_distances_[i];
           const agc_perception::PlanRisk r =
-            agc_perception::classifyRisk(dist[i], ip);
-          data[i] = agc_perception::riskToGridValue(r, dist[i], ip, risk_cost_scaling_);
+            agc_perception::classifyRisk(distance, ip);
+          data[i] = agc_perception::riskToGridValue(r, distance, ip, risk_cost_scaling_);
         }
       }
       if (data.size() != static_cast<size_t>(width) * height) {
@@ -1489,6 +1574,12 @@ private:
     msg.info.origin.orientation.w = 1.0;
     msg.data = grid_.data;
     pub_->publish(msg);
+    if (ground_map_pub_) {
+      ground_snapshot_.map = std::move(msg);
+      filterGroundSnapshot(ground_snapshot_.map.data);
+      ground_map_pub_->publish(ground_snapshot_);
+      pending_external_.assign(ground_snapshot_.map.data.size(), false);
+    }
     publishEvidenceLayer(stamp);
     publishCellMeta(stamp);
     if (grid_.hash != last_hash_) {
@@ -1511,8 +1602,8 @@ private:
   // 而那正是 temp.md 指出的口径错误（把 FP 记在膨胀头上）。
   void publishEvidenceLayer(const rclcpp::Time & stamp)
   {
-    if (evidence_snapshot_.empty() || !perception_geo_.valid()) {return;}
-    nav_msgs::msg::OccupancyGrid msg;
+    if (evidence_msg_.data.empty() || !perception_geo_.valid()) {return;}
+    auto & msg = evidence_msg_;
     msg.header.stamp = stamp;
     msg.header.frame_id = world_frame_;
     msg.info.resolution = perception_geo_.fine_resolution;
@@ -1522,7 +1613,6 @@ private:
     msg.info.origin.position.y = perception_geo_.fine_origin_y;
     msg.info.origin.position.z = 0.0;
     msg.info.origin.orientation.w = 1.0;
-    msg.data = evidence_snapshot_;
     evidence_pub_->publish(msg);
   }
 
@@ -1540,13 +1630,14 @@ private:
   // 那就又回到"表达不了 31%"的原点。
   void publishCellMeta(const rclcpp::Time & stamp)
   {
-    if (!perception_geo_.valid() || evidence_snapshot_.empty()) {return;}
+    const auto & evidence = evidence_msg_.data;
+    if (!perception_geo_.valid() || evidence.empty()) {return;}
     const int w = perception_geo_.fine_width;
     const int h = perception_geo_.fine_height;
     const size_t n = static_cast<size_t>(w) * h;
-    if (evidence_snapshot_.size() != n) {return;}
+    if (evidence.size() != n) {return;}
 
-    agc_msgs::msg::PerceptionCellMeta msg;
+    auto & msg = cell_meta_msg_;
     msg.header.stamp = stamp;
     msg.header.frame_id = world_frame_;
     msg.width = static_cast<uint32_t>(w);
@@ -1554,19 +1645,20 @@ private:
     msg.resolution = static_cast<float>(perception_geo_.fine_resolution);
     msg.origin_x = perception_geo_.fine_origin_x;
     msg.origin_y = perception_geo_.fine_origin_y;
-    msg.occupancy_ratio.assign(n, 0.0f);
-    msg.confidence.assign(n, 0.0f);
-    msg.last_seen_s.assign(n, -1.0f);
-    msg.source_instance_id.assign(n, -1);
-    msg.fully_visible.assign(n, 0);
+    msg.occupancy_ratio.resize(n);
+    msg.confidence.resize(n);
+    msg.last_seen_s.resize(n);
+    msg.source_instance_id.resize(n);
+    msg.fully_visible.resize(n);
+    msg.visible_instance_id.clear();
 
     // ---- A. 几何占据率：粗格内被占细格比例 ----
     // 这里直接对**证据层**逐格算"是否被占"，再用 `occupancyRatio` 在**规划层**聚合。
     // 注意 `occupancy_ratio` 数组是证据层尺寸，所以对证据层自己它就是 0/1；
     // 真正有信息量的是"这一格在它所属的 0.5 m 粗格里占了多少" —— 那才是
     // temp.md 要的"一个 0.5 m 格保存成占据比例 0.31"。
-    auto fine_occupied = [this](size_t idx) {
-        return evidence_snapshot_[idx] >= 100;
+    auto fine_occupied = [&evidence](size_t idx) {
+        return evidence[idx] >= 100;
       };
     const int f = std::max(1, perception_geo_.factor);
     std::vector<float> coarse_ratio;
@@ -1580,7 +1672,7 @@ private:
           // 该细格所属粗格的占据率（同一粗格内所有细格共享这个值）
           const int cx = x / f, cy = y / f;
           const size_t cidx = static_cast<size_t>(cy) * perception_geo_.coarseWidth() + cx;
-          if (cidx < coarse_ratio.size()) {msg.occupancy_ratio[idx] = coarse_ratio[cidx];}
+          msg.occupancy_ratio[idx] = cidx < coarse_ratio.size() ? coarse_ratio[cidx] : 0.0f;
         } else {
           msg.occupancy_ratio[idx] = fine_occupied(idx) ? 1.0f : 0.0f;
         }
@@ -1600,6 +1692,8 @@ private:
         if (lf >= 0 && observed_frame_hz_ > 0.0) {
           const double age_frames = static_cast<double>(accum_.currentFrame() - lf);
           msg.last_seen_s[idx] = static_cast<float>(age_frames / observed_frame_hz_);
+        } else {
+          msg.last_seen_s[idx] = -1.0f;
         }
         // ---- 完整可见 ----
         const bool vis = (visible_mask_.size() == n) && (visible_mask_[idx] != 0);
@@ -1639,8 +1733,18 @@ private:
     // `rebuild` 内含 `snapshot`，而 `snapshot` 推进 `occupied_now_`（迟滞记忆）。
     // 因此**迟滞状态按地图帧推进**：与 `perception_quality.py` 按 `/agc/map` 帧
     // 统计稳定性的口径一致，不会出现"内部 10 Hz 翻转、对外 2 Hz 只留一个状态"。
-    const bool changed = rebuild();
+    const auto started = std::chrono::steady_clock::now();
+    RiskRebuildStats risk;
+    const bool changed = rebuild(&risk);
+    const auto rebuilt = std::chrono::steady_clock::now();
     publishMap();
+    const auto published = std::chrono::steady_clock::now();
+    RCLCPP_DEBUG(get_logger(),
+      "map timing rebuild_ms=%.3f publish_ms=%.3f changed=%d risk_evaluated=%d "
+      "risk_initialized=%d distance_field_rebuilt=%d occupied_added=%zu occupied_removed=%zu",
+      (std::chrono::duration<double, std::milli>(rebuilt - started).count()),
+      (std::chrono::duration<double, std::milli>(published - rebuilt).count()), changed ? 1 : 0,
+      risk.evaluated, risk.initialized, risk.field_rebuilt, risk.occupied_added, risk.occupied_removed);
     if (changed) {++published_changes_;}
   }
 
@@ -1718,17 +1822,21 @@ private:
   // 本帧障碍格掩码（carve 时跳过，避免宽障碍被自己擦掉）。**复用同一块缓冲**。
   std::vector<char> obstacle_mask_;
 
-  // ---- 本车排除（ADR-0058）----
+  // 自车遮挡与风险图用同一发布快照绑定（ADR-0063）。
   bool self_filter_enabled_{true};
   std::string self_filter_odom_topic_;
   double self_filter_half_length_m_{0.5037};
   double self_filter_half_width_m_{0.28545};
-  double self_filter_margin_m_{0.35};
   double self_filter_odom_max_age_s_{0.5};
   double self_x_{0.0}, self_y_{0.0}, self_yaw_{0.0};
   bool have_self_{false};
   rclcpp::Time self_stamp_{0, 0, RCL_ROS_TIME};
-  long self_filtered_cells_{0};   // 诊断：本拍清掉多少格
+  rclcpp::Time self_observation_stamp_{0, 0, RCL_ROS_TIME};
+  std::vector<size_t> self_observed_cells_;
+  agc_msgs::msg::GroundMapSnapshot ground_snapshot_;
+  std::vector<int8_t> ground_base_fine_, self_refresh_fine_;
+  std::vector<bool> pending_external_;
+  rclcpp::Publisher<agc_msgs::msg::GroundMapSnapshot>::SharedPtr ground_map_pub_;
   // 本帧命中过的**唯一格索引**（去重结果，供诊断与后续复用）
   std::vector<size_t> hit_cells_;
   // 本帧被足迹点碰过的**候选格索引**（空间支持门槛的判据对象；复用缓冲，不每帧分配）
@@ -1776,6 +1884,8 @@ private:
   std::vector<size_t> instance_cells_;
   // ---- 规划风险图（ADR-0041）----
   bool risk_enabled_{true};
+  std::vector<uint8_t> risk_occupied_mask_;
+  std::vector<float> risk_distances_;
   double risk_cost_scaling_{3.0};
   // 逐点不确定度门控比例（ADR-0042）：σ > ratio×格宽 的点不进 hit 证据。0 = 关闭。
   double sigma_reject_ratio_{0.5};
@@ -1790,9 +1900,9 @@ private:
   double last_source_s_{0.0};                      // 最近一次收到感知源的时刻
   uint64_t update_seq_{0};                         // 单调更新序号（实质重建 +1；ADR-0007）
   Grid grid_;
-  // 证据层快照（ADR-0042）：`rebuild` 里由 `fine` 拷贝而来，供 `/agc/map/evidence`
-  // 发布。**不 move**：派生规划层还要读 `fine`。
-  std::vector<int8_t> evidence_snapshot_;
+  // 地图拍依序填充并发布消息，保留数组容量复用。
+  nav_msgs::msg::OccupancyGrid evidence_msg_;
+  agc_msgs::msg::PerceptionCellMeta cell_meta_msg_;
   // 本帧"完整可见"掩码（ADR-0042）：证据层尺寸，1 = 看得见。
   // 每帧开头清空，由 `carveNegativeEvidence` 沿射线填。
   std::vector<char> visible_mask_;

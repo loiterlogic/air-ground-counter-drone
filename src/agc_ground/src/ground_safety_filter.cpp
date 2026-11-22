@@ -17,33 +17,13 @@
 
 #include <agc_msgs/msg/agc_task_state.hpp>
 
+#include "agc_ground/ground_map_snapshot.hpp"
 #include "agc_ground/safety_policy.hpp"
-
-namespace
-{
-
-double yawFromQuat(const geometry_msgs::msg::Quaternion & q)
-{
-  return std::atan2(
-    2.0 * (q.w * q.z + q.x * q.y),
-    1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-}
-
-bool finiteQuat(const geometry_msgs::msg::Quaternion & q)
-{
-  if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) ||
-    !std::isfinite(q.w))
-  {
-    return false;
-  }
-  const double n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-  return std::fabs(n - 1.0) <= 1e-2;
-}
-
-}  // namespace
 
 class GroundSafetyFilter : public rclcpp::Node
 {
+  using GroundSnapshot = agc_ground::GroundMapSnapshotView::Snapshot;
+
 public:
   GroundSafetyFilter()
   : Node("ground_safety_filter")
@@ -126,6 +106,9 @@ public:
     sub_map_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       map_topic, rclcpp::QoS(1).transient_local().reliable(),
       [this](nav_msgs::msg::OccupancyGrid::SharedPtr m) {onMap(*m);});
+    sub_ground_snapshot_ = create_subscription<GroundSnapshot>(
+      map_topic + "/ground_snapshot", rclcpp::QoS(1).transient_local().reliable(),
+      [this](GroundSnapshot::ConstSharedPtr m) {ground_snapshot_ = m;});
     sub_map_valid_ = create_subscription<std_msgs::msg::Bool>(
       map_valid_topic, rclcpp::QoS(1).transient_local().reliable(),
       [this](std_msgs::msg::Bool::SharedPtr m) {map_valid_ = m->data; have_map_valid_ = true;});
@@ -134,7 +117,11 @@ public:
       [this](nav_msgs::msg::Odometry::SharedPtr m) {onOdom(*m);});
     sub_odom_valid_ = create_subscription<std_msgs::msg::Bool>(
       odom_valid_topic, 10,
-      [this](std_msgs::msg::Bool::SharedPtr m) {odom_valid_ = m->data; have_odom_valid_ = true;});
+      [this](std_msgs::msg::Bool::SharedPtr m) {
+        odom_valid_ = m->data;
+        have_odom_valid_ = true;
+        if (!odom_valid_) {ground_snapshot_.reset();}
+      });
     sub_state_ = create_subscription<agc_msgs::msg::AgcTaskState>(
       state_topic, 10,
       [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {onState(*m);});
@@ -172,7 +159,7 @@ private:
     odom_ = m;
     have_odom_ = true;
     odom_stamp_s_ = rclcpp::Time(m.header.stamp).seconds();
-    odom_finite_ = finiteQuat(m.pose.pose.orientation) &&
+    odom_finite_ = agc_ground::validGroundOrientation(m.pose.pose.orientation) &&
       std::isfinite(m.pose.pose.position.x) && std::isfinite(m.pose.pose.position.y);
   }
 
@@ -186,9 +173,10 @@ private:
   void tick()
   {
     const auto t0 = std::chrono::steady_clock::now();
+    const auto tick_stamp = now();
 
     agc_ground::SafetyInputs in;
-    in.now_s = now().seconds();
+    in.now_s = tick_stamp.seconds();
 
     in.has_command = have_cmd_;
     if (have_cmd_) {
@@ -211,7 +199,7 @@ private:
     if (have_odom_) {
       in.body.x = odom_.pose.pose.position.x;
       in.body.y = odom_.pose.pose.position.y;
-      in.body.yaw = yawFromQuat(odom_.pose.pose.orientation);
+      in.body.yaw = agc_ground::groundYaw(odom_.pose.pose.orientation);
       // ADR-0045：`odom_valid` 是必需输入。**未收到前按无效**（fail-closed）：
       // "odom 时间戳仍新"证明不了定位有效；有效标志是独立事实，生产者 30 Hz 发布，
       // 真值链正常时首个样本在 33 ms 内到达，不会因此永久停车。
@@ -237,6 +225,14 @@ private:
         in.map.width <= 0 || in.map.height <= 0)
       {
         in.map.data = nullptr;
+      }
+      if (in.map.data && in.map.frame_ok && in.has_body && in.body.valid && in.body.finite) {
+        const auto & params = policy_.params();
+        const agc_ground::GroundMapFootprint body{
+          in.body.x, in.body.y, in.body.yaw, params.footprint_half_length,
+          params.footprint_half_width, odom_.header.stamp, odom_.header.frame_id};
+        in.map.data = ground_map_view_.cells(
+          map_, ground_snapshot_.get(), body, tick_stamp.nanoseconds());
       }
     }
     // `/agc/map/valid=false` 才是"知识不新鲜"的权威判据；没收到过就按 null 处理（缺省 true），
@@ -310,6 +306,8 @@ private:
   std::chrono::steady_clock::time_point cmd_rx_mono_{};
 
   nav_msgs::msg::OccupancyGrid map_;
+  GroundSnapshot::ConstSharedPtr ground_snapshot_;
+  agc_ground::GroundMapSnapshotView ground_map_view_;
   bool have_map_{false}, map_frame_ok_{false};
   double map_stamp_s_{0.0};
 
@@ -328,6 +326,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr sub_cmd_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr sub_map_;
+  rclcpp::Subscription<GroundSnapshot>::SharedPtr sub_ground_snapshot_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_map_valid_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_odom_valid_;

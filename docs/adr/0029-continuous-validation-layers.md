@@ -22,7 +22,9 @@ accepted（2026-11-04）
 |---|---|---|---|---|
 | `scripts/run/run_smoke.py` | 离线冒烟 9 组 | 每次提交 | 否 | ~45 s |
 | `scripts/run/run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 | ~240 s |
-| `scripts/run/run_regression_matrix.py` | 回归矩阵 **4 格** | 里程碑 | 是 | ~520 s |
+| `scripts/run/run_regression_matrix.py` | 空地上静止、直线和圆周目标跟随 | 里程碑 | 是 | 按各组墙钟预算 |
+
+整链回归使用空地静态跟踪配置和两个短名预设 `capture_check`、`timeout_check`。矩阵直接选择目标运动规则；丢包配置为三组共用条件。[ADR-0062](0062-workbench-run-configuration.md#top)
 
 三者**不得互相替代**：headless 回归替代不了 GUI 验收；离线冒烟也证明不了整链能力。`run_demo.sh test` 委托给冒烟入口，不另维护第二套清单。
 
@@ -56,7 +58,13 @@ accepted（2026-11-04）
 <a id="gui"></a>
 ### (e) GUI 验收独立留证
 
-`scripts/demo/capture_run.py --scene <可达终态场景>` 取三张代表帧 + 连续帧 + `capture-manifest.json`（含 `run_exit`、帧数、skyband 判定）。**必须给可达终态的场景**：默认场景在 GUI 下偶发 `air_hover_timeout`，那时时间线无状态跳变，三张图取不到。固定俯视机位下「启动 / 跟踪」两图可能几乎相同——工具在 manifest 的 `notes` 里**如实标注**，不伪装成三张不同时刻。
+`scripts/demo/capture_run.py --scene <可达终态场景>` 取三张代表帧和连续帧，输出含 `run_exit`、帧数和 `skyband` 图像诊断的 `capture-manifest.json`。代表帧按时间线和画幅选择。场景需要能达到终态，默认场景在 GUI 下偶发 `air_hover_timeout` 时可能缺少状态跳变。取帧和时间窗缺项在 manifest 登记。
+
+`agc_world.sdf` 中的 `MinimalScene` 使用 50 m 正俯视机位，画面北朝上、东朝右，优先保证近处模型可辨认。水平视场显式设为 90°，与 Gazebo GUI 8 的渲染器默认值一致。俯视探针通过 `gz.msgs.GUICamera` 的 `pose` 请求调整显示相机，只在服务返回 `data: true` 后取帧。像素复现属于独立静态验证，需要核对实际相机位姿、视口大小、渲染后端和加载的世界，并记录稳定窗口内的帧序列。服务应答只证明请求被接受。[Gazebo GUI 8 配置解析](https://github.com/gazebosim/gz-gui/blob/gz-gui8/src/plugins/minimal_scene/MinimalScene.cc#L1442-L1459)
+
+俯视探针在收到应答后读取 `/gui/camera/pose`，取 2 s 窗口的最后一条样本。请求匹配容差为位置 0.01 m、姿态夹角 0.1°。`forced_topdown` 对应匹配为 `true`、可测但不匹配为 `false`、缺少有效回读为 `null`。`skyband` 是受地面覆盖、视口和背景影响的图像比例，只作诊断。
+
+真实 GUI 复验在静态 `sparse_map` 上两次确认 118 m 位姿，误差均为 0，平灰比例均为 0.1292。固定 831×952 视口下，用已知坐标平面标定板测得 90° 配置为 90.086°，60° 阳性对照为 60.056°。比较静态像素时，记录相机请求和实体到达事件。两者分别可使同位姿画面出现局部差异。[位姿与投影标定证据](../../experiments/gui-camera-pose-calibration/README.md#top)
 
 <a id="toolchain"></a>
 ### (f) toolchain pin 一致性进冒烟

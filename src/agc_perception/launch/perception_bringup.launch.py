@@ -41,19 +41,17 @@ from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import LaunchConfigurationEquals, LaunchConfigurationNotEquals
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def _reject_non_minimal_fallback(context, *args, **kwargs):
-    """**回退副本只支持 minimal**（规格「同步回退副本与核查」）。
+FALLBACK_WORLD_MAP = 'empty_field'
 
- standalone 直接起 `perception_bringup`（不经过 `composition` 派生）时，`map_file` /
- `obstacles_file` 用包内回退副本，它们只与 **minimal** 配置文件一致。若此时声明
- `world_map != minimal`，用回退几何跑「yard 场景」会得到「世界有墙、地图没有」——
- 显式拒绝（比静默用错几何好）。w6 路径按配置文件派生注入，不经本检查。
-    """
-    name = (LaunchConfiguration('world_map').perform(context) or 'minimal').strip()
+
+def _check_geometry_fallback(context, *args, **kwargs):
+    """包内回退副本只用于独立启动的空地。"""
+    name = (LaunchConfiguration('world_map').perform(context) or FALLBACK_WORLD_MAP).strip()
     map_file_ = LaunchConfiguration('map_file').perform(context)
     obstacles_file_ = LaunchConfiguration('obstacles_file').perform(context)
     share = get_package_share_directory('agc_perception')
@@ -61,11 +59,10 @@ def _reject_non_minimal_fallback(context, *args, **kwargs):
                 os.path.realpath(os.path.join(share, 'config', 'obstacles.yaml')))
     using_fallback = (os.path.realpath(map_file_) == fallback[0]
                       or os.path.realpath(obstacles_file_) == fallback[1])
-    if name != 'minimal' and using_fallback:
+    if name != FALLBACK_WORLD_MAP and using_fallback:
         raise RuntimeError(
             'perception_bringup: world_map=%s 但 map_file/obstacles_file 指向包内回退副本'
-            '（仅与 minimal 的几何文件一致）→ 拒绝运行。非 minimal 地图须由上层按单一几何来源派生注入'
-            '（见 composition.write_derived_*）。' % name)
+            '（几何对应 %s）。其他地图须由上层派生注入。' % (name, FALLBACK_WORLD_MAP))
     return []
 
 
@@ -85,6 +82,7 @@ def generate_launch_description():
 
     declared = [
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('entities', default_value='all', choices=['target', 'air', 'all']),
         # `target_source` 保留：gt_adapter 用它决定自己是否发布 `/agc/targets`。
         # air_fusion 已退役，故**唯一有效值**是 `gt_adapter`（其它值 = gt_adapter 不发布 → 无目标源）。
         DeclareLaunchArgument('target_source', default_value='gt_adapter',
@@ -95,8 +93,8 @@ def generate_launch_description():
                               description='地图几何文件（缺省 = 包内回退副本；由上层按单一几何来源派生注入）'),
         # 地图名。**回退副本只支持 minimal**——standalone 启动若声明非 minimal 地图
         # （且未显式给派生文件），必须显式报错（比静默用错几何好）。
-        DeclareLaunchArgument('world_map', default_value='minimal',
-                              description='地图名（minimal | yard | open_field）；'
+        DeclareLaunchArgument('world_map', default_value=FALLBACK_WORLD_MAP,
+                              description='地图名；'
                                           '回退副本仅支持 minimal，其余须由上层派生注入'),
         DeclareLaunchArgument('scenario_version', default_value='',
                               description='场景 / 源版本（由上层按场景轴选择；折入地图内容身份 hash）'),
@@ -109,12 +107,14 @@ def generate_launch_description():
         Node(package='agc_perception', executable='gt_bypass',
              name='gt_bypass', parameters=common, output='screen'),
         Node(package='agc_perception', executable='ground_odom_adapter',
-             name='ground_odom_adapter', parameters=common, output='screen'),
+             name='ground_odom_adapter', parameters=common, output='screen',
+             condition=LaunchConfigurationEquals('entities', 'all')),
     ]
 
     # ---- · 地图 ----
     map_node = Node(package='agc_perception', executable='map_adapter',
                     name='map_adapter',
+                    condition=LaunchConfigurationNotEquals('entities', 'target'),
                     parameters=common + [{'map_file': map_file,
                                           'obstacles_file': obstacles_file,
                                           # 障碍唯一来源 = 感知观测；该值只折入内容身份 hash，
@@ -129,20 +129,22 @@ def generate_launch_description():
     # 栅格在无障碍场景下仍为全 free；这是「完全替代静态先验」的既定行为，非静默回退。
     # 不新增 launch 参数、不由参数在「感知 / 静态先验」间二选一（无路线分支）。
     nadir_node = Node(package='agc_perception', executable='nadir_projection',
-                      name='nadir_projection', parameters=common, output='screen')
+                      name='nadir_projection', parameters=common, output='screen',
+                      condition=LaunchConfigurationNotEquals('entities', 'target'))
 
     # ---- 真值链：唯一发布者 gt_adapter ----
     # `air_fusion` 已于 退役；`air_perception`（agc/air/obs）及其无消费者的
     # 通道配置已于 一并删除。本链现在只剩 gt_adapter 一个节点。
     gt_node = Node(package='agc_perception', executable='gt_adapter',
                    name='gt_adapter',
+                   condition=LaunchConfigurationNotEquals('entities', 'target'),
                    parameters=common + [{'target_source': target_source}],
                    output='screen')
 
     ld = LaunchDescription()
     for a in declared:
         ld.add_action(a)
-    ld.add_action(OpaqueFunction(function=_reject_non_minimal_fallback))
+    ld.add_action(OpaqueFunction(function=_check_geometry_fallback))
     for n in shared_a:
         ld.add_action(n)
     ld.add_action(gt_node)

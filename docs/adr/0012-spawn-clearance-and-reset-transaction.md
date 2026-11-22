@@ -59,6 +59,7 @@ accepted（2026-11-02）
 
 - 服务应答失败改为 `reset rejected: <reason>`（reason 见上，可含 `:<障碍名>`），日志同步打印；成功为 `reset ok`。
 - 参数单一注入：`config/base.yaml` 增补实体外伸 / 实体对下限 / 边界 / 己方机 / 静态障碍清单。
+- 车的位姿写入使用 [ADR-0007 的地表支承高度](0007-scene-geometry-single-source-and-layout.md#spawn-layout)。写入后在读回时限内使用连续两帧更新的真值位置确认车速低于 `quiescence_eps`，再发布复位成功和出生位。
 - **不**新增 / 修改任何冻结消息或服务 ABI（沿用 `std_srvs/Trigger`）；门控逻辑（`isResettable` / bypass）不在本篇范围，见 [ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)。
 
 ## 不做什么（边界）

@@ -17,6 +17,7 @@
 | `offline` | `scripts/checks/self/` 全部离线单测（不启 ROS 节点 / 不启仿真） | 演示入口、视觉接线、视觉高亮等回归 |
 | `dds` | DDS 契约：不写死发现范围 / launch 不覆盖 | 写死 `LOCALHOST` 曾两次让收发链静默零送达 |
 | `toolchain` | PX4 工具链 pin 清单与实机一致 | 外部依赖，缺失时如实 FAIL 而非静默跳过 |
+| `buildtype` | 已构建 CMake 包的 `CMAKE_BUILD_TYPE` 一致 | 混合构建类型会影响整链行为 |
 
 **不是**要求全部核查全绿——那需要整链环境，语义是"验收"而非"冒烟"
 （见 [scripts/README](../README.md#top)）。
@@ -100,6 +101,8 @@ GROUPS = [
     # 前提是 `toolchain/` 在本机存在（外部依赖、不入 git）；缺失时如实 FAIL 而不是静默跳过。
     ('toolchain', '工具链 pin 清单与实机一致（ADR-0005）',
      [[sys.executable, os.path.join(ROOT, 'scripts', 'tools', 'toolchain_pin_check.py')]]),
+    ('buildtype', '已构建 CMake 包的构建类型一致',
+     [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_build_type_consistency.py')]]),
 ]
 
 GREEN, RED, YELLOW, DIM, RESET = '\033[32m', '\033[31m', '\033[33m', '\033[2m', '\033[0m'

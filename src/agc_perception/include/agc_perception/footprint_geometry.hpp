@@ -7,9 +7,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <map>
 
 #include "agc_perception/camera_geometry.hpp"
+#include "agc_perception/multi_res_grid.hpp"
 
 namespace agc_perception
 {
@@ -305,7 +308,7 @@ inline bool isFootprintEdgeAt(
   return dmin < (1.0 - edge_ratio) * edge;
 }
 
-// ---- 本车车体判定（ADR-0058）----
+// ---- 自车遮挡几何和来源判定（ADR-0063）----
 //
 // 地面车在下视画幅里与障碍无法区分（1.0×0.57 m 的轮廓在 33 m 画幅上约占 200 像素，
 // 远大于分割的 `min_area_px`）。排除判据必须用**车体系矩形**而不是圆：
@@ -321,6 +324,83 @@ inline bool insideSelfFootprint(
   const double u = dx * c + dy * s;      // 车体系纵向
   const double v = -dx * s + dy * c;     // 车体系横向
   return std::fabs(u) <= half_length_m && std::fabs(v) <= half_width_m;
+}
+
+inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
+  std::vector<int8_t> & fine, const MultiResGeometry & geometry,
+  const std::vector<size_t> & observed, double cx, double cy, double yaw,
+  double half_length_m, double half_width_m)
+{
+  const auto width = geometry.fine_width;
+  const auto height = geometry.fine_height;
+  const auto resolution = geometry.fine_resolution;
+  const int factor = geometry.factor;
+  const int coarse_width = geometry.coarseWidth();
+  const int coarse_height = geometry.coarseHeight();
+  std::map<uint32_t, uint64_t> candidates;
+  if (!geometry.valid() || fine.size() != static_cast<size_t>(width) * height ||
+    factor > 8 || coarse_width <= 0 || coarse_height <= 0 ||
+    static_cast<uint64_t>(coarse_width) * coarse_height > std::numeric_limits<uint32_t>::max())
+  {
+    return candidates;
+  }
+
+  const double c = std::cos(yaw);
+  const double s = std::sin(yaw);
+  const double projected_half = (std::fabs(c) + std::fabs(s)) * resolution / 2.0;
+  const auto inside = [&](int x, int y) {
+      const double dx = geometry.fine_origin_x + (x + 0.5) * resolution - cx;
+      const double dy = geometry.fine_origin_y + (y + 0.5) * resolution - cy;
+      return std::fabs(dx * c + dy * s) + projected_half <= half_length_m &&
+             std::fabs(-dx * s + dy * c) + projected_half <= half_width_m;
+    };
+  std::vector<size_t> observed_self;
+  std::vector<uint32_t> observed_coarse;
+  for (const auto idx : observed) {
+    if (idx >= fine.size() || fine[idx] > 0) {continue;}
+    const int x = static_cast<int>(idx % width);
+    const int y = static_cast<int>(idx / width);
+    if (!inside(x, y) || x / factor >= coarse_width || y / factor >= coarse_height) {continue;}
+    observed_self.push_back(idx);
+    observed_coarse.push_back(static_cast<uint32_t>(y / factor) * coarse_width + x / factor);
+  }
+  if (observed_self.empty()) {return candidates;}
+
+  // 粗格是证据粒度：只处理含自车观测的粗格，且粗格内每个子格须为自由、
+  // 本次观测到的自车格，或车体之外但仍有自由观测（ADR-0063）。
+  // 先整格判定再落标记，避免留下没有候选记录的自车格。
+  const auto is_observed_self = [&](size_t idx) {
+      return std::find(observed_self.begin(), observed_self.end(), idx) != observed_self.end();
+    };
+  std::sort(observed_coarse.begin(), observed_coarse.end());
+  observed_coarse.erase(
+    std::unique(observed_coarse.begin(), observed_coarse.end()), observed_coarse.end());
+  for (const auto coarse : observed_coarse) {
+    const int base_x = static_cast<int>(coarse % coarse_width) * factor;
+    const int base_y = static_cast<int>(coarse / coarse_width) * factor;
+    uint64_t mask = 0;
+    bool markable = true;
+    for (int k = 0; k < factor * factor; ++k) {
+      const int x = base_x + k % factor;
+      const int y = base_y + k / factor;
+      const auto idx = static_cast<size_t>(y) * width + x;
+      if (inside(x, y)) {
+        // 自车观测格本身可能是 unknown（正是要改写成自车标记的那批格）。
+        if (fine[idx] != 0 && !is_observed_self(idx)) {markable = false; break;}
+        mask |= uint64_t{1} << k;
+      } else if (fine[idx] != 0) {
+        markable = false;
+        break;
+      }
+    }
+    if (!markable || mask == 0) {continue;}
+    for (int k = 0; k < factor * factor; ++k) {
+      if ((mask & (uint64_t{1} << k)) == 0) {continue;}
+      fine[static_cast<size_t>(base_y + k / factor) * width + base_x + k % factor] = -1;
+    }
+    candidates[coarse] = mask;
+  }
+  return candidates;
 }
 
 }  // namespace agc_perception

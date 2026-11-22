@@ -50,10 +50,14 @@ gz 世界：每 worker **独立 gz 进程**（世界名可同名），**不建�
 
 ### (c) 清场归属与 `/dev/shm`
 
+<a id="cleanup"></a>
+
 `sweep_stale_processes(worker_id)` 读取 `/proc/<pid>/environ`，**只**清理 `AGC_WORKER_ID` 等于本 worker 的进程；没有该
 标记的进程**一律不杀**（属于其它 worker / 机器上其它系统）。`/dev/shm/fastrtps_*` 段清理仍为 worker 启动前的**人工 /
 编排层**动作；**禁止**由 worker 自动 `rm -f /dev/shm/fastrtps_*`（会误删同机其它 worker 的段）。单 worker 模式
 （`worker_id=None`）保持既有全局清场行为，不改变历史路径。
+
+处置共享内存前须取得明确授权，列出精确路径并证明归属及无活跃持有者。归属不明时停止并报告。
 
 ### (d) PX4 可写运行目录隔离
 

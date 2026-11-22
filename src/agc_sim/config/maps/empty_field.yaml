@@ -1,0 +1,23 @@
+map: empty_field
+ground_style: untextured
+
+work_area:
+  resolution: 0.5
+  size_x: 200.0
+  size_y: 200.0
+  origin_x: -100.0
+  origin_y: -100.0
+
+flight_altitude:
+  own_track_m: 2.5
+  own_takeoff_m: 2.5
+  target_cruise_m: 2.0
+  own_clearance_min_m: 0.5
+  derived:
+    h_max_map_m: 0.0
+    h_max_map_id: null
+    h_max_env_m: 0.0
+    h_max_env_id: null
+    rule_version: 1
+
+obstacles: []

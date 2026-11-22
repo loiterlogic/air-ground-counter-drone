@@ -211,7 +211,7 @@ irregular: corner + goal_tol = 2.40 < d_track 3.0
 ## 代码位置
 
 - 运动规则与起点协议：`src/agc_task/scripts/intruder_driver.py`（`_target` / `_maybe_start`；`IRREGULAR_SPECTRUM` / `irregular_terms`）
-- 场景与承载者：`src/agc_task/config/scenarios.yaml`（`s18` / `s19`）、`src/agc_task/config/scenario_carriers.yaml`
+- 工作台从 `src/agc_task/config/scenario_carriers.yaml` 选择目标运动规则；`irregular_track` 与 `sparse_survey` 在 `src/agc_task/config/scenarios.yaml` 提供专项验证预设。运行配置见 [ADR-0062](0062-workbench-run-configuration.md#top)。
 - 参数：`src/agc_task/config/base.yaml`（`drift_amplitude_m` / `drift_period_s` / `irregular_seed` / `speed_mps` / `radius_m`；`irregular` 只读 `irregular_seed`）
 - 运动学闸门（解析上界 / 确定性 / 窗口内不复现）：`scripts/checks/self/test_target_motion_irregular.py`、`scripts/checks/self/test_target_motion_epicycle.py`
 - 站距与安全带：`src/agc_air/config/air.yaml`、`src/agc_air/src/standoff_follower.cpp`

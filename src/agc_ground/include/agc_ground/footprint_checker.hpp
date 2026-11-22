@@ -6,6 +6,9 @@
 #define AGC_GROUND__FOOTPRINT_CHECKER_HPP_
 
 #include <algorithm>
+#ifdef AGC_GROUND_STATIC_REPLAY_GEOMETRY
+#include <array>
+#endif
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -18,6 +21,39 @@ namespace agc_ground
 {
 namespace planner
 {
+
+#ifdef AGC_GROUND_STATIC_REPLAY_GEOMETRY
+namespace detail
+{
+
+// The enclosing scan validates the grid once before sampling it.
+inline CellBand bandAtInValidGrid(const GridView & grid, double x, double y)
+{
+  const double fx = (x - grid.origin_x) / grid.resolution;
+  const double fy = (y - grid.origin_y) / grid.resolution;
+  if (!(fx >= 0.0 && fx < grid.width && fy >= 0.0 && fy < grid.height)) {
+    return CellBand::kUnknown;
+  }
+  const int ix = static_cast<int>(fx);
+  const int iy = static_cast<int>(fy);
+  return classifyPlanningCell(grid.cells[static_cast<size_t>(iy) *
+    static_cast<size_t>(grid.width) + static_cast<size_t>(ix)]);
+}
+
+inline bool probesCollide(
+  const GridView & grid, const Pose2D & pose, const std::vector<Pose2D> & probes)
+{
+  const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
+  for (const Pose2D & probe : probes) {
+    const double x = pose.x + probe.x * c - probe.y * s;
+    const double y = pose.y + probe.x * s + probe.y * c;
+    if (footprintBlocks(bandAtInValidGrid(grid, x, y))) {return true;}
+  }
+  return false;
+}
+
+}  // namespace detail
+#endif
 
 // footprint 探针点（相对车体的局部坐标 (u, v)：u 沿车头，v 沿车体左侧）。
 //
@@ -93,9 +129,10 @@ inline const std::vector<Pose2D> & footprintProbesCached(
 // 而格只有 0.1 m 宽 ⇒ 漏检）。这与「不能只检查中心点」是同一条纪律的另一半。
 //
 // 返回 true 表示**碰撞**（含未知与越界）。
-inline bool footprintCollides(
+template<typename Blocks>
+inline bool footprintHits(
   const GridView & g, const Pose2D & pose,
-  double half_length, double half_width, double margin)
+  double half_length, double half_width, double margin, Blocks blocks)
 {
   if (!gridGeometryOk(g)) {return true;}   // 没有地图 = 无法证明安全
   const double hl = half_length + margin;
@@ -105,9 +142,16 @@ inline bool footprintCollides(
   for (const Pose2D & pr : probes) {
     const Pose2D w = localToWorld(pose, pr.x, pr.y);
     const int v = cellValueAtWorld(g, w.x, w.y);
-    if (footprintBlocks(classifyPlanningCell(v))) {return true;}
+    if (blocks(classifyPlanningCell(v))) {return true;}
   }
   return false;
+}
+
+inline bool footprintCollides(
+  const GridView & g, const Pose2D & pose,
+  double half_length, double half_width, double margin)
+{
+  return footprintHits(g, pose, half_length, half_width, margin, footprintBlocks);
 }
 
 // footprint 到最近**阻挡格**的距离（m）；无阻挡时返回 +inf。
@@ -190,14 +234,28 @@ inline double corridorClearance(
   const double step = std::max(g.resolution * 0.5, 1e-3);
   const double u_start = half_length + margin;
   const double u_end = u_start + std::max(0.0, max_scan_m);
+#ifdef AGC_GROUND_STATIC_REPLAY_GEOMETRY
+  std::array<double, 5> offsets;
+  for (size_t k = 0; k < offsets.size(); ++k) {
+    offsets[k] = -band + 2.0 * band * static_cast<double>(k) / 4.0;
+  }
+#endif
   double best = -1.0;
   for (double u = u_start; u <= u_end + 1e-9; u += step) {
     for (int k = 0; k < 5; ++k) {
+#ifdef AGC_GROUND_STATIC_REPLAY_GEOMETRY
+      const double v = offsets[k];
+#else
       const double v = -band + 2.0 * band * static_cast<double>(k) / 4.0;
+#endif
       const double lu = dir * u;      // `dir` 把前进方向翻到 +u
       const double px = pose.x + lu * c - v * s;
       const double py = pose.y + lu * s + v * c;
+#ifdef AGC_GROUND_STATIC_REPLAY_GEOMETRY
+      const CellBand band_c = detail::bandAtInValidGrid(g, px, py);
+#else
       const CellBand band_c = classifyPlanningCell(cellValueAtWorld(g, px, py));
+#endif
       if (!corridorBlocks(band_c) &&
         !(block_unknown && band_c == CellBand::kUnknown))
       {
@@ -223,6 +281,42 @@ inline bool sweepCollides(
   double * clearance_min, const DistanceField2D * df = nullptr)
 {
   double worst = std::numeric_limits<double>::infinity();
+#ifdef AGC_GROUND_STATIC_REPLAY_GEOMETRY
+  if (poses.empty()) {
+    if (clearance_min != nullptr) {*clearance_min = worst;}
+    return false;
+  }
+  if (!gridGeometryOk(g)) {
+    if (clearance_min != nullptr) {*clearance_min = 0.0;}
+    return true;
+  }
+  const double hl = half_length + margin;
+  const double hw = half_width + margin;
+  const auto & probes = footprintProbesCached(hl, hw, g.resolution);
+  for (const Pose2D & p : poses) {
+    if (detail::probesCollide(g, p, probes)) {
+      if (clearance_min != nullptr) {*clearance_min = 0.0;}
+      return true;
+    }
+  }
+
+  if (clearance_min == nullptr) {return false;}
+  if (df != nullptr && df->valid()) {
+    const double radius = std::hypot(hl, hw);
+    for (const Pose2D & p : poses) {
+      const double distance = df->distanceAt(p.x, p.y);
+      const double clearance = std::isfinite(distance) ?
+        std::max(0.0, distance - radius) : distance;
+      if (clearance < worst) {worst = clearance;}
+    }
+  } else {
+    for (const Pose2D & p : poses) {
+      const double clearance = footprintClearance(g, p, half_length, half_width, margin, max_scan_m);
+      if (clearance < worst) {worst = clearance;}
+    }
+  }
+  *clearance_min = worst;
+#else
   for (const Pose2D & p : poses) {
     if (footprintCollides(g, p, half_length, half_width, margin)) {
       if (clearance_min != nullptr) {*clearance_min = 0.0;}
@@ -237,6 +331,7 @@ inline bool sweepCollides(
     if (cl < worst) {worst = cl;}
   }
   if (clearance_min != nullptr) {*clearance_min = worst;}
+#endif
   return false;
 }
 

@@ -3,7 +3,10 @@
 // 重点复核：周期轨迹全程恒速、无切向加减速。
 
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -55,6 +58,13 @@ TEST_F(TrajectoryPluginsTest, CircularIsConstantSpeed)
     max_dev = std::max(max_dev, std::abs(traj.sample(t).vel.norm() - 2.0));
   }
   EXPECT_LT(max_dev, 1e-3);
+}
+
+TEST_F(TrajectoryPluginsTest, ParameterReaderRejectsOutOfRangeInteger)
+{
+  node_->declare_parameter("test.oversize", std::numeric_limits<std::int64_t>::max());
+  EXPECT_THROW(reader_->getInt("oversize", 16), std::out_of_range);
+  EXPECT_EQ(reader_->getInt("samples", 16), 16);
 }
 
 TEST_F(TrajectoryPluginsTest, HoverHoldsStart)

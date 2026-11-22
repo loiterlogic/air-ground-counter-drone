@@ -62,8 +62,17 @@ install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/air_lifecycle_prewarm.py
   DESTINATION lib/${PROJECT_NAME} RENAME air_lifecycle_prewarm)
 
+# ADR-0019 失联停机台架节点：无控制输出，只计生命周期回调次数（供 dsh 复验）。
+# **不是**测试：它要活到外部驱动结束，故不进 `ament_add_gtest`，直接装成可执行。
+add_executable(lifecycle_bond_bench test/lifecycle_bond_bench.cpp)
+target_link_libraries(lifecycle_bond_bench agc_air_lib)
+ament_target_dependencies(lifecycle_bond_bench ${DEPS})
+install(TARGETS lifecycle_bond_bench DESTINATION lib/${PROJECT_NAME})
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_tracker_reference_expiration test/test_tracker_reference_expiration.py)
   ament_add_gtest(test_px4_conversions test/test_px4_conversions.cpp)
   target_link_libraries(test_px4_conversions agc_air_lib)
   # 安全层障碍配置**失败型**验证（平行数组长度一致 / 几何合法性；不写镜像实现测试）

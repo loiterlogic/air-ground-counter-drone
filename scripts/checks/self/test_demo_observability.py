@@ -468,7 +468,8 @@ def test_no_new_topics_in_presentation_layer():
     start_text = _read('start.py')
     subs = set(re.findall(r'create_subscription\([^,]+,\s*\'([^\']+)\'', start_text))
     assert subs == {'/agc/task/state', '/clock', '/agc/gt/agc_car', '/agc/gt/intruder_uav',
-                    '/agc/ground/cmd_vel', '/agc/ground/odom_valid', '/agc/air/odom'}, subs
+                    '/agc/ground/cmd_vel', '/agc/ground/odom_valid', '/agc/air/odom',
+                    '/agc/sim/validation_epoch'}, subs
 
 
 def test_presentation_modules_never_publish():
@@ -518,20 +519,23 @@ def test_terminal_set_is_single_sourced():
     assert not re.search(r'^TERMINALS\s*=\s*\{', text, re.M)
 
 
-def test_default_arm_unchanged_and_annotated():
-    """默认演示口径仍是 full + yard + s04；指向臂由场景覆盖（track），不经 launch 参数。"""
+def test_default_run_uses_registered_tracking_yaw():
+    """默认运行的观测偏航由自定义配置提供。"""
     import common
     import start as demo_start
-    # 2026-11-04：指向臂如实反映**场景覆盖值** `track`（原写 target 与实际生效值不符）
+    import yaml
     assert (common.DEFAULT_BACKEND, common.DEFAULT_MAP, common.DEFAULT_SCENE,
             common.DEFAULT_OBSERVE_YAW_MODE) == (
-        'full', 'yard', 's04_static_static_obs_track', 'track')
+        'full', 'yard', 'custom', 'track')
     joined = ' '.join(demo_start.launch_argv(backend=common.DEFAULT_BACKEND,
                                              scene=common.DEFAULT_SCENE,
                                              world_map=common.DEFAULT_MAP, headless=False))
     assert 'observe_yaw_mode:=' not in joined, (
         '该 launch 参数已清退，不得再传（会被静默忽略）')
-    assert 'oracle' in _read('start.py') or '指向臂' in _read('start.py')
+    registry = os.path.join(common.ROOT, 'src/agc_task/config/scenarios.yaml')
+    with open(registry, encoding='utf-8') as source:
+        custom = yaml.safe_load(source)['scenes'][common.DEFAULT_SCENE]
+    assert custom['params']['trajectory_tracker']['observe_yaw_mode'] == common.DEFAULT_OBSERVE_YAW_MODE
 
 
 # --------------------------------------------------------------------------------------

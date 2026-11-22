@@ -41,6 +41,7 @@ ROLE_DIRS = {
         'grid_geometry.py',         # 栅格几何度量
         'map_stability_recompute.py',  # 地图稳定性重算
         'perception_quality.py',    # 感知质量集合级诊断
+        'planning_metrics.py',
     }),
     'run': frozenset({
         'run_all.py',
@@ -58,6 +59,7 @@ ROLE_DIRS = {
         'gui_renderer_evidence.py',
         'lock_px4_failsafe_params.sh',
         'planner_replay_grid.py',
+        'planning_metrics_report.py',
         'reclaim_evidence.py',
         'target_driver.py',
         'third_party_asset_check.py',
@@ -67,6 +69,7 @@ ROLE_DIRS = {
     'checks': frozenset({
         'check_action_direction_escape.py',
         'check_adr_self_containment.py',
+        'check_build_type_consistency.py',
         'check_config_orphans.py',
         'check_conventions_normative.py',
         'check_dds_contract.py',
@@ -78,6 +81,7 @@ ROLE_DIRS = {
         'check_plan_dir.py',
         'check_pursuit_closed_loop.py',
         'check_scene_geometry.py',
+        'check_lifecycle_bond_stop.py',
         'check_safety_calibration.py',
         'check_safety_layer_live.py',
         'check_safety_tiers_escape.py',
@@ -117,6 +121,7 @@ ROLE_DIRS = {
         'test_nadir_camera_contract.py',
         'test_perception_map_consistency.py',
         'test_perception_quality_diagnostics.py',
+        'test_planning_metrics.py',
         'test_reference_discipline.py',
         'test_retirement_ledger.py',
         'test_root_self_location.py',

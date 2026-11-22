@@ -11,7 +11,7 @@ accepted（2026-11-02）
 
 ### (a) 入库范围
 
-`src/`、`scripts/`、`docs/`、`.agents/`、`.coordination/`（规则与当前交接状态）、`AGENTS.md`、`toolchain/README.md`、模型资产（如 `wheel.stl`）。
+`src/`、`scripts/`、`docs/`、`workbench_ui/`（[ADR-0061](0061-workbench-frontend-directory.md#top)）、`.agents/`、`.handoff/README.md`（交接模板）、`AGENTS.md`、`toolchain/README.md`、模型资产（如 `wheel.stl`）。
 
 ### (b) 实验产物只留本机
 
@@ -22,7 +22,7 @@ accepted（2026-11-02）
 ### (c) 不入库的其它内容
 
 - 编辑器工作流（`.trae/`）、本机参考树（`reference/`、`refs/`）、`docs/temp/`、`scripts/temp/`。
-- 私人材料与逐轮过程物；`.gitignore` 用精确规则排除，不得 `git add -f` 静默提交。
+- 私人材料与交接任务文件（`.handoff/tasks/`）。`.gitignore` 用精确规则排除，不得 `git add -f` 静默提交。
 
 ### (d) 退役物只删除
 

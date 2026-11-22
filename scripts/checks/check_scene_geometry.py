@@ -2,7 +2,7 @@
 """场景几何单一来源 + 按域派生 + 全部已登记地图 —— 一致性核查（只读）。
 
 断言（任一失败即整体 FAIL，退出码 1）。**(a)-(h)** 对**每张已登记地图**逐一跑
-（`world_map.WORLD_MAPS`：minimal / yard / open_field / dense_map）；**(i)-(m)** 是跨图 /
+（`world_map.WORLD_MAPS`）；**(i)-(m)** 是跨图 /
 一次性断言；**(n)-(r)** 是专项断言。
 
 单图断言（per map）：
@@ -10,9 +10,8 @@
  cylinder `size[0] == size[1]`；`safety_radius` 有限且 > 0）；
  (b) `world_bringup`「static 世界」中每个障碍的 pose / 几何 == 配置文件（box 比 `<box><size>`、
  cylinder 比 `<cylinder><radius><length>`），且**视觉 == 碰撞**（同片段）；
- `minimal` 另外要求 `pole_1`/`pole_2` 逐值不变（历史基线）与 `none` 世界无障碍；
- (c) `agc_perception/config/{obstacles,map}.yaml`（standalone 回退副本）与 **minimal** 配置文件一致
- （不漂移）——非 minimal 无回退副本，standalone 路径必须显式拒绝（见 (j)）；
+ `none` 世界无障碍，空地另核查地面尺寸和纯色材质；
+ (c) `agc_perception/config/{obstacles,map}.yaml` 的独立启动副本与空地几何一致；
  (d) `agc_air/config/air.yaml` 已**无**任何硬编码障碍几何 **与半径列表**（定长列表已消除）；
  (e) `agc_task/config/base.yaml` 已去硬编码几何（派生入口），且 `composition` 派生注入 == 配置文件；
  (f) `geometry_sha256` 稳定且**按图区分**；manifest `geometry` 块（含 `map` / `shape` /
@@ -26,14 +25,14 @@
 与 `safety_shield.cpp` 的 `deriveRings` 同判据）；**二维口径并列登记**在
  `two_d_feasible_pct` / `two_d_max_free_arc_deg`，不参与 pass；
  (j) 回退副本边界：`perception_bringup` 的 `map_file` / `obstacles_file` 缺省仍指向包内副本，
- 且 `w6` 路径按地图派生注入（非 minimal 不读副本）；
+ 且主入口按地图派生注入；
  (k) 权限：`obstacles.yaml` 静态先验成文假设仍在（不静默引入真值优势）；
- (l) 地图登记一致：`scenarios.yaml` 的 `world_map` 值 ∈ 清单；s04 主场景指向 yard；
+ (l) `scenarios.yaml` 使用登记的地图，`custom` 默认使用 `yard`；
  (m) 配置文件清单**单一实现**：`world_bringup` / `air_bringup` / `composition` 都经
  `agc_sim/launch/world_map.py` 解析，且三处无自持文件名表；
  (n) GUI 网格只关视觉；
  (o) `yard` 形状 / 尺寸 / 朝向多样性 + 并集覆盖率 5%–12%（**`yard` 专属**，不套用到别图）；
- (p) 全部地图作业区一致（100×100 / origin −50）；
+ (p) 空地作业区为 200×200 m，其他地图作业区为 100×100 m；
  (q) 明度带（屋面 L − 地面 L ≥ 0.30，`yard` 专属）；
  (r) **高密度图 `dense_map`**（ADR-0037 (f)）：实体数 / **最近邻中位数** / **最小间距下限**
  （≥2.645 m，ADR-0037）/ 尺寸上限 / 高度上限 / 无复合体 —— "高密度"第一次可判定。
@@ -41,7 +40,7 @@
 
 输出 JSON 摘要（stdout）；`--out <path>` 落盘。用法：
   `python3 scripts/checks/check_scene_geometry.py`              # 全部已登记地图
-  `python3 scripts/checks/check_scene_geometry.py --maps minimal`  # 只查一张
+  `python3 scripts/checks/check_scene_geometry.py --maps empty_field`  # 只查一张
 """
 
 import argparse
@@ -94,8 +93,8 @@ def _load_module(path, name):
     return mod
 
 
-def _generate_static_world(wb_path, src, dst, geometry):
-    """调用 `world_bringup.launch.py` 的 `_inject_static_obstacles` 生成 static 世界（**单一实现**）。
+def _generate_world(wb_path, src, dst, geometry, *, include_obstacles):
+    """调用 world_bringup 派生运行期世界。
 
  经子进程加载 launch 模块：独立把 ROS lib 目录并入 LD_LIBRARY_PATH，使未 `source` ROS 环境
  （缺少 `librcl_action.so`）时 `launch_ros` 亦可导入；主进程本身**不**导入 launch（无 ROS 依赖）。
@@ -108,9 +107,11 @@ def _generate_static_world(wb_path, src, dst, geometry):
         "spec = importlib.util.spec_from_file_location('wb_launch', sys.argv[1])\n"
         "m = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(m)\n"
-        "m._inject_static_obstacles(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))\n"
+        "m._inject_static_obstacles(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]), "
+        "include_obstacles=json.loads(sys.argv[5]))\n"
     )
-    subprocess.run([sys.executable, '-c', code, wb_path, src, dst, json.dumps(geometry)],
+    subprocess.run([sys.executable, '-c', code, wb_path, src, dst, json.dumps(geometry),
+                    json.dumps(include_obstacles)],
                    check=True, env=env, capture_output=True)
     return dst
 
@@ -384,10 +385,10 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
 
 
     a = {
-        'declared_map_matches': (geometry.get('map') or 'minimal') == map_name,
+        'declared_map_matches': geometry.get('map') == map_name,
         'work_area_keys_ok': all(k in wa for k in (
             'resolution', 'size_x', 'size_y', 'origin_x', 'origin_y')),
-        'obstacles_nonempty': bool(obstacles),
+        'obstacle_count_matches_map': bool(obstacles) == (map_name != 'empty_field'),
         'obstacle_schema_ok': all(_schema_ok(o) for o in obstacles),
         'ids_unique': len(set(src_ids)) == len(src_ids),
         'shapes_registered': all(
@@ -400,9 +401,11 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     # ---- (b) 物理世界派生 ----
     tmp_world = os.path.join(tempfile.gettempdir(),
                              'w6_geometry_check_static_%s.sdf' % map_name)
-    _generate_static_world(wb_path, world_path, tmp_world, geometry)
+    _generate_world(wb_path, world_path, tmp_world, geometry, include_obstacles=True)
     static_models = _sdf_models(tmp_world)
-    none_models = _sdf_models(world_path)  # base world（none 直接用）
+    tmp_none = os.path.join(tempfile.gettempdir(), 'agc_geometry_none_%s.sdf' % map_name)
+    _generate_world(wb_path, world_path, tmp_none, geometry, include_obstacles=False)
+    none_models = _sdf_models(tmp_none)
     # 复合模型的 link 几何（按 model/link 取）
     comp_ok = True
     comp_detail = {}
@@ -477,10 +480,6 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
 
     b = {
         'static_has_all_ids': all(i in static_models for i in src_ids),
-        # （用户返工 ①）：yard **不含** pole_*；minimal 必须**仍含**两柱（核查基线）
-        'pole_policy_matches_map': (('pole_1' in src_ids and 'pole_2' in src_ids)
-                                    if map_name == 'minimal'
-                                    else ('pole_1' not in src_ids and 'pole_2' not in src_ids)),
         'static_pose_match': all(_close(static_models[i]['pose'], src_pose[i])
                                  for i in src_ids if i in static_models),
         'static_geometry_match': all(
@@ -503,36 +502,41 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
         'material_detail': mat_detail or 'n/a',
         'material_kinds_used': sorted(mat_used),
     }
-    if map_name == 'minimal':
-        # 历史基线：pole_1/pole_2 的 pose / size **逐值不变**（0,-6,1.5)/(6,6,1.5)/(0.3,0.3,3.0)
-        b['minimal_poles_unchanged'] = (
-            _close(src_pose.get('pole_1'), [0.0, -6.0, 1.5, 0.0, 0.0, 0.0])
-            and _close(src_pose.get('pole_2'), [6.0, 6.0, 1.5, 0.0, 0.0, 0.0])
-            and _close([float(v) for v in
-                        next(o for o in obstacles if o['id'] == 'pole_1')['size']],
-                       [0.3, 0.3, 3.0]))
     # **显式列出**参与判定的布尔键：其余是细节（文本 / 计数），计数为 0 不代表失败
-    _b_keys = ('static_has_all_ids', 'pole_policy_matches_map', 'static_pose_match',
+    _b_keys = ('static_has_all_ids', 'static_pose_match',
                'static_geometry_match', 'visual_equals_collision',
                'none_world_has_no_obstacles', 'static_world_wellformed',
                'composite_parts_match', 'material_finish_match')
     b['pass'] = all(b[k] for k in _b_keys)
-    if map_name == 'minimal':
-        b['pass'] = b['pass'] and b.get('minimal_poles_unchanged', False)
+    if map_name == 'empty_field':
+        b['empty_field_has_only_ground'] = (
+            list(static_models) == list(none_models) == ['ground_plane'])
+        expected_size = [wa['size_x'], wa['size_y']]
+        b['empty_field_plane_matches_work_area'] = True
+        b['empty_field_ground_untextured'] = True
+        for path in (tmp_world, tmp_none):
+            root = ET.parse(path).getroot()
+            sizes = root.findall('./world/model/link/*/geometry/plane/size')
+            b['empty_field_plane_matches_work_area'] &= len(sizes) == 2 and all(
+                _close([float(v) for v in s.text.split()], expected_size) for s in sizes)
+            b['empty_field_ground_untextured'] &= not any(
+                root.findall(f'.//{tag}') for tag in ('pbr', 'albedo_map', 'script'))
+        b['pass'] = b['pass'] and all(v for k, v in b.items() if k.startswith('empty_field_'))
     out['b_world_generation'] = b
 
-    # ---- (c) 回退副本（仅 minimal；非 minimal 由 (j) 判定必须拒绝）----
+    # ---- (c) 独立感知入口的几何回退副本 ----
     fb_obs_path = os.path.join(perc_share, 'config', 'obstacles.yaml')
     fb_map_path = os.path.join(perc_share, 'config', 'map.yaml')
     fb_obs = _load_yaml(fb_obs_path)
     fb_map = _load_yaml(fb_map_path)
     fb_list = fb_obs.get('obstacles') or []
-    minimal_geom = _load_yaml(os.path.join(
-        sim_share, 'config', world_map_mod.MAP_GEOMETRY_FILES['minimal']))
+    fallback_map = world_map_mod.DEFAULT_WORLD_MAP
+    _, fallback_path = world_map_mod.geometry_path(sim_share, fallback_map)
+    fallback_geom = _load_yaml(fallback_path)
     min_pose = {o['id']: [float(o['x']), float(o['y']), float(o['z']), float(o.get('yaw', 0.0))]
-                for o in (minimal_geom.get('obstacles') or [])}
+                for o in (fallback_geom.get('obstacles') or [])}
     min_size = {o['id']: [float(s) for s in o['size']]
-                for o in (minimal_geom.get('obstacles') or [])}
+                for o in (fallback_geom.get('obstacles') or [])}
 
     def _fb_ok(o):
         return (o['id'] in min_pose
@@ -540,11 +544,11 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
                             float(o.get('yaw', 0.0))], min_pose[o['id']])
                 and _close([float(s) for s in o['size']], min_size[o['id']]))
 
-    min_wa = minimal_geom.get('work_area') or {}
+    min_wa = fallback_geom.get('work_area') or {}
     c = {
-        'applies_to_map': 'minimal',
+        'applies_to_map': fallback_map,
         'obstacles_ids_match': [o['id'] for o in fb_list] == [
-            o['id'] for o in (minimal_geom.get('obstacles') or [])],
+            o['id'] for o in (fallback_geom.get('obstacles') or [])],
         'obstacles_geoms_match': all(_fb_ok(o) for o in fb_list),
         'map_matches_work_area': _close(
             [float(fb_map[k]) for k in
@@ -604,14 +608,13 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     out['e_base_derived'] = e
 
     # ---- (f) sha256 稳定 + manifest geometry 块 == 配置文件 ----
-    info = comp.load_scene(task_share, sim_share,
-                           's04_static_static_obs_track', 0, world_map=map_name)
+    info = comp.load_scene(task_share, sim_share, 'custom', 0, world_map=map_name)
     # ADR-0007：高度随地图派生——核查脚本必须复现 launch 的同一条派生链，
     # 否则 `flight_altitude_derived_matches_source` 会因"没注入"而失败（假阴性）。
     _merged_for_assert = comp.compose_params(base_cfg, info['sc'], 'lightweight', 0,
                                              geometry=info['geometry'])
     comp.apply_flight_altitude_params(_merged_for_assert, info)
-    asserts = comp.assertions('s04_static_static_obs_track', _merged_for_assert,
+    asserts = comp.assertions('custom', _merged_for_assert,
                               info, sim_share=sim_share)
     man = comp.build_manifest('lightweight', info, merged, asserts, sim_share=sim_share)
     gb = man.get('geometry') or {}
@@ -656,11 +659,11 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     for name, (px, py), _extent in (
             ('car', car_xy, 0.5037), ('target', tgt_xy, 0.25),
             ('own_uav', own_xy, 0.25)):
-        clear = min(_obb_clearance(px, py, o, world_map_mod) - _footprint_extent(o, world_map_mod)
-                    for o in obstacles)
-        worst[name] = round(clear, 6)
+        clear = min((_obb_clearance(px, py, o, world_map_mod) - _footprint_extent(o, world_map_mod)
+                     for o in obstacles), default=None)
+        worst[name] = None if clear is None else round(clear, 6)
     g['min_footprint_clearance_m'] = worst
-    g['all_spawns_clear'] = all(v > 0.0 for v in worst.values())
+    g['all_spawns_clear'] = all(v is None or v > 0.0 for v in worst.values())
     # 车↔目标 标定值 6.0 m（ADR-0012）
     car_target = math.hypot(car_xy[0] - tgt_xy[0], car_xy[1] - tgt_xy[1])
     own_target = math.hypot(own_xy[0] - tgt_xy[0], own_xy[1] - tgt_xy[1])
@@ -749,16 +752,13 @@ def main():
                 map_name, sim_share, perc_share, air_share, task_share, geom_path,
                 world_path, wb_path, air_cfg, base_cfg, world_map_mod, ring, res)
 
-        # ---- (i) 空中安全层可行解（跨图；以 minimal 为基线）----
-        baseline = None
+        # ---- (i) 空中安全层可行解 ----
         i_res = {'ring_r_min_m': RING_R_MIN, 'ring_r_max_m': RING_R_MAX, 'maps': {}}
         for map_name in maps:
             _, geom_path = world_map_mod.geometry_path(sim_share, map_name)
             geometry_i = _load_yaml(geom_path)
             obs = geometry_i.get('obstacles') or []
             cells = _blocked_cells(obs, ring, world_map_mod)
-            if baseline is None:
-                baseline = cells
             # ADR-0037 (e)：环带判据改为**门控口径**（运行期真实生效的那条）——
             # 按 `z_gate ≥ z_top + c_clear` 先移除障碍，再算环带；二维口径**并列登记**。
             # 为什么改：`safety_shield.cpp` 的 `deriveRings` 在飞行高度高于障碍顶面时
@@ -824,9 +824,6 @@ def main():
                 'two_d_max_free_arc_deg': two_d['max_free_arc_deg'],
                 'gate_z_m': gate_z,
                 'c_clear_m': c_clear,
-                # 相对 minimal 的**新增**阻塞单元：如实登记（不参与 pass——用户要求中央加内容，
-                # 阻塞必然增加；判据是"仍存在可行解"而不是"不比 minimal 多"）。
-                'new_blocked_cells_vs_minimal': len(cells - baseline),
                 'blocked_cells': len(cells),
             }
         # 判据（ADR-0037 (e)，**门控口径**）：**空中安全层在每张地图上均存在可行解**——
@@ -874,15 +871,12 @@ def main():
         l = {
             'all_declared_maps_registered': all(m in world_map_mod.WORLD_MAPS
                                                 for m in declared.values()),
-            's04_uses_yard': declared.get('s04_static_static_obs_track') == 'yard',
-            'unregistered_scenes_default_minimal': all(
-                (v.get('world_map') or 'minimal') == 'minimal'
-                for s, v in reg.items() if s not in declared),
+            'custom_uses_yard': declared.get('custom') == 'yard',
+            'fallback_map_registered': world_map_mod.DEFAULT_WORLD_MAP in world_map_mod.WORLD_MAPS,
             'declared_scenes': declared,
         }
         l['pass'] = all(l[k_] for k_ in (
-            'all_declared_maps_registered', 's04_uses_yard',
-            'unregistered_scenes_default_minimal'))
+            'all_declared_maps_registered', 'custom_uses_yard', 'fallback_map_registered'))
         res['tests']['l_scene_map_registration'] = l
 
         # ---- (m) 清单单一实现（无自持文件名表）----
@@ -918,9 +912,6 @@ def main():
                 mm.get('name') == 'ground_plane' and mm.find('.//collision') is not None
                 for mm in wroot.iter('model')),
             'physics_unchanged': 'max_step_size>0.004<' in world_txt.replace(' ', ''),
-            'geometry_source_not_touched_by_grid': all(
-                len(_load_yaml(world_map_mod.geometry_path(sim_share, mp)[1])
-                    .get('obstacles') or []) > 0 for mp in world_map_mod.WORLD_MAPS),
         }
         n['pass'] = all(n.values())
         res['tests']['n_grid_visual_only'] = n
@@ -981,7 +972,7 @@ def main():
             'material_kinds_ge_3'))
         res['tests']['o_yard_diversity'] = o_res
 
-        # ---- (p) 三图作业区一致（2026-10-29 用户裁定 100×100）----
+        # ---- (p) 作业区大小与原点 ----
         wa_all = {}
         for map_name in maps:
             _, gp = world_map_mod.geometry_path(sim_share, map_name)
@@ -989,12 +980,13 @@ def main():
                                      for k in ('resolution', 'size_x', 'size_y', 'origin_x', 'origin_y')))
         p_res = {
             'work_area_per_map': {k: list(v) for k, v in wa_all.items()},
-            'all_maps_uniform': len(set(wa_all.values())) == 1,
-            'is_100x100_origin_-50': all(v[1] == 100.0 and v[2] == 100.0
-                                         and v[3] == -50.0 and v[4] == -50.0 for v in wa_all.values()),
+            'dimensions_match': all(
+                dims == ((0.5, 200.0, 200.0, -100.0, -100.0) if name == 'empty_field'
+                         else (0.5, 100.0, 100.0, -50.0, -50.0))
+                for name, dims in wa_all.items()),
         }
-        p_res['pass'] = p_res['all_maps_uniform'] and p_res['is_100x100_origin_-50']
-        res['tests']['p_work_area_uniform'] = p_res
+        p_res['pass'] = p_res['dimensions_match']
+        res['tests']['p_work_area_dimensions'] = p_res
 
         # ---- (q) 明度带（R6，2026-10-30）：**屋面 L − 基层地面 L ≥ 0.30** ----
         # 用户裁定「建筑与地面区分度低」的量化判据。取配置文件里 `finish: roofpanel` 的屋面

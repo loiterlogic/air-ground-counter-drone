@@ -43,7 +43,6 @@ scenario_reset:
     car_start_topic: "/agc/scenario/car_start"
     car_x: -15.0
     car_y: 1.0
-    car_z: 0.010
     car_yaw: 0.0
     target_x: 15.0
     target_y: -2.0
@@ -124,10 +123,11 @@ run_logger:
     # 安全层诊断话题（自研 ground_safety_filter 的逐拍 JSON 心跳；ADR-0045）。
     # 旧键 `collision_monitor_state_topic` 已退役（不保留旧名 = 不留复活入口）。
     safety_status_topic: "/agc/ground/safety_status"
-    # 规划器诊断话题（JSON；只为把 start_collision 拍数与累计里程写进 summary）。
+    # 规划器诊断话题（JSON，用于分类统计规划失败）。
     planner_status_topic: "/agc/ground/planner_status"
     # 地面路径：只为现算跟踪横向误差包络（纯诊断，不参与任何判定）。
     ground_path_topic: "/agc/ground/path"
+    lateral_sample_cap: 20000
     contact_topic: "/agc/ground/contact"
     # 锁轮制动减速度，用于剩余停车裕度（ADR-0010）。
     a_brake_mps2: 0.9

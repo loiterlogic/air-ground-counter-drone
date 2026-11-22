@@ -5,12 +5,8 @@
 单一入口，供 顶层 launch include。参数配置文件：
  * 车 / 目标模型与 spawn 位默认值取自 config/car.yaml、config/target.yaml；
  * 桥配置取自 config/bridge.yaml；
- * 静态障碍几何取自**配置文件** config/world_geometry.yaml（ADR-0007）——
- `agc_world.sdf` 为不含 `pole_*` 的 base world，本 launch 按 `world_obstacles`
- （`static` 注入 / `none` 不注入）由配置文件生成运行期世界；
- * ：配置文件按**地图**分文件——`world_map` ∈ `minimal`（config/world_geometry.yaml）|
- `yard` / `open_field`（config/maps/*.yaml）；`world_obstacles` 的 `static|none`
- 语义**不变**（`none` 仍强制无任何障碍，用于轴对照）；
+ * 作业区与障碍按 `world_map` 解析到地图文件（ADR-0007）。
+ * Gazebo 以 `agc_world.sdf` 为底板派生地表，可按 `world_obstacles` 注入静态障碍；
  * 全部经 launch 单一设置（../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#params），节点不得覆写。
 """
 
@@ -18,6 +14,7 @@ import math
 import os
 import sys
 import tempfile
+from xml.etree import ElementTree
 
 # 与 launch 同目录安装（CMake 安装整个 launch/），供 world_bringup 与单测复用。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +23,10 @@ from gui_render_backend import describe, select_gui_render_env  # noqa: E402
 from world_map import (  # noqa: E402
     DEFAULT_WORLD_MAP,
     FINISH_PBR,
+    GROUND_DECOR_PREFIXES,
+    WORLD_MAPS,
+    ground_car_spawn_z,
+    ground_style as _ground_style,
     is_composite,
     obstacle_finish,
     obstacle_geometry_sdf,
@@ -45,8 +46,10 @@ from launch.actions import (
     ExecuteProcess,
     IncludeLaunchDescription,
     OpaqueFunction,
+    RegisterEventHandler,
     SetEnvironmentVariable,
 )
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, EnvironmentVariable, FindExecutable, LaunchConfiguration
 from launch_ros.actions import Node
@@ -166,34 +169,6 @@ def _obstacle_model_sdf(ob):
                 'links': '\n'.join(links)})
 
 
-# 地表装饰模型名（`agc_world.sdf` 里的**地面分层**：沥青环路 / 场坪 / 路缘石 / 车位线 /
-# 排水沟 / 碎石带 / 绿化带）。它们是**世界级视觉层**，不在任何地图 yaml 里，四张地图共用。
-# 用户裁定「地板怎么是s18的，不需要，换成纯色就行」→ 地图可在自己 yaml 里
-# 声明 `ground_style: plain`，运行期把这一族**从生成世界剥离**，只留基层 `ground_plane`。
-# 判据用**前缀**而不是逐个名字：新增地表件时无需再改这里（前缀族是既有分类，见技能
-# map-design 的 SCHEMA-AND-DERIVATION `#visual-vs-obstacle`）。
-GROUND_DECOR_PREFIXES = (
-    'road_', 'apron_', 'curb_', 'bay_', 'drain_', 'gravel_', 'green_',
-)
-
-# 允许的 `ground_style`（缺省 = 保留全部地表分层，即 `yard` 的现有外观逐字不变）。
-GROUND_STYLES = ('layered', 'plain')
-
-
-def _ground_style(geometry):
-    """读地图 yaml 的 `ground_style`；非法值**拒绝运行**（不静默回退）。"""
-    raw = (geometry or {}).get('ground_style')
-    if raw is None:
-        return 'layered'
-    val = str(raw).strip().lower()
-    if val not in GROUND_STYLES:
-        raise RuntimeError(
-            '地图 %s 的 ground_style=%r 不受支持（可用：%s；留空 = layered）→ 拒绝运行'
-            % ((geometry or {}).get('map'), geometry.get('ground_style'),
-               ' | '.join(GROUND_STYLES)))
-    return val
-
-
 def _strip_ground_decor(text):
     """把地表装饰 `<model>` 块从 world 文本里整块删掉（只留基层 `ground_plane`）。
 
@@ -228,29 +203,26 @@ def _strip_ground_decor(text):
     return '\n'.join(out), removed
 
 
-def _inject_static_obstacles(src_path, dst_path, geometry):
-    """由**地图 yaml 的 obstacles**向 base world 注入静态障碍 `<model>` 块，
- 生成运行期世界写入临时文件。
-
-  **不**手写第二份完整 world：base world（光源/地面/物理/插件/`spherical_coordinates`）
- 原样保留，仅把配置文件障碍**逐值**注入到 `</world>` 之前——保证几何**只**来自配置文件、
-  「无障碍」只改障碍因子（`none` 直接用 base，不注入）、**不改世界其它物理**。
- 按 `shape` 生成 `<box>` / `<cylinder>` / `<sphere>`，支持**复合模型**（`parts` →
- 多 static link）；**视觉与碰撞同源**。
-
- `ground_style: plain`（ADR-0037）→ 先剥离地表装饰族，只留基层 `ground_plane`。
- **纯视觉**：地表装饰本就不进障碍几何 / 空中安全层 / 占位栅格，剥离不改任何物理。
-    """
+def _inject_static_obstacles(src_path, dst_path, geometry, *, include_obstacles=True):
+    """按地图派生地表与可选的静态障碍，并生成独立的运行期世界。"""
     with open(src_path, 'r') as f:
         text = f.read()
     if '</world>' not in text:
         raise RuntimeError('world 生成失败：base world %s 无 </world> 锚点' % src_path)
     style = _ground_style(geometry)
-    if style == 'plain':
+    if style != 'layered':
         text, removed = _strip_ground_decor(text)
-        print('[world_bringup] ground_style=plain → 剥离地表装饰 %d 块（只留 ground_plane）'
-              % removed)
-    injected = ''.join(_obstacle_model_sdf(ob) for ob in (geometry.get('obstacles') or []))
+        print('[world_bringup] ground_style=%s → 剥离地表装饰 %d 块' % (style, removed))
+    if style == 'untextured':
+        root = ElementTree.fromstring(text)
+        material = root.find("./world/model[@name='ground_plane']/link/visual/material")
+        if material is None:
+            raise RuntimeError('空地世界缺少 ground_plane 地面材质')
+        for layer in material.findall('pbr') + material.findall('script'):
+            material.remove(layer)
+        text = ElementTree.tostring(root, encoding='unicode')
+    obstacles = geometry.get('obstacles') or []
+    injected = ''.join(map(_obstacle_model_sdf, obstacles)) if include_obstacles else ''
     idx = text.rfind('</world>')
     out = text[:idx] + injected + '\n\n  ' + text[idx:]
     with open(dst_path, 'w') as f:
@@ -259,31 +231,28 @@ def _inject_static_obstacles(src_path, dst_path, geometry):
 
 
 def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
-    """按 `world_map` × `world_obstacles` 选择世界：
- * `static` —— base world + 由**所选地图配置文件**注入障碍的生成世界（临时文件，按地图命名）；
- * `none` —— base world 本身（**已无**障碍，不注入）。
- 世界路径经 gz_args token（按 basename 匹配替换，兼容相对/绝对）单一指定，不由上层手写。
-运行期世界文件名带地图名（`agc_world_static_obstacles_<map>.sdf`），使并行/
- 连续 run 的不同地图不会互相覆盖；`minimal` 保留历史文件名 `agc_world_static_obstacles.sdf`
- （既有脚本 `run_w6_r026.sh` 与 `check_scene_axis_carriers.py` 按该名取证）。
- 几何在 `_opaque` 内**按实际 `world_map`** 读取（不在 generate 阶段预读，避免读到默认图）。
-    """
+    """按运行参数选择世界，生成的静态世界在本次 launch 内独享。"""
     def _opaque(context, *args, **kwargs):
         gz_args = LaunchConfiguration('gz_args').perform(context)
         world_obstacles = LaunchConfiguration('world_obstacles').perform(context)
         world_map = LaunchConfiguration('world_map').perform(context)
         map_name, geom_path = geometry_file_for_map(sim_share, world_map)
         geometry = _load_geometry(geom_path)
-        if world_obstacles == 'static':
-            suffix = '' if map_name == DEFAULT_WORLD_MAP else '_' + map_name
-            world = os.path.join(
-                tempfile.gettempdir(), 'agc_world_static_obstacles%s.sdf' % suffix)
-            _inject_static_obstacles(world_file, world, geometry)
-        elif world_obstacles == 'none':
-            world = world_file
-        else:
+        actions = []
+        if world_obstacles not in ('static', 'none'):
             raise RuntimeError(
                 '未知 world_obstacles=%s（可用：static | none）→ 拒绝运行' % world_obstacles)
+        if world_obstacles == 'static' or _ground_style(geometry) != 'layered':
+            suffix = '' if map_name == DEFAULT_WORLD_MAP else '_' + map_name
+            staging = tempfile.TemporaryDirectory(prefix='agc-world-')
+            world = os.path.join(staging.name, 'agc_world_static_obstacles%s.sdf' % suffix)
+            _inject_static_obstacles(world_file, world, geometry,
+                                     include_obstacles=world_obstacles == 'static')
+            actions.append(RegisterEventHandler(OnShutdown(on_shutdown=[
+                OpaqueFunction(function=lambda _context: staging.cleanup()),
+            ])))
+        else:
+            world = world_file
         base = os.path.basename(world_file)
         tokens = gz_args.split()
         replaced = [world if os.path.basename(t) == base else t for t in tokens]
@@ -294,8 +263,9 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
         render_env = select_gui_render_env(backend)
         print('[world_bringup] world_map=%s world_obstacles=%s geometry=%s'
               % (map_name, world_obstacles, geom_path))
+        print('[world_bringup] world_sdf=%s' % world)
         print('[world_bringup] %s' % describe(backend, render_env))
-        actions = [SetEnvironmentVariable(k, v) for k, v in sorted(render_env.items())]
+        actions.extend(SetEnvironmentVariable(k, v) for k, v in sorted(render_env.items()))
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(ros_gz_sim_launch),
             launch_arguments={'gz_args': gz_args}.items()))
@@ -331,7 +301,7 @@ def generate_launch_description():
 
     spawn_args = [
         _spawn_arg('car_x', car_s['x']), _spawn_arg('car_y', car_s['y']),
-        _spawn_arg('car_z', car_s['z']), _spawn_arg('car_yaw', car_s['yaw']),
+        _spawn_arg('car_z', 'auto'), _spawn_arg('car_yaw', car_s['yaw']),
         _spawn_arg('target_x', tgt_s['x']), _spawn_arg('target_y', tgt_s['y']),
         _spawn_arg('target_z', tgt_s['z']), _spawn_arg('target_yaw', tgt_s['yaw']),
     ]
@@ -361,10 +331,15 @@ def generate_launch_description():
         return raw
 
     def _spawn_kwargs(context):
+        world_map = LaunchConfiguration('world_map').perform(context)
+        _, geometry_file = geometry_file_for_map(share, world_map)
+        car_z = ground_car_spawn_z(
+            world_file, _load_geometry(geometry_file), car_s['z'],
+            override=LaunchConfiguration('car_z').perform(context).strip())
         return {
             'car_x': _spawn_value(context, 'car_x', car_s['x']),
             'car_y': _spawn_value(context, 'car_y', car_s['y']),
-            'car_z': _spawn_value(context, 'car_z', car_s['z']),
+            'car_z': str(car_z),
             'car_yaw': _spawn_value(context, 'car_yaw', car_s['yaw']),
             'target_x': _spawn_value(context, 'target_x', tgt_s['x']),
             'target_y': _spawn_value(context, 'target_y', tgt_s['y']),
@@ -379,6 +354,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         # 车（F1：spawn 位可被上层显式覆盖；`auto` = 用 config 缺省）
         *spawn_args[:4],
+        DeclareLaunchArgument('spawn_car', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('car_wheel_separation', default_value=str(car_m['wheel_separation'])),
         DeclareLaunchArgument('car_wheel_radius', default_value=str(car_m['wheel_radius'])),
         DeclareLaunchArgument('car_wheel_width', default_value=str(car_m['wheel_width'])),
@@ -403,18 +379,12 @@ def generate_launch_description():
             'target_controlled', default_value='false',
             description='目标模型模式：false=被动失重；'
                         'true=PX4 可控机型（merge x500，由第二 PX4 实例控制）'),
-        # / ：按场景障碍轴选择世界。
-        # static —— base world 由配置文件注入障碍（含 pole_*）；
-        # none —— base world 本身（不含任何障碍）。
         DeclareLaunchArgument(
             'world_obstacles', default_value='static',
-            description='障碍轴世界生成：static（由所选地图几何注入障碍）| none（base world，无任何障碍）'),
-        # 配置文件按地图分文件——minimal（config/world_geometry.yaml，默认）|
-        # yard / open_field（config/maps/*.yaml）。未知值拒绝运行。
+            description='静态障碍：static（注入地图障碍）| none（无障碍）'),
         DeclareLaunchArgument(
             'world_map', default_value=DEFAULT_WORLD_MAP,
-            description='地图（几何来源选择）：minimal（默认，核查基线）| yard（演示主地图）| '
-                        'open_field（能力对照）'),
+            description='地图几何：' + ' | '.join(WORLD_MAPS)),
         DeclareLaunchArgument(
             'gui_render_backend', default_value='auto',
             description='GUI 渲染后端：auto（WSL2 + /dev/dxg + X11 自动 D3D12）| d3d12 | software；'
@@ -495,29 +465,23 @@ def generate_launch_description():
     # 供上层（PX4 / 复位 / 感知）作为**真实就绪信号**依赖。
     def _spawn_actions(context, *args, **kwargs):
         kw = _spawn_kwargs(context)
-        print('[world_bringup] spawn car=(%s,%s,%s,%s) target=(%s,%s,%s,%s)'
-              % (kw['car_x'], kw['car_y'], kw['car_z'], kw['car_yaw'],
-                 kw['target_x'], kw['target_y'], kw['target_z'], kw['target_yaw']))
+        entities = []
+        if LaunchConfiguration('spawn_car').perform(context) == 'true':
+            entities.append(('--entity=agc_car', 'car', car_desc))
+        entities.append(('--entity=intruder_uav', 'target', target_desc))
+        spawn = []
+        for entity_arg, key, description in entities:
+            pose = [kw[f'{key}_{axis}'] for axis in ('x', 'y', 'z', 'yaw')]
+            print(f'[world_bringup] spawn {key}={pose}')
+            spawn.extend([entity_arg, '--pose=%s,%s,%s,0,0,%s' % tuple(pose),
+                          ['--sdf=', description]])
         gate = ExecuteProcess(
             cmd=[FindExecutable(name='python3'),
                  os.path.join(share, 'scripts', 'scene_spawn_gate.py'),
                  '--world', 'agc_world',
                  '--timeout-s', LaunchConfiguration('spawn_ready_timeout_s'),
                  '--verify-timeout-s', LaunchConfiguration('spawn_verify_timeout_s'),
-                 # 车先、目标后：创建顺序即依赖顺序（目标 attach 依赖其存在）。
-                 # 实体参数用 `=` 形式：位姿 x/y 常为负数，`--pose -15.0,…` 会被 argparse
-                 # 当成选项名而报 unrecognized arguments。
-                 '--entity=agc_car',
-                 '--pose=%s,%s,%s,0,0,%s' % (kw['car_x'], kw['car_y'], kw['car_z'],
-                                             kw['car_yaw']),
-                 # `car_desc` / `target_desc` 是 `Command` 替换（xacro 在**执行期**求值），
-                 # 不能 `'--sdf=%s' % car_desc`——那会拼出替换对象的 repr 而不是它的值。
-                 # 用嵌套列表让 launch 把前缀与替换**拼接成同一个 argv 元素**。
-                 ['--sdf=', car_desc],
-                 '--entity=intruder_uav',
-                 '--pose=%s,%s,%s,0,0,%s' % (kw['target_x'], kw['target_y'],
-                                             kw['target_z'], kw['target_yaw']),
-                 ['--sdf=', target_desc]],
+                 *spawn],
             output='screen')
         return [gate]
 

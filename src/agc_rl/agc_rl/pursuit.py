@@ -288,7 +288,7 @@ def _sinc(x):
     return math.sin(x) / x
 
 
-def tracking_command(ref, params, lateral_bias=0.0):
+def tracking_command(ref, params, lateral_bias=0.0, *, settled=False):
     """Samson 前馈-反馈律：把参考与误差换成车体系 `(v, ω)`。
 
     `lateral_bias` 为动作层横向偏置（米，左正），与跨轨项同号叠加
@@ -300,6 +300,11 @@ def tracking_command(ref, params, lateral_bias=0.0):
 
     v = ref['v_ref'] * math.cos(e_theta) + params['k_x'] * e_x
     v = min(max(v, 0.0), params['v_max'])
+
+    # 静止重接路径时先缩小切向误差，避免带速转入当前车头的阻挡走廊。
+    if settled and v > 0.0 and abs(e_theta) > params['reacquire_heading_rad']:
+        w = params['k_theta'] * e_theta
+        return 0.0, min(max(w, -params['w_max']), params['w_max'])
 
     w = (ref['w_ref']
          + params['k_theta'] * e_theta

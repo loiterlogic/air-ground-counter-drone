@@ -90,6 +90,10 @@
 
   <model name="agc_car">
     <static>false</static>
+    <!-- ADR-0063：独立标记自车在正下视相机中的遮挡。 -->
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>11</label>
+    </plugin>
 
     <!-- 车体（Husky 底盘：mesh 外观 + Fuel 惯量；原点为 Husky base_link 约定） -->
     <link name="car/base_link">

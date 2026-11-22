@@ -142,7 +142,7 @@ def test_package_set_matches_colcon_when_available():
     try:
         proc = subprocess.run(
             ['bash', '-c', 'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1;'
-                           ' colcon list --names-only'],
+                               ' colcon list --base-paths src --names-only'],
             cwd=ROOT, capture_output=True, text=True, timeout=60)
     except (subprocess.TimeoutExpired, FileNotFoundError):
         pytest.skip('无 colcon / 超时：跳过实际包集合核对')

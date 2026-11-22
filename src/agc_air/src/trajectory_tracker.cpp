@@ -89,9 +89,6 @@ protected:
     // 目标门同时校验**源时间窗**与 **confidence**：两者都新鲜才放行。
     target_max_age_s_ = declare_param_idempotent<double>("target_max_age_s", 0.5);
     confidence_min_ = declare_param_idempotent<double>("confidence_min", 0.5);
-    // ：`acquired_` 判据 = **连续新鲜** `latch_hold_s` 秒（0 = 旧行为"一帧即建立"）。
-    // 理由见 ⑨ 参考来源裁定处注释：一帧看见 ≠ 已捕获（会导致永久 hold）。
-    latch_hold_s_ = declare_param_idempotent<double>("latch_hold_s", 3.0);
     // RL 局部偏移的**寿命 / 生效窗口**与**能力限幅**（幅值上限）。
     rl_offset_timeout_s_ = declare_param_idempotent<double>("rl_offset_timeout_s", 0.5);
     rl_offset_max_m_ = declare_param_idempotent<double>("rl_offset_max_m", 2.0);
@@ -247,7 +244,7 @@ protected:
     last_yaw_ = 0.0;
     // 新 episode 起点重置"已获模式"与冻结状态。
     acquired_ = false;
-    latch_start_ = rclcpp::Time(0, 0, RCL_ROS_TIME);   // N4：连续新鲜计时清零
+    frozen_ = false;
     last_good_ref_ = agc_control::Reference();
     // **重启不残留旧权威**——重置授权 / 冲突 / 竞争者与 claim；随后由当前 active_controller 指定推导。
     resetAuthorityState();
@@ -397,7 +394,6 @@ private:
       // 新一集起点——重置"已获模式" / 冻结 / 最后有效参考。
       frozen_ = false;
       acquired_ = false;
-      latch_start_ = rclcpp::Time(0, 0, RCL_ROS_TIME);   // N4：连续新鲜计时清零
       last_good_ref_ = agc_control::Reference();
       last_yaw_ = agc_air::yawFromQuaternion(
         agc_air::Quaternion(odom.pose.pose.orientation.w, odom.pose.pose.orientation.x,
@@ -442,33 +438,11 @@ private:
     const bool ref_fresh = trackingRefFresh();
     const bool tgt_fresh = targetFresh();
 
-    // 参考来源裁定（+ 冻结下游封闭）：
-    // tracking —— 参考与目标均新鲜 → 采用 tracking_ref（覆盖基础轨迹）；
-    // hold —— **已获目标后**失参考 / 失目标 → 显式 hold（保持最后有效位置、前馈清零）；
-    // base —— **从未获目标** → 预设轨迹（仅流程验证场景）。
-    //
-    // ：`acquired_` 判据由「收到一帧新鲜航迹」改为
-    // **「连续 `latch_hold_s` 秒满足新鲜度」**。理由：旧判据把"偶然看见一帧"当成"已捕获"，
-    // 后果是——预设轨迹偶然扫进量程、看见 1 帧（`gate_ok=30`）后立刻失新鲜 → 永久 hold
-    // → 全程 `gate_ok=0` → TIMEOUT（`20261103-n1-stag70` episode 1 的真实死因）。
-    // 契约 的"过期即冻结"针对的是**已捕获目标后**失联；"一帧看见"不等于"已捕获"。
-    // 判据放宽的是**捕获的定义**，不是**冻结的语义**——冻结仍然在过期后立即生效。
+    // ADR-0017：首次采用有效参考即建立跟踪，失效时保持最后有效参考。
     agc_control::Reference effective;
     const char * source = "base";
     if (ref_fresh && tgt_fresh) {
-      if (!acquired_) {
-        // 连续新鲜计时：任一拍失新鲜即清零（不累计断续）
-        if (latch_start_.nanoseconds() == 0) {
-          latch_start_ = now();
-        }
-        const double held = (now() - latch_start_).seconds();
-        if (held >= latch_hold_s_) {
-          acquired_ = true;
-          RCLCPP_INFO(get_logger(),
-            "目标**已建立**（连续新鲜 %.2f s ≥ %.2f s 判据）→ 进入 tracking",
-            held, latch_hold_s_);
-        }
-      }
+      acquired_ = true;
       frozen_ = false;
       last_good_ref_ = tracking_ref_;
       effective = tracking_ref_;
@@ -486,8 +460,6 @@ private:
       source = "hold";
     } else {
       frozen_ = false;
-      // 未建立时的连续计时必须清零：断续的新鲜度不得累加成"已建立"
-      latch_start_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       effective = base_ref;
       source = "base";
     }
@@ -797,7 +769,6 @@ private:
     if (controller_) {controller_->reset();}
     t0_ = now();  // 相位自 t=0 起算（契约 #hc-5）
     acquired_ = false;   // 相位复位即新一集起点，清"已获模式" / 冻结 / 最后有效参考（ADR-0017）。
-    latch_start_ = rclcpp::Time(0, 0, RCL_ROS_TIME);   // N4：连续新鲜计时清零
     frozen_ = false;
     last_good_ref_ = agc_control::Reference();
     res->success = true;
@@ -871,9 +842,6 @@ private:
   bool have_target_{false};
   // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
   unsigned long long diag_empty_{0};
-  // ：`acquired_` 连续新鲜计时起点 + 判据时长（0 = 旧行为"一帧即建立"）
-  rclcpp::Time latch_start_{0, 0, RCL_ROS_TIME};
-  double latch_hold_s_{3.0};
   agc_air::Vector3 rl_offset_{agc_air::Vector3::Zero()};
   rclcpp::Time rl_offset_stamp_{0, 0, RCL_ROS_TIME};   // RL offset 源时间（ADR-0017）
   bool have_rl_offset_{false};

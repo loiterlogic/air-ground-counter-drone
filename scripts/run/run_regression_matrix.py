@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""回归矩阵（自结档研究迁入的四类要求，2026-11-04 落地；现为 4 格）。
+"""空地上的静止、匀速直线与规则圆周目标跟随回归。
 
 ## 与另外两个入口的关系
 
@@ -7,30 +7,13 @@
 |---|---|---|---|
 | `run_smoke.py` | 离线冒烟（含 DDS 契约闸门） | 每次提交 | 否 |
 | `run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 |
-| **本文件** | **回归矩阵**（4 格，全为正向） | 定时 / 里程碑 | 是 |
+| **本文件** | **回归矩阵**（3 个运动规则） | 定时 / 里程碑 | 是 |
 
-## 四类要求（ADR-0029 持续验证）
+## 验证范围
 
-> **现行 4 格**：原五类中的「无目标负例」已因无承载者移除（见下节），故 `MATRIX` 只有 4 条，
-> 且**全为正向**。`_assert_negative` 保留但其判据当前无场景命中。
-
-| 类别 | 场景 | 断言 |
-|---|---|---|
-| 静态正常 | `s01` | 达 `TRACKING_SUCCESS`；`visibility_rate` 显著 > 0 |
-| 动态正常 | `s02` / `s03` | 达 `TRACKING_SUCCESS` |
-| 丢失重捕获 | `s06`（`drop_prob=0.1`） | 达 `TRACKING_SUCCESS`（丢包下不 hold 死） |
-| ~~无目标负例~~ | ~~`s17`（视场收窄到近零）~~ | **已随 `perception` 轴退役，场景号删除**（见下方"负例为什么不可用"） |
-
-## 负例为什么不可用（2026-11-06 起）
-
-`s17` 原靠 `air_perception` 的 FOV 收窄制造"看不见"。`air_fusion` 退役后
-`/agc/air/obs` 无人订阅，该门控不再影响 `/agc/targets`；而唯一的发布者 `gt_adapter`
-**无几何门控、不分远近**。「看不见」这一前置条件**无法构造**。
-2026-11-06（用户裁定「彻底删」）：`perception` 场景轴、`air_perception` 节点、
-`perception_sensors*.yaml` 与 `s17` 场景号一并删除。恢复需给 `gt_adapter` 加可致盲
-开关，属**新决策、未立项**，须按 [路线分支治理](../docs/conventions/路线分支治理.md#rule) 重新立项。
-
-下面的加严断言逻辑**保留**，它是恢复该负例后的判据（也是任何"某臂不要求成功"的判据模板）。
+三组共用 `custom` 和 `empty_field`，分别以 `static`、`linear`、`maneuver` 运行。
+各组均验证 `TRACKING_SUCCESS` 和有效的目标可见证据。名义丢包为共同配置。
+无目标负例缺少运行承载者。下述额外断言保留为负例判定模板。
 
 ## 负例为什么需要"加严断言"
 
@@ -71,23 +54,11 @@ READY_TIMEOUT_S = 120
 
 GREEN, RED, YELLOW, RESET = '\033[32m', '\033[31m', '\033[33m', '\033[0m'
 
-# (类别, 场景, 期望终态, 说明, 额外断言种类)
+# (类别, 场景, 期望终态, 说明, 目标运动, 额外断言种类)
 MATRIX = [
-    ('static-normal', 's01_static_none_nominal_track', 'TRACKING_SUCCESS',
-     '静态正常：能看到 → 能成功', 'positive'),
-    ('dynamic-normal-linear', 's02_linear_none_nominal_track', 'TRACKING_SUCCESS',
-     '动态正常（直线）', 'positive'),
-    ('dynamic-normal-maneuver', 's03_maneuver_none_nominal_track', 'TRACKING_SUCCESS',
-     '动态正常（机动）', 'positive'),
-    # 场景 ID 名中的 `dropout` 为历史遗留标签（`perception` 轴已退役）；该场景当前
-    # 的丢包来自 `gt_adapter` 的 `drop_prob=0.1`（config/perception.yaml），与轴无关。
-    ('loss-reacquire', 's06_static_none_dropout_track', 'TRACKING_SUCCESS',
-     '丢失重捕获（gt_adapter drop_prob=0.1）', 'positive'),
-    # 视觉定位路径已于 2026-11-04 退役（用户裁定）：原 `('vision-cost', ..., 'vision')`
-    # 一格随之删除。矩阵不再有"感知代价臂"——目标位置始终由真值给出（ADR-0009 (a2)）。
-    # 无目标负例（`s17`）亦已随 `perception` 轴于 2026-11-06 删除：`air_fusion` 退役后
-    # 没有消费者读取 `air_perception` 的 FOV 门控，而 `gt_adapter` 无几何门控
-    # ⇒「看不见」无法构造。见文件头「负例为什么不可用」。
+    ('static-normal', 'custom', 'TRACKING_SUCCESS', '静态正常', 'static', 'positive'),
+    ('dynamic-normal-linear', 'custom', 'TRACKING_SUCCESS', '动态正常（直线）', 'linear', 'positive'),
+    ('dynamic-normal-maneuver', 'custom', 'TRACKING_SUCCESS', '动态正常（圆周）', 'maneuver', 'positive'),
 ]
 
 INFRA_OUTCOMES = {'wall_watchdog_timeout', 'infra', 'infra_failure'}
@@ -171,11 +142,12 @@ def _assert_positive(rec, summary):
     return problems
 
 
-def run_case(category, scene, expected, desc, kind, seed,
+def run_case(category, scene, expected, desc, motion, kind, seed,
              campaign, timeout_s, verbose):
-    run_id = 'n3m-%s-%d' % (scene.split('_')[0], int(time.time()))
+    run_id = 'matrix-%s-%d' % (category, int(time.time()))
     argv = [sys.executable, os.path.join(ROOT, 'scripts', 'tools', 'episode_runner.py'),
             '--scenes', scene, '--seeds', str(seed), '--backend', 'full',
+            '--world-map', 'empty_field', '--target-motion', motion,
             '--mode', 'headless', '--campaign', campaign, '--run-id', run_id,
             '--timeout', str(timeout_s), '--ready-timeout-s', str(READY_TIMEOUT_S)]
     t0 = time.monotonic()
@@ -250,10 +222,10 @@ def main(argv=None):
     if args.list:
         print('回归矩阵（backend=full, headless, seed=%d, perception=truth 默认）'
               % args.seed)
-        for cat, scene, term, desc, kind in todo:
+        for cat, scene, term, desc, motion, kind in todo:
             expect = term if term else '（不要求特定终态：判"感知代价可测 + 证据可区分"）'
-            print('\n[%s] %s\n  场景 %s\n  期望 %s\n  断言 %s'
-                  % (cat, desc, scene, expect, kind))
+            print('\n[%s] %s\n  配置 %s / empty_field / %s\n  期望 %s\n  断言 %s'
+                  % (cat, desc, scene, motion, expect, kind))
         return 0
 
     color = sys.stdout.isatty() and os.environ.get('NO_COLOR') is None
@@ -269,10 +241,10 @@ def main(argv=None):
 
     results = []
     t_all = time.monotonic()
-    for cat, scene, expected, desc, kind in todo:
+    for cat, scene, expected, desc, motion, kind in todo:
         sys.stdout.write('%-22s %-36s ' % (cat, scene))
         sys.stdout.flush()
-        r = run_case(cat, scene, expected, desc, kind,
+        r = run_case(cat, scene, expected, desc, motion, kind,
                      args.seed, args.campaign, args.timeout, args.verbose)
         results.append((cat, scene, expected, desc, kind, r))
         if r['ok']:

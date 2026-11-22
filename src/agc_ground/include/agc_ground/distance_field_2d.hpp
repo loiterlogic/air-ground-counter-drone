@@ -29,12 +29,21 @@ constexpr double kDistSeedInf = 1e18;
 constexpr double kDistNoSeedThreshold = 5e17;
 
 // Felzenszwalb 一维平方距离变换（原地）。
-inline void distanceTransform1D(std::vector<double> & f)
+struct DistanceTransformScratch
+{
+  std::vector<int> sites;
+  std::vector<double> breaks;
+  std::vector<double> values;
+};
+
+inline void distanceTransform1D(std::vector<double> & f, DistanceTransformScratch & scratch)
 {
   const int n = static_cast<int>(f.size());
   if (n <= 0) {return;}
-  std::vector<int> v(static_cast<size_t>(n));
-  std::vector<double> z(static_cast<size_t>(n) + 1);
+  auto & v = scratch.sites;
+  auto & z = scratch.breaks;
+  v.resize(static_cast<size_t>(n));
+  z.resize(static_cast<size_t>(n) + 1);
 
   int k = 0;
   v[0] = 0;
@@ -61,7 +70,8 @@ inline void distanceTransform1D(std::vector<double> & f)
   }
 
   k = 0;
-  std::vector<double> out(static_cast<size_t>(n), 0.0);
+  auto & out = scratch.values;
+  out.resize(static_cast<size_t>(n));
   for (int q = 0; q < n; ++q) {
     while (z[static_cast<size_t>(k) + 1] < static_cast<double>(q)) {++k;}
     const double dq = static_cast<double>(q) - static_cast<double>(v[static_cast<size_t>(k)]);
@@ -100,7 +110,7 @@ public:
       for (int ix = 0; ix < width_; ++ix) {
         const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(width_) +
           static_cast<size_t>(ix);
-        const CellBand b = cellBandAt(g, ix, iy);
+        const CellBand b = classifyPlanningCell(g.cells[idx]);
         if (b == CellBand::kLethal) {
           grid[idx] = 0.0;                 // 种子
         } else if (b == CellBand::kFree) {
@@ -112,26 +122,27 @@ public:
     // 两遍可分离：先逐列（竖直），再逐行（水平）。第二遍必须用第一遍的结果。
     std::vector<double> line;
     line.reserve(static_cast<size_t>(std::max(width_, height_)));
+    DistanceTransformScratch scratch;
 
     for (int ix = 0; ix < width_; ++ix) {
-      line.assign(static_cast<size_t>(height_), 0.0);
+      line.resize(static_cast<size_t>(height_));
       for (int iy = 0; iy < height_; ++iy) {
         line[static_cast<size_t>(iy)] =
           grid[static_cast<size_t>(iy) * static_cast<size_t>(width_) + static_cast<size_t>(ix)];
       }
-      distanceTransform1D(line);
+      distanceTransform1D(line, scratch);
       for (int iy = 0; iy < height_; ++iy) {
         grid[static_cast<size_t>(iy) * static_cast<size_t>(width_) + static_cast<size_t>(ix)] =
           line[static_cast<size_t>(iy)];
       }
     }
     for (int iy = 0; iy < height_; ++iy) {
-      line.assign(static_cast<size_t>(width_), 0.0);
+      line.resize(static_cast<size_t>(width_));
       for (int ix = 0; ix < width_; ++ix) {
         line[static_cast<size_t>(ix)] =
           grid[static_cast<size_t>(iy) * static_cast<size_t>(width_) + static_cast<size_t>(ix)];
       }
-      distanceTransform1D(line);
+      distanceTransform1D(line, scratch);
       for (int ix = 0; ix < width_; ++ix) {
         grid[static_cast<size_t>(iy) * static_cast<size_t>(width_) + static_cast<size_t>(ix)] =
           line[static_cast<size_t>(ix)];

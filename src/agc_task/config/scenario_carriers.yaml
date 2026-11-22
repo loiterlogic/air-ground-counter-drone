@@ -17,33 +17,34 @@
 axes:
   target_motion:
     static:
+      label: 静止
       supported: true
       carrier: "intruder_driver (px4_ns=px4_1)"
       requires_air_link: true
     linear:
+      label: 匀速直线
       supported: true
       carrier: "intruder_driver (px4_ns=px4_1)"
       requires_air_link: true
+      params: {speed_mps: 0.5}
     maneuver:
+      label: 规则圆周
       supported: true
       carrier: "intruder_driver (px4_ns=px4_1)"
       requires_air_link: true
-    # ADR-0031（2026-11-04）：**漂移轨道**——绕 `radius_m` 圆轨道转，圆心以 `drift_amplitude_m` /
-    # `drift_period_s` 缓慢漂移。与 static/linear/maneuver **同一个承载者**（同一个 `_target(t)`
-    # 函数分支，不新增节点、不新增 launch 参数）——这正是"场景轴取值扩展"而非"路线分支"的判据。
-    # 当前消费者：`s18_epicycle_none_nominal_track`（活跃场景，不是仅登记）。
+      params: {speed_mps: 0.5, radius_m: 4.0}
     epicycle:
+      label: 漂移轨道
       supported: true
       carrier: "intruder_driver (px4_ns=px4_1)"
       requires_air_link: true
-    # ADR-0031（2026-11-18）：**确定性多频有界轨迹**——7 个互不通约正弦分量叠加，
-    # 幅频固定、相位由 `irregular_seed` 派生。同一承载者 / 同一 `_target(t)` 分支，
-    # 只新增轴取值，不新增节点或 launch 参数。
-    # 当前消费者：`s19_irregular_none_nominal_track`（活跃场景，不是仅登记）。
+      params: {speed_mps: 1.0, radius_m: 1.8, drift_amplitude_m: 0.6, drift_period_s: 30.0}
     irregular:
+      label: 确定性不规则运动
       supported: true
       carrier: "intruder_driver (px4_ns=px4_1)"
       requires_air_link: true
+      params: {irregular_seed: 0}
 
   obstacle:
     none:

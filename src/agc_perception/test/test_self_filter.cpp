@@ -1,9 +1,11 @@
-// 本车排除判据（ADR-0058）：车体矩形判定、航向敏感性、fail-closed 边界。
+// 自车遮挡判据（ADR-0063）：车体矩形、来源和细粗格边界。
 // 纯逻辑，不启 ROS、不启仿真。
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 #include "agc_perception/footprint_geometry.hpp"
 
@@ -73,6 +75,34 @@ TEST(SelfFilter, ZeroExtentOnlyMatchesExactCenter)
   // 半长/半宽为 0（显式关闭外扩）时只命中车心那一点。
   EXPECT_TRUE(insideSelfFootprint(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
   EXPECT_FALSE(insideSelfFootprint(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+}
+
+TEST(SelfFilter, MarksOnlyObservedFineCellsWhollyInsideBody)
+{
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+  std::vector<int8_t> cells(16, 0);
+  const auto candidates = markObservedSelfOcclusion(
+    cells, geometry, {0, 4, 100}, 0.5, 0.0, 0.0, 0.5037, 0.28545);
+  ASSERT_EQ(candidates.size(), 1U);
+  EXPECT_EQ(candidates.at(0), 3U);
+  EXPECT_EQ(cells[0], -1);
+  EXPECT_EQ(cells[1], -1);
+  EXPECT_EQ(cells[4], 0);
+}
+
+TEST(SelfFilter, MixedCoarseCellKeepsUnknownOrObstacle)
+{
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+  std::vector<int8_t> cells(16, 0);
+  cells[1] = 100;
+  auto candidates = markObservedSelfOcclusion(
+    cells, geometry, {0, 1}, 0.5, 0.0, 0.0, kHL, kHW);
+  EXPECT_TRUE(candidates.empty());
+  EXPECT_EQ(cells[1], 100);
+  cells[1] = 0;
+  cells[4] = -1;
+  candidates = markObservedSelfOcclusion(cells, geometry, {0}, 0.5, 0.0, 0.0, kHL, kHW);
+  EXPECT_TRUE(candidates.empty());
 }
 
 }  // namespace

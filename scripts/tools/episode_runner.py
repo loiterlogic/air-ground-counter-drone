@@ -14,7 +14,7 @@ process_wall_duration（run_logger 进程时长）；并以 RTF（仿真增量 /
 记录 run 证据，供不同 RTF 的成功率 / 耗时可比。
 
 用法：
-  python3 scripts/tools/episode_runner.py --scenes s01_static_none_nominal_track,s08_static_none_nominal_capture --seeds 0
+  python3 scripts/tools/episode_runner.py --scenes custom,capture_check --seeds 0
   python3 scripts/tools/episode_runner.py --all --seeds 0,1
 """
 
@@ -505,8 +505,12 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
                 observe_yaw_mode='', air_tracking_ref='', log_tag='', obs_horizon_s=0.0, goal_follow_target='',
                 own_px4_delay_s=None, px4_warmup=None, intruder_px4_delay_s=None,
                 worker_id=None, start_timeout_s=20.0, px4_run_root=None,
-                gui_render_backend='auto', px4_sim_model=''):
-    scenario = registry[scene]['params'].get('run_logger', {}).get('scenario', scene)
+                gui_render_backend='auto', px4_sim_model='', world_map='', target_motion=''):
+    if target_motion:
+        declared = registry[scene]
+        registry = dict(registry)
+        registry[scene] = dict(declared, axes=dict(declared['axes'], target_motion=target_motion))
+    scenario = registry[scene].get('params', {}).get('run_logger', {}).get('scenario', scene)
     world = os.path.join(ROOT, 'install/agc_sim/share/agc_sim/worlds/agc_world.sdf')
     gz = ('-r -v 3 ' if mode == 'gui' else '-s -r -v 3 ') + world
     # 臂配对：同一 (scene, seed) 会被**多个臂**各跑一次 → 日志名须带臂标识（否则后跑臂覆盖先跑臂，
@@ -527,6 +531,10 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
                    'backend:=%s' % backend, 'scene:=%s' % scene, 'seed:=%d' % seed,
                    'gz_args:=%s' % gz, 'command_source:=%s' % command_source,
                    'gui_render_backend:=%s' % gui_render_backend]
+    if world_map:
+        launch_args.append('world_map:=%s' % world_map)
+    if target_motion:
+        launch_args.append('target_motion:=%s' % target_motion)
     # （P1）：观测来源覆盖（仅显式给出时透传，保持既有 调用不变）
     if target_source:
         launch_args.append('target_source:=%s' % target_source)
@@ -759,7 +767,9 @@ def run_episode_with_infra_retry(*args, infra_retries=0, **kwargs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--scenes', default=None, help='逗号分隔场景 id；缺省配合 --all')
-    ap.add_argument('--all', action='store_true', help='跑登记表全部 12 场景')
+    ap.add_argument('--all', action='store_true', help='跑登记表全部配置')
+    ap.add_argument('--world-map', default='', help='覆盖场景默认地图')
+    ap.add_argument('--target-motion', default='', help='使用指定目标运动规则')
     ap.add_argument('--seeds', default='0', help='逗号分隔 seed')
     ap.add_argument('--mode', default='headless', choices=['headless', 'gui'])
     ap.add_argument('--gui-render-backend', default='auto',
@@ -812,6 +822,12 @@ def main():
         scenes = [s.strip() for s in args.scenes.split(',') if s.strip()]
     else:
         ap.error('需 --scenes 或 --all')
+    unknown = sorted(set(scenes) - set(registry))
+    if unknown:
+        ap.error('未知运行配置：%s' % ', '.join(unknown))
+    if args.target_motion and (args.backend != 'full' or
+                               args.target_motion not in carriers['target_motion']):
+        ap.error('目标运动需要 full 后端和已登记规则：%s' % args.target_motion)
     seeds = [int(s) for s in args.seeds.split(',')]
 
     run_id = args.run_id or ('%s-%s-%s-%04d' % (
@@ -855,7 +871,8 @@ def main():
                             own_px4_delay_s=args.own_px4_delay_s,
                             intruder_px4_delay_s=args.intruder_px4_delay_s,
                             gui_render_backend=args.gui_render_backend,
-                            px4_sim_model=args.px4_sim_model)
+                            px4_sim_model=args.px4_sim_model, world_map=args.world_map,
+                            target_motion=args.target_motion)
             print('  terminal=%s reason=%s expected_match=%s pass=%s integrity=%s outcome_class=%s shield=%s reset=%s'
                   % (r.get('terminal_state'), r.get('reason_code'), r.get('expected_match'),
                      r.get('pass'), r.get('layer_integrity'), r.get('outcome_class'),

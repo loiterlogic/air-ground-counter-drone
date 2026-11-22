@@ -56,7 +56,7 @@ target_link_libraries(map_adapter yaml-cpp)
 # ---- · 正下视语义分割 → 地面 2D 占据观测 ----
 add_executable(nadir_projection src/nadir_projection.cpp)
 ament_target_dependencies(nadir_projection
-  rclcpp sensor_msgs nav_msgs geometry_msgs agc_msgs cv_bridge tf2)
+  rclcpp sensor_msgs nav_msgs geometry_msgs std_msgs agc_msgs cv_bridge tf2)
 target_include_directories(nadir_projection PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(nadir_projection ${OpenCV_LIBS})
 
@@ -73,6 +73,9 @@ install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 # include/agc_perception/alpha_beta.hpp，单测直接跑蒙特卡洛。
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_self_projection_diagnostics test/test_self_projection_diagnostics.py)
+  ament_add_pytest_test(test_ground_snapshot_refresh test/test_ground_snapshot_refresh.py)
   ament_add_gtest(test_alpha_beta test/test_alpha_beta.cpp)
   target_include_directories(test_alpha_beta PRIVATE include)
 
@@ -80,7 +83,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_log_odds_grid test/test_log_odds_grid.cpp)
   target_include_directories(test_log_odds_grid PRIVATE include)
 
-  # 本车排除判据（ADR-0058）：车体矩形判定 / 航向敏感性 / 边界。纯 header，不启 ROS。
+  # 自车遮挡的几何和观测来源判据（ADR-0063），不启动 ROS。
   ament_add_gtest(test_self_filter test/test_self_filter.cpp)
   target_include_directories(test_self_filter PRIVATE include)
 

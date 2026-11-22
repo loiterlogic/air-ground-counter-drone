@@ -82,7 +82,7 @@ def emitted_actions(backend, viz, overrides=None):
     ctx.launch_configurations.update({
         'backend': backend,
         'viz': viz,
-        'scene': 's04_static_static_obs_track',
+        'scene': 'custom',
         'world_map': 'yard',
         'observe_yaw_mode': 'target',
         'seed': '0',

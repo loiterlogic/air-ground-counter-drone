@@ -55,17 +55,21 @@ python3 scripts/demo/gui_capture.py frames --outdir experiments/demo/run/frames 
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 SCREENSHOT_SERVICE = '/gui/screenshot'
 SCREENSHOT_REQ_TYPE = 'gz.msgs.StringMsg'
 SCREENSHOT_REP_TYPE = 'gz.msgs.Boolean'
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+PNG_END_CHUNK = b'\x00\x00\x00\x00IEND\xaeB`\x82'
 
 # 追加的插件块：只加 Screenshot，**不改**世界 SDF 里已有的任何 GUI 插件。
 # 字段取自发行版默认 `gui.config` 的同一插件块（`Screenshot` 是 gz-gui 内置插件，
@@ -77,14 +81,14 @@ def _gz():
     return exe
 
 
-def service_present(timeout_ms=3000):
+def service_present(timeout_ms=3000, *, env=None):
     """`/gui/screenshot` 是否在线（GUI 未起或插件未加载时为 False）。"""
     gz = _gz()
     if not gz:
         return False, '找不到 `gz` 命令'
     try:
         proc = subprocess.run([gz, 'service', '-l'], capture_output=True, text=True,
-                              timeout=timeout_ms / 1000.0 + 1.0)
+                              timeout=timeout_ms / 1000.0 + 1.0, env=env)
     except subprocess.TimeoutExpired:
         return False, 'gz service -l 超时'
     if proc.returncode != 0:
@@ -95,102 +99,74 @@ def service_present(timeout_ms=3000):
             % ('有' if SCREENSHOT_SERVICE in listed else '没有', SCREENSHOT_SERVICE, len(listed)))
 
 
-def snap(out_path, timeout_ms=15000, retries=1, wait_s=6.0, check_service=True):
-    """请求一帧并落到 out_path。返回 (ok, detail)。
-
- ## 服务的真实语义（读上游源码后确认，2026-10-31）
-
- `gz-gui` 的 `Screenshot::ScreenshotService`（`gz-gui8/src/plugins/screenshot/Screenshot.cc`）：
-
- ```cpp
-    bool Screenshot::ScreenshotService(const msgs::StringMsg &_msg, msgs::Boolean &_res)
- {
-      if (!_msg.data().empty())
-        this->dataPtr->directory = _msg.data();   // ← data 是**目录**，不是文件路径
- this->dataPtr->dirty = true;
-      _res.set_data(true);                        // ← **立即**返回 true，尚未存盘
- return true;
- }
- ```
-
- 存盘发生在**下一个 Render 事件**里（`eventFilter` 收到 `events::Render::kType` 且 dirty）：
-
- ```cpp
-    std::string time = common::systemTimeISO() + ".png";
-    std::string savePath = common::joinPaths(this->dataPtr->directory, time);
- ```
-
- **两个后果，都踩过**：
-
- 1. 把**完整文件路径**当 `data` 传进去 → 插件把它当目录名，文件实际落在
- `<那个"路径">/<ISO时间戳>.png`，**永远不会**出现在我等的那个文件名上 → 0 帧；
- 2. 服务**立刻**返回 `true` → 不能把"响应 true"当作"已存盘"，必须**轮询新文件出现**。
-
- 本实现因此：`data` 传**目录**（`out_path` 的父目录），调用前后记录目录内文件集合，
- 轮询**新增**的那个 `.png`，再把它移动/改名成调用方要的 `out_path`。
-    """
+def snap(out_path, timeout_ms=15000, retries=1, wait_s=6.0, check_service=True, *, env=None):
+    """等待 Gazebo 异步写完一帧，再原子替换 out_path。"""
     gz = _gz()
     if not gz:
         return False, '找不到 `gz` 命令'
     out_abs = os.path.abspath(out_path)
     save_dir = os.path.dirname(out_abs)
     os.makedirs(save_dir, exist_ok=True)
-    if os.path.exists(out_abs):
-        os.remove(out_abs)          # 防止把旧文件当本次结果
     if check_service:
         # ⚠ 每次 snap 都做一次 `gz service -l`（全量服务查询）实测要 1–2 s，
         # 会把 1 Hz 节拍拖成 4–6 s（实测：8 帧 / 34 s）。批量录制时首帧后跳过。
-        present, detail = service_present()
+        present, detail = service_present(env=env)
         if not present:
             return False, '取帧服务不可用：%s' % detail
 
     last = ''
     for attempt in range(retries + 1):
-        before = set(_png_files(save_dir))
-        try:
-            proc = subprocess.run(
-                [gz, 'service', '-s', SCREENSHOT_SERVICE,
-                 '--reqtype', SCREENSHOT_REQ_TYPE, '--reptype', SCREENSHOT_REP_TYPE,
-                 '--timeout', str(timeout_ms),
-                 '--req', 'data: "%s"' % save_dir],
-                capture_output=True, text=True, timeout=timeout_ms / 1000.0 + 3.0)
-        except subprocess.TimeoutExpired:
-            last = 'gz service 调用超时'
-            continue
-        text = ((proc.stdout or '') + (proc.stderr or '')).strip()
-        responded = bool(re.search(r'\bdata:\s*true\b', text, re.I))
-        if proc.returncode != 0 or not responded:
-            last = '第 %d 次：rc=%d，响应 %r' % (attempt + 1, proc.returncode, text[:200])
-            time.sleep(0.3)
-            continue
-        # 存盘在下一个 Render 事件，轮询**新增**文件（不能只看"响应 true"）
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline:
-            new_files = sorted(set(_png_files(save_dir)) - before)
-            if new_files:
-                src = os.path.join(save_dir, new_files[-1])
-                # 文件可能**还在写**：插件 `SavePNG` 不是原子操作，刚出现时只写了头部，
-                # 直接读会得到 `OSError: image file is truncated`（实测踩到）。
-                # 判据：文件大小连续两次采样相同且 > 0，才认为写完。
-                prev = -1
-                for _ in range(40):          # 40 × 0.05 s = 上限 2 s（原 60×0.1=6 s，拖慢节拍）
+        # 服务返回时 PNG 尚未落盘。每次请求使用独立目录，隔离其它请求和重试。
+        with tempfile.TemporaryDirectory(prefix='.gui-snap-', dir=save_dir) as staging:
+            try:
+                proc = subprocess.run(
+                    [gz, 'service', '-s', SCREENSHOT_SERVICE,
+                     '--reqtype', SCREENSHOT_REQ_TYPE, '--reptype', SCREENSHOT_REP_TYPE,
+                     '--timeout', str(timeout_ms),
+                     '--req', 'data: ' + json.dumps(staging, ensure_ascii=False)],
+                    capture_output=True, text=True, timeout=timeout_ms / 1000.0 + 3.0, env=env)
+            except subprocess.TimeoutExpired:
+                last = 'gz service 调用超时'
+                continue
+            text = ((proc.stdout or '') + (proc.stderr or '')).strip()
+            if proc.returncode != 0 or not re.search(r'\bdata:\s*true\b', text, re.I):
+                last = '第 %d 次：rc=%d，响应 %r' % (attempt + 1, proc.returncode, text[:200])
+                time.sleep(0.3)
+                continue
+
+            deadline = time.monotonic() + wait_s
+            while time.monotonic() < deadline:
+                for name in sorted(_png_files(staging)):
+                    src = os.path.join(staging, name)
+                    size = _completed_png_size(src)
+                    if size is None:
+                        continue
                     try:
-                        size = os.path.getsize(src)
-                    except OSError:
-                        size = -1
-                    if size > 0 and size == prev:
-                        break
-                    prev = size
-                    time.sleep(0.05)
-                try:
-                    os.replace(src, out_abs)
-                except OSError as exc:      # noqa: BLE001
-                    return False, '新帧改名失败：%s（源 %s）' % (exc, src)
-                return True, '%s（%d 字节）' % (out_abs, os.path.getsize(out_abs))
-            time.sleep(0.1)
-        last = '第 %d 次：服务返回 true，但 %.0f s 内目录内无新 png（%s）' % (
-            attempt + 1, wait_s, save_dir)
+                        os.replace(src, out_abs)
+                    except OSError as exc:
+                        return False, '新帧改名失败：%s（源 %s）' % (exc, src)
+                    return True, '%s（%d 字节）' % (out_abs, size)
+                time.sleep(0.1)
+            last = '第 %d 次：服务返回 true，但 %.1f s 内未写完 PNG（%s）' % (
+                attempt + 1, wait_s, save_dir)
     return False, last or '取帧失败'
+
+
+def _completed_png_size(path):
+    try:
+        with open(path, 'rb') as frame:
+            size = frame.seek(0, os.SEEK_END)
+            if size < len(PNG_SIGNATURE) + len(PNG_END_CHUNK):
+                return None
+            frame.seek(0)
+            if frame.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
+                return None
+            frame.seek(size - len(PNG_END_CHUNK))
+            if frame.read(len(PNG_END_CHUNK)) == PNG_END_CHUNK:
+                return size
+    except OSError:
+        return None
+    return None
 
 
 def _png_files(directory):

@@ -87,12 +87,27 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
     obstacles_file = info['obstacles_file']
     world_file = info['world_file']
     target_source = BACKENDS[backend]['target_source']
+    runtime = info.get('runtime') or {}
+    validation = runtime.get('entities') in ('target', 'air')
+    own_present = 'own_uav' in runtime.get('spawned', ())
+    nodes = list(BACKENDS[backend]['required_nodes'])
+    if validation:
+        omitted = {'ground_bringup', 'scenario_reset', 'task_manager',
+                   'run_logger', 'capture_adjudicator', 'jammer'}
+        if not own_present:
+            omitted.update({'uxrce_dds_agent0', 'px4_own', 'px4_adapter', 'takeoff_controller',
+                            'trajectory_tracker', 'standoff_follower', 'lifecycle_manager_air'})
+            target_source = None
+        nodes = [node for node in nodes if node not in omitted]
+        nodes.append('target_takeoff_guard')
     px4_seed_protocol = 'agc-px4-sim-seed-v1'
     px4_seeds = {
         'own': derive_px4_sim_seed(seed, 0),
         'intruder': derive_px4_sim_seed(seed, 1),
         'warmup': derive_px4_sim_seed(seed, 3),
     }
+    if validation and not own_present:
+        px4_seeds = {'intruder': px4_seeds['intruder']}
 
     # 实际障碍集：从**配置文件派生** obstacles_file 读取 id（none → []；static → 配置文件全量）
     _obs_doc = yaml.safe_load(open(obstacles_file)) or {}
@@ -145,19 +160,33 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
                    'obstacle_ids': obstacle_ids, 'world_map': info.get('world_map', DEFAULT_WORLD_MAP)}
         elif ax == 'target_motion':
             eff = {'intruder_driver.motion': merged.get('intruder_driver', {}).get('motion')}
+        if validation and ax == 'outcome':
+            st, why = 'not_carried', '实体子集验证不启动任务状态机'
         carriers_ledger[ax] = {'value': val, 'carrier': entries[ax].get('carrier'),
                                'status': st, 'reason': why, 'effective': eff}
 
+    spawn = spawn_layout_block(layout, layout_sha256, own_pose, effective_spawn, effective_own)
+    if validation and spawn:
+        spawn['spawn'].pop('car')
+        spawn.pop('goal')
+        spawn.pop('design_goals')
+        if not own_present:
+            spawn['spawn'].pop('own_uav')
+            spawn['spawn'].pop('layout_own_uav')
+            spawn.pop('own_pose_source')
+        spawn['distances'] = {k: v for k, v in spawn['distances'].items()
+                              if own_present and k == 'own_uav_target_m'}
     return {
         'scene': scene, 'seed': seed, 'backend': backend, 'launch': LAUNCH,
+        'runtime': runtime,
         'support_status': support_status,
         'declared_axes': axes,
-        'expected_terminal': sc.get('expected_terminal'),
-        'expected_reason': sc.get('expected_reason'),
-        'nodes': list(BACKENDS[backend]['required_nodes']),
+        'expected_terminal': None if validation else sc.get('expected_terminal'),
+        'expected_reason': None if validation else sc.get('expected_reason'),
+        'nodes': nodes,
         'carriers': carriers_ledger,
         'effective_params': {
-            'task_manager': {k: merged.get('task_manager', {}).get(k) for k in (
+            'task_manager': None if validation else {k: merged.get('task_manager', {}).get(k) for k in (
                 'air_present', 'goal_follow_target', 'goal_x', 'goal_y', 't_max_s')},
             'intruder_driver': {k: merged.get('intruder_driver', {}).get(k) for k in (
                 'motion', 'speed_mps', 'radius_m')},
@@ -166,12 +195,14 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
             # 同时显式登记**该值的参考基准**，避免下游把"相对 episode 原点的增量"误当世界 ENU 高度。
             'cruise_altitude': cruise_altitude_block(merged, info, effective_spawn),
             # H0 ：空中机**观测偏航实际生效值 + 来源**（场景默认 / CLI 覆盖 / air.yaml 缺省）。
-            'observe_yaw_mode': observe_yaw_block(info, air_merged, cli_observe_yaw_mode),
+            'observe_yaw_mode': (None if validation and not own_present
+                                 else observe_yaw_block(info, air_merged, cli_observe_yaw_mode)),
             # 视觉定位路径已于 退役：两键**保留、值固定**（schema 不漂移；
             # 见 vision_plane_block 文件头）。
             'perception_path': 'truth',
             'vision_plane': vision_plane_block(),
-            'run_logger': {'scenario': merged.get('run_logger', {}).get('scenario'), 'seed': seed},
+            'run_logger': None if validation else {
+                'scenario': merged.get('run_logger', {}).get('scenario'), 'seed': seed},
             'target_source': target_source,
             'seed_protocol': {
                 'name': px4_seed_protocol,
@@ -184,14 +215,12 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
             'sensors_file': 'retired:perception-axis',
             'obstacles_file': obstacles_file,
             'world_obstacles': world_obstacles, 'world_file': world_file,
-            # 地图（配置文件选择）与实际世界生成路径——`static` 时世界是
-            # `/tmp/agc_world_static_obstacles[_<map>].sdf`，与配置文件一一对应。
+            # 生成的 SDF 路径由 world_bringup 记入 launch 日志。
             'world_map': info.get('world_map', DEFAULT_WORLD_MAP),
             'world_geometry_file': info['geometry_source'],
         },
         'geometry': geometry_block,
-        'spawn_layout': spawn_layout_block(layout, layout_sha256, own_pose, effective_spawn,
-                                           effective_own),
+        'spawn_layout': spawn,
         'assertions': assertions_result,
     }
 

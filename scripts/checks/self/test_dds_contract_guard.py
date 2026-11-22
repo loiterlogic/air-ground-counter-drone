@@ -114,12 +114,12 @@ def test_full_regression_entry_is_real(check):
     r = subprocess.run([sys.executable, str(path), '--list'],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    for scene in ('s01_', 's08_', 's10_'):
+    for scene in ('custom', 'capture_check', 'timeout_check'):
         assert scene in r.stdout, '缺少场景 %s' % scene
 
 
 def test_regression_matrix_entry_is_real():
-    """回归矩阵入口必须覆盖四类要求，且负例断言不得是只看终态。"""
+    """矩阵覆盖三类运动，负例断言还须核对实际运行证据。"""
     import importlib.util
     path = ROOT / 'scripts' / 'run' / 'run_regression_matrix.py'
     spec = importlib.util.spec_from_file_location('n3m', str(path))
@@ -128,8 +128,8 @@ def test_regression_matrix_entry_is_real():
 
     cats = [c for c, *_ in m.MATRIX]
     # 正向三格必须一直在（它们有有效承载者）。
-    for must in ('static-normal', 'dynamic-normal-linear', 'loss-reacquire'):
-        assert must in cats, '缺少类别 %s（回归矩阵四类要求）' % must
+    for must in ('static-normal', 'dynamic-normal-linear', 'dynamic-normal-maneuver'):
+        assert must in cats, '缺少类别 %s' % must
     # 负例格**当前无承载者**，必须**不在**矩阵里；若被加回，须同时恢复
     # `scenario_carriers.yaml` 的 no_target 承载者与 scenarios.yaml 的 supported 标注。
     assert 'no-target-negative' not in cats, (

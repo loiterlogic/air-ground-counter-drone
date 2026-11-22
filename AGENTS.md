@@ -20,6 +20,13 @@ AGC（空地协同反无人机仿真）：同一世界、同一时钟下，无�
 5. **临时脚本**：只由 `scripts/lib/` 的基础库生成，放 `scripts/temp/`，用完删除；通用能力回迁基础库；不得复制库代码。
 6. **硬约束红线**：发现任一[硬约束](docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)未被满足，立即停止并报告，不得带错继续推进。
 
+<a id="handoff"></a>
+## Codex 与 dsh 交接
+
+- Codex 做复杂技术工作，dsh 自主执行实验、数据采集、实验脚本和常规调研。Codex 给目标和验收要求，执行方法和实验次数由 dsh 决定。
+- Codex 优先通过 `dsh-bridge` 落盘并派发任务。dsh 通过 `dsh-codex-report` 回报到发起会话。双方通过[交接工作区](.handoff/README.md#top)保留任务和结果，桥接不可用时再由用户转交。
+- 完整规则见 [ADR-0059](docs/adr/0059-codex-dsh-handoff.md#top)。
+
 ## 按需查（不预读）
 
 - [ADR 索引](docs/adr/README.md#adr-index) — 全部现行决策的编号 / 标题 / Status / 结论，先扫表再点开 1–2 篇；开工前必读。

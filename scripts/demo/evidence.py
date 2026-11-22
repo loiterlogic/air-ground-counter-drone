@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """演示回合的**证据采集**（GUI 口径落地）。
 
-Leader 裁定（[ 派工单](../../ADR-0026) 第 3 条）：
- **不要求**通用桌面截图工具，但 GUI 形态必须**同时**取得四类证据：
+GUI 形态须同时取得四类证据，通用桌面截图工具为可选：
 
  | # | 证据 | 本模块怎么取 |
  |---|---|---|
  | 1 | 本 run Gazebo GUI **非 headless** 的进程/launch 证据 | 本 run PGID 的进程成员 + `gz sim` 命令行**无 `-s`** + launch 日志 `gazebo` 行 |
- | 2 | 本 run **OGRE renderer** 证据 | 复用 [`scripts/tools/gui_renderer_evidence.py`](../gui_renderer_evidence.py) 的 `snapshot/probe/combine`（逐 run 有界） |
+ | 2 | 本 run **OGRE renderer** 证据 | 复用 [`scripts/tools/gui_renderer_evidence.py`](../tools/gui_renderer_evidence.py) 的 `snapshot/probe/combine`（逐 run 有界） |
  | 3 | 本 run **X11 窗口**存在证据 | `xdpyinfo`（连通性）+ `xwininfo -root -tree`（窗口树），**原样保存**原始输出 |
  | 4 | **单个** RViz2 + viz_markers + world_frame_tf 的进程/launch 证据 | 进程组 + launch 日志双源计数，必须各**恰好 1** |
 
@@ -32,10 +31,8 @@ import sys
 
 import common
 
-# `gui_renderer_evidence.py` 在 `scripts/`（顶层长期工具），本模块在 `scripts/demo/`。
-# runner 通过 `sys.path.insert(0, scripts/)` 导入它；这里同样显式补路径，**不**假设
-# 调用方已经设置好 PYTHONPATH（实测：漏了这一步 → renderer 证据恒 missing）。
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+# 从脚本位置定位 renderer 工具，使导入与工作目录无关。
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'tools'))
 
 RVIZ_EXE = 'rviz2'
 VIZ_MARKERS = 'viz_markers'

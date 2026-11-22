@@ -34,7 +34,7 @@
 
 历史缺失清单
 ------------
-`.coordination/` 的逐轮过程物属**历史事实**，其断链逐条列名、不计入退出码；
+历史归档的断链逐条列名、不计入退出码；
 ``--strict-history`` 可把它们也变成失败。**不提供**"整段忽略"的宽泛开关。
 """
 
@@ -63,8 +63,7 @@ ACTIVE_GLOBS = (
     "src/**/README.md",
     "scripts/README.md",
     "toolchain/README.md",
-    ".coordination/*.md",
-    ".coordination/roles/*.md",
+    ".handoff/README.md",
     # 归档只剩 Runbook 与 ROS1 基线（规格与过程台账已于 2026-11-03 删除）
     # 项目级技能：技能资源本身也是文档，其相对链接必须可解析
     # （修正：只检查"别人指向技能"会漏掉技能内部的断链）
@@ -83,16 +82,10 @@ LOCAL_ONLY_PREFIXES = (
     "experiments/",          # 实验产物与证据（ADR-0025 / 实验产物规范）
     "reference/",            # 旧树归档（只读）
     "toolchain/",            # 外部工具链（仅 README 入库）
-    # 协作台账逐轮过程物（2026-11-06 起不入库，见 .gitignore）：
-    # `CURRENT.md` 会链到具体轮次做"当前在办"的证据，本地完整检出里有效，
-    # 公开 clone 里没有——与 experiments/ 同口径，既不判链也不声称可导航。
-    ".coordination/task/",
-    ".coordination/drafts/",
 )
 
 # 历史范围：断链只列名，不计入失败。
 HISTORICAL_PREFIXES = (
-    ".coordination/",
     "docs/archive/",
 )
 

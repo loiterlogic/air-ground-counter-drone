@@ -22,6 +22,9 @@ from __future__ import annotations
 import importlib.util
 import re
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 WORLD_BRINGUP = ROOT / 'src' / 'agc_sim' / 'launch' / 'world_bringup.launch.py'
@@ -69,6 +72,29 @@ def test_world_spawn_has_no_fixed_delay_timer():
         'world_bringup 仍使用 TimerAction —— spawn 必须由事务式就绪门驱动（ADR-0038）')
     assert 'scene_spawn_gate.py' in src, (
         'world_bringup 未调用事务式 spawn 就绪门 scene_spawn_gate.py')
+
+
+@pytest.mark.parametrize(('world_map', 'height'), [('yard', 0.1505), ('sparse_map', 0.143)])
+def test_world_spawn_action_resolves_ground_height(world_map, height, monkeypatch, capsys):
+    launch = pytest.importorskip('launch')
+    actions = pytest.importorskip('launch.actions')
+    pytest.importorskip('launch_ros.actions')
+    module = _load_module(WORLD_BRINGUP, 'world_bringup_height_test')
+    sim = ROOT / 'src' / 'agc_sim'
+    monkeypatch.setattr(
+        module, 'get_package_share_directory', lambda package: str(sim / package)
+        if package != 'agc_sim' else str(sim))
+
+    description = module.generate_launch_description()
+    context = launch.LaunchContext()
+    context.launch_configurations['world_map'] = world_map
+    for entity in description.entities:
+        if isinstance(entity, actions.DeclareLaunchArgument):
+            entity.execute(context)
+    assert isinstance(description.entities[-1], actions.OpaqueFunction)
+    spawn_actions = description.entities[-1].execute(context)
+    assert len(spawn_actions) == 1
+    assert str(height) in capsys.readouterr().out.partition('spawn car=')[2].splitlines()[0]
 
 
 def test_world_spawn_gate_waits_for_real_signals():
@@ -211,7 +237,8 @@ def test_parse_awaits_rejects_typos():
     mod = _load_module(STARTUP_GATE, 'startup_gate_bad')
     for bad in ('topics:/x', 'service:relative/name', 'topic:/x:notanumber',
                 'entity:onlyworld', 'gzservice:relative', 'graph-stable:3',
-                'graph-stable:x:3', 'graph-stable:0:3'):
+                'graph-stable:x:3', 'graph-stable:0:3', 'topic:/x:nan',
+                'topic:/x:inf', 'graph-stable:inf:3'):
         try:
             mod.parse_awaits([bad])
         except SystemExit:
@@ -226,6 +253,43 @@ def test_parse_awaits_rejects_nonpositive_window():
     except SystemExit:
         return
     raise AssertionError('新鲜窗口为 0 未被拒绝（会让判据恒假或恒真）')
+
+
+def test_main_rejects_unbounded_timeout_before_probing():
+    mod = _load_module(STARTUP_GATE, 'startup_gate_timeout')
+    for flag in ('--timeout-s', '--poll-s'):
+        try:
+            mod.main([flag, 'inf'])
+        except SystemExit as exc:
+            assert exc.code == 2
+        else:
+            raise AssertionError('%s 允许无限时长' % flag)
+
+
+def test_spawn_world_readiness_shares_deadline(monkeypatch):
+    import pytest
+
+    pytest.importorskip('gz.transport13')
+    mod = _load_module(SPAWN_GATE, 'scene_spawn_gate_budget')
+    deadlines = []
+
+    class StubGate:
+        def __init__(self, _world, _timeout):
+            self.create_srv = '/create'
+            self.clock_topic = '/clock'
+
+        def await_create_service(self, deadline):
+            deadlines.append(deadline)
+            return True
+
+        def await_clock_advancing(self, deadline):
+            deadlines.append(deadline)
+            return False
+
+    monkeypatch.setattr(mod, 'Gate', StubGate)
+    monkeypatch.setattr(mod, 'publish_and_exit', lambda _topic, ok, _reason: int(not ok))
+    assert mod.main(['--timeout-s', '1']) == 1
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
 
 
 # --------------------------------------------------------------------------------------
@@ -357,24 +421,30 @@ def test_lifecycle_gate_waits_on_px4_upstream():
         '在此等待会把"节点还没被 manager 拉起"变成启动门超时')
 
 
-def test_topic_probe_qos_is_compatible_with_px4():
-    """话题探针必须用**最弱** QoS（BEST_EFFORT + VOLATILE）。
+def test_topic_probe_subscribes_when_topic_is_discovered(monkeypatch):
+    qos = pytest.importorskip('rclpy.qos')
+    mod = _load_module(STARTUP_GATE, 'startup_gate_topic_subscription')
+    topic = '/startup_gate_readiness_test'
+    message_type = object()
+    monkeypatch.setattr(mod, '_import_msg', lambda _: message_type)
+    probe = mod.RosProbe.__new__(mod.RosProbe)
+    probe.node = Mock()
+    probe.node.get_topic_names_and_types.side_effect = [[], [(topic, ['std_msgs/msg/String'])]]
+    probe.topic_specs = [(topic, 2.0)]
+    probe.subs = {}
+    probe.last_rx = {}
+    probe.unresolved = set()
 
-    病灶（2026-11-10 实测，第二次踩同一个坑）：`startup_gate` 默认 RELIABLE 订阅
-    PX4 uXRCE 的 `/fmu/out/vehicle_odometry`（BEST_EFFORT + TRANSIENT_LOCAL）→
-    **静默收不到**（不报错、`create_subscription` 照样成功），于是就绪门等满 150 s 超时。
+    probe._ensure_subscriptions()
+    probe.node.create_subscription.assert_not_called()
+    probe._ensure_subscriptions()
 
-    ROS 2 兼容规则：订阅者不得比发布者**更强**。取最弱组合可同时匹配
-    PX4 的 BEST_EFFORT 与普通节点的 RELIABLE。
-    """
-    src = _read(STARTUP_GATE)
-    assert 'ReliabilityPolicy.BEST_EFFORT' in src, (
-        '话题探针未用 BEST_EFFORT —— 收不到 PX4 /fmu/out/* 的 BEST_EFFORT 发布')
-    assert 'DurabilityPolicy.VOLATILE' in src, (
-        '话题探针未用 VOLATILE —— 订阅者 durability 不得高于发布者')
-    # 不得退回默认（RELIABLE）构造
-    assert 'create_subscription(\n                msg_cls, name, self._make_cb(name), 10)' \
-        not in src, '话题探针退回默认 QoS（RELIABLE）会再次静默收不到 PX4 数据'
+    msg_cls, name, callback, profile = probe.node.create_subscription.call_args.args
+    assert (msg_cls, name) == (message_type, topic)
+    assert profile.reliability == qos.ReliabilityPolicy.BEST_EFFORT
+    assert profile.durability == qos.DurabilityPolicy.VOLATILE
+    callback(None)
+    assert probe.topic_fresh(topic, 2.0)
 
 
 def test_spawn_verify_timeout_is_configurable_and_generous():

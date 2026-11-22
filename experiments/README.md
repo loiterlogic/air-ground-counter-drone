@@ -16,12 +16,19 @@
 |---|---|---|---|---|
 | [air-tracking-metrics](air-tracking-metrics/README.md#top) | 空中跟踪误差怎么度量、判据怎么定 | closed | [ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#top) | [README](air-tracking-metrics/README.md#top) |
 | [camera-ownership](camera-ownership/README.md#top) | 相机话题归属与「话题存在 ≠ 有帧」 | closed | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) | [README](camera-ownership/README.md#top) |
+| [ground-planning-baseline](ground-planning-baseline/README.md#top) | 固定路点规划的基线与失败归因 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) |
 | [ground-nav-safety](ground-nav-safety/README.md#top) | 地面导航安全层分级与失联/超龄处置 | closed | [ADR-0010](../docs/adr/0010-safety-thresholds-and-failsafe.md#top) | [README](ground-nav-safety/README.md#top) |
+| [gazebo-online-static-navigation](gazebo-online-static-navigation/README.md#top) | 在 Gazebo 静态场景里跑**在线** ROS 2 静态导航链的端到端/周期超期/资源基线 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) | [README](gazebo-online-static-navigation/README.md#top) |
+| [gui-camera-pose-calibration](gui-camera-pose-calibration/README.md#top) | GUI 视图相机位姿回读判据、视场标定与静态场景像素变化归因 | active | [ADR-0029](../docs/adr/0029-continuous-validation-layers.md#gui) | [README](gui-camera-pose-calibration/README.md#top) |
 | [gui-headless-determinism](gui-headless-determinism/README.md#top) | 固定 seed 下 GUI/headless 是否确定 | closed | [ADR-0021](../docs/adr/0021-gui-headless-equivalence.md#top) | [README](gui-headless-determinism/README.md#top) |
 | [gui-headless-parity](gui-headless-parity/README.md#top) | GUI/headless 等价与 GPU-GUI 影响 | closed | [ADR-0021](../docs/adr/0021-gui-headless-equivalence.md#top) | [README](gui-headless-parity/README.md#top) |
 | [mission-eval](mission-eval/README.md#top) | 任务级验收、覆盖矩阵与场景核查 | closed | [ADR-0018](../docs/adr/0018-acceptance-and-coverage-matrix.md#top) | [README](mission-eval/README.md#top) |
 | [nadir-camera](nadir-camera/README.md#top) | 下视相机臂 A/B 的出图能力 | closed | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) | [README](nadir-camera/README.md#top) |
 | [rl-training](rl-training/README.md#top) | RL 训练与协同/非协同臂对照 | closed | [ADR-0022](../docs/adr/0022-research-propositions-and-decision-rule.md#top) | [README](rl-training/README.md#top) |
+| [perception-map-eval](perception-map-eval/README.md#top) | 离线感知评估的指标口径与成本 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#top) |
+| [perception-grid-footprint](perception-grid-footprint/README.md#top) | 在线栅格的自车排除坐标与构图时延 | active | [ADR-0058](../docs/adr/0058-perception-map-self-filter.md#top) |
+| [sparse-map-start-cell-root-cause](sparse-map-start-cell-root-cause/README.md#top) | 稀疏障碍图起步失败的逐格与时效归因 | active | [ADR-0063](../docs/adr/0063-ground-start-self-occlusion.md#top) | [README](sparse-map-start-cell-root-cause/README.md#top) |
+| [static-chain-latency](static-chain-latency/README.md#top) | 感知→地图快照→固定路点求解→只读避障判定的整链尾延迟与掉拍 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#top) |
 | [target-speed-regime](target-speed-regime/README.md#top) | 目标运动速度区间与驻留包络 | closed | [ADR-0031](../docs/adr/0031-target-motion-and-speed-regime.md#top) | [README](target-speed-regime/README.md#top) |
 | [demo](demo/) | 演示产物池（非研究 campaign） | active | — | [`run_demo.sh`](../run_demo.sh#top) |
 | [`_archive/`](_archive/) | 本地不可变证据归档（tar + sha256，不入 git） | local | [实验产物规范](../docs/conventions/实验产物规范.md#top) | — |

@@ -16,7 +16,7 @@ work_area: # 五键齐备，缺一即 schema 不合法
   origin_y: <m>
 
 obstacles:
-  - id: <唯一名> # pole_* 命名被断言 (b) 依赖，minimal 不得删改
+  - id: <唯一名>
     shape: box | cylinder | sphere # 可省略，缺省 box；其余值拒绝运行
     x: <m>
     y: <m>
@@ -32,6 +32,8 @@ obstacles:
     parts:
       - {shape: box, size: [...], x: 0, y: 0, z: <绝对高度偏移>, yaw: 0.0, finish: concrete}
 ```
+
+`empty_field` 使用 `obstacles: []` 与 `ground_style: untextured`。作业区和物理地面规格见 [ADR-0007](../../../docs/adr/0007-scene-geometry-single-source-and-layout.md#top)。
 
 **size 口径**：
 
@@ -94,11 +96,11 @@ cylinder / sphere → r
 
 ## 5. 新增一张地图
 
-**只有四处**，缺一不可：
+按地图用途登记类型、几何和出生位：
 
-1. 在 `world_map.MAP_GEOMETRY_FILES` 加一行（**单一清单**，消费方禁止各写一份文件名表）；
-2. 新增对应 yaml；
-3. 需要时在 `scenarios.yaml` 的**场景级** `world_map` 登记，否则缺省仍是 minimal；
+1. 在 `world_map.WORLD_MAP_GROUPS` 的主使用组或功能验证组登记地图 ID；
+2. 新增 `agc_sim/config/maps/<地图 ID>.yaml`；
+3. 需要绑定预设时，在 `scenarios.yaml` 对应预设的 `world_map` 指定地图。入口缺省由 `DEFAULT_WORLD_MAP` 解析；
 4. **出生位**：若这张图的出生位与缺省不同，在 `spawn_layout.yaml` 的 `per_map.<map>` 加一段
    （[ADR-0037](../../../docs/adr/0037-dense-map-random-layout-and-plain-ground.md#top) (b)）。
    只写**要覆盖的键**，顶层仍是完整缺省；未登记 = 回落顶层（旧图逐值不变）。
@@ -106,7 +108,7 @@ cylinder / sphere → r
 
 **不用改的**：`scripts/demo` 与场景不变量测试的地图白名单**已改为遍历清单**
 （[ADR-0037](../../../docs/adr/0037-dense-map-random-layout-and-plain-ground.md#top) (f)：地图清单只有一份）；
-`agc_perception` 的回退副本只服务 minimal，新图不需要副本。
+`agc_perception` 的独立启动回退副本对应 `empty_field`。
 
 **"高密度"类地图另需一条按图断言**：核查 (o) 是 `yard` 专属（≤46 实体 / 覆盖率 5–12%），
 套到密排图会直接判超标。按图立独立断言，判据见
@@ -126,9 +128,7 @@ DEFAULT_WORLD_MAP
 
 未知地图名**一律拒绝运行**，不静默回退—— 静默回退会让不同域读到不同真源。
 
-**standalone 回退副本纪律**：`agc_perception/config/{obstacles,map}.yaml` 是**只给 minimal** 的
-回退副本，必须与 minimal 真源一致（断言 (c)）。非 minimal 地图在 standalone 路径上
-**显式拒绝**（比静默用错几何好）。改 minimal 忘同步副本 → (c) 直接 FAIL。
+独立启动的 `agc_perception/config/{obstacles,map}.yaml` 对齐 `empty_field`，核查 (c) 验证一致性。其他地图的几何由主入口派生并注入。
 
 ## 6. 视觉保真：材质与地面分层
 
@@ -139,8 +139,7 @@ DEFAULT_WORLD_MAP
 材质是**真实材料类别的标量近似**（`metalness` / `roughness` 各一个数），合法值见
 `world_map.FINISHES` 与 `FINISH_PBR`；**逐 part 可覆盖实体级**。
 
-- **省略 `finish` = 旧行为**（不写 `<pbr>` 块）。这条兼容纪律必须保持：`minimal` / `open_field`
-  与历史证据不能漂移。
+- 省略 `finish` 时使用默认障碍材质。
 - 依据：本机 `sdformat` 的 `material.sdf` 里 `<pbr><metal>` 的 `metalness` / `roughness`
   是**标量**字段 → "改材质"与"不引入外部资产"不冲突。
 - **`metalness` 才是亮度杠杆**：无环境贴图时高金属度件几乎没有漫反射分量，

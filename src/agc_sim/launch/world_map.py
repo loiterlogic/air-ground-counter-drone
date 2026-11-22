@@ -2,18 +2,17 @@
 
 """world_map —— 几何来源「按地图分文件」的**单一清单**。
 
-`world_geometry.yaml`（minimal）与 `maps/*.yaml`（yard / open_field）都是**静态障碍 +
-作业区几何**的配置文件，只是按地图拆成多个文件。**哪张地图对应哪个文件**只在本文登记一次；
+`config/maps/*.yaml` 保存各地图的静态障碍与作业区几何。地图 ID 及使用分组在本模块登记；
 消费者（`world_bringup.launch.py`、`agc_task/launch/composition.py`、
 `agc_air/launch/air_bringup.launch.py`、`scripts/checks/check_scene_geometry.py`）一律经本模块解析。
 
 纪律：
  * 新增地图 = 本表加一行 + 加一个 yaml 文件；**不得**在消费方各写一份文件名表
  （三份表漂移会让不同域读到不同配置文件，正是 ADR-0007 要消灭的病灶）。
- * 未知地图名一律**拒绝运行**（不静默回退 minimal）。
- * 本模块只做**路径与形状规范化**，不做几何计算、不读环境、不写文件。
+ * 未知地图名一律拒绝运行。
+ * 本模块解析地图与地表几何，不读环境、不写文件。
 
-形状口径（与 `world_geometry.yaml` 头部 schema 一致）：
+形状口径：
  * `shape`：`box` | `cylinder` | `sphere`，缺省 `box`（老配置不写仍可运行）；
  * `size`：box `[x, y, z]`；cylinder `[r, r, h]`；sphere `[r, r, r]`；
  * `parts`（可选）：**复合模型**——一个 `id` 由多个图元拼成（塔身 + 平台 + 台阶 + 门廊 …）。
@@ -26,28 +25,79 @@
 
 import math
 import os
+from xml.etree import ElementTree
 
-# 地图名 → 相对 `agc_sim/share/agc_sim/config/` 的配置文件文件。
-# `minimal` 沿用历史文件名 `world_geometry.yaml`（路径 / 核查基线不变）。
-MAP_GEOMETRY_FILES = {
-    'minimal': 'world_geometry.yaml',
-    'yard': os.path.join('maps', 'yard.yaml'),
-    'open_field': os.path.join('maps', 'open_field.yaml'),
-    # 小障碍高密度能力图（ADR-0037；用户 裁定）：目标居中、车与己方机在西边缘、
-    # 密集区 60×60 m 六角错排、全部构件 ≤3.0 m、**不留走廊**（跟踪终态不可达是设计意图）。
-    'dense_map': os.path.join('maps', 'dense_map.yaml'),
-    # 可通行正例图（ADR-0049）：障碍最小中心距 4.0 m（公式下限 3.765 m），
-    # 保证本车在 0.5 m 规划层上任意航向都有连通通道。与 dense_map 构成正/负对照：
-    #   dense_map  = 高密度感知压力图 + **几何不可行负例**
-    #   sparse_map = **可通行正例**（规划器应能规划出绕障路径）
-    # **不是** `dense_map` 的替代或"修好的版本"——两者的用途不同。
-    'sparse_map': os.path.join('maps', 'sparse_map.yaml'),
+WORLD_MAP_GROUPS = {
+    'main': ('yard', 'empty_field'),
+    'validation': ('sparse_map', 'dense_map'),
 }
 
-DEFAULT_WORLD_MAP = 'minimal'
+WORLD_MAPS = tuple(name for group in WORLD_MAP_GROUPS.values() for name in group)
+MAP_GEOMETRY_FILES = {name: os.path.join('maps', name + '.yaml') for name in WORLD_MAPS}
+DEFAULT_WORLD_MAP = 'empty_field'
 
-# 可用地图名（保持文件内声明顺序，供报错信息与核查使用）。
-WORLD_MAPS = tuple(MAP_GEOMETRY_FILES)
+GROUND_DECOR_PREFIXES = ('road_', 'apron_', 'curb_', 'bay_', 'drain_', 'gravel_', 'green_')
+GROUND_STYLES = ('layered', 'plain', 'untextured')
+
+
+def ground_style(geometry):
+    geometry = geometry or {}
+    raw = geometry.get('ground_style')
+    value = 'layered' if raw is None else str(raw).strip().lower()
+    if value not in GROUND_STYLES:
+        raise RuntimeError('地图 %s 的 ground_style=%r 无效（可用：%s）' % (
+            geometry.get('map'), value, ' | '.join(GROUND_STYLES)))
+    return value
+
+
+def _horizontal_pose_z(element):
+    pose = element.find('pose')
+    if pose is None:
+        return 0.0
+    values = tuple(map(float, (pose.text or '').split()))
+    if (pose.get('relative_to') or pose.get('degrees') or len(values) != 6
+            or not all(map(math.isfinite, values)) or values[3:5] != (0.0, 0.0)):
+        raise RuntimeError('地表碰撞几何需要水平且使用父级坐标系的 pose')
+    return values[2]
+
+
+def ground_car_spawn_z(world_file, geometry, wheel_contact_z, override=None):
+    """用参与碰撞的最高水平地表加上轮触地根高，覆盖随机复位范围。"""
+    layered = ground_style(geometry) == 'layered'
+    tops = []
+    has_base = False
+    for model in ElementTree.parse(world_file).findall('world/model'):
+        name = model.attrib['name']
+        if name != 'ground_plane' and not (layered and name.startswith(GROUND_DECOR_PREFIXES)):
+            continue
+        for link in model.findall('link'):
+            for collision in link.findall('collision'):
+                center_z = sum(_horizontal_pose_z(node) for node in (model, link, collision))
+                if collision.find('geometry/plane') is not None:
+                    normal = tuple(map(float, collision.findtext('geometry/plane/normal', '').split()))
+                    if normal != (0.0, 0.0, 1.0):
+                        raise RuntimeError('地面支承平面须朝上')
+                    tops.append(center_z)
+                    has_base = has_base or name == 'ground_plane'
+                    continue
+                box = collision.findtext('geometry/box/size')
+                if box is None:
+                    raise RuntimeError('地表碰撞几何需要水平平面或盒体')
+                thickness = float(box.split()[2])
+                if not math.isfinite(thickness) or thickness <= 0.0:
+                    raise RuntimeError('地表碰撞盒厚度须为有限正数')
+                tops.append(center_z + thickness / 2.0)
+                has_base = has_base or name == 'ground_plane'
+    wheel_contact_z = float(wheel_contact_z)
+    if not has_base or not math.isfinite(wheel_contact_z):
+        raise RuntimeError('无法解析地表支承高度或地面车轮触地根高')
+    minimum_z = wheel_contact_z + max(tops)
+    if override in (None, '', 'auto'):
+        return minimum_z
+    height = float(override)
+    if not math.isfinite(height) or height < minimum_z - 1e-9:
+        raise RuntimeError('车出生高度 %r m 无效或低于地图支承下限 %.6f m' % (override, minimum_z))
+    return height
 
 # 外接圆半径缺省值（历史 pole 标定值；ADR-0007）。
 DEFAULT_SAFETY_RADIUS = 2.0
@@ -58,7 +108,7 @@ SHAPES = ('box', 'cylinder', 'sphere')
 # 材质档（视觉保真；）：**可选**字段 `finish`，缺省不写 = 旧行为（无 PBR 块）。
 # 语义 = 真实材料类别的**标量 PBR 近似**（metalness / roughness）。依据：本机 sdformat 1.11
 # `material.sdf` 的 `<pbr><metal><metalness>|<roughness>` 是**标量**字段（无需贴图）
-# —— 本项目不引入外部资产（world_geometry.yaml 纪律），故只能走标量 PBR。
+# 障碍材质采用标量 PBR（ADR-0007）。
 # 逐 part 可覆盖实体级 `finish`。
 # concrete 混凝土 / steel 结构钢 / paint 涂装金属 / glass 玻璃 / rust 锈蚀 /
 # asphalt 沥青 / rubber 橡胶塑料

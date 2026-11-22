@@ -13,8 +13,7 @@
   3. **文件名不含过程编号**：活跃区文件名不得带 W/R/S/C/F/P/N3/M0 等过程编号。
 
 扫描范围：src/ · scripts/ · tests/ · run_demo.sh · .gitignore · CMakeLists.txt ·
-活跃 docs。历史归档 / 研究工具 / 协作台账 / 实验产物 / docs/adr/ 不扫描
-（它们按 ADR-0002 / ADR-0025 是历史事实，改写即伪造记录）。
+活跃 docs 和交接模板。本地交接任务、历史归档、研究工具和实验产物不扫描。
 
 ## 为什么把「字符串」也扫进来（2026-11-07 改造）
 
@@ -52,11 +51,8 @@ EXCLUDED_MARKERS = (
     'scripts/checks/self/test_guard_bypasses.py',
     'docs/conventions/文档与决策载体.md',
     'docs/plan/README.md',
-    # 路径配置工具：本文件职责就是声明「扫哪些目录」，其中的 `docs/plan/*.md` /
-    # `.coordination/*.md` 是扫描范围的事实陈述，不是引用已退役目录陈述当前行为。
+    # 链接检查工具声明扫描目录，路径用于配置检查范围。
     'scripts/checks/docs/docs_link_check.py',
-    # **2026-11-07 用户裁定：全仓零容忍** —— ADR 目录与协作台账目录不再豁免。
-    # ADR 正文里的评审编号已改为可读标题；协作台账的批次/轮次编号已改为自解释说法。
 )
 
 # 目录名**事实陈述**白名单：规范文档必须能描述目录结构（如「产物落 docs/archive/」），
@@ -227,23 +223,10 @@ def _scannable(rel: str) -> bool:
         return False
     if p.suffix.lower() not in TEXT_SUFFIXES:
         return False
-    return (rel.startswith(('src/', 'scripts/', 'tests/', '.coordination/')) or
-            rel in ('run_demo.sh', '.gitignore') or
+    return (rel.startswith(('src/', 'scripts/', 'tests/')) or
+            rel in ('run_demo.sh', '.gitignore', '.handoff/README.md') or
             p.name in ('CMakeLists.txt', 'package.xml') or
             (rel.startswith('docs/') and p.suffix == '.md'))
-
-
-def _git_tracked() -> list[str]:
-    """入库文件清单（相对仓库根）。用于区分「入库文档」与「本地逐轮过程物」。
-
-    为什么需要：`.coordination/task/` `drafts/` `locks/*.lock` `STOP-*.md` 被 `.gitignore`
-    排除，是本地过程物（`.coordination/README.md` 明写"不入库"），属冻结历史；
-    把它们纳入扫描会把"当时的逐轮记录"当"当前行为陈述"来改写，即伪造记录（ADR-0002）。
-    """
-    proc = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    if proc.returncode != 0:
-        raise BaselineUnavailable('无法执行 git ls-files；本闸门依赖 git 追踪状态')
-    return [f for f in proc.stdout.split('\n') if f]
 
 
 def _iter_scannable_files():
@@ -255,19 +238,8 @@ def _iter_scannable_files():
                 rel = p.relative_to(ROOT).as_posix()
                 if _scannable(rel):
                     files.append(rel)
-    for rel in ('run_demo.sh', '.gitignore', 'AGENTS.md', 'README.md'):
-        if (ROOT / rel).is_file() and _scannable(rel):
-            files.append(rel)
-    # 协作台账：2026-11-07 起纳入零容忍（原为豁免区）。
-    # **只扫入库文件**：`task/` `drafts/` `locks/*.lock` `STOP-*.md` 被 `.gitignore` 排除，
-    # 是本地逐轮过程物（`.coordination/README.md` 明写"不入库"）——它们属冻结历史，
-    # 改写即伪造记录（ADR-0002）。判据用 git 追踪状态，不用目录名。
-    tracked = set(_git_tracked())
-    for p in (ROOT / '.coordination').rglob('*.md'):
-        if not p.is_file():
-            continue
-        rel = p.relative_to(ROOT).as_posix()
-        if rel in tracked and _scannable(rel):
+    for rel in ('run_demo.sh', '.gitignore', 'AGENTS.md', 'README.md', '.handoff/README.md'):
+        if _scannable(rel):
             files.append(rel)
     return sorted(set(files))
 
@@ -382,7 +354,7 @@ def test_adr_references_resolve():
     for base in ('src', 'scripts', 'lib', 'docs'):
         files += [p for p in (ROOT / base).rglob('*') if p.is_file() and not _is_excluded(p)]
     files += [ROOT / 'AGENTS.md', ROOT / 'README.md', ROOT / 'run_demo.sh',
-              ROOT / '.gitignore']
+              ROOT / '.gitignore', ROOT / '.handoff/README.md']
     for p in files:
         try:
             text = p.read_text(encoding='utf-8', errors='replace')

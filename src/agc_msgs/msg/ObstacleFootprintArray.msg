@@ -73,3 +73,6 @@ float32 depth_time_offset_s
 # 相机世界位置（观测视角起点）。下游可用它算每点的实际入射几何，
 # 也可用于判断"这帧是不是正下视"。
 geometry_msgs/Point observer_origin
+
+# 同一观测帧中由独立标签识别的自车遮挡点（world，ADR-0063）。
+geometry_msgs/Point[] self_occlusion_points

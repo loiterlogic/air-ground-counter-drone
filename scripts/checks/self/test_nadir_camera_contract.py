@@ -591,3 +591,16 @@ def test_obstacles_carry_segmentation_label():
     assert 'OBSTACLE_SEG_LABEL' in src and '_label_plugin_sdf' in src, (
         'label 应以单一常量 + 单一辅助函数注入，避免两处重复定义')
     assert 'gz::sim::systems::Label' in src
+
+
+def test_self_occlusion_label_matches_projection():
+    """自车模型与投影节点共用独立的语义标签。"""
+    car = ROOT / 'src/agc_sim/models/agc_car/agc_car.sdf.xacro'
+    projection = ROOT / 'src/agc_perception/src/nadir_projection.cpp'
+    car_label = re.search(
+        r'<plugin\b[^>]*filename="gz-sim-label-system"[^>]*>\s*<label>(\d+)</label>',
+        _strip_comments(_read(car)),
+    )
+    projection_label = re.search(r'kSelfOcclusionLabel\s*=\s*(\d+);', _read(projection))
+    assert car_label and projection_label, '自车模型和投影节点都须声明自车语义标签'
+    assert car_label.group(1) == projection_label.group(1), '自车标签在模型和投影端不匹配'

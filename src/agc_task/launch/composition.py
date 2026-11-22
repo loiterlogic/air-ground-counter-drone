@@ -63,6 +63,7 @@ from scene_geometry import (                                              # noqa
 from scene_spawn import (                                                 # noqa: E402,F401
     SPAWN_LAYOUT_FILE,
     apply_spawn_layout,
+    load_ground_car_z,
     load_spawn_layout,
     own_uav_pose_string,
     parse_own_pose,
@@ -71,7 +72,6 @@ from scene_spawn import (                                                 # noqa
 )
 from scene_loader import (                                                # noqa: E402,F401
     BACKENDS,
-    EPICYCLE_PARAMS,
     apply_target_motion_override,
     carrier_entry,
     compose_params,
@@ -115,7 +115,7 @@ from scene_px4 import (                                                   # noqa
 __all__ = [
     # 常量
     'LAUNCH', 'GEOMETRY_FILE', 'DEFAULT_WORLD_MAP', 'SPAWN_LAYOUT_FILE',
-    'BACKENDS', 'EPICYCLE_PARAMS',
+    'BACKENDS',
     # 工具
     'new_run_token',
     # 几何
@@ -125,7 +125,7 @@ __all__ = [
     'obstacle_bbox_size', 'obstacle_is_composite', 'obstacle_footprint_radius',
     'geometry_ids', 'geometry_xs', 'geometry_ys', 'work_area_bounds',
     # 出生布局
-    'load_spawn_layout', 'spawn_layout_sha256', 'own_uav_pose_string',
+    'load_ground_car_z', 'load_spawn_layout', 'spawn_layout_sha256', 'own_uav_pose_string',
     'parse_own_pose', 'spawn_layout_distances', 'apply_spawn_layout',
     # 场景
     'derive_px4_sim_seed', 'carrier_entry', 'coverage_status',

@@ -37,12 +37,21 @@ constexpr double kNoSeedThreshold = 5e17;
 // **`z[0] = −inf` 必须保留**：它让第一条抛物线无条件成为包络起点。
 // 循环体是 `do { k--; 算交点 s } while (s <= z[k])` —— 先回退再比较，
 // 顺序反了会把交点算成自身，包络退化（数值上表现为距离整体偏小）。
-inline void distanceTransform1D(std::vector<double> & f)
+struct DistanceTransformScratch
+{
+  std::vector<int> sites;
+  std::vector<double> breaks;
+  std::vector<double> values;
+};
+
+inline void distanceTransform1D(std::vector<double> & f, DistanceTransformScratch & scratch)
 {
   const int n = static_cast<int>(f.size());
   if (n <= 0) {return;}
-  std::vector<int> v(static_cast<size_t>(n));
-  std::vector<double> z(static_cast<size_t>(n) + 1);
+  auto & v = scratch.sites;
+  auto & z = scratch.breaks;
+  v.resize(static_cast<size_t>(n));
+  z.resize(static_cast<size_t>(n) + 1);
 
   int k = 0;
   v[0] = 0;
@@ -69,7 +78,8 @@ inline void distanceTransform1D(std::vector<double> & f)
   }
 
   k = 0;
-  std::vector<double> out(static_cast<size_t>(n), 0.0);
+  auto & out = scratch.values;
+  out.resize(static_cast<size_t>(n));
   for (int q = 0; q < n; ++q) {
     while (z[static_cast<size_t>(k) + 1] < static_cast<double>(q)) {++k;}
     const double dq = static_cast<double>(q) - static_cast<double>(v[static_cast<size_t>(k)]);
@@ -99,14 +109,15 @@ inline std::vector<double> squaredDistanceTransform(
 
   std::vector<double> line;
   line.reserve(static_cast<size_t>(std::max(width, height)));
+  DistanceTransformScratch scratch;
 
   // 逐列（竖直方向）
   for (int x = 0; x < width; ++x) {
-    line.assign(static_cast<size_t>(height), 0.0);
+    line.resize(static_cast<size_t>(height));
     for (int y = 0; y < height; ++y) {
       line[static_cast<size_t>(y)] = grid[static_cast<size_t>(y) * width + x];
     }
-    distanceTransform1D(line);
+    distanceTransform1D(line, scratch);
     for (int y = 0; y < height; ++y) {
       grid[static_cast<size_t>(y) * width + x] = line[static_cast<size_t>(y)];
     }
@@ -114,11 +125,11 @@ inline std::vector<double> squaredDistanceTransform(
 
   // 逐行（水平方向）
   for (int y = 0; y < height; ++y) {
-    line.assign(static_cast<size_t>(width), 0.0);
+    line.resize(static_cast<size_t>(width));
     for (int x = 0; x < width; ++x) {
       line[static_cast<size_t>(x)] = grid[static_cast<size_t>(y) * width + x];
     }
-    distanceTransform1D(line);
+    distanceTransform1D(line, scratch);
     for (int x = 0; x < width; ++x) {
       grid[static_cast<size_t>(y) * width + x] = line[static_cast<size_t>(x)];
     }

@@ -40,12 +40,14 @@ python3 scripts/demo/capture_run.py \
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -55,6 +57,10 @@ import skyband as skyband_mod   # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 TERMINALS = ('TRACKING_SUCCESS', 'INTERCEPT_CONFIRMED', 'MISSION_FAILED', 'ABORTED',
              'INFRA_FAILURE')
+TOPDOWN_POSITION = (0, 0, 118)
+TOPDOWN_ORIENTATION = (-0.5, 0.5, 0.5, 0.5)
+TOPDOWN_POSITION_TOL_M = 0.01
+TOPDOWN_ANGLE_TOL_DEG = 0.1
 
 
 def _frame_has_content(path, min_std=6.0, min_unique=64):
@@ -116,8 +122,7 @@ def _distance_of(text):
     return float(m.group(1)) if m else None
 
 
-def pick_frames(frames, timeline, prefer_size=None, stable_median=None, tol=0.02,
-                frame_skybands=None):
+def pick_frames(frames, timeline, prefer_size=None):
     """按状态时间线挑三张代表帧。返回 {'start': path|None, 'tracking': …, 'terminal': …,
  'notes': [...]}。
 
@@ -131,16 +136,6 @@ def pick_frames(frames, timeline, prefer_size=None, stable_median=None, tol=0.02
         n = len(frames)
         return {'start': frames[0][1], 'tracking': frames[n // 2][1],
                 'terminal': frames[-1][1], 'notes': notes}
-
-    # 只允许从**视角稳定**的帧里挑：skyband 与中位数偏离 > tol 的帧是"用户拖动/缩放"
-    # 造成的，不能作为交付图（实测：前 3 帧被拖过，skyband 0.1292 vs 中位 0.0）
-    stable_paths = set()
-    if stable_median is not None:
-        for item in (frame_skybands or []):
-            if abs(item['skyband'] - stable_median) <= tol:
-                stable_paths.add(item['path'])
-        if stable_paths:
-            frames = [f for f in frames if f[1] in stable_paths]
 
     def nearest(t):
         if not frames:
@@ -173,11 +168,8 @@ def pick_frames(frames, timeline, prefer_size=None, stable_median=None, tol=0.02
         if before:
             start_frame = before[-1][1]
         else:
-            # 任务启动前的帧全被"用户拖动"污染（不在稳定集里）→ 退回取**最早的稳定帧**，
-            # 并如实标注"它不是任务前画面，而是最早的可信画面"。
             start_frame = frames[0][1] if frames else None
-            notes.append('首个 AIR_SEARCH 之前没有稳定帧（该段画面被拖动/缩放污染）；'
-                         '启动图改用最早的稳定帧（时间上已进入任务）')
+            notes.append('启动选帧时间窗内没有画面，启动图改用最早取得的帧')
 
     # 跟踪中：GROUND_APPROACH 区间内目标距离最小的一刻
     approach = [(t, _distance_of(txt)) for t, txt in timeline
@@ -255,14 +247,14 @@ def _skyband(path):
         return None
 
 
-def gui_services():
+def gui_services(*, env=None):
     """只读：列出当前 `/gui/*` 服务。返回 (全部服务列表, /gui/* 子列表, 原始输出)。"""
     gz = shutil.which('gz')
     if not gz:
         return [], [], '找不到 gz 命令'
     try:
         proc = subprocess.run([gz, 'service', '-l'], capture_output=True, text=True,
-                              timeout=8)
+                              timeout=8, env=env)
     except subprocess.TimeoutExpired:
         return [], [], 'gz service -l 超时'
     lines = [ln.strip() for ln in (proc.stdout or '').splitlines() if ln.strip()]
@@ -270,14 +262,52 @@ def gui_services():
     return lines, gui, ((proc.stdout or '') + (proc.stderr or '')).strip()
 
 
-def probe_topdown(out_dir):
-    """**只读探针**：查 `/gui/*`，若 `/gui/move_to/pose` 在则强制正俯视位姿并取 2 帧。
+def _read_topdown_pose(gz, *, env=None):
+    topic = '/gui/camera/pose'
+    try:
+        proc = subprocess.run(
+            [gz, 'topic', '-e', '-t', topic, '-d', '2', '--json-output'],
+            capture_output=True, text=True, timeout=3, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {'status': 'unavailable', 'detail': str(exc)}
+    samples = (proc.stdout or '').strip().splitlines()
+    if proc.returncode != 0 or not samples:
+        detail = (proc.stderr or '').strip()[:400] or f'未收到 {topic} 消息'
+        return {'status': 'unavailable', 'detail': detail}
+
+    try:
+        pose = json.loads(samples[-1])
+        position = [pose['position'].get(axis, 0.0) for axis in 'xyz']
+        orientation = [pose['orientation'].get(axis, 0.0) for axis in 'xyzw']
+        if not all(type(value) in (int, float) and math.isfinite(value)
+                   for value in position + orientation):
+            raise ValueError('nonfinite camera pose')
+        norm = math.hypot(*orientation)
+        if norm == 0 or not math.isfinite(norm):
+            raise ValueError('invalid camera quaternion')
+        position_error = math.dist(position, TOPDOWN_POSITION)
+        if not math.isfinite(position_error):
+            raise ValueError('invalid camera position')
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return {'status': 'invalid', 'detail': samples[-1][:400]}
+
+    cos_half_angle = abs(sum(actual / norm * desired
+                             for actual, desired in zip(orientation, TOPDOWN_ORIENTATION)))
+    angle_error = math.degrees(2 * math.acos(min(1.0, cos_half_angle)))
+    matches = position_error <= TOPDOWN_POSITION_TOL_M and angle_error <= TOPDOWN_ANGLE_TOL_DEG
+    return {'status': 'matched' if matches else 'mismatch', 'position_m': position,
+            'orientation_xyzw': orientation, 'position_error_m': position_error,
+            'angular_error_deg': angle_error}
+
+
+def probe_topdown(out_dir, *, env=None):
+    """设置正俯视位姿，回读显示相机，再取 2 帧作画面诊断。
 
  时机要求：**终态之后、进程回收之前**（回收后服务消失，探针必失败）。
  返回 dict（写进 manifest），不抛异常（探针失败不得掩盖主结论）。
     """
     result = {'at': time.time(), 'attempted': True}
-    all_svcs, gui_svcs, raw = gui_services()
+    all_svcs, gui_svcs, raw = gui_services(env=env)
     result['service_count'] = len(all_svcs)
     result['gui_services'] = gui_svcs
     result['gui_service_raw_tail'] = '\n'.join(raw.splitlines()[-30:])
@@ -286,35 +316,43 @@ def probe_topdown(out_dir):
     if not has_move:
         result['move_to_pose'] = {
             'present': False,
+            'forced_topdown': None,
             'note': ('`/gui/move_to/pose` 不在服务清单里 → "预设俯视能否被强制"'
                      '本机**无法判别**（不是"不能"，是没这个入口）'),
         }
         return result
 
     gz = shutil.which('gz')
-    req = 'pose { position { x: 0 y: 0 z: 118 } orientation { x: 0 y: 0.7071068 w: 0.7071068 } }'
-    # 注意：gz.msgs.Pose 的四元数 (x,y,z,w)；pitch=+π/2 → (0, sin(45°)=0.7071068, 0, 0.7071068)
+    request_type = 'gz.msgs.GUICamera'
+    position = 'x: %g y: %g z: %g' % TOPDOWN_POSITION
+    orientation = 'x: %g y: %g z: %g w: %g' % TOPDOWN_ORIENTATION
+    req = f'pose {{ position {{ {position} }} orientation {{ {orientation} }} }}'
     try:
         proc = subprocess.run(
             [gz, 'service', '-s', '/gui/move_to/pose',
-             '--reqtype', 'gz.msgs.Pose', '--reptype', 'gz.msgs.Boolean',
+             '--reqtype', request_type, '--reptype', 'gz.msgs.Boolean',
              '--timeout', '8000', '--req', req],
-            capture_output=True, text=True, timeout=12)
+            capture_output=True, text=True, timeout=12, env=env)
         call_out = ((proc.stdout or '') + (proc.stderr or '')).strip()
-        called = proc.returncode == 0
+        called = (proc.returncode == 0 and
+                  re.search(r'^\s*data:\s*true\s*$', proc.stdout or '', re.MULTILINE) is not None)
     except subprocess.TimeoutExpired:
         call_out, called = 'gz service 调用超时', False
+    except OSError as exc:
+        call_out, called = str(exc), False
     result['move_to_pose'] = {'present': True, 'called': called, 'response': call_out[:400],
-                              'request': req}
+                              'request_type': request_type, 'request': req, 'forced_topdown': None}
     if not called:
         return result
 
-    # 等 3 s 让视图切换生效，再取 2 帧
-    time.sleep(3.0)
+    readback = _read_topdown_pose(gz, env=env)
+    result['move_to_pose']['camera_pose_readback'] = readback
+    if readback['status'] in ('matched', 'mismatch'):
+        result['move_to_pose']['forced_topdown'] = readback['status'] == 'matched'
     frames = []
     for i in range(2):
         path = os.path.join(out_dir, 'probe-topdown-%d.png' % i)
-        ok, detail = gui_capture.snap(path, timeout_ms=8000)
+        ok, detail = gui_capture.snap(path, timeout_ms=8000, env=env)
         if ok:
             sb = _skyband(path)
             frames.append({'path': path, 'ok': True, 'detail': detail, 'skyband': sb})
@@ -325,8 +363,6 @@ def probe_topdown(out_dir):
     values = [f['skyband']['skyband'] for f in frames
               if f.get('ok') and f.get('skyband')]
     result['move_to_pose']['skyband_after'] = values
-    if values:
-        result['move_to_pose']['forced_topdown'] = min(values) <= 0.05
     return result
 
 
@@ -458,8 +494,7 @@ def main(argv=None):
     ap.add_argument('--start-delay', type=float, default=0.0,
                     help='启动后先等这么久再开始轮询服务（默认 0）')
     ap.add_argument('--probe-topdown', action='store_true',
-                    help='终态后、回收前做只读探针：记 /gui/* 清单，若 /gui/move_to/pose'
-                         ' 在则强制正俯视并取 2 帧测 skyband')
+                    help='终态后、回收前请求俯视，回读相机位姿并取 2 帧测 skyband')
     args = ap.parse_args(argv)
 
     out = os.path.abspath(args.out)
@@ -480,6 +515,7 @@ def main(argv=None):
     # 2. 起运行（子进程；进程组回收仍归 run_demo.sh）
     env = dict(os.environ)
     env.pop('AGC_GUI_CONFIG', None)      # 防御：即便外部环境残留也不生效
+    env['GZ_PARTITION'] = 'agc_capture_' + uuid.uuid4().hex
     log_path = os.path.join(out, 'run.log')
     with open(log_path, 'w', encoding='utf-8') as log:
         proc = subprocess.Popen(
@@ -497,7 +533,7 @@ def main(argv=None):
         t0 = time.monotonic()
         online = False
         while time.monotonic() - t0 < 90:
-            present, _ = gui_capture.service_present()
+            present, _ = gui_capture.service_present(env=env)
             if present:
                 online = True
                 break
@@ -531,7 +567,7 @@ def main(argv=None):
             path = os.path.join(frames_dir, 'f-%04d.png' % i)
             # 首帧查一次服务（确认在线）；之后跳过——每次 `gz service -l` 要 1–2 s，
             # 会把 1 Hz 拖成 4–6 s（实测 8 帧 / 34 s，GIF 需 ≥20 帧）
-            ok, _d = gui_capture.snap(path, timeout_ms=8000, check_service=(i == 0))
+            ok, _d = gui_capture.snap(path, timeout_ms=8000, check_service=(i == 0), env=env)
             if ok:
                 if not _frame_has_content(path):
                     # 取到文件但画面是纯色/全黑 → 不算取到（不能用黑帧冒充截图）
@@ -556,7 +592,7 @@ def main(argv=None):
                         # 单看首帧会把"人为操作"误判成"系统视角"。
                         first_skyband = _skyband(path)
                         if first_skyband:
-                            print('[capture] 首帧 skyband=%.4f → %s（预登记判定）'
+                            print('[capture] 首帧 skyband=%.4f → %s（画面估计）'
                                   % (first_skyband['skyband'], first_skyband['verdict']),
                                   flush=True)
                         # 模糊区间（0.10–0.20）：等 ≥2 s 补 1 帧复核，两帧同侧才下结论
@@ -565,7 +601,7 @@ def main(argv=None):
                                   % skyband_mod.AMBIGUOUS_RECHECK_S, flush=True)
                             time.sleep(skyband_mod.AMBIGUOUS_RECHECK_S)
                             recheck = os.path.join(out, 'skyband-recheck.png')
-                            ok2, _d2 = gui_capture.snap(recheck, timeout_ms=8000)
+                            ok2, _d2 = gui_capture.snap(recheck, timeout_ms=8000, env=env)
                             if ok2 and _frame_has_content(recheck):
                                 sb2 = _skyband(recheck)
                                 first_skyband['recheck'] = sb2
@@ -585,9 +621,9 @@ def main(argv=None):
             if args.probe_topdown and probe_result is None:
                 tl = _current_timeline()
                 if tl and _has_terminal(tl):
-                    print('[capture] 检测到终态（timeline），立即执行只读探针'
+                    print('[capture] 检测到终态（timeline），立即执行俯视探针'
                           '（回收前窗口）', flush=True)
-                    probe_result = probe_topdown(out)
+                    probe_result = probe_topdown(out, env=env)
 
             # 精确节拍：按"上一次取帧开始时刻"补足间隔（原按固定 0.2 s 扣减，
             # snap 实际耗时 1–2 s 时会把节拍拖成 4–6 s）
@@ -621,18 +657,16 @@ def main(argv=None):
     if run_t0_unix is not None and frames:
         frames = [(os.path.getmtime(p) - run_t0_unix, p) for _t, p in frames]
 
-    # 先算稳定帧统计（下面的挑帧要用它过滤"被拖动/缩放"的帧），**不能**放到后面。
     stable_median, stable_detail = stable_skyband(frame_skybands)
     main_size = stable_detail.get('main_size')
     prefer_size = tuple(main_size) if main_size else None
-
-    picked = pick_frames(frames, timeline, prefer_size=prefer_size,
-                         stable_median=stable_median, frame_skybands=frame_skybands)
+    picked = pick_frames(frames, timeline, prefer_size=prefer_size)
 
     manifest = {
         'schema': 'p2-1-capture/3',
         'out': out,
         'demo_dir': demo_dir,
+        'gz_partition': env['GZ_PARTITION'],
         'frame_count': len(frames),
         'interval_s': args.interval,
         'picked': {},
@@ -666,13 +700,13 @@ def main(argv=None):
     for note in picked['notes']:
         print('[capture] 备注：%s' % note)
     if first_skyband:
-        print('[capture] 首帧 skyband=%.4f（仅记录；判定用稳定帧中位数）'
+        print('[capture] 首帧 skyband=%.4f（画面诊断，另报稳定帧中位数）'
               % first_skyband['skyband'])
     else:
         print('[capture] 首帧 skyband：**未算出**（帧不足或读图失败）')
     if stable_median is not None:
-        print('[capture] **稳定帧 skyband 中位数=%.4f → %s**（%d/%d 帧参与，丢弃 %d 个跳变/缩放帧；'
-              '预登记：≤0.10 俯视 / ≥0.20 斜视）'
+        print('[capture] **稳定帧 skyband 中位数=%.4f → %s**（画面估计，%d/%d 帧参与，'
+              '丢弃 %d 个跳变/缩放帧，标定区间 ≤0.10 / ≥0.20）'
               % (stable_median, stable_detail.get('verdict'), stable_detail.get('kept'),
                  stable_detail.get('in_main'), stable_detail.get('dropped')))
     else:
@@ -681,9 +715,9 @@ def main(argv=None):
         mv = probe_result.get('move_to_pose') or {}
         print('[capture] 探针：/gui/* 共 %d 条；/gui/move_to/pose 存在=%s'
               % (len(probe_result.get('gui_services') or []), mv.get('present')))
-        if mv.get('present') and mv.get('skyband_after'):
-            print('[capture] 强制俯视后 skyband=%r → 生效=%s'
-                  % (mv['skyband_after'], mv.get('forced_topdown')))
+        if mv.get('called'):
+            print('[capture] 俯视位姿回读=%s，画面 skyband=%r'
+                  % (mv['camera_pose_readback']['status'], mv['skyband_after']))
     elif args.probe_topdown:
         print('[capture] 探针：**未执行**（未检测到终态行或运行提前结束）')
 

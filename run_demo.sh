@@ -3,8 +3,11 @@
 #
 # ./run_demo.sh # 默认：full 后端 + yard 地图 + 主场景 s04 + GUI
 # ./run_demo.sh --headless # gz 无渲染客户端（-s）；RViz 语义层仍起（固定）
-# ./run_demo.sh --map sparse_map # 地图名（默认 yard）。清单唯一来源 = agc_sim/launch/world_map.py 的 MAP_GEOMETRY_FILES；写错时错误提示会列出全部可用值
-# ./run_demo.sh --scene s01_static_none_nominal_track # 场景 id（见 src/agc_task/config/scenarios.yaml）
+# ./run_demo.sh --map sparse_map # 地图名（custom 默认 yard）
+# ./run_demo.sh --scene sparse_scene # 功能验证预设（默认 custom）
+# ./run_demo.sh --entities target --target-motion maneuver # 只生成目标并验证圆周运动
+# --entities target|air|all # 目标、双方无人机、三实体（默认）
+# --planner hybrid_astar --trajectory-tracker onboard # 地面导航算法
 # ./run_demo.sh --backend lightweight # full（默认）| lightweight
 # ./run_demo.sh --duration 90 # 到时触发 stop（默认跟到终态）
 # ./run_demo.sh --escape # 显式启用目标逃逸
@@ -59,6 +62,10 @@ SCENE=""
 DURATION=""
 BACKEND=""
 GUI_RENDER_BACKEND=""
+ENTITIES=""
+TARGET_MOTION=""
+PLANNER=""
+TRAJECTORY_TRACKER=""
 EXTRA=()
 DOCTOR_ONLY=""
 ARGS_REST=()
@@ -76,6 +83,17 @@ while [ $# -gt 0 ]; do
     --scene) SCENE="${2:-}"; shift 2 ;;
     --duration) DURATION="${2:-}"; shift 2 ;;
     --backend) BACKEND="${2:-}"; shift 2 ;;
+    --entities|--target-motion|--planner|--trajectory-tracker)
+      if [ $# -lt 2 ] || [[ "$2" == -* ]] || [ -z "$2" ]; then
+        fail "$1 需要一个值"; exit 2
+      fi
+      case "$1" in
+        --entities) ENTITIES="$2" ;;
+        --target-motion) TARGET_MOTION="$2" ;;
+        --planner) PLANNER="$2" ;;
+        --trajectory-tracker) TRAJECTORY_TRACKER="$2" ;;
+      esac
+      shift 2 ;;
     --gui-render-backend) GUI_RENDER_BACKEND="${2:-}"; shift 2 ;;
     # 透传既有 launch 参数 `px4_sim_model`（机型/资产选择，非路线分支）。
     # 不新增 launch 参数、不改编排：经 EXTRA → main.py opts['extra'] → launch_argv 的
@@ -186,6 +204,10 @@ exec python3 "${DEMO_PY}/main.py" start \
   --scene "${SCENE}" \
   --duration "${DURATION}" \
   --backend "${BACKEND}" \
+  --entities "${ENTITIES}" \
+  --target-motion "${TARGET_MOTION}" \
+  --planner "${PLANNER}" \
+  --trajectory-tracker "${TRAJECTORY_TRACKER}" \
   --gui-render-backend "${GUI_RENDER_BACKEND}" \
   --argv "${ORIG_ARGV}" \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

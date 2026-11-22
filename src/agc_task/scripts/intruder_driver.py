@@ -44,6 +44,7 @@ data-link-loss（`NAV_DLL_ACT`）；二者为不同机制，本节点不主张�
 """
 
 import hashlib
+import json
 import math
 
 import rclpy
@@ -192,6 +193,10 @@ class IntruderDriver(Node):
         self.start_dwell_s_ = float(self.declare_parameter('start_dwell_s', 0.5).value)
         self.run_region_radius_m_ = float(self.declare_parameter('run_region_radius_m', 15.0).value)
         self.epoch_topic_ = self.declare_parameter('epoch_topic', '/agc/scenario/reset_epoch').value
+        self.validation_entities_ = self.declare_parameter('validation_entities', '').value
+        self.validation_run_id_ = self.declare_parameter('validation_run_id', '').value
+        if self.validation_entities_ not in ('', 'target', 'air'):
+            raise ValueError('validation_entities must be empty, target or air')
 
         p = f'/{self.ns_}/fmu'
         self.pub_ocm_ = self.create_publisher(OffboardControlMode, f'{p}/in/offboard_control_mode', _qos())
@@ -206,15 +211,20 @@ class IntruderDriver(Node):
         self.sub_jam_state_ = self.create_subscription(
             String, self.jam_state_topic_, self._on_jam_state, 10)
         # episode epoch（新 episode 起点 / 时间 / 干扰态复位）
-        self.sub_epoch_ = self.create_subscription(Int32, self.epoch_topic_, self._on_epoch, _epoch_qos())
+        if self.validation_entities_:
+            self.validation_epoch_pub_ = self.create_publisher(
+                String, '/agc/sim/validation_epoch', _epoch_qos())
+        else:
+            self.sub_epoch_ = self.create_subscription(
+                Int32, self.epoch_topic_, self._on_epoch, _epoch_qos())
 
         # 预热时钟：**独立于** episode 计时（节点启动即起算）
         self.warmup_t0_ = self._now_us()
         # episode 状态
         self.origins_ = None
         self.t0_ = None
-        self.episode_armed_ = False
-        self.last_epoch_ = None
+        self.episode_armed_ = bool(self.validation_entities_)
+        self.last_epoch_ = 0 if self.validation_entities_ else None
         self.stable_since_ = None
         self.terminated_ = False
         # 观测
@@ -252,15 +262,18 @@ class IntruderDriver(Node):
         self.own_odom_topic_ = self.declare_parameter(
             'own_odom_topic', '/agc/air/odom').value
         self.own_z_ = None
+        self.own_odom_rx_us_ = None
         self.own_alt_ok_ = False
         self.task_state_ = None
         self.gate_open_ = False
         self.gate_t0_us_ = None
         self.gate_warned_ = False
-        if self.gate_on_task_state_ and AgcTaskState is not None:
+        if not self.validation_entities_ and self.gate_on_task_state_ and AgcTaskState is not None:
             self.sub_task_state_ = self.create_subscription(
                 AgcTaskState, self.task_state_topic_, self._on_task_state, 10)
-        if self.gate_on_task_state_ and self.gate_own_alt_m_ > 0.0 and Odometry is not None:
+        if (self.validation_entities_ == 'air' or (
+                not self.validation_entities_ and self.gate_on_task_state_
+                and self.gate_own_alt_m_ > 0.0)) and Odometry is not None:
             self.sub_own_odom_ = self.create_subscription(
                 Odometry, self.own_odom_topic_, self._on_own_odom, 10)
         # H0-回归：**odom 未到达的静默超时**诊断。
@@ -353,6 +366,7 @@ class IntruderDriver(Node):
     def _on_own_odom(self, m):
         """己方机世界 ENU z（`nav_msgs/Odometry`）：起步闸门用它判「已到巡航高度」。"""
         self.own_z_ = float(m.pose.pose.position.z)
+        self.own_odom_rx_us_ = self._now_us()
         if self.gate_own_alt_m_ > 0.0 and not self.own_alt_ok_:
             if self.own_z_ >= self.gate_own_alt_m_ - self.gate_alt_tol_m_:
                 self.own_alt_ok_ = True
@@ -518,6 +532,14 @@ class IntruderDriver(Node):
   超时（`start_gate_timeout_s`）后**放行并大声告警**：目标机原地悬停到超时同样是失败，
   与其静默停摆，不如让它开始飞并在日志里留下明确的"闸门超时"证据。
         """
+        if getattr(self, 'validation_entities_', ''):
+            if not self.armed_ or self.nav_state_ != OFFBOARD_NAV_STATE:
+                return False
+            if self.validation_entities_ == 'target':
+                return True
+            return (self.own_odom_rx_us_ is not None
+                    and 0 <= ts - self.own_odom_rx_us_ < 1_000_000
+                    and self.own_z_ >= self.gate_own_alt_m_ - self.gate_alt_tol_m_)
         if not self.gate_on_task_state_ or AgcTaskState is None:
             return True
         if self.gate_open_:
@@ -576,6 +598,9 @@ class IntruderDriver(Node):
                 self.stable_since_ = ts
             elif (ts - self.stable_since_) * 1e-6 >= self.start_dwell_s_:
                 self.t0_ = ts
+                if getattr(self, 'validation_entities_', ''):
+                    self.validation_epoch_pub_.publish(String(data=json.dumps({
+                        'run_id': self.validation_run_id_, 'epoch': self.last_epoch_})))
                 self.get_logger().info(f'episode t=0 (epoch={self.last_epoch_})')
         else:
             self.stable_since_ = None

@@ -605,8 +605,7 @@ inline double smoothAngle(double prev, double current, double alpha)
 // 把估计拉走，需要多帧才回来）；中位数对离群免疫，MAD（中位绝对偏差）是稳健的离散度，
 // 用它判离群不会像 σ 那样被离群点自己撑大。
 //
-// 参照：ego-planner `plan_env/src/grid_map.cpp` 用 log-odds 多帧累积（p_hit=0.7 /
-// p_miss=0.35）也是"不信单帧"的同一思路；本仓需要的是**物体级**稳健估计而非栅格概率。
+// 同一思路：log-odds 多帧累积也是"不信单帧"；本仓需要的是**物体级**稳健估计而非栅格概率。
 
 // 一个目标的形状历史窗口（每维度一个环形缓冲，由节点裁剪到 N 帧）。
 struct ShapeWindow

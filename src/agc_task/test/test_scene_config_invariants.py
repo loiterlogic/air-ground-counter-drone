@@ -118,14 +118,14 @@ def test_spawn_layout_reaches_tracking_range():
         '固定任务目标离目标出生位过远 → 「车↔目标 ≤ d_track」不可达，跟踪终态永不可能：\n  '
         + '\n  '.join(violations))
     # 退化保护：本规则至少覆盖到默认演示场景 s04，否则说明判据被架空了。
-    assert 's04_static_static_obs_track' in checked, (
+    assert 'custom' in checked, (
         's04 未被本判据覆盖（其 goal_follow_target / capture 设置可能被误改）：checked=%s' % checked)
 
 
 def test_s04_spawn_comes_from_layout():
     """F1：默认演示场景 **不得**再覆盖出生位（否则改了布局、演示仍跑旧坐标）。"""
     scenarios, _ = _load()
-    s04 = scenarios['s04_static_static_obs_track']
+    s04 = scenarios['custom']
     overrides = ((s04.get('params') or {}).get('scenario_reset') or {})
     spawn_keys = {'car_x', 'car_y', 'target_x', 'target_y'}
     leaked = spawn_keys & set(overrides)
@@ -321,10 +321,38 @@ def _scene_info(scene):
     """构造 launch 口径的 `info`（含该场景实际生效的地图几何）。"""
     scenarios, base = _load()
     sc = scenarios[scene]
-    wm = sc.get('world_map') or 'minimal'
+    wm = sc['world_map']
     with open(_geometry_file(wm)) as f:
         geometry = yaml.safe_load(f)
     return {'base': base, 'sc': sc, 'geometry': geometry, 'world_map': wm}
+
+
+@pytest.mark.parametrize('map_name', ['yard', 'empty_field', 'sparse_map', 'dense_map'])
+def test_custom_loads_selected_map_and_motion(map_name):
+    mod = _composition_module('configured_run')
+    info = mod.load_scene(os.path.dirname(CONFIG_DIR), os.path.dirname(SIM_CONFIG_DIR),
+                          'custom', 0, world_map=map_name)
+    mod.apply_target_motion_override(info, info['carriers'], 'linear', 'full')
+    merged = mod.compose_params(info['base'], info['sc'], 'full', 0)
+    assert info['world_map'] == map_name and info['world_map_source'] == 'launch'
+    assert info['world_obstacles'] == 'static'
+    assert info['axes']['target_motion'] == merged['intruder_driver']['motion'] == 'linear'
+    assert merged['intruder_driver']['speed_mps'] == 0.5
+    assert merged['task_manager']['goal_follow_target'] is True
+    assert merged['run_logger']['scenario'] == 'custom'
+
+
+def test_survey_motion_override_discards_preset_envelope():
+    mod = _composition_module('survey_override')
+    info = mod.load_scene(os.path.dirname(CONFIG_DIR), os.path.dirname(SIM_CONFIG_DIR),
+                          'sparse_survey', 0)
+    assert info['sc']['params']['intruder_driver']['radius_m'] == 12.0
+    mod.apply_target_motion_override(info, info['carriers'], 'maneuver', 'full')
+    merged = mod.compose_params(info['base'], info['sc'], 'full', 0)
+    driver = merged['intruder_driver']
+    assert driver['motion'] == 'maneuver'
+    assert driver['radius_m'] == 4.0
+    assert driver['run_region_radius_m'] == 15.0
 
 
 def test_cruise_altitude_has_single_source_in_base():
@@ -353,7 +381,7 @@ def test_cruise_altitude_manifest_block_reports_source_and_datum():
  它**不是**世界 ENU 绝对高度、**不与**世界 spawn 值叠加——避免下游把相对量当绝对量。
     """
     mod = _composition_module('h0_manifest')
-    for scene in ('s04_static_static_obs_track', 's02_linear_none_nominal_track'):
+    for scene in ('custom', 'timeout_check'):
         merged, sc = _merged_for(scene)
         blk = mod.cruise_altitude_block(merged, {'sc': sc}, None)
         assert blk['valid'] is True, '%s: 巡航高度非法 %r' % (scene, blk)
@@ -370,7 +398,7 @@ def test_cruise_altitude_manifest_block_reports_source_and_datum():
 def test_cruise_altitude_conflicting_alias_is_flagged():
     """H0：`cruise_alt_m` 与 `alt_m` 同时给出且不等 → 必须被标成冲突（节点据此拒绝启动）。"""
     mod = _composition_module('h0_conflict')
-    merged, sc = _merged_for('s04_static_static_obs_track')
+    merged, sc = _merged_for('custom')
     merged['intruder_driver'] = dict(merged['intruder_driver'], cruise_alt_m=3.0, alt_m=2.0)
     blk = mod.cruise_altitude_block(merged, {'sc': {}}, None)
     assert blk['alias_conflicts'] is True, '不等的两个高度未标冲突 → 歧义会被静默放过'
@@ -379,7 +407,7 @@ def test_cruise_altitude_conflicting_alias_is_flagged():
 def test_cruise_altitude_scene_override_wins_over_base():
     """H0：场景显式覆盖必须优先于基参，且来源记为 `scene`（可还原覆盖关系）。"""
     mod = _composition_module('h0_scene')
-    merged, _ = _merged_for('s04_static_static_obs_track')
+    merged, _ = _merged_for('custom')
     merged['intruder_driver'] = dict(merged['intruder_driver'], cruise_alt_m=3.5, alt_m=3.5)
     sc = {'params': {'intruder_driver': {'cruise_alt_m': 3.5, 'alt_m': 3.5}}}
     blk = mod.cruise_altitude_block(merged, {'sc': sc}, None)
@@ -414,7 +442,7 @@ def test_cruise_altitude_comes_from_map_not_scene():
  ② 地图缺 `flight_altitude` 块 → 会静默回落到 base，抬高度形同虚设。
     """
     scenarios, base = _load()
-    for scene in ('s02_linear_none_nominal_track', 's04_static_static_obs_track'):
+    for scene in ('timeout_check', 'custom'):
         idr = (scenarios[scene].get('params') or {}).get('intruder_driver') or {}
         assert 'cruise_alt_m' not in idr, (
             '%s 又在场景层硬编码了 cruise_alt_m（ADR-0007：高度归地图，见地图文件 '
@@ -431,7 +459,7 @@ def test_cruise_altitude_comes_from_map_not_scene():
 def test_cruise_altitude_source_is_map_for_s02_s04():
     """ADR-0007：`cruise_altitude.source` 对 s02/s04 必须解析为 `map`（不再是 `scene`）。"""
     mod = _composition_module('h0_r4_source')
-    for scene in ('s02_linear_none_nominal_track', 's04_static_static_obs_track'):
+    for scene in ('timeout_check', 'custom'):
         merged, sc = _merged_for(scene)
         info = _scene_info(scene)
         mod.apply_flight_altitude_params(merged, info)
@@ -583,7 +611,7 @@ def test_s04_scene_default_observe_yaw_is_track():
  且 manifest 块来源记为 `scene`（而非 `air_yaml`）。
     """
     mod = _composition_module('h0_r5_s04')
-    air_merged, sc = _air_merged_for('s04_static_static_obs_track')
+    air_merged, sc = _air_merged_for('custom')
     assert air_merged['trajectory_tracker']['observe_yaw_mode'] == 'track', (
         's04 合并后 observe_yaw_mode=%r，期望 track（场景默认未生效）'
         % air_merged['trajectory_tracker']['observe_yaw_mode'])
@@ -603,7 +631,7 @@ def test_other_scenes_do_not_inherit_track():
     scenarios, _ = _load()
     offenders = []
     for scene in scenarios:
-        if scene == 's04_static_static_obs_track':
+        if scene == 'custom':
             continue
         air_merged, sc = _air_merged_for(scene)
         val = air_merged['trajectory_tracker']['observe_yaw_mode']
@@ -623,7 +651,7 @@ def test_cli_observe_yaw_overrides_scene_default():
  本测试按同一顺序验证，并检查 manifest 来源记为 `cli`。
     """
     mod = _composition_module('h0_r5_cli')
-    air_merged, sc = _air_merged_for('s04_static_static_obs_track')
+    air_merged, sc = _air_merged_for('custom')
     # 模拟 main.launch.py 的 CLI 覆盖步骤（非空才覆盖）
     for cli in ('velocity', 'target', 'track'):
         simulated = dict(air_merged)
@@ -655,8 +683,8 @@ def test_air_yaml_global_observe_yaw_unchanged():
 def test_apply_flight_altitude_injects_map_values():
     """派生注入必须把地图值写进**任务侧**与**空中侧**参数（两侧同源，不各写一份）。"""
     mod = _composition_module('adr0112_inject')
-    merged, sc = _merged_for('s04_static_static_obs_track')
-    info = _scene_info('s04_static_static_obs_track')
+    merged, sc = _merged_for('custom')
+    info = _scene_info('custom')
     mod.apply_flight_altitude_params(merged, info)
     air = {'standoff_follower': {}, 'takeoff_controller': {}}
     mod.apply_flight_altitude_air(air, info['geometry'])
@@ -673,7 +701,7 @@ def test_air_hover_climb_tracks_takeoff_altitude():
  「爬升量 ≥ 阈值」，如实拒绝 start（INFRA_FAILURE）——表现为"仿真起不来"而非配置报错。
     """
     mod = _composition_module('adr0112_hover')
-    for scene in ('s04_static_static_obs_track', 's02_linear_none_nominal_track'):
+    for scene in ('custom', 'timeout_check'):
         merged, _ = _merged_for(scene)
         info = _scene_info(scene)
         mod.apply_flight_altitude_params(merged, info)
@@ -897,6 +925,30 @@ def _load_spawn_layout_for(world_map):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.load_spawn_layout(os.path.dirname(CONFIG_DIR), world_map=world_map)
+
+
+@pytest.mark.parametrize('world_map, support_z', [('yard', 0.0075), ('empty_field', 0.0)])
+def test_ground_vehicle_uses_same_nonpenetrating_height_at_spawn_and_reset(world_map, support_z):
+    from xml.etree import ElementTree
+
+    mod = _composition_module('ground_vehicle_surface')
+    layout = mod.load_spawn_layout(os.path.dirname(CONFIG_DIR), world_map=world_map)
+    with open(os.path.join(SIM_CONFIG_DIR, 'car.yaml')) as stream:
+        car = yaml.safe_load(stream)['agc_sim']['car']
+    expected = car['spawn']['z'] + support_z
+    merged = {}
+    spawn = mod.apply_spawn_layout(merged, layout)
+    actual = float(mod.spawn_args(spawn)['car_z'])
+    assert actual == merged['scenario_reset']['car_z'] == pytest.approx(expected)
+
+    xacro = os.path.join(os.path.dirname(SIM_CONFIG_DIR), 'models/agc_car/agc_car.sdf.xacro')
+    collision = ElementTree.parse(xacro).find('model/link/collision[@name="base_collision"]')
+    body_center = float(collision.findtext('pose').split()[2])
+    bottom = actual + body_center - car['model']['body_height'] / 2.0
+    assert bottom > support_z
+
+    with pytest.raises(RuntimeError, match='低于地图支承下限'):
+        mod.apply_spawn_layout({}, layout, {'params': {'scenario_reset': {'car_z': 0.010}}})
 
 
 def test_spawn_layout_rejects_unknown_entity_in_per_map(tmp_path):
