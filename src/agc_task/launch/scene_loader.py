@@ -48,7 +48,7 @@ BACKENDS = {
             'world_bringup', 'ros_gz_bridge', 'set_pose_bridge',
             'perception_bringup', 'ground_bringup',
             'scenario_reset', 'task_manager', 'run_logger',
-            'capture_adjudicator', 'jammer',
+            'capture_adjudicator', 'link_loss_monitor',
         ],
         # 轻量栈无 PX4 / 空中链路：仅承载地面侧轴（obstacle / outcome）。
         'supported_axes': ['obstacle', 'outcome'],
@@ -64,7 +64,7 @@ BACKENDS = {
             'px4_adapter', 'takeoff_controller', 'trajectory_tracker', 'standoff_follower',
             'lifecycle_manager_air',
             'scenario_reset', 'task_manager', 'run_logger',
-            'capture_adjudicator', 'jammer', 'intruder_driver',
+            'capture_adjudicator', 'link_loss_monitor', 'intruder_driver',
         ],
         # 整链承载 3 轴（obstacle / outcome + target_motion 的空中侧）。
         # `perception` 轴已于 退役（无消费者的 sensors_file 通道变体），不再登记。

@@ -159,7 +159,11 @@ def summary_notes(doc):
         ticks = ca.get('intervened_ticks')
         out.append('安全层介入：%s 段 / %s 拍（shield 层%s）'
                    % ('-' if seg is None else seg, '-' if ticks is None else ticks,
-                      '启用' if ca.get('shield_layer_enabled') else '关闭'))
+                      '启用' if ca.get('shield_layer_enabled') else '关闭（只判定不执行）'))
+        # 观察臂的**反事实**：判定想介入的拍数。没有它就只剩"介入 0 拍"，看不出风险。
+        cf = ca.get('counterfactual_ticks')
+        if ca.get('shield_layer_enabled') is False and cf is not None:
+            out.append('反事实介入 %s 拍（判定会停车/限速、实际透传）' % cf)
         if ca.get('clearance_min_m') is not None:
             out.append('最小净空 %.2f m（clearance_min_m）' % float(ca['clearance_min_m']))
     if doc.get('reset_retries') is not None:

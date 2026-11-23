@@ -308,13 +308,13 @@ def test_fusion_belongs_to_ground_side():
     assert map_disp[0].get('Enabled') is True, (
         'Map display 必须**缺省开启**：障碍的唯一呈现就是这张栅格，'
         '关掉它等于"什么都不显示"（Q2 用户裁定）')
-    # 证据层（ADR-0042，另一条话题、语义不同）：允许存在，但必须**缺省关闭**
+    # 证据层（ADR-0035，另一条话题、语义不同）：允许存在，但必须**缺省关闭**
     # —— 它是评价/诊断用图，不是规划呈现；开着会和风险图叠在一起，读不出风险梯度。
     evidence = [d for d in _walk(cfg['Visualization Manager']['Displays'])
                 if (d.get('Topic') or {}).get('Value') == '/agc/map/evidence']
-    assert len(evidence) == 1, '证据层必须恰好一个（ADR-0042）'
+    assert len(evidence) == 1, '证据层必须恰好一个（ADR-0035）'
     assert evidence[0].get('Enabled') is False, (
-        '证据层是诊断图层，必须缺省关闭（ADR-0042；避免与规划风险图叠加）')
+        '证据层是诊断图层，必须缺省关闭（ADR-0035；避免与规划风险图叠加）')
 
 
 def test_accumulation_size_comes_from_geometry_not_grid():
@@ -470,7 +470,7 @@ def test_aggregate_cost_independent_of_component_count():
     geom = _code(NADIR_GEOM)
     # 点池版 aggregateObbs 的实现段（从它的定义到下一个顶层函数定义之间）。
     #
-    # **不要用"下一个 aggregateObbs(" 当结束标记**：签名带可选参数后（ADR-0041 加了
+    # **不要用"下一个 aggregateObbs(" 当结束标记**：签名带可选参数后（ADR-0035 加了
     # `out_labels`），函数体内也会出现 `aggregateObbs(` 的文本，截取会切在自己身上。
     # 用"下一个 `inline` 顶层定义"更稳。
     start = geom.index('inline std::vector<Obb> aggregateObbs(')
@@ -651,7 +651,7 @@ def test_evidence_unit_is_one_per_cell_per_frame():
 
     判据落在**调用形态**上：`onFootprints` 必须先判"本帧该格是否已记过"再 `observeHit`，
     且网格类必须提供该判定（`hitThisFrame`）与帧内幂等。
-    **2026-11-10（ADR-0039）判据升级**：改造后不再用 `hitThisFrame` 当场去重，而是
+    **2026-11-10（ADR-0035）判据升级**：改造后不再用 `hitThisFrame` 当场去重，而是
     先用 `obstacle_mask_` 登记"本帧该格已见过"、把唯一格收进 `candidate_cells_`，
     再对该格**判一次空间支持**（`observeHitWithSupport`）。去重机制仍在，只是从
     "命中后去重"变成"命中前登记 + 逐格判一次"。因此本闸门改判**三条更本质的性质**：
@@ -668,7 +668,7 @@ def test_evidence_unit_is_one_per_cell_per_frame():
         'footprint 点必须先归到**唯一格**再记账；'
         '逐点直接 observeHit 会让证据强度取决于像素采样密度')
     assert 'hit_cells_' in body, '去重结果必须收集（诊断与后续复用需要唯一格集合）'
-    # ② 必须走带空间支持的记账入口（ADR-0039：小障碍需多个点一致才成候选）
+    # ② 必须走带空间支持的记账入口（ADR-0035：小障碍需多个点一致才成候选）
     assert 'observeHitWithSupport' in body, (
         '记账必须经过空间支持门槛；否则孤立错位点跨两帧就能建成 occupied')
     assert 'observeHitWithSupport' in grid, 'LogOddsGrid 必须提供带空间支持的记账入口'
@@ -704,7 +704,7 @@ def test_snapshot_state_advances_only_on_map_frames():
 
 
 def test_confirmation_gate_counts_map_frames_not_sensor_frames():
-    """`min_hits_for_occupied` 必须挂**地图帧**时钟，不是感知帧（ADR-0039 补正）。
+    """`min_hits_for_occupied` 必须挂**地图帧**时钟，不是感知帧（ADR-0035 补正）。
 
     **为什么**：感知回调 10 Hz、`/agc/map` 2 Hz。若确认门槛按感知帧计数，
     "K=2 帧确认"在对外地图上实际只用了 0.2 s —— 语义比设计意图弱 5 倍，
@@ -748,7 +748,7 @@ def test_deadband_is_not_sold_as_stability_fix():
 
 
 def test_uncertainty_gate_and_missing_covariance_are_explicit():
-    """S3：逐点 sigma 门控与缺协方差不拦截语义必须可追溯。"""
+    """S3：逐点 sigma 门控与缺协方差不捕获语义必须可追溯。"""
     grid = _code(GRID_HPP)
     adapter = _code(MAP_ADAPTER)
     assert 'sigma_reject_ratio' in grid and 'cell_size_m' in grid
@@ -896,9 +896,9 @@ def test_resolution_parameters_are_declared_before_geometry_validation():
         '启动期必须显式拒绝非整数倍分辨率')
 
 
-# ---------------------------------------------------------------- ⑨ 方向 2/3/4（ADR-0041）
+# ---------------------------------------------------------------- ⑨ 方向 2/3/4（ADR-0035）
 def test_geometry_layer_carries_per_point_metadata():
-    """几何层必须是"每个点都有来历"，不是"一批匿名点"（ADR-0041 (a)）。
+    """几何层必须是"每个点都有来历"，不是"一批匿名点"（ADR-0035 (a)）。
 
     判据落在消息契约与发布形态上：
       ① 消息必须有点级并行数组（实例归属 + 类别）；
@@ -907,7 +907,7 @@ def test_geometry_layer_carries_per_point_metadata():
     """
     msg = _text(ROOT / 'src' / 'agc_msgs' / 'msg' / 'ObstacleFootprintArray.msg')
     assert 'string[] point_instance_id' in msg, (
-        '几何层必须能回答"这个点属于哪个实例"（ADR-0041 (a)）')
+        '几何层必须能回答"这个点属于哪个实例"（ADR-0035 (a)）')
     assert 'uint8[] point_class' in msg, (
         '几何层必须能回答"这个点是什么（屋顶/墙/边缘/遮挡）"')
 
@@ -917,7 +917,7 @@ def test_geometry_layer_carries_per_point_metadata():
     assert 'point_class.reserve' in node, '发布端必须填类别'
     # ③ 发布必须在关联之后
     body = node[node.index('void onFootprints'):] if 'void onFootprints' in node else node
-    # 调用签名在 ADR-0042 里扩了（要带位姿/内参算逐点协方差），
+    # 调用签名在 ADR-0035 里扩了（要带位姿/内参算逐点协方差），
     # 判据只关心**位置**，故用前缀匹配而不是完整字面量。
     pub_at = node.index('publishFootprints(')
     assoc_at = node.index('associateNearest(obs, tracks_')
@@ -949,7 +949,7 @@ def test_point_class_uses_same_criterion_as_kept():
 
 
 def test_instances_are_merged_into_evidence_layer_not_replacing_it():
-    """实例层必须与逐点累积**取并集**，不是替换（ADR-0041）。
+    """实例层必须与逐点累积**取并集**，不是替换（ADR-0035）。
 
     为什么不能替换：大建筑被画幅切成碎片时实例会分裂（每片各自成实例），
     而逐点累积天然把它们合并。替换会让覆盖率崩掉。
@@ -970,7 +970,7 @@ def test_instances_are_merged_into_evidence_layer_not_replacing_it():
 
 
 def test_map_outputs_risk_tiers_not_bare_occupancy():
-    """`/agc/map` 必须输出**风险分档**（ADR-0041 (c)）。
+    """`/agc/map` 必须输出**风险分档**（ADR-0035 (c)）。
 
     三张逻辑图的分工：几何占据（证据层）/ 置信度（证据层）/ **规划风险**（/agc/map）。
     若 `/agc/map` 仍是裸占据，那"为了安全而膨胀"就没有任何载体。
@@ -1030,13 +1030,13 @@ def test_instance_stamping_does_not_inflate_area():
         '不得再用 boundingRadius()（那是外接圆，会虚增面积）')
 
 
-# ---------------------------------------------------------------- ⑩ 逐格元数据（ADR-0042）
+# ---------------------------------------------------------------- ⑩ 逐格元数据（ADR-0035）
 def test_cell_meta_message_carries_all_five_quantities():
-    """`OccupancyGrid.data` 装不下 ADR-0042 要的五个量，必须有独立消息承载。
+    """`OccupancyGrid.data` 装不下 ADR-0035 要的五个量，必须有独立消息承载。
 
     `int8[]` 每格只能装一个数：要么"算不算占据"（0/100），要么"占多少"（0–100），
     不能同时是"占据率 0.31 / 置信度 0.78 / 最近观测 0.2 s / 来源 17 / 可见 false"。
-    这正是 ADR-0042 指出的表示能力上限本身。
+    这正是 ADR-0035 指出的表示能力上限本身。
     """
     msg = _text(ROOT / 'src' / 'agc_msgs' / 'msg' / 'PerceptionCellMeta.msg')
     for field in ('float32[] occupancy_ratio',      # A 几何占据图
@@ -1052,7 +1052,7 @@ def test_cell_meta_message_carries_all_five_quantities():
 def test_cell_meta_publisher_is_wired_into_main_chain():
     """元数据必须**在主链上真发布**，不能只是定义了消息没人填。
 
-    "有消息定义 + 有实现"不等于"接进了链路" —— ADR-0041 阶段就踩过这个：
+    "有消息定义 + 有实现"不等于"接进了链路" —— ADR-0035 阶段就踩过这个：
     `point_instance_id` 先发点、后关联，于是点永远拿不到 id。
     """
     adapter = _code(MAP_ADAPTER)

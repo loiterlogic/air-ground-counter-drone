@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 
-"""high_level_node —— 臂 B：**高层（拦截点）+ 成熟低层**（[ADR-0022](../../../docs/adr/0022-research-propositions-and-decision-rule.md#top)）。
+"""high_level_node —— 臂 B：**高层（捕获点）+ 成熟低层**（[ADR-0022](../../../docs/adr/0022-research-propositions-and-decision-rule.md#top)）。
 
-角色（P2「RL 职责分层」的**臂 B**）：本节点只出**高层决策**——把目标预测拦截点作为**目标点**
+角色（P2「RL 职责分层」的**臂 B**）：本节点只出**高层决策**——把目标预测捕获点作为**目标点**
 发布到低层（`ground_baseline` = Navfn 规划 + 自研 LQR，见 [ADR-0002](../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)，
 **准确命名**）；**不**直接写 `cmd_vel`、**不**写唯一执行口——低层与安全层仍是唯一运动通道。
 
@@ -32,7 +32,7 @@ class HighLevelNode(Node):
         self.targets_topic = self.declare_parameter('targets_topic', '/agc/targets').value
         self.state_topic = self.declare_parameter('state_topic', '/agc/task/state').value
         self.rate_hz = float(self.declare_parameter('rate_hz', 20.0).value)
-        # 提前量（s）：拦截点 = 目标位姿 + 目标速度 × lead_s（规则线性外推，非学习策略）
+        # 提前量（s）：捕获点 = 目标位姿 + 目标速度 × lead_s（规则线性外推，非学习策略）
         self.lead_s = float(self.declare_parameter('lead_s', 1.0).value)
         self.target_max_age_s = float(self.declare_parameter('target_max_age_s', 0.5).value)
         self.confidence_min = float(self.declare_parameter('confidence_min', 0.5).value)
@@ -60,7 +60,7 @@ class HighLevelNode(Node):
         self._diag_t = None
         self.create_timer(1.0 / max(self.rate_hz, 1e-3), self._tick)
         self.get_logger().info(
-            'agc_rl 高层（规则拦截点）就绪：goal_topic=%s lead_s=%.2f（低层 = Navfn + 自研 LQR）'
+            'agc_rl 高层（规则捕获点）就绪：goal_topic=%s lead_s=%.2f（低层 = Navfn + 自研 LQR）'
             % (self.goal_topic, self.lead_s))
 
     def _on_odom(self, m):
@@ -103,7 +103,7 @@ class HighLevelNode(Node):
             return
         if self.conf < self.confidence_min:
             return
-        # 高层决策：目标预测拦截点（规则线性外推）——非命令者，仅出目标点
+        # 高层决策：目标预测捕获点（规则线性外推）——非命令者，仅出目标点
         # 前向位移限幅：感知速度尖峰不得把目标点甩出 max_lead_m。
         lx = self.tgt_vel[0] * self.lead_s
         ly = self.tgt_vel[1] * self.lead_s

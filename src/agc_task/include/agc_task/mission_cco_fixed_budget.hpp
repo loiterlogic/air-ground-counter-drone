@@ -1,5 +1,5 @@
-// mission_fco_fixed_budget —— ADR-0021 `mission_fco_fixed_budget_v1` 的确定性积分器。
-// 只做固定 60 仿真秒预算内的任务内 FCO 时间积分与覆盖账；不读写 ROS、不改旧口径。
+// mission_cco_fixed_budget —— ADR-0021 `mission_cco_fixed_budget_v1` 的确定性积分器。
+// 只做固定 60 仿真秒预算内的任务内 CCO 时间积分与覆盖账；不读写 ROS、不改旧口径。
 
 #pragma once
 
@@ -13,7 +13,7 @@
 namespace agc_task
 {
 
-struct MissionFcoConfig
+struct MissionCcoConfig
 {
   double budget_s{60.0};
   double visibility_max_age_s{0.5};
@@ -21,7 +21,7 @@ struct MissionFcoConfig
   double max_gap_s{1.0};
 };
 
-struct MissionFcoTick
+struct MissionCcoTick
 {
   double t_s{0.0};
   bool target_seen{false};
@@ -32,16 +32,16 @@ struct MissionFcoTick
   double envelope_rx_s{0.0};
 };
 
-struct MissionFcoInterval
+struct MissionCcoInterval
 {
   double start_s{0.0};
   double end_s{0.0};
-  bool fco{false};
+  bool cco{false};
   std::string kind;    // known | missing | post_terminal
   std::string reason;
 };
 
-struct MissionFcoRecord
+struct MissionCcoRecord
 {
   int episode_id{-1};
   bool episode_available{false};
@@ -74,30 +74,30 @@ struct MissionFcoRecord
   double known_preterminal_s{0.0};
   double missing_preterminal_s{0.0};
   double post_terminal_budget_s{0.0};
-  double fco_exposure_s{0.0};
-  double mission_fco_fraction{std::numeric_limits<double>::quiet_NaN()};
+  double cco_exposure_s{0.0};
+  double mission_cco_fraction{std::numeric_limits<double>::quiet_NaN()};
   double identification_lower{std::numeric_limits<double>::quiet_NaN()};
   double identification_upper{std::numeric_limits<double>::quiet_NaN()};
   double coverage_residual_s{0.0};
   std::vector<std::string> unknown_reasons;
-  std::vector<MissionFcoInterval> intervals;
+  std::vector<MissionCcoInterval> intervals;
 };
 
-class MissionFcoFixedBudget
+class MissionCcoFixedBudget
 {
 public:
-  MissionFcoFixedBudget() = default;
+  MissionCcoFixedBudget() = default;
 
-  void configure(const MissionFcoConfig & cfg)
+  void configure(const MissionCcoConfig & cfg)
   {
     cfg_ = cfg;
     cfg_valid_ = cfg.budget_s > 0.0 && cfg.visibility_max_age_s >= 0.0 &&
       cfg.envelope_max_age_s >= 0.0 && cfg.max_gap_s > 0.0;
   }
 
-  const MissionFcoConfig & config() const {return cfg_;}
+  const MissionCcoConfig & config() const {return cfg_;}
   bool configValid() const {return cfg_valid_;}
-  const std::vector<MissionFcoRecord> & records() const {return records_;}
+  const std::vector<MissionCcoRecord> & records() const {return records_;}
   bool hasActive() const {return active_ >= 0;}
 
   void onEpisode(int episode_id, double receipt_s)
@@ -113,7 +113,7 @@ public:
       }
       return;
     }
-    MissionFcoRecord & r = records_[active_];
+    MissionCcoRecord & r = records_[active_];
     if (!r.episode_available) {
       r.episode_id = episode_id;
       r.episode_available = true;
@@ -141,10 +141,10 @@ public:
     if (is_ground_approach && !prev_is_ground_) {
       terminal_state_latched_ = false;
       if (active_ >= 0) {
-        MissionFcoRecord & r = records_[active_];
+        MissionCcoRecord & r = records_[active_];
         if (!r.measurement_closed) {r.unknown_reasons.push_back("duplicate_ground_approach");}
       } else {
-        MissionFcoRecord r;
+        MissionCcoRecord r;
         r.episode_id = have_episode_ ? current_episode_ : -1;
         r.episode_available = have_episode_;
         r.t0_seen = true;
@@ -168,7 +168,7 @@ public:
       if (active_ < 0 && terminal_state_latched_) {
         // task_manager 的状态定时器会重复发布终态；同一终态只记一次。
       } else if (active_ >= 0) {
-        MissionFcoRecord & r = records_[active_];
+        MissionCcoRecord & r = records_[active_];
         if (r.terminal_seen) {
           r.duplicate_terminal = true;
           r.unknown_reasons.push_back("duplicate_terminal_state");
@@ -200,7 +200,7 @@ public:
         // 测量窗已在 T 关闭（超时/长回合）后到达的终态：补写同一 mission 记录，
         // 不新建伪 mission；若终态仍在预算内，按源时刻回裁并补记 post-terminal。
         terminal_state_latched_ = true;
-        MissionFcoRecord & r = records_[last_mission_];
+        MissionCcoRecord & r = records_[last_mission_];
         r.terminal_seen = true;
         r.terminal_s = event_s;
         r.terminal_source_s = source_s;
@@ -220,7 +220,7 @@ public:
         computeOutcome(r);
       } else if (!ignore_terminal_) {
         terminal_state_latched_ = true;
-        MissionFcoRecord r;
+        MissionCcoRecord r;
         r.episode_id = have_episode_ ? current_episode_ : -1;
         r.episode_available = have_episode_;
         r.terminal_seen = true;
@@ -242,10 +242,10 @@ public:
     prev_is_ground_ = is_ground_approach;
   }
 
-  void onTick(const MissionFcoTick & tick)
+  void onTick(const MissionCcoTick & tick)
   {
     if (active_ < 0) {return;}
-    MissionFcoRecord & r = records_[active_];
+    MissionCcoRecord & r = records_[active_];
     if (!r.t0_seen || r.measurement_closed) {return;}
     if (tick.t_s < r.t0_s) {return;}
 
@@ -297,7 +297,7 @@ public:
   void finalize(double end_s)
   {
     if (active_ < 0) {return;}
-    MissionFcoRecord & r = records_[active_];
+    MissionCcoRecord & r = records_[active_];
     if (!r.t0_seen || r.measurement_closed) {return;}
     integrateTo(r, std::min(end_s, r.t0_s + cfg_.budget_s));
     close(r);
@@ -307,13 +307,13 @@ public:
 private:
   struct Pred
   {
-    bool fco{false};
+    bool cco{false};
     double expiry{0.0};
     bool visible{false};
     bool envelope{false};
   };
 
-  Pred predicate(const MissionFcoTick & tick, double t) const
+  Pred predicate(const MissionCcoTick & tick, double t) const
   {
     const bool target_ok = tick.target_seen && tick.target_present &&
       tick.target_stamp_s <= t + 1e-9 &&
@@ -324,8 +324,8 @@ private:
     Pred p;
     p.visible = target_ok;
     p.envelope = env_ok;
-    p.fco = target_ok && env_ok;
-    if (p.fco) {
+    p.cco = target_ok && env_ok;
+    if (p.cco) {
       const double target_expiry = tick.target_stamp_s + cfg_.visibility_max_age_s;
       const double env_expiry = tick.envelope_rx_s + cfg_.envelope_max_age_s;
       p.expiry = std::min(target_expiry, env_expiry);
@@ -335,7 +335,7 @@ private:
     return p;
   }
 
-  void setLast(const MissionFcoTick & tick, double t)
+  void setLast(const MissionCcoTick & tick, double t)
   {
     last_pred_ = predicate(tick, t);
     last_expiry_ = last_pred_.expiry;
@@ -344,27 +344,27 @@ private:
   }
 
   void integrateWithPredicate(
-    MissionFcoRecord & r, double start, double end, const Pred & p)
+    MissionCcoRecord & r, double start, double end, const Pred & p)
   {
     if (end <= start + 1e-12) {return;}
-    if (!p.fco) {
-      addKnown(r, start, end, false, "no_fco");
+    if (!p.cco) {
+      addKnown(r, start, end, false, "no_cco");
       return;
     }
-    const double fco_end = std::min(end, p.expiry);
-    if (fco_end > start) {addKnown(r, start, fco_end, true, "fco");}
-    if (fco_end < end) {addKnown(r, fco_end, end, false, "source_expired");}
+    const double cco_end = std::min(end, p.expiry);
+    if (cco_end > start) {addKnown(r, start, cco_end, true, "cco");}
+    if (cco_end < end) {addKnown(r, cco_end, end, false, "source_expired");}
   }
 
   void integrateWithPredicate(
-    MissionFcoRecord & r, double start, double end, const Pred & p, double expiry)
+    MissionCcoRecord & r, double start, double end, const Pred & p, double expiry)
   {
     Pred adjusted = p;
     adjusted.expiry = expiry;
     integrateWithPredicate(r, start, end, adjusted);
   }
 
-  void integrateTo(MissionFcoRecord & r, double end_s)
+  void integrateTo(MissionCcoRecord & r, double end_s)
   {
     if (!r.t0_seen || r.measurement_closed) {return;}
     const double budget_end = r.t0_s + cfg_.budget_s;
@@ -390,23 +390,23 @@ private:
   }
 
   void addKnown(
-    MissionFcoRecord & r, double start, double end, bool fco, const std::string & reason)
+    MissionCcoRecord & r, double start, double end, bool cco, const std::string & reason)
   {
     if (end <= start + 1e-12) {return;}
     r.known_preterminal_s += end - start;
-    if (fco) {r.fco_exposure_s += end - start;}
-    pushInterval(r, start, end, fco, "known", reason);
+    if (cco) {r.cco_exposure_s += end - start;}
+    pushInterval(r, start, end, cco, "known", reason);
   }
 
   void addMissing(
-    MissionFcoRecord & r, double start, double end, const std::string & reason)
+    MissionCcoRecord & r, double start, double end, const std::string & reason)
   {
     if (end <= start + 1e-12) {return;}
     r.missing_preterminal_s += end - start;
     pushInterval(r, start, end, false, "missing", reason);
   }
 
-  void addPostTerminal(MissionFcoRecord & r, double start, double end)
+  void addPostTerminal(MissionCcoRecord & r, double start, double end)
   {
     if (end <= start + 1e-12) {return;}
     r.post_terminal_budget_s += end - start;
@@ -414,36 +414,36 @@ private:
   }
 
   static void pushInterval(
-    MissionFcoRecord & r, double start, double end, bool fco,
+    MissionCcoRecord & r, double start, double end, bool cco,
     const std::string & kind, const std::string & reason)
   {
     if (!r.intervals.empty()) {
-      MissionFcoInterval & last = r.intervals.back();
-      if (std::fabs(last.end_s - start) <= 1e-9 && last.fco == fco &&
+      MissionCcoInterval & last = r.intervals.back();
+      if (std::fabs(last.end_s - start) <= 1e-9 && last.cco == cco &&
         last.kind == kind && last.reason == reason)
       {
         last.end_s = end;
         return;
       }
     }
-    MissionFcoInterval interval;
+    MissionCcoInterval interval;
     interval.start_s = start;
     interval.end_s = end;
-    interval.fco = fco;
+    interval.cco = cco;
     interval.kind = kind;
     interval.reason = reason;
     r.intervals.push_back(interval);
   }
 
-  double coveredTo(const MissionFcoRecord & r) const
+  double coveredTo(const MissionCcoRecord & r) const
   {
     return r.intervals.empty() ? r.t0_s : r.intervals.back().end_s;
   }
 
-  void trimTo(MissionFcoRecord & r, double end_s)
+  void trimTo(MissionCcoRecord & r, double end_s)
   {
     while (!r.intervals.empty()) {
-      MissionFcoInterval & last = r.intervals.back();
+      MissionCcoInterval & last = r.intervals.back();
       if (last.start_s >= end_s - 1e-9) {
         subtractInterval(r, last);
         r.intervals.pop_back();
@@ -453,7 +453,7 @@ private:
         const double removed = last.end_s - std::max(last.start_s, end_s);
         if (last.kind == "known") {
           r.known_preterminal_s -= removed;
-          if (last.fco) {r.fco_exposure_s -= removed;}
+          if (last.cco) {r.cco_exposure_s -= removed;}
         } else if (last.kind == "missing") {
           r.missing_preterminal_s -= removed;
         } else if (last.kind == "post_terminal") {
@@ -465,12 +465,12 @@ private:
     }
   }
 
-  static void subtractInterval(MissionFcoRecord & r, const MissionFcoInterval & interval)
+  static void subtractInterval(MissionCcoRecord & r, const MissionCcoInterval & interval)
   {
     const double length = interval.end_s - interval.start_s;
     if (interval.kind == "known") {
       r.known_preterminal_s -= length;
-      if (interval.fco) {r.fco_exposure_s -= length;}
+      if (interval.cco) {r.cco_exposure_s -= length;}
     } else if (interval.kind == "missing") {
       r.missing_preterminal_s -= length;
     } else if (interval.kind == "post_terminal") {
@@ -478,7 +478,7 @@ private:
     }
   }
 
-  void close(MissionFcoRecord & r)
+  void close(MissionCcoRecord & r)
   {
     if (r.measurement_closed) {return;}
     if (!r.t0_seen) {
@@ -515,29 +515,29 @@ private:
     computeOutcome(r);
   }
 
-  void computeOutcome(MissionFcoRecord & r)
+  void computeOutcome(MissionCcoRecord & r)
   {
     r.coverage_residual_s = cfg_.budget_s -
       (r.known_preterminal_s + r.missing_preterminal_s + r.post_terminal_budget_s);
     const bool coverage_ok = std::fabs(r.coverage_residual_s) <= 1e-6;
     const bool identity_ok = r.t0_verified && r.episode_available &&
       !r.episode_mismatch && !r.clock_regression;
-    const bool finite = std::isfinite(r.fco_exposure_s) &&
+    const bool finite = std::isfinite(r.cco_exposure_s) &&
       std::isfinite(r.known_preterminal_s) && std::isfinite(r.missing_preterminal_s);
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    r.mission_fco_fraction = nan;
+    r.mission_cco_fraction = nan;
     r.identification_lower = nan;
     r.identification_upper = nan;
 
     r.bounds_valid = identity_ok && coverage_ok && finite && r.t0_seen;
     if (r.bounds_valid) {
-      r.identification_lower = r.fco_exposure_s / cfg_.budget_s;
-      r.identification_upper = (r.fco_exposure_s + r.missing_preterminal_s) / cfg_.budget_s;
+      r.identification_lower = r.cco_exposure_s / cfg_.budget_s;
+      r.identification_upper = (r.cco_exposure_s + r.missing_preterminal_s) / cfg_.budget_s;
     }
     r.point_valid = r.bounds_valid && r.missing_preterminal_s <= 1e-9;
     if (r.point_valid) {
-      r.mission_fco_fraction = r.fco_exposure_s / cfg_.budget_s;
+      r.mission_cco_fraction = r.cco_exposure_s / cfg_.budget_s;
     }
     if (r.terminal_seen && r.terminal_s < r.t0_s) {
       addReason(r, "terminal_before_t0");
@@ -546,7 +546,7 @@ private:
     }
   }
 
-  static void addReason(MissionFcoRecord & r, const std::string & reason)
+  static void addReason(MissionCcoRecord & r, const std::string & reason)
   {
     if (std::find(r.unknown_reasons.begin(), r.unknown_reasons.end(), reason) ==
       r.unknown_reasons.end())
@@ -569,9 +569,9 @@ private:
     resetTickState();
   }
 
-  MissionFcoConfig cfg_{};
+  MissionCcoConfig cfg_{};
   bool cfg_valid_{true};
-  std::vector<MissionFcoRecord> records_;
+  std::vector<MissionCcoRecord> records_;
   int active_{-1};
   int last_mission_{-1};
   bool ignore_terminal_{false};

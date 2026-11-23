@@ -21,7 +21,7 @@
   <depend>px4_msgs</depend>
   <!-- pluginlib（`agc_control` 插件装载，CMakeLists `find_package` 直接使用） -->
   <depend>pluginlib</depend>
-  <!-- 生命周期失联检测：复用 Nav2 bond 惯用法（ADR-0019） -->
+  <!-- 生命周期失联检测：复用 Nav2 bond 惯用法（ADR-0038） -->
   <depend>bond</depend>
   <depend>bondcpp</depend>
 

@@ -1,6 +1,6 @@
 // kinodynamic_search —— Hybrid A* 风格 SE(2) 搜索 + 解析连接 + 有界直连兜底。
 // footprint 检查**挡 `{kUnknown, kInscribed, kLethal}`（真碰撞风险，含未知）。
-// 见 ADR-0048、ADR-0047。
+// 见 ADR-0048、ADR-0045。
 
 #ifndef AGC_GROUND__KINODYNAMIC_SEARCH_HPP_
 #define AGC_GROUND__KINODYNAMIC_SEARCH_HPP_
@@ -167,7 +167,7 @@ inline DubinsCheck evaluateDubinsPath(
 // ```
 //
 // 每个词族**两种法向符号都试**，由复核决定取舍。
-inline std::vector<Pose2D> dubinsCscShot(
+inline std::vector<Pose2D> dubinsCscPath(
   const Pose2D & from, const Pose2D & to, double radius, double step_m)
 {
   const double r = std::max(radius, 1e-3);
@@ -666,7 +666,7 @@ public:
           }
         }
         // 圆弧 shot：CSC 三段相切，接缝按构造连续。
-        const std::vector<Pose2D> arc = dubinsCscShot(
+        const std::vector<Pose2D> arc = dubinsCscPath(
           cur.state.pose, goal_pose, p.analytic_min_turn_radius_m, step);
         if (!arc.empty()) {
           double clr = std::numeric_limits<double>::infinity();

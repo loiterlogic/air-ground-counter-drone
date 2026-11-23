@@ -1,4 +1,4 @@
-// lifecycle_bond_bench —— 无控制输出的生命周期台架节点（ADR-0019 失联停机复验）。
+// lifecycle_bond_bench —— 无控制输出的生命周期台架节点（ADR-0038 失联停机复验）。
 // 只继承 `AgcLifecycleNode`、不发控制话题，各回调只计数；退出时把计数以 JSON 打一行到 stdout。
 // 用 `scripts/checks/check_lifecycle_bond_stop.py` 驱动（`ros2 lifecycle` / `lifecycle_manager`）。
 

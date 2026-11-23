@@ -66,7 +66,7 @@ def _truth_block(i0, i1, j0, j1):
 def test_diagnostics_do_not_participate_in_verdict():
     """**纯诊断**量不得进入 `_verdict`。
 
-    ADR-0042 把稳定性主判据换成了三条空间量（集合 IoU / 已知区边界抖动 /
+    ADR-0035 把稳定性主判据换成了三条空间量（集合 IoU / 已知区边界抖动 /
     实例中心位移）—— 那三条是**显式预登记**的，不在本用例的禁止范围内。
     本用例守的是另一件事：`exit_p99` / `enter_p99` / `churn_ratio_p50` /
     `exit_dist_p90` / `edge_frac_p50` 这些**没有任何门限**的量，
@@ -85,7 +85,7 @@ def test_diagnostics_do_not_participate_in_verdict():
     v = pq._verdict(spatial, stab, main)
     for key in ('exit_p99', 'enter_p99', 'churn_ratio_p50', 'exit_dist_p90', 'edge_frac_p50'):
         assert key not in v, '纯诊断量 %s 不得进 verdict' % key
-    # `delta_p99` 自 ADR-0042 起也是诊断（只数数量差，对平移一格不敏感）
+    # `delta_p99` 自 ADR-0035 起也是诊断（只数数量差，对平移一格不敏感）
     assert 'stability' not in v, '旧判据 delta_p99 已降为诊断，不得再进 verdict'
     # 主判据两条必须在；`set_iou` 已降级，不得再进 verdict
     assert {'boundary_jitter', 'instance_drift'} <= set(v)
@@ -185,7 +185,7 @@ def test_edge_fraction_detects_border_churn():
 def test_layered_metrics_do_not_participate_in_verdict():
     """分层指标里的**几何/规划**两套仍是诊断，不得直接进 verdict。
 
-    ADR-0042 之后，稳定性主判据**取自** `layered['stability_main']` 的三条
+    ADR-0035 之后，稳定性主判据**取自** `layered['stability_main']` 的三条
     （集合 IoU / 边界抖动 / 实例位移）—— 那三条是显式预登记的。
     但 `layered['geometry']`（precision/recall/IoU/边界距离）与
     `layered['planning']`（漏危险/误阻塞/碰撞/间隙）**仍然是诊断**：
@@ -356,7 +356,7 @@ def test_map_timing_separates_content_changes_from_field_rebuilds(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 证据层口径（ADR-0042）：几何指标必须在证据层上算，且可识别范围要同尺度
+# 证据层口径（ADR-0035）：几何指标必须在证据层上算，且可识别范围要同尺度
 # ---------------------------------------------------------------------------
 #
 # **为什么需要这些闸门**：本轮实测发现两处"量错尺子"，两者都会让数字看起来
@@ -367,7 +367,7 @@ def test_map_timing_separates_content_changes_from_field_rebuilds(tmp_path):
 # 修好两处后同一份数据 recall = 0.348（4.3 倍）。
 
 def test_truth_can_be_rasterized_at_arbitrary_resolution():
-    """真值必须能按证据层分辨率重新栅格化（ADR-0041 (e) ①）。"""
+    """真值必须能按证据层分辨率重新栅格化（ADR-0035 (e) ①）。"""
     pq._apply_map_geometry('yard')
     t5, _po5, w5, h5 = pq._load_truth_at(0.5)
     t25, _po25, w25, h25 = pq._load_truth_at(0.25)
@@ -445,7 +445,7 @@ def test_geometry_metrics_scale_with_truth_not_global():
 
 
 def test_instance_drift_main_criterion_is_p50_not_p90():
-    """实例位移主判据必须是 **p50**，不得退回 p90（ADR-0043）。
+    """实例位移主判据必须是 **p50**，不得退回 p90（ADR-0022）。
 
     **为什么这条要钉住**：p90 被少数大实例的边缘翻转支配 ——
     一个 2300 格的实例边缘翻 80 格，质心就动 0.23 m（≈ 旧门限 0.25 m 本身），

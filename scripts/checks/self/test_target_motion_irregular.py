@@ -5,7 +5,7 @@
 
  ① **有界**：水平位移恒 ≤ `√((Σ|aᵢ|)² + (Σ|bᵢ|)²)`，且 `+ goal_tol < d_track`。
    写错振幅（或漏乘 `cosθ/sinθ`）会让驻留被 `RANGE_EXCEEDED` 反复中断，而**没有错误日志**。
- ② **限速**：`|dp/dt| ≤ Σ rᵢωᵢ`、`|a| ≤ Σ rᵢωᵢ²`、`|j| ≤ Σ rᵢωᵢ³`；速度上界必须 ≤ 火控给出的
+ ② **限速**：`|dp/dt| ≤ Σ rᵢωᵢ`、`|a| ≤ Σ rᵢωᵢ²`、`|j| ≤ Σ rᵢωᵢ³`；速度上界必须 ≤ 提前量给出的
    `1.126 m/s`（`target_max_lead_m` 反解），否则瞄准点被截断。
  ③ **seed 无关的安全包络**：seed 只许平移相位、不许改幅频。改了幅频，换一个 seed 就换一套
    上界 ⇒ "已验证"不再成立。
@@ -39,7 +39,7 @@ SEED = 0
 RUN_REGION_R_M = 15.0
 D_TRACK_M = 3.0
 GOAL_TOL_M = 0.3          # RL 路径消费的 `path.goal_tol_m`
-LEAD_BOUND_MPS = 1.126    # ADR-0031：`epicycle` 同款参考速度上界（≤ 火控 1.206）
+LEAD_BOUND_MPS = 1.126    # ADR-0031：`epicycle` 同款参考速度上界（≤ 提前量 1.206）
 WINDOW_S = 120.0          # `t_max_s`
 
 ORIGIN = (3.0, -4.0, -2.0)   # 任取一个非零 episode 原点（NED）
@@ -206,7 +206,7 @@ def test_peak_speed_within_lead_bound(mod):
     """解析上界 `Σ rᵢωᵢ ≤ 1.126 m/s`；数值峰值不超过它（三角不等式自洽）。"""
     v_bound = _bounds(mod)['speed']
     assert v_bound <= LEAD_BOUND_MPS + 1e-9, (
-        'irregular 解析速度上界 %.4f 超过参考上界 %.3f m/s（火控 1.206）'
+        'irregular 解析速度上界 %.4f 超过参考上界 %.3f m/s（提前量 1.206）'
         % (v_bound, LEAD_BOUND_MPS))
 
     d = _driver(mod)

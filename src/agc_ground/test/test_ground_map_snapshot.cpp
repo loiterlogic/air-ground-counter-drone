@@ -171,6 +171,29 @@ TEST_F(SnapshotFixture, FreshObservationCanRefreshTheSameRawMap)
   EXPECT_EQ(view.cells(raw, &snapshot, body, stamp)[kStart], -1);
 }
 
+TEST_F(SnapshotFixture, PartiallyCoveredCenterCellIsCleared)
+{
+  // ADR-0063 修订：车体压在粗格交界上时，**部分覆盖**也必须清空。
+  // 早先要求格内每个自车细格都完整落在车体内，于是交界处的两个粗格都不满足 →
+  // 车心旁留一格 -1，起步门与提交门每拍都拒绝（实测 sparse_map 连拒 4 次 × 4.6 s）。
+  auto partial = body;
+  // 车心移到粗格 kStart 的右下角附近：只有部分细格落在车体内。
+  partial.x = 0.25 + 0.24;
+  partial.y = 0.25 + 0.24;
+  const int8_t * cells = view.cells(raw, &snapshot, partial, kNow);
+  ASSERT_NE(cells, raw.data.data()) << "部分覆盖必须触发清空";
+  EXPECT_EQ(cells[kStart], 0);
+}
+
+TEST_F(SnapshotFixture, DepartedCenterCellStaysUnknown)
+{
+  // 车心已不在该粗格内 → **不**清（保留「驶离后恢复原图判定」的语义）。
+  // 只按「任一细格触碰」会误清：车尾与旧格重叠时车其实已经开走了。
+  auto departed = body;
+  departed.x += 0.5;
+  EXPECT_EQ(view.cells(raw, &snapshot, departed, kNow), raw.data.data());
+}
+
 TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
 {
   // sparse_map 仿真 124.0 s 风险图的局部窗口，含车心自车位图和对应走廊风险格。

@@ -81,7 +81,7 @@ def require_toolchain(agc_root, px4_bin):
 def px4_cmd(px4_bin, px4_build, px4_root, instance=None):
     """PX4 启动命令；`px4_root` 为空时与原命令**逐字一致**（默认路径不变）。
 
-    `px4_root` 非空 = ADR-0024 的 opt-in 每实例可写运行根（`-w` 私有目录 + 私有 etc）。
+    `px4_root` 非空 = ADR-0020 的 opt-in 每实例可写运行根（`-w` 私有目录 + 私有 etc）。
     """
     if px4_root is None:
         if instance is None:
@@ -99,7 +99,7 @@ def px4_cmd(px4_bin, px4_build, px4_root, instance=None):
 
 
 def seed_px4_run_root(px4_root, px4_build, instances=(0, 1, 3)):
-    """ADR-0024：为每实例播种参数初态（共享 build 只读，**绝不回写**）。
+    """ADR-0020：为每实例播种参数初态（共享 build 只读，**绝不回写**）。
 
     2026-11-03 实测：`-w` 指向空目录时 PX4 以**出厂默认**起，`rcS` 的 `AUTOCNF` 分支会重写
     CAL_*，但 accel/gyro 校准值仍缺失 → 4 条 Preflight Fail。播种共享 build 的

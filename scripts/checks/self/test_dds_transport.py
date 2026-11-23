@@ -90,7 +90,7 @@ def test_apply_removes_stale_transport_when_not_needed():
 
 
 def test_workers_can_still_force_udp_for_isolation():
-    """ADR-0024：worker 要禁 SHM。策略表不提供该组合，由调用方覆盖后钉死——回归保护。"""
+    """ADR-0020：worker 要禁 SHM。策略表不提供该组合，由调用方覆盖后钉死——回归保护。"""
     env = {}
     dds_transport.apply(env, flags=FLAGS_NO_MC)
     assert env.get('FASTDDS_BUILTIN_TRANSPORTS') == 'SHM'   # 探测会选 SHM

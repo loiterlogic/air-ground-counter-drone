@@ -4,7 +4,7 @@
 
 一条 `ros2 launch` 按 `backend` 组装场景：
  * backend:=lightweight（默认）—— 轻量栈：include `skeleton.launch.py`（世界 + 桥 + 感知 +
- 地面链路 + 任务层 scenario_reset/task_manager/run_logger）+ `capture_adjudicator` + `jammer`；
+ 地面链路 + 任务层 scenario_reset/task_manager/run_logger）+ `capture_adjudicator` + `link_loss_monitor`；
  **无** PX4 / 空中链路。
  * backend:=full —— 双 PX4 整链：`world_bringup` + `perception_bringup` + `ground_bringup`
     (command_source=rl) + 2×uXRCE-DDS Agent（8888/8889）+ 己方 PX4(实例0) + 入侵者 PX4(实例1, attach)
@@ -104,6 +104,10 @@ def _resolve(context):
         raise RuntimeError('实体子集验证需要 full 后端')
     planner = LaunchConfiguration('planner').perform(context)
     tracker = LaunchConfiguration('trajectory_tracker').perform(context)
+    # 安全层执行开关（ADR-0045 (k)）：'true'/'false' 字符串 → bool。
+    # 缺省/空 = true（现行行为逐值不变）。
+    _se = (LaunchConfiguration('safety_enforce').perform(context) or '').strip().lower()
+    safety_enforce = _se != 'false'
     if (planner or tracker) and command_source != 'rl':
         raise RuntimeError('工作台规划和跟踪算法只适用于主导航实现')
     # （P1，ADR-0022）：`target_source` **覆盖**——P1 的自变量 α（协同程度）：
@@ -194,6 +198,9 @@ def _resolve(context):
         'entities': entities, 'ground': ground, 'own': own,
         'evidence_config_dir': LaunchConfiguration('evidence_config_dir').perform(context),
         'goal_follow_target': goal_follow_target, 'scene': scene, 'seed': seed,
+        # 安全层**执行开关**（ADR-0045 (k)）：透传给 ground_bringup 与 run_logger。
+        # 单一来源（本 launch 参数），不在两处各写一个布尔。
+        'safety_enforce': safety_enforce,
         'world_map': world_map, 'px4_sim_model': px4_sim_model,
         'info': info, 'layout': layout, 'layout_sha256': layout_sha256,
         'own_pose': own_pose, 'effective_own': effective_own, 'context': context,
@@ -262,11 +269,11 @@ def _compose_lightweight(ctx):
                 'target_source': ctx['target_source'],
             }, **world_spawn_args).items(),
         ),
-        # 拦截裁决（地面侧，无需 PX4）：发射式网捕获裁决器 + 行为级干扰注入
+        # 捕获裁决（地面侧，无需 PX4）：捕获网弹道裁决器 + 行为级链路中断注入
         Node(package='agc_task', executable='capture_adjudicator',
              name='capture_adjudicator',
              parameters=[tmp, {'use_sim_time': ctx['use_sim_time']}], output='screen'),
-        Node(package='agc_task', executable='jammer', name='jammer',
+        Node(package='agc_task', executable='link_loss_monitor', name='link_loss_monitor',
              parameters=[tmp, {'use_sim_time': ctx['use_sim_time']}], output='screen'),
     ]
 
@@ -282,7 +289,7 @@ def _full_params(ctx, agc_root):
                             goal_follow_target=ctx['goal_follow_target'],
                             startup_reset_max_attempts=ctx['startup_reset_max_attempts'],
                             startup_reset_timeout_s=ctx['startup_reset_timeout_s'])
-    # ADR-0007：高度随地图派生注入（任务侧：巡航高度 / 网弹道 / 起飞完成判据）。
+    # ADR-0007：高度随地图派生注入（任务侧：巡航高度 / 捕获网弹道 / 起飞完成判据）。
     # 时序纪律：compose_params 之后、apply_spawn_layout / assertions 之前。
     apply_flight_altitude_params(merged, info)
     if not ctx['ground']:
@@ -346,11 +353,11 @@ def _px4_env(ctx, agc_root):
         raise RuntimeError(
             '工具链缺失，拒绝启动：%s\n请确认 agc_root 指向固定项目根（默认 /home/chen/AGC）；'
             '亦可用 agc_root:=<path> 覆盖' % ', '.join(_missing))
-    # （ADR-0024）：opt-in 每实例 PX4 可写运行根。空 = 既有共享 build（默认行为逐字不变）。
+    # （ADR-0020）：opt-in 每实例 PX4 可写运行根。空 = 既有共享 build（默认行为逐字不变）。
     # 非空时每实例独立 `-w` 目录 + worker 私有 `etc`（rcS 末段 source 本实例的 px4-rc.params）。
     px4_run_root = LaunchConfiguration('px4_run_root').perform(ctx['context']).strip()
     px4_root = Path(px4_run_root).resolve() if px4_run_root else None
-    # 播种参数初态（ADR-0024：共享 build 只读，绝不回写）。
+    # 播种参数初态（ADR-0020：共享 build 只读，绝不回写）。
     seed_px4_run_root(px4_root, px4_build)
     gz_models = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'models')
     gz_worlds = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds')
@@ -531,7 +538,8 @@ def _compose_full(ctx, agc_root):
                 os.path.join(ground_share, 'launch', 'ground_bringup.launch.py')),
             launch_arguments={'use_sim_time': use_sim_time,
                               'command_source': ctx['command_source'],
-                              # ：安全层开关透传（缺省 true；false = 无 shield 对照臂）
+                              # 安全层执行开关（ADR-0045 (k)）：true=正常链路中断；false=只判定不执行。
+                              'safety_enforce': 'true' if ctx['safety_enforce'] else 'false',
                               }.items())] if ctx['ground'] else []),
         # 两个 uXRCE-DDS Agent（实例各一，端口独立）
         *([ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent0_port], output='screen')]
@@ -655,14 +663,14 @@ def _air_actions(ctx, air_common):
                             parameters=air_common, output='screen'))
     lifecycle_manager = Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
         name='lifecycle_manager_air',
-        # （ADR-0019）：bond_timeout **不**无条件置 0——被管空中节点已实现 Nav2 bond
+        # （ADR-0038）：bond_timeout **不**无条件置 0——被管空中节点已实现 Nav2 bond
         # （topic=bond、id=节点名），故启用 bond 失联检测（被管节点死亡 → manager "IS DOWN" 硬复位）。
         parameters=[{'autostart': True, 'bond_timeout': 5.0,
                      'use_sim_time': ctx['use_sim_time'],
                      'node_names': ['px4_adapter', 'takeoff_controller',
                                     'trajectory_tracker', 'standoff_follower']}],
         output='screen')
-    # ADR-0019：manager 启动前预热 lifecycle 服务连接（只读 get_state），避免其阻塞式
+    # ADR-0038：manager 启动前预热 lifecycle 服务连接（只读 get_state），避免其阻塞式
     # `change_state` 在 DDS 发现预热期永久挂起（停在 `Configuring takeoff_controller`）。
     #
     # baseline closure：**加硬超时**。原实现只有
@@ -673,7 +681,7 @@ def _air_actions(ctx, air_common):
     # → `/agc/air/odom` 无发布者 → 整链就绪超时（run_demo 报 `air_odom_fresh` 未就绪）。
     #
     # 修复只做**一件事**：用 `timeout` 给预热进程一个确定的上界，使 `OnProcessExit` 必定触发。
-    # 预热本身仍是 best-effort（ADR-0019 的语义不变：它只是让 manager 的首次服务调用落在
+    # 预热本身仍是 best-effort（ADR-0038 的语义不变：它只是让 manager 的首次服务调用落在
     # 已建立的连接上；预热没跑满也不改变任何节点状态）。超时值 45 s < run_demo 的 180 s 就绪门，
     # 且远大于正常预热耗时（ T-A 全程数秒）。
     #
@@ -727,12 +735,14 @@ def _air_actions(ctx, air_common):
 def _task_actions(ctx, common):
     actions = []
     info = ctx['info']
-    for exe in ('scenario_reset', 'task_manager', 'run_logger', 'capture_adjudicator', 'jammer'):
+    for exe in ('scenario_reset', 'task_manager', 'run_logger', 'capture_adjudicator', 'link_loss_monitor'):
         # run_logger 另注入世界模型文件路径（记 sha256 作工具链 / 世界身份）
         extra = ([{'world_file': info['world_file']}] if exe == 'run_logger' else [])
         # ：安全层开关（字符串承载→节点内解析）
         if exe == 'run_logger':
-            extra = extra + [{'shield_layer_enabled': True}]
+            # 该标签只是**声明**；run_logger 以安全层状态里观测到的 `enforced` 为准
+            # （两者不一致时产物按观测值写）。见 ADR-0045 (k)。
+            extra = extra + [{'shield_layer_enabled': ctx['safety_enforce']}]
             # （裁定 α+，）：**写盘根显式派生自 agc_root**。
             # 原来这两个键在 `base.yaml` 里写死 `/home/chen/AGC/...`，而 `run_logger.cpp` 的
             # C++ 节点默认声明也是同一字面量 → 克隆到别处跑时评测产物**写回原仓库**
@@ -757,7 +767,7 @@ def _task_actions(ctx, common):
                 'vision_model_version': '',
                 'vision_model_sha256': '',
             }]
-            # ADR-0024： 并行时 run_logger 的默认 run_id 只到秒 + 随机后缀，
+            # ADR-0020： 并行时 run_logger 的默认 run_id 只到秒 + 随机后缀，
             # 同秒启动的两个 worker 会撞同一 run 目录（ 20261025...-091552-6372）。
             # episode_runner 在 worker 模式下注入含 worker id 的唯一 override。
             _rid = LaunchConfiguration('run_id_override').perform(ctx['context'])
@@ -896,6 +906,12 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'trajectory_tracker', default_value='', choices=['', 'onboard'],
         description='地面轨迹跟踪算法'))
+    # 安全层**执行开关**（ADR-0045 (k)）：不是"启用/停用安全层"——判定恒开、执行可关。
+    # 关闭时诊断照发、唯一执行口透传原值，仅供算法评估，产物标 not_deployable。
+    ld.add_action(DeclareLaunchArgument(
+        'safety_enforce', default_value='true', choices=['true', 'false'],
+        description='安全层执行开关：true=正常链路中断（限速/停车）；'
+                    'false=只判定不执行（评估臂，不可部署）'))
     ld.add_action(DeclareLaunchArgument('evidence_config_dir', default_value=''))
     ld.add_action(DeclareLaunchArgument('seed', default_value='0',
                                         description='episode 种子（run_logger 记录 + spawn 生成）'))
@@ -904,7 +920,7 @@ def generate_launch_description():
         description='地图覆盖，留空时由运行配置决定，可用地图见地图说明书'))
     ld.add_action(DeclareLaunchArgument(
         'run_id_override', default_value='',
-        description='ADR-0024：run_logger run_id 覆盖（多 worker 唯一性；空=默认生成）'))
+        description='ADR-0020：run_logger run_id 覆盖（多 worker 唯一性；空=默认生成）'))
     # （R5/R6）：命令源单一选择（透传 ground_bringup）——
     # rl | baseline（Navfn + 自研 LQR 离线对照基线）| train（外部适配层作命令源，仅 lightweight）。
     ld.add_action(DeclareLaunchArgument(
@@ -1024,7 +1040,7 @@ def generate_launch_description():
                     '的墙钟上界（s）；就绪即 activate，不空等'))
     ld.add_action(DeclareLaunchArgument(
         'px4_run_root', default_value='',
-        description='ADR-0024：PX4 每实例可写运行根（空=既有共享 build 行为）'))
+        description='ADR-0020：PX4 每实例可写运行根（空=既有共享 build 行为）'))
     ld.add_action(DeclareLaunchArgument(
         'agc_root', default_value='/home/chen/AGC',
         description='固定项目根（AGENTS.md；colcon 根即项目根）；工具链在其下 toolchain/'))

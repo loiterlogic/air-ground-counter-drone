@@ -65,9 +65,9 @@
 # **收窄声明**：把「立柱 world 达标」**限定**为「在 z≈0.48 处有足够水平截面且进入光束」的障碍族；
 # **明确不得外推**为任意障碍（含低/悬空/薄障碍）的通用安全保证。口径详见 ADR-0009。
 #
-# 载荷外伸 / 碰撞口径一致化：捕获网面 @ z=1.60、干扰载荷 @ z=0.30、**均无 collision**
+# 载荷外伸 / 碰撞口径一致化：捕获网面 @ z=1.60、链路中断载荷 @ z=0.30、**均无 collision**
 # → **不**进本安全层视野、**不**参与真实物理接触（物理接触验证 unsupported）；外伸 1.0 m 仅作
-# **出生净空推导**登记（ADR-0012）；载荷**物理启用后必须重标** / 与本口径。详见 ADR-0009。
+# **出生净空推导**登记（ADR-0007）；载荷**物理启用后必须重标** / 与本口径。详见 ADR-0009。
 #
 # ——失源停车窗口标定（2026-10-15，评审风险）——
 # source_timeout **不再沿用** Nav2 官方示例（5.0 s，未经本车标定）——原值失源盲行可达 1.5×5.0=7.5 m，
@@ -165,6 +165,12 @@ ground_safety_filter:
     sweep_pose_samples: 24
     # ——任务许可：只有这些 AgcTaskState::state 允许驱动车体——
     # 3 = GROUND_APPROACH、4 = TRACKING_SUCCESS（与消息定义同值的本地常量）。
+    # —— 执行开关（评估臂）：true = 正常链路中断（限幅 / SLOW / 停车）；false = 只判定不执行 ——
+    # 关闭时 `state` / `reason` / 净空 / 扫掠诊断**照常发布**（= "若启用会怎样"），
+    # 但 `/agc/ground/cmd_vel` 直接透传 `/agc/ground/cmd_vel_raw` 原值：
+    # **不** clamp、**不** SLOW 裁剪、**不**因 STOP_* 停车、**不**因超预算停车。
+    # 用途：评估路径规划算法本身的性能，不受安全层整形影响。**仅供评估，不可部署。**
+    enforce: true
     permit_require: true
     permit_states: [3, 4]
 
@@ -175,7 +181,7 @@ ground_safety_filter:
 #
 # 名字带方法：用户裁定「这不会是唯一一种规划算法」，不能占住「地面主方案」的位置。
 #
-# 栅格语义按 ADR-0041 风险分档（0 通行 / 1–98 有代价通行 / 99 车心擦碰 / 100 占据 /
+# 栅格语义按 ADR-0035 风险分档（0 通行 / 1–98 有代价通行 / 99 车心擦碰 / 100 占据 /
 # 负值未知）。**不**用 `planning_policy.hpp` 的 `classifyCell`（它把 1–99 全当未知，
 # 实测在 dense_map 上无解）。
 hybrid_astar_se2_planner:
@@ -212,6 +218,16 @@ hybrid_astar_se2_planner:
     plan_budget_search_s: 3.0
     plan_budget_optimization_s: 0.35
     plan_budget_commit_s: 0.25
+    # 起步证据等待的**独立**上限（ADR-0057 (a) / ADR-0063 决策 6）：等配套自车遮挡
+    # 证据不占整段规划预算；等到上限仍不可用 → 失败码 `start_evidence_missing`，
+    # 不记成 `search_timeout`（那是「算了没算完」，这是「没东西可算」）。
+    start_evidence_wait_s: 0.6
+    # 失败重试的**快**节拍：仅 `start_evidence_missing` 用它；真失败仍用 replan_period_s。
+    replan_retry_period_s: 0.4
+    # 地图仍在快速铺开（已知自由格单帧增量 ≥ 该值）时压缩搜索预算：搜索期间地图换代会
+    # 让「搜索时通过的路径」在提交复核被判 footprint collision（实测 sparse_map 首跑）。
+    map_growth_free_delta_cells: 200
+    map_growth_search_budget_s: 1.0
     # 双判据的第二个：已知自由格数变化超过它才触发重规划。
     # 实测探索步进的自由格增量是 +1433..+2403，而 publish_deadband=5 的噪声只动几十格。
     signature_free_delta_cells: 200
@@ -262,7 +278,7 @@ hybrid_astar_se2_planner:
     footprint_half_length: 0.5037
     footprint_half_width: 0.28545
     # footprint 的**全向**外扩 = 半格对角（量化）+ 定位/跟踪误差。
-    # **不是** d_collision=2.0 —— 那会造出全向 2 m 禁行区（ADR-0047 的教训）。
+    # **不是** d_collision=2.0 —— 那会造出全向 2 m 禁行区（ADR-0045 的教训）。
     footprint_margin: 0.3536
     # ---- 运动基元（第一版不倒车；允许原地旋转）----
     # 按**曲率**生成，不是按 (v, ω) 笛卡尔积：ω = κ·v 由构造满足 |ω| <= κ_max·v。

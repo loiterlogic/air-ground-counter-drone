@@ -317,7 +317,7 @@ class GroundAgcEnv:
         self._spin_until(lambda: self._fresh_inputs(n), float(self.cfg['wall_watchdog_s']))
         fresh = self._fresh_inputs(n)
         self._t_reset_sim = n.sim_s
-        self._ep_wall_start = time.monotonic()   # episode 墙钟起点（看门狗口径，ADR-0017）
+        self._ep_wall_start = time.monotonic()   # episode 墙钟起点（看门狗口径，ADR-0016）
         obs, dist = self._build_obs(n)
         info = self._info(n, {'started': ok, 'start_message': msg, 'service_ready': ready,
                               'fresh_gate': fresh, 'reset': True, 'dist_to_goal': dist})

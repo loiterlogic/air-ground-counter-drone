@@ -16,7 +16,7 @@
 | 场景 | 期望终态 | 覆盖什么 |
 |---|---|---|
 | `custom` | `TRACKING_SUCCESS` | 空地上的静态跟踪基线 |
-| `capture_check` | `INTERCEPT_CONFIRMED` | 捕获终态 |
+| `capture_check` | `CAPTURE_CONFIRMED` | 捕获终态 |
 | `timeout_check` | `MISSION_FAILED` | 超时失败负例 |
 
 ## 判据（退出码与 tests/ 约定一致）
@@ -54,7 +54,7 @@ WS_SETUP = os.path.join(ROOT, 'install', 'setup.bash')
 # (scene, expected_terminal, 覆盖说明)
 SCENES = [
     ('custom', 'TRACKING_SUCCESS', '空地上的静态跟踪基线'),
-    ('capture_check', 'INTERCEPT_CONFIRMED', '捕获终态'),
+    ('capture_check', 'CAPTURE_CONFIRMED', '捕获终态'),
     ('timeout_check', 'MISSION_FAILED', '超时失败负例'),
 ]
 
@@ -79,7 +79,7 @@ def _shell(argv):
 
 
 def _env():
-    """DDS 策略走唯一决定点，与 run_demo.sh / 测试完全一致（见 ADR-0028）。"""
+    """DDS 策略走唯一决定点，与 run_demo.sh / 测试完全一致（见 ADR-0020）。"""
     env = dict(os.environ)
     env.setdefault('ROS_DOMAIN_ID', '0')
     sys.path.insert(0, os.path.join(ROOT, 'scripts', 'demo'))

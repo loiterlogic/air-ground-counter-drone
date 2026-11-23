@@ -1,4 +1,4 @@
-// dynamic_fire_control.hpp —— 最小动态火控状态机（ADR-0011）。
+// capture_solver.hpp —— 最小动态捕获状态机（ADR-0011）。
 // 纯标准库实现（可单测；不依赖 ROS / GZ / PX4）。节点 capture_adjudicator.cpp 只做 I/O 与事件发布。
 
 #pragma once
@@ -24,7 +24,7 @@ struct Vec3
   double x{0.0}, y{0.0}, z{0.0};
 };
 
-struct FireParams
+struct CaptureParams
 {
   double v0{6.5};           // 发射初速 m/s
   double angle_rad{1.309};  // 抛射角 75°
@@ -35,28 +35,28 @@ struct FireParams
   double applicable_min{0.0};
   double applicable_max{2.009};
   double t_exp_s{0.2};           // 网展开时间 s（此期间有效半径线性增长）
-  double cooldown_s{2.0};        // 射击后冷却 s
+  double cooldown_s{2.0};        // 释放后冷却 s
   double flight_timeout_s{3.0};  // 网飞行总时长上限 s（超时＝失手）
-  // ADR-0011：瞄准余量 m——只有「预演弹道的最近距离 ≤ 网半径 − 本值」才允许开火。
-  // 0 = 只要预演能擦到就开火（最宽松）；调大 = 更靠近目标才开火（命中余量更大）。
+  // ADR-0011：瞄准余量 m——只有「预演弹道的最近距离 ≤ 网半径 − 本值」才允许释放。
+  // 0 = 只要预演能擦到就释放（最宽松）；调大 = 更靠近目标才释放（命中余量更大）。
   double aim_margin{0.0};
   // ADR-0011（B2）：目标运动估计参数（时间窗回归 + 静止阈值 + 新息门 + 提前量上限）
   TargetMotionFilter::Params target_filter{};
 };
 
-// 裁决结果：命中 + 交战门 + 火控事件（T2 扩展）。
+// 裁决结果：命中 + 捕获门 + 解算事件（T2 扩展）。
 enum class CaptureStatus
 {
   kHit,                    // 本拍判定命中
-  kShotFired,              // 本拍发射（新 shot）
+  kCaptureReleased,              // 本拍发射（新 shot）
   kInFlight,               // 网在飞（未决）
   kMiss,                   // 网落地 / 超时 → 失手
   kCooldown,               // 冷却中 / 不可发射
   kOutOfApplicableRange,   // h 超出适用高度 → 不判命中并标注
   kUnreachable,            // 该高度不可达 → 不判命中并标注
-  kOutOfEnvelope,          // 适用高度内但水平超出可交战范围（正常未入包络）
+  kOutOfEnvelope,          // 适用高度内但水平超出可捕获范围（正常未入包络）
   kInvalid,                // 车 / 目标位姿缺失（不裁决、不标注）
-  kAborted                 // 在飞网被显式中止（episode 复位 / 时钟回退）
+  kAborted                 // 在飞捕获网被显式中止（episode 复位 / 时钟回退）
 };
 
 struct CaptureDecision
@@ -66,7 +66,7 @@ struct CaptureDecision
   bool engaged{false};
   double dist{0.0};
   double h{0.0};
-  double t_fire{0.0};
+  double t_release{0.0};
   double flight_s{0.0};       // 命中 / 失手时刻的飞行时长
   double miss_dist{0.0};      // 最近逼近距离
   Vec3 predicted{0.0, 0.0, 0.0};
@@ -79,7 +79,7 @@ struct CaptureDecision
   bool miss_dist_valid{false};  // ADR-0011：在飞期间是否获得过有效目标观测
 };
 
-// 可插拔裁决器接口（R9）：现为最小动态火控（逐帧弹道），后续可换真实弹道（含 GZ 网体）。
+// 可插拔裁决器接口（R9）：现为最小动态捕获（逐帧弹道），后续可换真实弹道（含 GZ 网体）。
 class CaptureAdjudicator
 {
 public:
@@ -87,8 +87,8 @@ public:
   virtual void reset(int epoch) = 0;
   virtual CaptureDecision step(
     const Pose2 & car, const Pose2 & target,
-    double t_s, bool allow_fire) = 0;
-  // ADR-0011：显式中止在飞网（缺省无在飞状态 → 返回默认决策）。
+    double t_s, bool allow_capture) = 0;
+  // ADR-0011：显式中止在飞捕获网（缺省无在飞状态 → 返回默认决策）。
   virtual CaptureDecision abortInFlight(const std::string & /*reason*/, double /*t_s*/)
   {
     return CaptureDecision{};
@@ -96,11 +96,11 @@ public:
   virtual bool inFlight() const {return false;}
 };
 
-// 最小动态火控裁决器：交战门 + 射击时刻 + 目标预测 + 逐帧弹道 + 命中/失手 + 冷却。
-class DynamicFireControlAdjudicator : public CaptureAdjudicator
+// 最小动态捕获裁决器：捕获门 + 释放时刻 + 目标预测 + 逐帧弹道 + 命中/失手 + 冷却。
+class CaptureSolverAdjudicator : public CaptureAdjudicator
 {
 public:
-  explicit DynamicFireControlAdjudicator(const FireParams & p) : p_(p)
+  explicit CaptureSolverAdjudicator(const CaptureParams & p) : p_(p)
   {
     target_filter_.setParams(p_.target_filter);
   }
@@ -117,7 +117,7 @@ public:
 
   CaptureDecision step(
     const Pose2 & car, const Pose2 & target,
-    double t_s, bool allow_fire) override
+    double t_s, bool allow_capture) override
   {
     CaptureDecision d;
 
@@ -126,7 +126,7 @@ public:
       target_filter_.update(t_s, agc_task::Vec3d{target.x, target.y, target.z});
     }
 
-    // 交战门只用于 envelope_in 与新发射；**不得**阻断已发射网的推进 / 结算。
+    // 捕获门只用于 envelope_in 与新发射；**不得**阻断已发射网的推进 / 结算。
     const bool both_valid = car.valid && target.valid;
     if (both_valid) {
       const agc_task::Vec3d tf = target_filter_.position();
@@ -139,12 +139,12 @@ public:
 
     // ④ 网在飞 → **每拍**推进弹道时钟并结算（先于一切发射资格检查）。
     if (in_flight_) {
-      if (t_s < t_fire_ - 1e-6) {
+      if (t_s < t_release_ - 1e-6) {
         return abortInFlight("clock_regression", t_s);
       }
       const Vec3 net = netPos(t_s);
       d.shot_id = shot_id_;
-      d.t_fire = t_fire_;
+      d.t_release = t_release_;
       d.miss_dist = have_miss_dist_ ? miss_dist_ : std::numeric_limits<double>::infinity();
       d.miss_dist_valid = have_miss_dist_;
       // 目标无效时**跳过命中判定**（不用缓存位姿），但落地 / 超时结算继续。
@@ -162,33 +162,33 @@ public:
           cooldown_until_ = t_s + p_.cooldown_s;
           d.hit = true;
           d.status = CaptureStatus::kHit;
-          d.flight_s = t_s - t_fire_;
+          d.flight_s = t_s - t_release_;
           return d;
         }
       }
       const bool landed = net.z < (net_z0_ - 0.01);
-      const bool timeout = (t_s - t_fire_) > p_.flight_timeout_s;
+      const bool timeout = (t_s - t_release_) > p_.flight_timeout_s;
       if (landed || timeout) {
         in_flight_ = false;
         cooldown_until_ = t_s + p_.cooldown_s;
         d.status = CaptureStatus::kMiss;
-        d.flight_s = t_s - t_fire_;
+        d.flight_s = t_s - t_release_;
         return d;
       }
       d.status = CaptureStatus::kInFlight;
       return d;
     }
 
-    // 发射资格：位姿有效性 → 交战门 → 冷却 → 授权 / 运动估计就绪。
+    // 发射资格：位姿有效性 → 捕获门 → 冷却 → 授权 / 运动估计就绪。
     if (!both_valid) {return d;}   // kInvalid（不发射）
     if (d.status != CaptureStatus::kInvalid) {return d;}   // 门失败（不发射）
-    // 此时 d.engaged == true（可交战，/agc/task/envelope_in）
+    // 此时 d.engaged == true（可捕获，/agc/task/envelope_in）
 
     if (t_s < cooldown_until_) {
       d.status = CaptureStatus::kCooldown;
       return d;
     }
-    if (!allow_fire || !target_filter_.settled()) {
+    if (!allow_capture || !target_filter_.settled()) {
       d.status = CaptureStatus::kCooldown;   // 冷却 / 未授权 / 运动估计未就绪（不发弹）
       return d;
     }
@@ -204,7 +204,7 @@ public:
 
     ++shot_seq_;
     shot_id_ = std::to_string(epoch_) + "-" + std::to_string(shot_seq_);
-    t_fire_ = t_s;
+    t_release_ = t_s;
     net_x0_ = car.x;
     net_y0_ = car.y;
     net_z0_ = car.z + p_.launcher_h;
@@ -213,9 +213,9 @@ public:
     miss_dist_ = std::numeric_limits<double>::infinity();
     have_miss_dist_ = false;
 
-    d.status = CaptureStatus::kShotFired;
+    d.status = CaptureStatus::kCaptureReleased;
     d.shot_id = shot_id_;
-    d.t_fire = t_s;
+    d.t_release = t_s;
     d.predicted = pred;
     d.est = Vec3{tf.x, tf.y, tf.z};
     d.t_est = t_est;
@@ -225,15 +225,15 @@ public:
     return d;
   }
 
-  // ADR-0011：显式中止在飞网（episode_reset / clock_regression）；非在飞时返回默认（kInvalid）。
+  // ADR-0011：显式中止在飞捕获网（episode_reset / clock_regression）；非在飞时返回默认（kInvalid）。
   CaptureDecision abortInFlight(const std::string & reason, double t_s) override
   {
     CaptureDecision d;
     if (!in_flight_) {return d;}
     d.status = CaptureStatus::kAborted;
     d.shot_id = shot_id_;
-    d.t_fire = t_fire_;
-    d.flight_s = std::max(0.0, t_s - t_fire_);
+    d.t_release = t_release_;
+    d.flight_s = std::max(0.0, t_s - t_release_);
     d.miss_dist = have_miss_dist_ ? miss_dist_ : std::numeric_limits<double>::infinity();
     d.miss_dist_valid = have_miss_dist_;
     d.reason = reason;
@@ -248,17 +248,17 @@ public:
   const std::string & shotId() const {return shot_id_;}
 
 private:
-  // ① 交战门：适用高度 → 可达 → **瞄准解算**（只决定 engaged / 门失败状态，不阻断在飞）。
+  // ① 捕获门：适用高度 → 可达 → **瞄准解算**（只决定 engaged / 门失败状态，不阻断在飞）。
   //
-  // ADR-0011（本轮修正）：旧式用 `dist ≤ reach + d/2` 作开火判据，即在**包络最外沿**就开火；
+  // ADR-0011（本轮修正）：旧式用 `dist ≤ reach + d/2` 作释放判据，即在**包络最外沿**就释放；
   // 而网在该距离处恰处于**最远命中点**，余量只剩「网半径 − 最近距离」的残余量
   // （现状默认参数仅 0.18 m；抬到 h=12 m 后降到 0.08 m，h=20 m 时 0.008 m）。
   // 更根本的是：`reach` 只是「网落到该高度的水平距离」，并不代表**这个距离上一定能命中**——
-  // 当目标位于网弹道的两个高度交点之间时（环带空隙），门为真却必空。
+  // 当目标位于捕获网弹道的两个高度交点之间时（环带空隙），门为真却必空。
   //
   // 新式：以**当前瞄准方向**（目标滤波位置）预演整条弹道，求网心与目标的**最近距离**，
-  // 仅当 `最近距离 ≤ 半径 − aim_margin` 才判定可交战。门为真 ⇔ 此刻开火**必然命中**。
-  // 这使 `envelope_in`（可交战）与 `capture_hit`（命中）口径一致，不再存在「门真但必空」。
+  // 仅当 `最近距离 ≤ 半径 − aim_margin` 才判定可捕获。门为真 ⇔ 此刻释放**必然命中**。
+  // 这使 `envelope_in`（可捕获）与 `capture_hit`（命中）口径一致，不再存在「门真但必空」。
   void gateStatus(CaptureDecision & d, const Pose2 & car) const
   {
     if (d.h < 0.0 || d.h < p_.applicable_min || d.h > p_.applicable_max) {
@@ -282,7 +282,7 @@ private:
       d.status = CaptureStatus::kOutOfEnvelope;   // 正常未入包络（不标注）
       return;
     }
-    d.engaged = true;    // 可交战（/agc/task/envelope_in）
+    d.engaged = true;    // 可捕获（/agc/task/envelope_in）
   }
 
   // 预演：从当前位置按给定瞄准方向发射，网心与「水平距离 target_dist、相对高度 h」处目标的
@@ -312,7 +312,7 @@ private:
   // 网逐帧弹道位置：水平 = v0·cosθ·drag·Δt（常速）；垂直 = v0·sinθ·Δt − ½gΔt²。
   Vec3 netPos(double t) const
   {
-    const double dt = t - t_fire_;
+    const double dt = t - t_release_;
     const double vh = p_.v0 * std::cos(p_.angle_rad) * p_.drag;
     Vec3 n;
     n.x = net_x0_ + vh * ux_ * dt;
@@ -324,7 +324,7 @@ private:
   // 有效半径：展开时间内线性增长至 d/2。
   double radius(double t) const
   {
-    const double dt = t - t_fire_;
+    const double dt = t - t_release_;
     const double r_full = 0.5 * p_.diameter;
     if (dt <= 0.0) {return 0.0;}
     if (dt < p_.t_exp_s) {return r_full * (dt / p_.t_exp_s);}
@@ -356,13 +356,13 @@ private:
                      (a.z - b.z) * (a.z - b.z));
   }
 
-  FireParams p_;
+  CaptureParams p_;
   agc_task::TargetMotionFilter target_filter_;
   int epoch_{-1};
   int shot_seq_{0};
   bool in_flight_{false};
   bool have_shot_{false};
-  double t_fire_{0.0};
+  double t_release_{0.0};
   double net_x0_{0.0}, net_y0_{0.0}, net_z0_{0.0}, ux_{1.0}, uy_{0.0};
   double cooldown_until_{-1.0};
   double miss_dist_{0.0};

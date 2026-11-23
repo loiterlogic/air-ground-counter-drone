@@ -121,10 +121,10 @@ def launch_argv(*, backend, scene, world_map, headless, extra=(), px4_run_root=N
                 gui_render_backend='auto', spawn_verify_timeout_s=None,
                 startup_reset_max_attempts=None, startup_reset_timeout_s=None,
                 entities=None, target_motion=None, planner=None, trajectory_tracker=None,
-                evidence_config_dir=None):
+                evidence_config_dir=None, safety_enforce=None):
     """组装 `ros2 launch agc_task main.launch.py …`（**不改**任何参数语义，只透传）。
 
- `px4_run_root`：PX4 每实例可写运行根（[ADR-0024 (d)](../../docs/adr/0024-multi-worker-isolation.md#top)）。
+ `px4_run_root`：PX4 每实例可写运行根（[ADR-0020 (d)](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#top)）。
  demo 传入本 run 的 `<run_dir>/px4`，让 own / intruder 各占独立 `-w` 目录；缺省 `None`
  时**不传**该参数，保持既有命令行逐字不变（`scripts/tools/episode_runner.py` 等调用方不受影响）。
 
@@ -170,6 +170,9 @@ def launch_argv(*, backend, scene, world_map, headless, extra=(), px4_run_root=N
                         ('evidence_config_dir', evidence_config_dir)):
         if value:
             argv.append(f'{name}:={value}')
+    # 安全层**执行开关**（ADR-0045 (k)）：只有**显式关闭**时才传，保证默认命令行逐字不变。
+    if safety_enforce is False:
+        argv.append('safety_enforce:=false')
     argv.extend(extra)
     return argv
 
@@ -331,6 +334,12 @@ class TaskMonitor:
         self.gt_car = None
         self.gt_tgt = None
         self.cmd = None
+        self.cmd_v = None          # `/agc/ground/cmd_vel` 的线速度（m/s）——**命令**，不是实测
+        self.cmd_w = None          # 同上，角速度（rad/s）
+        self.odom_speed = None     # `/agc/ground/odom` 的车体系速度模长（m/s）——**实测**
+        self.odom_vx = None        # 同源的纵向分量（m/s，带符号；倒车为负）
+        self.odom_speed_rx = None
+        self.odom_speed_max = None # 实测速度峰值（本次运行至今）
         self.odom_valid = None
         self.odom_valid_rx = None
         self.air = None
@@ -343,6 +352,7 @@ class TaskMonitor:
             self.node.create_subscription(AgcTaskState, '/agc/task/state', self._on_state, 20)
             self.node.create_subscription(PoseStamped, '/agc/gt/agc_car', self._on_gt_car, 10)
             self.node.create_subscription(TwistStamped, '/agc/ground/cmd_vel', self._on_cmd, 20)
+            self.node.create_subscription(Odometry, '/agc/ground/odom', self._on_ground_odom, 30)
             self.node.create_subscription(Bool, '/agc/ground/odom_valid', self._on_odom_valid, 10)
             self.cli = self.node.create_client(Trigger, '/agc/task/start')
         else:
@@ -381,8 +391,24 @@ class TaskMonitor:
     def _on_gt_tgt(self, _m):
         self.gt_tgt = time.monotonic()
 
-    def _on_cmd(self, _m):
+    def _on_cmd(self, m):
         self.cmd = time.monotonic()
+        self.cmd_v = float(m.twist.linear.x)
+        self.cmd_w = float(m.twist.angular.z)
+
+    def _on_ground_odom(self, m):
+        """实测速度：`/agc/ground/odom` 由真值差分而来（ground_odom_adapter）。
+
+        车体系 `twist` 已经是 m/s，取模长（含侧向）作为"跑多快"；面板另给纵向分量。
+        这里**不做**低通：显示的就是最近一帧实测，滤波会把停车那一刻抹平。
+        """
+        t = m.twist.twist
+        speed = (t.linear.x ** 2 + t.linear.y ** 2) ** 0.5
+        self.odom_speed = float(speed)
+        self.odom_vx = float(t.linear.x)
+        self.odom_speed_rx = time.monotonic()
+        if self.odom_speed_max is None or speed > self.odom_speed_max:
+            self.odom_speed_max = speed
 
     def _on_odom_valid(self, m):
         self.odom_valid = bool(m.data)
@@ -759,6 +785,7 @@ class DemoRun:
                           entities=self.entities, target_motion=self.opts.get('target_motion'),
                           planner=self.opts.get('planner'),
                           trajectory_tracker=self.opts.get('trajectory_tracker'),
+                          safety_enforce=self.opts.get('safety_enforce'),
                           evidence_config_dir=os.path.join(self.run_dir, 'config'))
         launch_params = dict(arg.split(':=', 1) for arg in argv[4:] if ':=' in arg)
         date, clock = time.strftime('%Y%m%d-%H%M%S').split('-')

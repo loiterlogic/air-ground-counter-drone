@@ -10,7 +10,7 @@
  2. **合法的讲解/断言语境**不误报（反引号文档引用、`'…' in sh` 断言）；
  3. 豁免范围不被悄悄扩大。
 
-见 [ADR-0028](../../../docs/adr/0028-dds-discovery-range-and-transport.md#guard)。
+见 [ADR-0020](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#guard)。
 """
 
 import importlib.util
@@ -70,7 +70,7 @@ def test_multiline_form_is_flagged(check, tmp_path, monkeypatch):
         target.write_text(
             "x = {'ROS_AUTOMATIC_DISCOVERY_RANGE':\n     'LOCALHOST'}\n", encoding='utf-8')
         res = check.case_e_no_hardcoded_localhost({})
-        assert res['pass'] is False, '跨行写法未被拦截（闸门失效）'
+        assert res['pass'] is False, '跨行写法未被捕获（闸门失效）'
         assert any('_guard_probe_multiline.py' in o for o in res['hardcoded_localhost'])
     finally:
         target.unlink(missing_ok=True)
@@ -139,7 +139,7 @@ def test_regression_matrix_entry_is_real():
     # 负例断言逻辑本身仍须保留且不得只看终态（它是恢复该负例后的判据模板）
     fake_ok = {'terminal_state': 'TRACKING_SUCCESS', 'reason_code': 'tracking_milestone',
                'visibility_metrics': {'visibility_rate': 0.9},
-               'mission_fco_fixed_budget_v1': {'missions': [{'fco_exposure_s': 4.0}]}}
+               'mission_cco_fixed_budget_v1': {'missions': [{'cco_exposure_s': 4.0}]}}
     probs = m._assert_negative({}, fake_ok)
     assert len(probs) >= 3, '负例断言过弱：假成功只被判出 %d 个问题' % len(probs)
 

@@ -19,5 +19,5 @@ uint8 GROUND_APPROACH=3
 uint8 TRACKING_SUCCESS=4
 uint8 MISSION_FAILED=5
 uint8 ABORTED=6
-uint8 INTERCEPT_CONFIRMED=7            # 阶段 B 保留，阶段 A 禁用
+uint8 CAPTURE_CONFIRMED=7            # 阶段 B 保留，阶段 A 禁用
 uint8 INFRA_FAILURE=8

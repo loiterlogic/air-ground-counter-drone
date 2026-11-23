@@ -8,6 +8,7 @@
 # ./run_demo.sh --entities target --target-motion maneuver # 只生成目标并验证圆周运动
 # --entities target|air|all # 目标、双方无人机、三实体（默认）
 # --planner hybrid_astar --trajectory-tracker onboard # 地面导航算法
+# --safety-enforce off # 安全层只判定不执行（评估臂：诊断照发、命令透传，**不可部署**）
 # ./run_demo.sh --backend lightweight # full（默认）| lightweight
 # ./run_demo.sh --duration 90 # 到时触发 stop（默认跟到终态）
 # ./run_demo.sh --escape # 显式启用目标逃逸
@@ -66,6 +67,7 @@ ENTITIES=""
 TARGET_MOTION=""
 PLANNER=""
 TRAJECTORY_TRACKER=""
+SAFETY_ENFORCE=""
 EXTRA=()
 DOCTOR_ONLY=""
 ARGS_REST=()
@@ -83,7 +85,7 @@ while [ $# -gt 0 ]; do
     --scene) SCENE="${2:-}"; shift 2 ;;
     --duration) DURATION="${2:-}"; shift 2 ;;
     --backend) BACKEND="${2:-}"; shift 2 ;;
-    --entities|--target-motion|--planner|--trajectory-tracker)
+    --entities|--target-motion|--planner|--trajectory-tracker|--safety-enforce)
       if [ $# -lt 2 ] || [[ "$2" == -* ]] || [ -z "$2" ]; then
         fail "$1 需要一个值"; exit 2
       fi
@@ -92,6 +94,14 @@ while [ $# -gt 0 ]; do
         --target-motion) TARGET_MOTION="$2" ;;
         --planner) PLANNER="$2" ;;
         --trajectory-tracker) TRAJECTORY_TRACKER="$2" ;;
+        --safety-enforce)
+          case "$2" in
+            on|true) SAFETY_ENFORCE="on" ;;
+            # 关闭执行层 = 只判定不执行（评估臂）。诊断照发，命令透传，**不可部署**。
+            off|false) SAFETY_ENFORCE="off" ;;
+            *) fail "--safety-enforce 只接受 on | off" \
+                     "实际：$2" ; exit 2 ;;
+          esac ;;
       esac
       shift 2 ;;
     --gui-render-backend) GUI_RENDER_BACKEND="${2:-}"; shift 2 ;;
@@ -147,7 +157,7 @@ source_ws() {
 source_ros
 source_ws
 
-# DDS 发现范围 / 传输由 scripts/demo/dds_transport.py 按 lo 能力探测（ADR-0028）；
+# DDS 发现范围 / 传输由 scripts/demo/dds_transport.py 按 lo 能力探测（ADR-0020）；
 # 不写死 LOCALHOST。需要钉死时：AGC_DDS_TRANSPORT_POLICY=localhost-udp|subnet-shm|subnet-udp
 # 取环境走该模块的**命令行入口**，不在 shell 里内嵌 Python 源码（内嵌写法无法被测试直接调用，
 # 且嵌套引号极易在批量改名中被打坏）。
@@ -208,6 +218,7 @@ exec python3 "${DEMO_PY}/main.py" start \
   --target-motion "${TARGET_MOTION}" \
   --planner "${PLANNER}" \
   --trajectory-tracker "${TRAJECTORY_TRACKER}" \
+  --safety-enforce "${SAFETY_ENFORCE}" \
   --gui-render-backend "${GUI_RENDER_BACKEND}" \
   --argv "${ORIG_ARGV}" \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

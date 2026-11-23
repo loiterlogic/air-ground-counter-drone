@@ -78,6 +78,7 @@ public:
     p.sweep_cell_limit = declare_parameter<int>("sweep_cell_limit", p.sweep_cell_limit);
     p.sweep_pose_samples = declare_parameter<int>(
       "sweep_pose_samples", p.sweep_pose_samples);
+    p.enforce = declare_parameter<bool>("enforce", p.enforce);
     p.permit_require = declare_parameter<bool>("permit_require", p.permit_require);
     const auto permit_states = declare_parameter<std::vector<int64_t>>(
       "permit_states", {3, 4});   // GROUND_APPROACH / TRACKING_SUCCESS
@@ -136,6 +137,15 @@ public:
       get_logger(),
       "地面安全层启动：%s → %s；唯一障碍输入 %s（不订阅 scan/costmap）；%.1f Hz；预算 %.1f ms",
       in_topic.c_str(), out_topic.c_str(), map_topic.c_str(), hz, budget_ms_);
+    // 执行开关必须在启动日志里可见：关闭时输出是全透传（含不做的限幅与零速），
+    // 谁看到这条日志都不该把它当成"安全层在工作"。
+    if (!policy_.params().enforce) {
+      RCLCPP_WARN(
+        get_logger(),
+        "执行开关关闭（enforce=false）：只判定不执行——state/reason/净空照常发布，"
+        "%s 直接透传 %s 原值（不 clamp、不 SLOW 裁剪、不停车）。仅供算法评估，不可部署。",
+        out_topic.c_str(), in_topic.c_str());
+    }
   }
 
 private:
@@ -251,7 +261,10 @@ private:
       std::chrono::steady_clock::now() - t0).count();
     decision.diag.budget_ms = elapsed_ms;
     // 超预算是一条**显式状态**：算慢了这个事实必须能进判定结论，否则只会表现为掉帧。
-    if (elapsed_ms > budget_ms_ && agc_ground::isDrivingState(decision.state)) {
+    // 但执行开关关闭时**不得**因此零速——否则"机器算得慢"会被记成"算法被安全层限制"，
+    // 把算法性能评估污染成算力评估。诊断仍照记（budget_ms 与 state 都保留）。
+    if (policy_.params().enforce && elapsed_ms > budget_ms_ &&
+      agc_ground::isDrivingState(decision.state)) {
       decision.state = agc_ground::SafetyState::kBudgetExceeded;
       decision.out_v = 0.0;
       decision.out_w = 0.0;

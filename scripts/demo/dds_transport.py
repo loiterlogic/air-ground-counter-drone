@@ -12,7 +12,7 @@
 * `SUBNET` + `FASTDDS_BUILTIN_TRANSPORTS=SHM` → **238/238 条送达**，唯一可用组合。
 
 补充（2026-11-04 二次实测，纠正"LOCALHOST 彻底不能用"的说法）：`LOCALHOST` 在本机是
-**按拓扑不可靠**，不是恒废——1 发布进程 ↔ 1 订阅进程（也就是 `test_run_logger_mission_fco`
+**按拓扑不可靠**，不是恒废——1 发布进程 ↔ 1 订阅进程（也就是 `test_run_logger_mission_cco`
 的形状）稳定零送达；而 1 订阅 ↔ N≥2 发布偶能通（实测 2/2、5–6/6）。也就是说"探一下能不能通"
 这种自检本身就会骗人，**必须用 1:1 拓扑**探。本模块因此不依赖"试探性发一条看通没通"，
 只用可核验的内核标志做判据。
@@ -31,7 +31,7 @@
 显式覆盖把它钉死（见 `episode_runner.py`）。
 
 调用方：`run_demo.sh`（导出主流程环境）、`scripts/tools/episode_runner.py`（launch 环境）、
-`src/agc_task/test/test_run_logger_mission_fco.py`（发布/订阅两侧一致）。
+`src/agc_task/test/test_run_logger_mission_cco.py`（发布/订阅两侧一致）。
 """
 
 import os

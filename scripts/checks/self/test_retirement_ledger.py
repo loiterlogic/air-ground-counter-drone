@@ -78,7 +78,7 @@ BASE_YAML = ROOT / 'src' / 'agc_task' / 'config' / 'base.yaml'
 NO_NAV2_SAFETY_LAYER = {
     # 不再起 Nav2 安全层可执行文件、不再把它交给 lifecycle 编排。
     # 注：`nav2_lifecycle_manager` 仍会为**离线基线**（Nav2 planner 插件）启动 ——
-    # 那是 ADR-0019 / ADR-0020 的合法用途，不是安全层；因此只查"安全层节点被托管"这一形态。
+    # 那是 ADR-0038 / ADR-0020 的合法用途，不是安全层；因此只查"安全层节点被托管"这一形态。
     GROUND_LAUNCH: ("executable='collision_monitor'", 'nav2_collision_monitor',
                     "managed.append('collision_monitor')"),
     # 不再有 collision_monitor 参数段（含它的私有参数名）

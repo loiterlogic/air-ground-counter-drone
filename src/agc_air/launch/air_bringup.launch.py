@@ -188,7 +188,7 @@ def _generate(context, *args, **kwargs):
              name='standoff_follower', parameters=common, output='screen'),
     ]
 
-    # ADR-0019：manager 启动**前**预热被管节点的 lifecycle 服务连接，避免其阻塞式
+    # ADR-0038：manager 启动**前**预热被管节点的 lifecycle 服务连接，避免其阻塞式
     # `change_state` 在 DDS 发现预热期永久挂起（停在 `Configuring takeoff_controller`）。
     prewarm_bin = os.path.join(
         get_package_prefix('agc_air'), 'lib', 'agc_air', 'air_lifecycle_prewarm')
@@ -197,11 +197,11 @@ def _generate(context, *args, **kwargs):
              'standoff_follower'],
         output='screen')
 
-    # lifecycle 编排：**复用 Nav2 `lifecycle_manager`**（ADR-0019）。
+    # lifecycle 编排：**复用 Nav2 `lifecycle_manager`**（ADR-0038）。
     # 它先 wait_for_service 等节点就绪，再统一 configure → activate，天然避免"节点未就绪就下发"
     # 与固定延时竞态（原先手写 TimerAction + `ros2 lifecycle set` 重试的做法已废弃）。
     # 被管空中节点已实现 Nav2 bond（topic=`bond`、id=节点名、`bond_heartbeat_period`）→
-    # `bond_timeout` **不**再置 0，启用 bond 失联检测（被管节点死亡 → manager 硬复位，见 ADR-0019）。
+    # `bond_timeout` **不**再置 0，启用 bond 失联检测（被管节点死亡 → manager 硬复位，见 ADR-0038）。
     lifecycle_manager = Node(
         package='nav2_lifecycle_manager',
         executable='lifecycle_manager',

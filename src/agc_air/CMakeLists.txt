@@ -20,7 +20,7 @@ find_package(px4_msgs REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(eigen3_cmake_module REQUIRED)
 find_package(Eigen3 REQUIRED)
-# 生命周期失联检测：复用 Nav2 bond 惯用法（topic "bond" / id=节点名；ADR-0019）
+# 生命周期失联检测：复用 Nav2 bond 惯用法（topic "bond" / id=节点名；ADR-0038）
 find_package(bond REQUIRED)
 find_package(bondcpp REQUIRED)
 
@@ -58,11 +58,11 @@ foreach(node ${NODES})
 endforeach()
 
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
-# ADR-0019：lifecycle 服务预热（manager 启动前执行；仅预热，不改节点状态）
+# ADR-0038：lifecycle 服务预热（manager 启动前执行；仅预热，不改节点状态）
 install(PROGRAMS scripts/air_lifecycle_prewarm.py
   DESTINATION lib/${PROJECT_NAME} RENAME air_lifecycle_prewarm)
 
-# ADR-0019 失联停机台架节点：无控制输出，只计生命周期回调次数（供 dsh 复验）。
+# ADR-0038 失联停机台架节点：无控制输出，只计生命周期回调次数（供 dsh 复验）。
 # **不是**测试：它要活到外部驱动结束，故不进 `ament_add_gtest`，直接装成可执行。
 add_executable(lifecycle_bond_bench test/lifecycle_bond_bench.cpp)
 target_link_libraries(lifecycle_bond_bench agc_air_lib)

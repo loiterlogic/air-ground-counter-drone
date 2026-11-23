@@ -170,7 +170,7 @@ TEST(PlannerGrid, GeometryValidationRejectsBadResolutionAndNullData)
 
 TEST(PlannerCells, ClassificationMatchesAdr0041RiskBands)
 {
-  // ADR-0041：-1 未知 / 0 可通行 / 1–98 有代价 / 99 车心擦碰 / 100 占据
+  // ADR-0035：-1 未知 / 0 可通行 / 1–98 有代价 / 99 车心擦碰 / 100 占据
   EXPECT_EQ(classifyPlanningCell(-1), CellBand::kUnknown);
   EXPECT_EQ(classifyPlanningCell(-5), CellBand::kUnknown);
   EXPECT_EQ(classifyPlanningCell(0), CellBand::kFree);
@@ -1105,7 +1105,7 @@ TEST(PlannerSeam, ResamplingPreservesRotationSegments)
   EXPECT_GE(rot, 5) << "旋转段的采样点被抽稀了（rot=" << rot << "）";
 }
 
-TEST(PlannerDubins, ShotIsTangentContinuousAndEndsAtGoal)
+TEST(PlannerDubins, PathIsTangentContinuousAndEndsAtGoal)
 {
   // Dubins CSC 的三段必须**都相切**，末端精确落在 goal。
   PlannerParams p;
@@ -1121,7 +1121,7 @@ TEST(PlannerDubins, ShotIsTangentContinuousAndEndsAtGoal)
     {"turn_left", {0, 0, 0}, {0, 5, M_PI / 2}},
   };
   for (const Case & c : cases) {
-    const std::vector<Pose2D> path = dubinsCscShot(c.from, c.to, r, 0.1);
+    const std::vector<Pose2D> path = dubinsCscPath(c.from, c.to, r, 0.1);
     ASSERT_GE(path.size(), 2u) << c.name;
     EXPECT_LT(std::hypot(path.back().x - c.to.x, path.back().y - c.to.y), 0.05)
       << c.name << " 末端未落在 goal";
@@ -1172,7 +1172,7 @@ TEST(PlannerDubins, GeometricVerificationRejectsWrongCandidates)
     {"close", {0, 0, 0}, {2.5, 0.5, 0.2}},
   };
   for (const Case & c : cases) {
-    const std::vector<Pose2D> path = dubinsCscShot(c.from, c.to, r, 0.1);
+    const std::vector<Pose2D> path = dubinsCscPath(c.from, c.to, r, 0.1);
     ASSERT_GE(path.size(), 2u) << c.name;
     // ① 末端位置：**必须**在 0.05*r+0.02 以内（复核容差）
     const double end_err = std::hypot(path.back().x - c.to.x, path.back().y - c.to.y);
@@ -1387,6 +1387,7 @@ TEST(PlannerFailures, FailureEnumStringsAreAllDistinct)
     PlanFailure::kMapStale, PlanFailure::kFrameMismatch, PlanFailure::kNoOdom,
     PlanFailure::kNoGoal, PlanFailure::kGoalInvalid, PlanFailure::kNotAuthorized,
     PlanFailure::kStartOutOfMap, PlanFailure::kStartNotFree, PlanFailure::kStartCollision,
+    PlanFailure::kStartEvidenceMissing,
     PlanFailure::kGoalOutOfMap, PlanFailure::kGoalNotFree, PlanFailure::kGoalCollision,
     PlanFailure::kSearchExhausted, PlanFailure::kSearchTimeout, PlanFailure::kNoAnalyticConnect,
     PlanFailure::kOptimizationFailed, PlanFailure::kOptimizedPathCollision,
@@ -1585,6 +1586,41 @@ TEST(PlannerCorridor, InscribedBandDoesNotCountAsCorridorBlocker)
   const double c = corridorClearance(
     g, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin, 6.0, 1.0);
   EXPECT_LT(c, 0.0) << "99 不应计入走廊净空（dense_map 上会把规划变成无解）";
+}
+
+TEST(PlannerCorridor, UnknownBandIsNarrowerThanLethalBand)
+{
+  // ADR-0057 (d) 修订：未知档的横向带宽**不含** footprint 外扩量（`margin`）。
+  // 拿外扩量去扫未知会把车侧后的自车遮挡残格卷进前向带（航向偏 55° 时带宽从
+  // 0.285 涨到 0.639），表现为每拍 `unknown within braking horizon` 而路径永远发
+  // 不出去（实测 `sparse_map`：连拒 4 次 × 4.6 s，旧路径过期后零速 18 s）。
+  const PlannerParams p;
+  Pose2D q;                              // 车在原点，朝 +x
+  const double hl = p.footprint_half_length;
+  const double hw = p.footprint_half_width;
+  const double margin = p.footprint_margin;
+
+  // 侧向 0.75 m：该 0.5 m 粗格覆盖 y∈[0.5,1.0]，落在 `hw+margin = 0.639` 带内，
+  // 但完全在 `hw = 0.285` 带外（窄带最远采样到 y=0.285，仍属 y∈[0,0.5] 那一行）。
+  Grid side;
+  side.setWorld(1.0, 0.75, -1);
+  const GridView gs = side.view();
+  EXPECT_LT(corridorClearance(gs, q, hl, hw, margin, 2.0, 1.0, true), 0.0)
+    << "侧向 0.75 m 在 half_width 带外，收窄后不该参与前向带";
+
+  // lethal 档**不变**：同一位置换成真障碍仍被挡（质量偏好，宁可提前减速）。
+  Grid lethal;
+  lethal.setWorld(1.0, 0.75, 100);
+  const GridView gl = lethal.view();
+  EXPECT_GE(corridorClearance(gl, q, hl, hw, margin, 2.0, 1.0), 0.0)
+    << "lethal 档必须保留 half_width + margin 的带宽";
+
+  // 正前方的未知仍被挡（收窄的是横向，不是纵向视界）。
+  Grid front;
+  front.setWorld(1.2, 0.0, -1);
+  const GridView gf = front.view();
+  EXPECT_GE(corridorClearance(gf, q, hl, hw, margin, 2.0, 1.0, true), 0.0)
+    << "正前方未知必须仍然挡住提交门";
 }
 
 TEST(PlannerCorridor, SamplesKeepGridBoundaryAndUnknownPolicy)
@@ -1912,7 +1948,7 @@ TEST(PlannerSearchBudget, AnalyticConnectOnlyNearGoalStillReachesFarGoal)
   EXPECT_NEAR(r.poses.back().y, 1.8, 0.4);
 }
 
-TEST(PlannerSearchBudget, FrontierFallbackFiresOnlyWhenOpenSetEmpties)
+TEST(PlannerSearchBudget, FrontierFallbackExpandsOnlyWhenOpenSetEmpties)
 {
   // 一格宽的门（0.5 m）：格子级的直连检查能过（那一行是自由格），但车体过不去。
   // 搜索把可达区搜遍后 **OPEN 真空** ⇒ 走「前沿 + 直连 goal」兜底，

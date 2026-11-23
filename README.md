@@ -31,7 +31,7 @@
 | 任务 | 确定性状态机、终态裁决、指标落盘 | `agc_task` |
 
 **默认配置**为 `yard` 上的静止目标与三实体协同。`TRACKING_SUCCESS` 表示抵近并持续跟踪（阶段 A）。
-阶段 B 的拦截（`INTERCEPT_CONFIRMED`）另有终态与判据，见
+阶段 B 的捕获（`CAPTURE_CONFIRMED`）另有终态与判据，见
 [终态语义](docs/adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics)。
 
 ## 快速开始
@@ -76,7 +76,7 @@ Gazebo GUI 可开关，两种模式均启动 RViz。工作台显示当前算法�
 | `无人机搜索中` | 在找目标 |
 | `已发现目标` | 看见了 |
 | `地面车前往目标` | 正在靠近 |
-| `抵近并持续跟踪成功` | **完成**（阶段 A 跟踪，不是击落） |
+| `抵近并持续跟踪成功` | **完成**（阶段 A 跟踪，不是捕获达成） |
 | `未能在时限内达成` | 失败，附原因码 |
 | `系统故障（非任务失败）` | 环境问题，不算任务失败 |
 
@@ -180,12 +180,12 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 
 这些是**当前版本的能力边界**，不是缺陷清单—— 知道边界才能正确解读结果：
 
-1. **捕获裁决：脚本弹道预演，非真实网物理**：现行口径是「**预演弹道能命中才开火**」——
+1. **捕获裁决：脚本弹道预演，非真实网物理**：现行口径是「**预演弹道能命中才释放**」——
    `capture_adjudicator` 用 `net_v0_mps` / `net_angle_deg` / `net_g` 预测网到达时刻的目标位置并判可达
-   （[ADR-0011](docs/adr/0011-interception-and-fire-control.md#top) (g)(h)）。
+   （[ADR-0011](docs/adr/0011-capture-protocol-and-net-ballistics.md#top) (g)(h)）。
    历史「入包络即命中」的**闭式占位口径已作废**（引用旧 `CAPTURE_NET` 数据时须标注口径）。
    仍属**脚本化**弹道与命中判定，**不建模**网的柔性变形、风阻与真实气动 ⇒
-   `INTERCEPT_CONFIRMED` 可演示，但**不代表**真实网捕获的物理可行性。
+   `CAPTURE_CONFIRMED` 可演示，但**不代表**真实捕获网的物理可行性。
 2. **感知为真值派生**：目标位姿来自仿真真值，**不是**从像素识别出来的
    （[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）。
    结论对"感知算法本身"不成立，只对**下游决策与控制**成立。
@@ -247,7 +247,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
    ⇒ **几何精度只能在证据层评价**，拿规划层和几何真值算 precision / IoU 会把保守化记成误差。
    规划层稳态 `|Δoccupied| p99 = 79`（改造前 104），**仍未达到预登记判据 ≤50**，本轮不宣称该项通过。
 10. **障碍实例层已接入在线链路，但支持门槛未按 0.25 m 重标定**
-   （[ADR-0041](docs/adr/0041-geometry-metadata-instances-and-risk-map.md#top)）：
+   （[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）：
    `InstanceTracker`（实例拟合 + 生命周期 + 上升沿 + **有界轨迹历史**）已在 `map_adapter`
    主链上运行，与逐点累积**取并集**（不是替换）。实测每帧约 16 万点带实例 id。
    实例栅格化用**按朝向的椭圆**而不是外接圆 —— 外接圆对长条 box 膨胀 3.34 倍，
@@ -264,17 +264,17 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
     60.2% 的误覆盖格在真值 1 格内、38.8% 在 1–3 格内、**仅 1.0% 超过 3 格**；
     换成"离真值超过车半径 0.6 m 才算误挡"的规划口径，同一份地图的误阻塞率只有 **0.278**。
     ⇒ 那不是地图画错，是 **0.5 m 二值化对 0.6–1.2 m 障碍的边界代价**。
-    **`/agc/map` 自 ADR-0041 起输出规划风险分档**（-1/0/1–98/99/100），
+    **`/agc/map` 自 ADR-0035 起输出规划风险分档**（-1/0/1–98/99/100），
     不再是裸占据：`1–98` 是"有代价但可通行"、`99` 是"车心进入即擦碰"。
     ⇒ **任何 Nav2 消费者必须设 `trinary_costmap: false`**，否则 `1–98` 会被读成 free
     （安全膨胀静默失效）。本仓 `costmap.yaml` 已按此配置。
     ⇒ 也意味着 `1–99` 的语义从"量化占据概率"（ADR-0035 (c)）变成"风险代价"，
     按"1–99 就是概率"写的新消费者会读错。
-    > **同一区间在两个话题上含义不同**（[ADR-0042](docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)）：
+    > **同一区间在两个话题上含义不同**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）：
     > `/agc/map` 的 `1–99` 是**风险代价**，`/agc/map/evidence` 的 `1–99` 是**量化 log-odds 概率**。
     > 读之前先确认是哪条话题。
 
-12. **感知链路新增的三项能力与其边界**（[ADR-0042](docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)）：
+12. **感知链路新增的三项能力与其边界**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）：
     - **逐点不确定度**：每个足迹点带 2×2 位置协方差（world XY 上三角）与观测视角余弦，
       由位姿位置 / 位姿偏航 / 深度轴向 / 像素落位四项误差源解析传播。用途是**门控**
       （σ 超过半格宽的点本帧不进 hit 证据），**不是**逐点权重。
@@ -286,7 +286,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
       **不含动力学**（加减速 / 转弯半径 / 倒车），因此**不得**表述为"规划成功率"。
       反证它不能用"碰撞格=0"冒充：实测 `dense_map` 可达率 **1.000** 的同时有 **974 个碰撞格** ——
       两者同时为真，说明量的不是同一件事。
-    - **几何评价已改为在证据层上做**（ADR-0041 (e) ①）：`perception_quality.py`
+    - **几何评价已改为在证据层上做**（ADR-0035 (e) ①）：`perception_quality.py`
       订阅 `/agc/map/evidence`，用同分辨率真值比较，输出里显式标注口径。
       修掉两处"量错尺子"后同一份数据 `recall` 从 **0.081 → 0.348**（4.3×）：
       ① 分母含照不到的区域（相机只看过 37.5% 作业区）；
@@ -295,11 +295,11 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
       集合 IoU 三套量都已具备但**仍是诊断量**。改主判据须新任务 + 新预登记，
       不得事后调整（`GATES` 是预登记的）。
     - **逐格元数据已对外**（`/agc/map/cell_meta`，`PerceptionCellMeta` 消息）：
-      `OccupancyGrid.data` 每格只能装一个 int8，装不下 ADR-0042 要的五元组，
+      `OccupancyGrid.data` 每格只能装一个 int8，装不下 ADR-0035 要的五元组，
       故新开一条话题。实测（`yard`）：占据率非零 11040 格、置信度非零 4094 格、
       完整可见 22719 格、来源实例 4070 格、可见实例 27 个。
-    - **稳定性主判据已换尺**（[ADR-0042](docs/adr/0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top) /
-      [ADR-0043](docs/adr/0043-instance-drift-percentile-and-stability-criteria.md#top)）：
+    - **稳定性主判据已换尺**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) /
+      [ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)）：
       `delta_p99` **降为诊断**，主判据三条 —— 集合 IoU p50 ≥0.85 /
       已知区边界抖动 p90 ≤0.50 m / 实例中心位移 **p50** ≤0.15 m。
       实测 `yard` 三次：**三条全部通过**（IoU 0.922–0.943、边界抖动 0.00、

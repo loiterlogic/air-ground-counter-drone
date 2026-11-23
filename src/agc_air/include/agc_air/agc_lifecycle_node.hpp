@@ -1,4 +1,4 @@
-// agc_air/agc_lifecycle_node.hpp —— 生命周期节点薄基类（复用 lifecycle managed node 形态，ADR-0019）。
+// agc_air/agc_lifecycle_node.hpp —— 生命周期节点薄基类（复用 lifecycle managed node 形态，ADR-0038）。
 // - 四段语义：`on_configure / on_activate / on_deactivate / on_cleanup`，骨架统一转发。
 
 #pragma once
@@ -26,7 +26,7 @@ public:
   {
     // bond 心跳周期（0 = 禁用 bond）；由 launch 单一设置（契约 [参数入口]）。
     // **不**置 `bond_disable_heartbeat_timeout`（留给 bondcpp 默认 false）→ 节点侧亦检测
-    // manager 失联（与 nav2_util 默认「server 侧不超时」不同，为空中失效停机语义，见 ADR-0019）。
+    // manager 失联（与 nav2_util 默认「server 侧不超时」不同，为空中失效停机语义，见 ADR-0038）。
     if (!has_parameter("bond_heartbeat_period")) {
       declare_parameter("bond_heartbeat_period", 0.1);
     }
@@ -78,7 +78,7 @@ protected:
     bond_formed_ = false;
     bond_ = std::make_shared<bond::Bond>(
       std::string("bond"), get_name(), shared_from_this(),
-      nullptr,  // 失联由看门狗判定，且仅在 bond 曾建立后触发（ADR-0019）。
+      nullptr,  // 失联由看门狗判定，且仅在 bond 曾建立后触发（ADR-0038）。
       [this]() {
         bond_formed_ = true;
         RCLCPP_INFO(get_logger(), "已与 lifecycle_manager 建立 bond（bond formed）");
@@ -100,7 +100,7 @@ protected:
 private:
   CallbackReturn on_configure(const rclcpp_lifecycle::State &) final
   {
-    // ADR-0019：bond **不**在 configure 创建——Nav2 manager 只在 activate 时才建立其侧 bond；
+    // ADR-0038：bond **不**在 configure 创建——Nav2 manager 只在 activate 时才建立其侧 bond；
     // 在 configure 开始计时会在"配置→激活"间隔 > 4 s 时误触发 broken → 失效停机。
     return on_configure_impl();
   }

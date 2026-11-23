@@ -93,7 +93,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
     nodes = list(BACKENDS[backend]['required_nodes'])
     if validation:
         omitted = {'ground_bringup', 'scenario_reset', 'task_manager',
-                   'run_logger', 'capture_adjudicator', 'jammer'}
+                   'run_logger', 'capture_adjudicator', 'link_loss_monitor'}
         if not own_present:
             omitted.update({'uxrce_dds_agent0', 'px4_own', 'px4_adapter', 'takeoff_controller',
                             'trajectory_tracker', 'standoff_follower', 'lifecycle_manager_air'})

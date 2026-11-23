@@ -8,7 +8,7 @@
 * 真值栅格：`scripts/lib/perception_quality._load_truth_at`（与 `map_adapter` 同源）；
 * 距离场：`scripts/lib/grid_geometry.distance_field_meters`；
 * 分档 / 取值：`agc_perception/include/agc_perception/inflation_field.hpp`
-  （`robot_radius 0.6` / `inflation_radius 1.0` / `cost_scaling 3.0`，ADR-0041）。
+  （`robot_radius 0.6` / `inflation_radius 1.0` / `cost_scaling 3.0`，ADR-0035）。
 
 **未知格不造**：本工具假定几何全部被观测（离线取证的口径，不是在线运行的口径）。
 「未知禁入」由 gtest（`test_planning_unknown_policy` / 合成栅格用例）守护，不靠这里。
@@ -41,7 +41,7 @@ _spec = importlib.util.spec_from_file_location(
 pq = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pq)
 
-# 与 `inflation_field.hpp` 的 `InflationParams` 同值（ADR-0041 的三档语义）。
+# 与 `inflation_field.hpp` 的 `InflationParams` 同值（ADR-0035 的三档语义）。
 ROBOT_RADIUS_M = 0.6
 INFLATION_RADIUS_M = 1.0
 COST_SCALING = 3.0

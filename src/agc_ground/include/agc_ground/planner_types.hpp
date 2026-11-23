@@ -1,6 +1,6 @@
 // planner_types —— 地面 SE(2) 规划器的**纯数据模型**（不 include ROS 消息包）。
 // 按ADR-0018：数据结构与判定逻辑必须能脱离 ROS 单测。本文件只定义。
-// 见 ADR-0018、ADR-0048、ADR-0041。
+// 见 ADR-0018、ADR-0048、ADR-0035。
 
 #ifndef AGC_GROUND__PLANNER_TYPES_HPP_
 #define AGC_GROUND__PLANNER_TYPES_HPP_
@@ -18,7 +18,7 @@ namespace planner
 {
 
 // ---------------------------------------------------------------------------------
-// 栅格分类（规划侧唯一口径，对齐 ADR-0041）
+// 栅格分类（规划侧唯一口径，对齐 ADR-0035）
 // ---------------------------------------------------------------------------------
 
 enum class CellBand : int8_t
@@ -206,6 +206,9 @@ enum class PlanFailure
   kStartOutOfMap,
   kStartNotFree,
   kStartCollision,
+  // 起步证据缺口：等配套自车遮挡快照等到上限仍不可用（ADR-0063 决策 6）。
+  // 与 `kSearchTimeout` 分开：那是「算了但没算完」，这是「没东西可算」。
+  kStartEvidenceMissing,
   kGoalOutOfMap,
   kGoalNotFree,
   kGoalCollision,
@@ -237,6 +240,7 @@ inline const char * toString(PlanFailure f)
     case PlanFailure::kStartOutOfMap: return "start_out_of_map";
     case PlanFailure::kStartNotFree: return "start_not_free";
     case PlanFailure::kStartCollision: return "start_collision";
+    case PlanFailure::kStartEvidenceMissing: return "start_evidence_missing";
     case PlanFailure::kGoalOutOfMap: return "goal_out_of_map";
     case PlanFailure::kGoalNotFree: return "goal_not_free";
     case PlanFailure::kGoalCollision: return "goal_collision";
@@ -332,7 +336,7 @@ struct PlannerParams
   double footprint_half_length{0.5037};
   double footprint_half_width{0.28545};
   // footprint 的**全向**外扩量：半格对角（量化）+ 定位/跟踪误差。
-  // **不是** `d_collision=2.0` —— 那会造出全向 2 m 禁行区（ADR-0047 的教训）。
+  // **不是** `d_collision=2.0` —— 那会造出全向 2 m 禁行区（ADR-0045 的教训）。
   double footprint_margin{0.3536};
 
   // ---- 运动基元：按**曲率档**生成，而不是按 omega 档 ----

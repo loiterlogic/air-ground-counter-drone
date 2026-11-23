@@ -4,7 +4,7 @@
 # 本文件只供 Codex 审查，不冻结执行计划，不授权任何新 run/pilot/headless 规模统计。
 # 指标语义配置文件：ADR-0021 的 #metric
 # 版本/派工边界：ADR-0027 的 #p3
-w8_mission_fco_equivalence_draft:
+w8_mission_cco_equivalence_draft:
   status: draft_pending_codex_review
   version: 0.1
   created: 2026-10-26
@@ -87,21 +87,21 @@ w8_mission_fco_equivalence_draft:
 
   endpoints:
     co_primary:
-      - mission_fco_fraction
+      - mission_cco_fraction
       - capture_success_rate
       - timeout_rate
     secondary:
-      - active_fco
+      - active_cco
       - active_visibility_rate
       - env_occ_given_visible
-      - first_fco_time
+      - first_cco_time
       - capture_time
       - min_clearance
       - intervention_ticks_ratio
       - rtf
       - wall_elapsed_s
     denominators:
-      mission_fco_fraction: per_mission_fixed_budget
+      mission_cco_fraction: per_mission_fixed_budget
       capture_success_rate: all_mission_attempts
       timeout_rate: all_mission_attempts
       infra: separate_not_in_mission_denominator
@@ -111,10 +111,10 @@ w8_mission_fco_equivalence_draft:
 
   missing_integrity:
     conservative_gate: >-
-      任何 mission 的新 FCO 存在未知区间或拒算，正式门不得宣布等价；
+      任何 mission 的新 CCO 存在未知区间或拒算，正式门不得宣布等价；
       保留该任务及识别界，不做 available-case 删除。
     point_estimate: null_when_any_unknown
-    identification_bounds: "[known_fco/T, (known_fco+missing_preterminal)/T]"
+    identification_bounds: "[known_cco/T, (known_cco+missing_preterminal)/T]"
     unknown_required_fields:
       - t0_source_s
       - t0_receipt_s
@@ -164,7 +164,7 @@ w8_mission_fco_equivalence_draft:
       / (delta - |delta_pilot|)^2)；|delta_pilot| 不得作为事后效应量；
       多个 co-primary 取最大 n。
     sigma_status: >-
-      新指标 mission_fco_fraction 的方差尚无观测。不得把旧 active FCO 的
+      新指标 mission_cco_fraction 的方差尚无观测。不得把旧 active CCO 的
       σ≈0.11–0.12 当作新指标方差；也不得把本轮 12 个 gtest / 0 个 GUI 当样本。
       下列 n 采用保守 σ_upper=0.15 的规划值，属于待批准假设，不是已校准值。
     scenarios:
@@ -183,7 +183,7 @@ w8_mission_fco_equivalence_draft:
         wall_hours_per_scene_at_250s: 5.0
         cap_attempts_per_mode: 40
         cap_wall_hours_per_scene: 6
-        feasible_under_cap: true_for_fco_only
+        feasible_under_cap: true_for_cco_only
     rate_planning:
       worst_case_p: 0.5
       sigma_upper: 0.5
@@ -201,17 +201,17 @@ w8_mission_fco_equivalence_draft:
       total_attempts_delta_0_10: 144
       total_wall_hours_delta_0_10: 10.0
     pilot_option: >-
-      若 Codex 不接受 σ_upper 假设，另批一个小 pilot 估计 mission_fco_fraction 的
+      若 Codex 不接受 σ_upper 假设，另批一个小 pilot 估计 mission_cco_fraction 的
       within-mode SD 与 seed 内执行散布；本草案不授权该 pilot。
     feasibility_result: >-
       infeasible_as_specified：率类 co-primary 在 40 attempts/模式、6 h/场景 cap 下
-      不可行；FCO 单指标在 δ=0.10 下可落入 cap（36/模式、5 h/场景），
+      不可行；CCO 单指标在 δ=0.10 下可落入 cap（36/模式、5 h/场景），
       但 δ=0.10 的工程依据与 seed 内重复结构仍待裁定。
 
   stopping_and_deviation:
     stop_rules:
       - 任一 co-primary 的 95% CI 不能完全落入 ±δ → 停止并记录 not_equivalent/not_evaluable
-      - 任一 mission 有未知 FCO 区间或拒算 → 正式门不得宣布等价
+      - 任一 mission 有未知 CCO 区间或拒算 → 正式门不得宣布等价
       - infra 率超过预声明上限 → 停止
       - 实际成本超过 cap → 停止，不硬跑
     deviation_logging:

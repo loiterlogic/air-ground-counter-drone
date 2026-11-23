@@ -39,8 +39,8 @@ FROZEN_9 = {
 # 新增一个消息不改动上面 9 个的任何字段/顺序，故不违反；但必须**显式登记**，
 # 否则下次有人新增消息时无法区分"有意的加"与"误删后的补"。
 # 新增消息登记表（**加消息必须在这里登记**，否则与"误加"无法区分）。
-#   ObstacleFootprintArray —— 2026-11-08，足迹点（ADR-0041）
-#   PerceptionCellMeta     —— 2026-11-11，逐格元数据（ADR-0042）
+#   ObstacleFootprintArray —— 2026-11-08，足迹点（ADR-0035）
+#   PerceptionCellMeta     —— 2026-11-11，逐格元数据（ADR-0035）
 ADDED_MESSAGES = {'ObstacleFootprintArray', 'PerceptionCellMeta', 'GroundMapSnapshot'}
 
 
@@ -95,7 +95,7 @@ def test_prewarm_event_handler_still_present():
 
 
 def test_w6_still_has_lifecycle_manager_with_bond_timeout():
-    """ADR-0019：bond_timeout 不得被置 0（回归保护）。"""
+    """ADR-0038：bond_timeout 不得被置 0（回归保护）。"""
     text = _text(LAUNCH_MAIN)
     assert "'bond_timeout': 5.0" in text
     assert re.search(r"bond_timeout'?\s*:\s*0(\.0+)?\b", text) is None

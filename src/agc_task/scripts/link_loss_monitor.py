@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""jammer —— 行为级电子干扰注入（单一授权 + 真实确认 + 因子分离；ADR-0015）。
+"""link_loss_monitor —— 行为级链路中断注入（单一授权 + 真实确认 + 因子分离；ADR-0015）。
 
 对**入侵者** PX4 经 uXRCE 发 `px4_msgs/VehicleCommand`（`VEHICLE_CMD_SET_NAV_STATE`）强制
 `RTL / LAND / HOLD`；"失联"（LOST）以**停发 Offboard 流**触发 PX4 自身 failsafe。
@@ -17,37 +17,37 @@
  `LOST` 的确认期望 nav_state = `lost_expected_nav_state`（= 运行时锁定 `COM_OBL_RC_ACT` 的映射；
  默认 `0` → POSCTL `2`），使 LOST 的 确认仍可成立（观测目标进入该 failsafe 模式且持续）。
 
-（[ADR-0015]）：本节点是干扰授权的**唯一裁决者**。仅当「命令合法」**且**「作用包络**新鲜**」
-（最近 `envelope_max_age_s` 内收到包络为真）才产出**已校验授权事件** `JAM_*`（发布到 `state_topic`）；
-未知命令 / 包络外 / 包络**过期（未就绪）** 一律**不产出**事件。`JAM_NONE` 是**释放事件**（非注入），
+（[ADR-0015]）：本节点是链路中断授权的**唯一裁决者**。仅当「命令合法」**且**「作用包络**新鲜**」
+（最近 `envelope_max_age_s` 内收到包络为真）才产出**已校验授权事件** `LINK_LOSS_*`（发布到 `state_topic`）；
+未知命令 / 包络外 / 包络**过期（未就绪）** 一律**不产出**事件。`LINK_LOSS_NONE` 是**释放事件**（非注入），
 `''/NONE/CLEAR` **始终发出**。
 
 （[ADR-0015]）：授权 / 发送**不等于**效果。证据链拆为
 **意图 → 授权 → 发送 → ACK → 真实 nav 状态 → 持续行为**：
- * 授权事件（`/agc/task/jam_state`）语义**保留**（驱动 `intruder_driver` 停发 Offboard）。
- * 发送后开 **确认窗口**（`jam_confirm_window_s`）；订阅入侵者 PX4 `VehicleStatus`（`vehicle_status_topic`），
+ * 授权事件（`/agc/task/link_loss_state`）语义**保留**（驱动 `intruder_driver` 停发 Offboard）。
+ * 发送后开 **确认窗口**（`link_loss_confirm_window_s`）；订阅入侵者 PX4 `VehicleStatus`（`vehicle_status_topic`），
  **仅当**实际 `nav_state` **达到所命令模式**（`LOST` 为 `lost_expected_nav_state`）且
- **持续 ≥ `jam_sustain_s`** 才产出**已确认事件** `/agc/task/jam_confirm`
- （`std_msgs/String`，恰为 `JAM_RTL|JAM_LAND|JAM_HOLD|JAM_LOST`；**不**追加 factor）。
- * ACK（收到状态流）单独 **不** 构成确认。全部证据 / 负例落 `/agc/task/jam_evidence`，
+ **持续 ≥ `link_loss_sustain_s`** 才产出**已确认事件** `/agc/task/link_loss_confirm`
+ （`std_msgs/String`，恰为 `LINK_LOSS_RTL|LINK_LOSS_LAND|LINK_LOSS_HOLD|LINK_LOSS_LOST`；**不**追加 factor）。
+ * ACK（收到状态流）单独 **不** 构成确认。全部证据 / 负例落 `/agc/task/link_loss_evidence`，
  证据串携带 **factor 标签**：
- `JAM_SENT <reason> factor=<factor>` / `JAM_ACK <reason> nav_state=N factor=<factor>` /
- `JAM_CONFIRMED <reason> hold=T factor=<factor>` / `JAM_RELEASE`；
- 负例 `JAM_FAIL_NO_FEEDBACK`（窗口内无状态，曾见过）/
- `JAM_FAIL_TARGET_ABSENT`（从未见过目标状态）/
- `JAM_FAIL_MODE_UNREACHED`（窗口内有状态但未达目标模式）/
- `JAM_FAIL_NOT_SUSTAINED`（达到但未持续 `jam_sustain_s`）——负例亦携带 `factor`。
+ `LINK_LOSS_SENT <reason> factor=<factor>` / `LINK_LOSS_ACK <reason> nav_state=N factor=<factor>` /
+ `LINK_LOSS_CONFIRMED <reason> hold=T factor=<factor>` / `LINK_LOSS_RELEASE`；
+ 负例 `LINK_LOSS_FAIL_NO_FEEDBACK`（窗口内无状态，曾见过）/
+ `LINK_LOSS_FAIL_TARGET_ABSENT`（从未见过目标状态）/
+ `LINK_LOSS_FAIL_MODE_UNREACHED`（窗口内有状态但未达目标模式）/
+ `LINK_LOSS_FAIL_NOT_SUSTAINED`（达到但未持续 `link_loss_sustain_s`）——负例亦携带 `factor`。
 
-（[ADR-0011]）：干扰**作用包络**已与**捕获作用包络**分离。
- * 可交战包络 `/agc/task/envelope_in` 由 `capture_adjudicator` 的**最小动态火控交战门**给出
+（[ADR-0011]）：链路中断**作用包络**已与**捕获作用包络**分离。
+ * 可捕获包络 `/agc/task/envelope_in` 由 `capture_adjudicator` 的**最小动态捕获捕获门**给出
  （逐帧弹道；高度含车体 `h = target.z − car.z − launcher_h`）。
  （高度含车体 `h = target.z − car.z − launcher_h`）。
- * 干扰包络 `/agc/task/envelope_jam` 为**独立模型**（`behavioral_range_gate`：高度带 + 水平距离门），
- **不**与网弹道共源。本节点默认门控话题即为该独立干扰包络。
+ * 链路中断包络 `/agc/task/envelope_link_loss` 为**独立模型**（`behavioral_range_gate`：高度带 + 水平距离门），
+ **不**与捕获网弹道共源。本节点默认门控话题即为该独立链路中断包络。
  `envelope_max_age_s` 新鲜度门控沿用。
 
-触发：订阅 `/agc/task/jam_cmd`（`std_msgs/String`，取值 `RTL|LAND|HOLD|LOST|NONE`）。
-下游（`intruder_driver`）**只消费** `state_topic` 授权事件；`task_manager` 的 `INTERCEPT_CONFIRMED`
+触发：订阅 `/agc/task/link_loss_cmd`（`std_msgs/String`，取值 `RTL|LAND|HOLD|LOST|NONE`）。
+下游（`intruder_driver`）**只消费** `state_topic` 授权事件；`task_manager` 的 `CAPTURE_CONFIRMED`
 **只**由 `confirm_topic` 已确认事件驱动。
 """
 
@@ -60,23 +60,23 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from px4_msgs.msg import VehicleCommand, VehicleStatus
 from std_msgs.msg import Bool, String
 
-# 干扰方式 → 因子 + PX4 nav_state（NED；见 VehicleStatus.msg）。
+# 链路中断方式 → 因子 + PX4 nav_state（NED；见 VehicleStatus.msg）。
 # factor：`forced_mode`（发 SET_NAV_STATE 强制模式）/ `offboard_only`（仅断 Offboard，**不**发命令）。
 # nav_state 为 `None` 表示**不**发 `SET_NAV_STATE`（LOST 的后续行为由运行时锁定的
 # COM_OF_LOSS_T / COM_OBL_RC_ACT 解释，非 NAV_DLL_ACT）。
-JAM_MAP = {
+LINK_LOSS_MAP = {
     'RTL':  {'factor': 'forced_mode',   'nav_state': VehicleStatus.NAVIGATION_STATE_AUTO_RTL,
-             'reason': 'JAM_RTL'},       # 5
+             'reason': 'LINK_LOSS_RTL'},       # 5
     'LAND': {'factor': 'forced_mode',   'nav_state': VehicleStatus.NAVIGATION_STATE_AUTO_LAND,
-             'reason': 'JAM_LAND'},      # 18
+             'reason': 'LINK_LOSS_LAND'},      # 18
     'HOLD': {'factor': 'forced_mode',   'nav_state': VehicleStatus.NAVIGATION_STATE_AUTO_LOITER,
-             'reason': 'JAM_HOLD'},      # 4
+             'reason': 'LINK_LOSS_HOLD'},      # 4
     'LOST': {'factor': 'offboard_only', 'nav_state': None,
-             'reason': 'JAM_LOST'},      # 仅断 Offboard（**不**镜像强制 RTL）
+             'reason': 'LINK_LOSS_LOST'},      # 仅断 Offboard（**不**镜像强制 RTL）
 }
 
 # 正向确认集合：仅此集合可构成「已确认事件」。
-POSITIVE = ('JAM_RTL', 'JAM_LAND', 'JAM_HOLD', 'JAM_LOST')
+POSITIVE = ('LINK_LOSS_RTL', 'LINK_LOSS_LAND', 'LINK_LOSS_HOLD', 'LINK_LOSS_LOST')
 
 # VehicleStatus 新鲜度上限（s）：超过即视为「无当前状态反馈」（模式不可信）。
 _STATUS_STALE_S = 0.5
@@ -92,17 +92,17 @@ def _qos():
     return q
 
 
-class Jammer(Node):
+class LinkLossMonitor(Node):
     def __init__(self):
-        super().__init__('jammer')
+        super().__init__('link_loss_monitor')
         self.ns_ = self.declare_parameter('px4_ns', 'px4_1').value
-        self.cmd_topic_ = self.declare_parameter('cmd_topic', '/agc/task/jam_cmd').value
-        self.state_topic_ = self.declare_parameter('state_topic', '/agc/task/jam_state').value
-        # 作用包络（R8/9.3； 分离）：干扰门控改用**独立干扰作用包络**
-        # `/agc/task/envelope_jam`（由 capture_adjudicator 以独立模型计算并发布，与捕获包络
+        self.cmd_topic_ = self.declare_parameter('cmd_topic', '/agc/task/link_loss_cmd').value
+        self.state_topic_ = self.declare_parameter('state_topic', '/agc/task/link_loss_state').value
+        # 作用包络（R8/9.3； 分离）：链路中断门控改用**独立链路中断作用包络**
+        # `/agc/task/envelope_link_loss`（由 capture_adjudicator 以独立模型计算并发布，与捕获包络
         # `/agc/task/envelope_in` 分离，不再共源）。
         self.envelope_topic_ = self.declare_parameter(
-            'envelope_topic', '/agc/task/envelope_jam').value
+            'envelope_topic', '/agc/task/envelope_link_loss').value
         # 包络新鲜度上限（s）——最近该时长内收到「包络为真」才算有效；过期视同包络外
         self.envelope_max_age_s_ = float(
             self.declare_parameter('envelope_max_age_s', 0.5).value)
@@ -112,14 +112,14 @@ class Jammer(Node):
         self.vehicle_status_topic_ = self.declare_parameter(
             'vehicle_status_topic', f'/{self.ns_}/fmu/out/vehicle_status').value
         self.confirm_topic_ = self.declare_parameter(
-            'confirm_topic', '/agc/task/jam_confirm').value
+            'confirm_topic', '/agc/task/link_loss_confirm').value
         self.evidence_topic_ = self.declare_parameter(
-            'evidence_topic', '/agc/task/jam_evidence').value
+            'evidence_topic', '/agc/task/link_loss_evidence').value
         # 确认窗口（s）：发送后须在此时段内达到并持续目标模式，否则负例。
-        self.jam_confirm_window_s_ = float(
-            self.declare_parameter('jam_confirm_window_s', 3.0).value)
+        self.link_loss_confirm_window_s_ = float(
+            self.declare_parameter('link_loss_confirm_window_s', 3.0).value)
         # 持续时长（s）：目标模式须持续达到此值才确认。
-        self.jam_sustain_s_ = float(self.declare_parameter('jam_sustain_s', 1.0).value)
+        self.link_loss_sustain_s_ = float(self.declare_parameter('link_loss_sustain_s', 1.0).value)
         # `LOST`（仅断 Offboard，**不**发 SET_NAV_STATE）的**确认期望** nav_state。
         # 它 = 运行时锁定 `COM_OBL_RC_ACT` 的映射（默认 0 = Position → POSCTL = 2）；见
         # `src/agc_task/config/px4_failsafe_lock.yaml` 配置文件与 run 证据记录。
@@ -154,7 +154,7 @@ class Jammer(Node):
             VehicleStatus, self.vehicle_status_topic_, self._on_status, _qos())
         self.timer_ = self.create_timer(_TICK_S, self._tick)
         self.get_logger().info(
-            f'jammer ready: ns={self.ns_} cmd={self.cmd_topic_} '
+            f'link_loss_monitor ready: ns={self.ns_} cmd={self.cmd_topic_} '
             f'status={self.vehicle_status_topic_} confirm={self.confirm_topic_}')
 
     # ---- 输入 ----
@@ -179,20 +179,20 @@ class Jammer(Node):
         if not self.acked_:
             self.acked_ = True
             self._evidence(
-                f'JAM_ACK {self.pending_reason_} nav_state={self.nav_state_} '
+                f'LINK_LOSS_ACK {self.pending_reason_} nav_state={self.nav_state_} '
                 f'factor={self.pending_factor_}')
         if self.nav_state_ == self.target_nav_state_:
             self.reached_ = True
 
     def _on_cmd(self, m: String):
         key = m.data.strip().upper()
-        # 释放事件（非注入）：''/NONE/CLEAR **始终发出** JAM_NONE；取消待确认并出释放备注。
+        # 释放事件（非注入）：''/NONE/CLEAR **始终发出** LINK_LOSS_NONE；取消待确认并出释放备注。
         if key in ('', 'NONE', 'CLEAR'):
             self._cancel_window()
-            self.pub_state_.publish(String(data='JAM_NONE'))
-            self._evidence('JAM_RELEASE')
+            self.pub_state_.publish(String(data='LINK_LOSS_NONE'))
+            self._evidence('LINK_LOSS_RELEASE')
             return
-        if key not in JAM_MAP:
+        if key not in LINK_LOSS_MAP:
             self.get_logger().warn(f'unknown jam cmd "{m.data}"')
             return
         if not self._envelope_ok():
@@ -206,7 +206,7 @@ class Jammer(Node):
                     f'jam {key} ignored: engagement envelope stale/not ready '
                     f'(age={age:.3f}s > {self.envelope_max_age_s_}s)')
             return
-        spec = JAM_MAP[key]
+        spec = LINK_LOSS_MAP[key]
         factor = spec['factor']
         nav_state = spec['nav_state']
         reason = spec['reason']
@@ -239,7 +239,7 @@ class Jammer(Node):
         self.acked_ = False
         self.reached_ = False
         self.confirmed_ = False
-        self._evidence(f'JAM_SENT {reason} factor={factor}')
+        self._evidence(f'LINK_LOSS_SENT {reason} factor={factor}')
 
     def _cancel_window(self):
         self.target_nav_state_ = None
@@ -261,20 +261,20 @@ class Jammer(Node):
         if holding:
             if self.sustain_start_t_ is None:
                 self.sustain_start_t_ = now
-            elif now - self.sustain_start_t_ >= self.jam_sustain_s_:
+            elif now - self.sustain_start_t_ >= self.link_loss_sustain_s_:
                 self._confirm(now)
                 return
         else:
             self.sustain_start_t_ = None
         # 窗口到期 → 负例分类
-        if now - self.window_open_t_ >= self.jam_confirm_window_s_:
+        if now - self.window_open_t_ >= self.link_loss_confirm_window_s_:
             self._fail(now)
 
     def _confirm(self, now):
         hold = now - self.sustain_start_t_
         reason = self.pending_reason_
         factor = self.pending_factor_
-        self._evidence(f'JAM_CONFIRMED {reason} hold={hold:.2f} factor={factor}')
+        self._evidence(f'LINK_LOSS_CONFIRMED {reason} hold={hold:.2f} factor={factor}')
         self.pub_confirm_.publish(String(data=reason))
         self.get_logger().warn(f'confirmed {reason} (hold={hold:.2f}s, factor={factor})')
         self.confirmed_ = True
@@ -285,13 +285,13 @@ class Jammer(Node):
         factor = self.pending_factor_
         if not self.reached_:
             if not self.ever_status_:
-                tag = 'JAM_FAIL_TARGET_ABSENT'
+                tag = 'LINK_LOSS_FAIL_TARGET_ABSENT'
             elif self.last_status_rx_ is None or self.last_status_rx_ < self.window_open_t_:
-                tag = 'JAM_FAIL_NO_FEEDBACK'
+                tag = 'LINK_LOSS_FAIL_NO_FEEDBACK'
             else:
-                tag = 'JAM_FAIL_MODE_UNREACHED'
+                tag = 'LINK_LOSS_FAIL_MODE_UNREACHED'
         else:
-            tag = 'JAM_FAIL_NOT_SUSTAINED'
+            tag = 'LINK_LOSS_FAIL_NOT_SUSTAINED'
         self._evidence(f'{tag} {reason} factor={factor}')
         self.get_logger().warn(f'jam not confirmed: {tag} ({reason})')
         self._cancel_window()
@@ -315,7 +315,7 @@ class Jammer(Node):
 
 def main():
     rclpy.init()
-    node = Jammer()
+    node = LinkLossMonitor()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

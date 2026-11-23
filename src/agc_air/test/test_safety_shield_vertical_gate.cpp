@@ -22,6 +22,7 @@ constexpr double kTowerRadius = 5.0;
 constexpr double kTowerTop = 10.0;
 // 与地图同源的垂直净空 c_clear（yard / open_field / minimal 均为 0.5 m）。
 constexpr double kClearance = 0.5;
+
 }  // namespace
 
 class VerticalGateTest : public ::testing::Test
@@ -52,6 +53,16 @@ protected:
     if (with_target_params) {
       node_->declare_parameter("safety.vertical_clearance_m", kClearance);
     }
+  }
+
+  /// 显式声明并写 `safety.enabled`（执行开关）。`set_parameter` 要求参数已声明，
+  /// 而 `NodeParamReader` 对缺省键只返回值不声明——所以这里必须先 declare。
+  void set_enforce(bool v)
+  {
+    if (!node_->has_parameter("safety.enabled")) {
+      node_->declare_parameter("safety.enabled", true);
+    }
+    node_->set_parameter(rclcpp::Parameter("safety.enabled", v));
   }
 
   SafetyShield shield() const
@@ -236,4 +247,78 @@ TEST_F(VerticalGateTest, ReasonAttributesObstacleVsTarget)
   EXPECT_TRUE(tgt.modified);
   EXPECT_EQ(tgt.reason, "adjusted_target");
   EXPECT_EQ(tgt.rings_target, 1);
+}
+
+// ② 执行开关（`safety.enabled=false`）：判定全跑、参考不动。
+// 观察臂的价值就是"能看见风险但不干预"，所以圆盘集 / 不可行 / 归因必须与执行臂**逐字段相同**。
+TEST_F(VerticalGateTest, ObserveArmKeepsJudgementButNotTheCorrection)
+{
+  declare({kTowerTop});
+  SafetyShield s_enforce = shield();   // 默认 enabled=true
+  set_enforce(false);
+  SafetyShield s_observe = shield();
+
+  agc_control::Reference desired;
+  desired.pos = vec(0.0, 0.0, 12.0);
+  desired.vel = vec(0.5, 0.0, 0.0);
+  const auto pos = vec(0.0, 0.0, 5.0);   // 低于顶面 + 净空 ⇒ 塔盘生效
+  const auto zero = agc_control::Vector3::Zero();
+
+  const agc_air::SafetyResult a =
+    s_enforce.apply(desired, pos, zero, vec(0.0, 0.0, 0.0), false);
+  const agc_air::SafetyResult b =
+    s_observe.apply(desired, pos, zero, vec(0.0, 0.0, 0.0), false);
+
+  // 判定同：归因 / 不可行 / 圆盘诊断逐字段一致。
+  EXPECT_EQ(a.reason, b.reason);
+  EXPECT_EQ(a.action, b.action);
+  EXPECT_EQ(a.infeasible, b.infeasible);
+  EXPECT_EQ(a.rings_obstacles, b.rings_obstacles);
+  EXPECT_EQ(a.rings_gated_off, b.rings_gated_off);
+  EXPECT_EQ(a.rings_target, b.rings_target);
+  EXPECT_DOUBLE_EQ(a.gate_height_m, b.gate_height_m);
+
+  // 执行不同：执行臂改写参考；观察臂原样返回（含 vel/acc）。
+  EXPECT_TRUE(a.enforced);
+  EXPECT_TRUE(a.modified);
+  EXPECT_FALSE(b.enforced);
+  EXPECT_FALSE(b.modified);
+  EXPECT_DOUBLE_EQ(b.ref.pos.x(), desired.pos.x());
+  EXPECT_DOUBLE_EQ(b.ref.pos.y(), desired.pos.y());
+  EXPECT_DOUBLE_EQ(b.ref.vel.x(), desired.vel.x());
+}
+
+// 关闭时**不得**因为判定不可行而清零速度前馈——那仍是干预。
+TEST_F(VerticalGateTest, ObserveArmKeepsFeedforwardWhenJudgementInfeasible)
+{
+  declare({kTowerTop});
+  set_enforce(false);
+  const SafetyShield s = shield();
+
+  agc_control::Reference desired;
+  // 起点与终点都在塔盘**外**、但连线穿过塔盘 ⇒ 扫掠复检失败 ⇒ 显式不可行。
+  // （两端不成立时走的是"投影修正"分支，那里本来就不清前馈，测不出差异。）
+  desired.pos = vec(-10.0, 0.0, 5.0);
+  desired.vel = vec(0.8, 0.2, 0.0);
+  const auto r = s.apply(desired, vec(10.0, 0.0, 5.0),
+      agc_control::Vector3::Zero(), vec(0.0, 0.0, 0.0), false);
+  EXPECT_TRUE(r.infeasible) << "构造前提：应判定为不可行";
+  EXPECT_FALSE(r.enforced);
+  EXPECT_DOUBLE_EQ(r.ref.vel.x(), 0.8) << "观察臂不得清零速度前馈";
+  EXPECT_DOUBLE_EQ(r.ref.vel.y(), 0.2);
+}
+
+// 无生效约束时也要如实标 enforced（否则消费方分不清"没介入"和"没执行"）。
+TEST_F(VerticalGateTest, ObserveArmMarksEnforcedFalseEvenWhenClear)
+{
+  declare({kTowerTop});
+  set_enforce(false);
+  const SafetyShield s = shield();
+  agc_control::Reference desired;
+  desired.pos = vec(0.0, 0.0, 12.0);
+  const auto r = s.apply(desired, vec(0.0, 0.0, 12.0),
+      agc_control::Vector3::Zero(), vec(0.0, 0.0, 0.0), false);
+  EXPECT_EQ(r.reason, "clear");
+  EXPECT_FALSE(r.modified);
+  EXPECT_FALSE(r.enforced);
 }

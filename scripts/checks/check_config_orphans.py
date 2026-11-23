@@ -54,7 +54,7 @@ SKIP_PARTS = {'build', 'install', 'log', 'experiments', 'refs', 'reference',
 
 # 例外：确无文本引用的配置，逐条写理由。**新增条目必须写清"谁在用它"**。
 EXEMPT: dict[str, str] = {
-    'src/agc_rl/config/mission_fco_equivalence_draft.yaml': (
+    'src/agc_rl/config/mission_cco_equivalence_draft.yaml': (
         'P3 等价设计的**未评审草案**（文件内 `execution_authorized: false`），'
         '按 ADR-0021 该设计仍 `deferred`、须"先实现新记录器再预声明新设计"——'
         '故当前**无消费者是正确状态**，不是遗漏。'

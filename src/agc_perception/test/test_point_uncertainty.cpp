@@ -132,7 +132,7 @@ TEST(PointUncertainty, ViewCosineMatchesPinholeGeometry)
 
 TEST(PointUncertainty, PoseSigmaDoesNotEnterPerPointCovariance)
 {
-  // **位姿误差是帧级相关误差，不得进逐点协方差**（ADR-0042 补正）。
+  // **位姿误差是帧级相关误差，不得进逐点协方差**（ADR-0035 补正）。
   //
   // 为什么：它整帧同向，帧内点数再多也抵不掉，所以逐点门控拿它当判据
   // 会把画幅边缘的点**全部**拒掉 ——  11 m 力臂 × 0.02 rad = 0.22 m，

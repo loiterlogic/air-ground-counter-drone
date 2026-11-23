@@ -80,10 +80,10 @@ def flight_altitude_block(geometry):
 
 
 def net_params_for_altitude(target_cruise_m, base_cap):
-    """ADR-0007：按**目标巡航高度**反推网弹道参数（仅当基线弹道打不到时使用）。
+    """ADR-0007：按**目标巡航高度**反推捕获网弹道参数（仅当基线弹道打不到时使用）。
 
- 设计口径（与 `dynamic_fire_control.hpp` 的 `netPos` / `radius` 同一套物理）：
- * 抛射角固定 **85°**（近垂直 → 水平射程小，车可停在目标近旁开火）；
+ 设计口径（与 `capture_solver.hpp` 的 `netPos` / `radius` 同一套物理）：
+ * 抛射角固定 **85°**（近垂直 → 水平射程小，车可停在目标近旁释放）；
       * 初速取「解析顶点 = 目标高度 + 0.65 m」反解：`v0 = √(2g(h+0.65)) / sinθ`；
  * 飞行超时 = 落地时刻 `2·v0·sinθ/g` + 0.3 s（留一个结算周期余量）。
 
@@ -116,7 +116,7 @@ def apply_flight_altitude_params(merged, info):
 
  注入三处（其余高度键在 `apply_flight_altitude_air`）：
  1. `intruder_driver.cruise_alt_m`（+ 同值弃用别名 `alt_m`，否则别名冲突会让节点拒绝启动）；
- 2. `capture_adjudicator` 的网弹道参数 —— **仅当基线弹道打不到该高度**时派生
+ 2. `capture_adjudicator` 的捕获网弹道参数 —— **仅当基线弹道打不到该高度**时派生
  （`net_params_for_altitude`），否则逐值不变；
  3. `task_manager.air_hover_climb_m` —— 起飞完成判据必须跟着抬，否则「爬升量 ≥ 阈值」
  永远不成立，整链卡在 `air_hover_timeout`。
@@ -144,10 +144,10 @@ def apply_flight_altitude_params(merged, info):
         cap['net_v0_mps'] = derived_net['net_v0_mps']
         cap['net_angle_deg'] = derived_net['net_angle_deg']
         cap['net_flight_timeout_s'] = derived_net['net_flight_timeout_s']
-    # 干扰包络上限**只升不降**：抬目标后 2.0 m 的旧上限会让 jam 场景恒判包络外。
-    jam_max = float(cap.get('jam_envelope_max_alt_m', 2.0))
-    if fa['target_cruise_m'] > jam_max:
-        cap['jam_envelope_max_alt_m'] = round(fa['target_cruise_m'] + 0.5, 3)
+    # 链路中断包络上限**只升不降**：抬目标后 2.0 m 的旧上限会让 jam 场景恒判包络外。
+    link_loss_max = float(cap.get('link_loss_envelope_max_alt_m', 2.0))
+    if fa['target_cruise_m'] > link_loss_max:
+        cap['link_loss_envelope_max_alt_m'] = round(fa['target_cruise_m'] + 0.5, 3)
     fa['_net_derived'] = derived_net
     # 来源登记走 `info`（launch 自有 dict），**不**注入节点参数——否则多一个未声明参数会拒绝启动。
     # `cruise_altitude_block` 据此把 source 报成 `map`（ADR-0007 改变了 H0 的"必须来自场景"口径）。
