@@ -151,8 +151,10 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 | [`scripts/`](scripts/README.md#top-tools) | 长期工程工具（批量实验、证据归档、索引核对） |
 | [`scripts/checks/`](scripts/README.md#categories) | 验收核查（带退出码；多数需整链环境） |
 | [`docs/plan/`](docs/plan/README.md#plan-index) | **任务计划规则**：临时工作区，写完就删；结论归宿表见该文件 |
-| [`docs/adr/`](docs/adr/README.md#adr-index) | 决策记录（编号 / 标题 / 结论索引） |
+| [`docs/adr/`](docs/adr/README.md#adr-index) | 决策记录（编号 / 标题 / 结论索引）；**新裁定优先并进现有 ADR 的一节，能并就不新开页** |
 | [`docs/conventions/`](docs/conventions/) | 工程规范：包边界、目录命名、实验产物、排障速查 |
+
+> ADR 的数量随**主题**增长，不随裁定次数增长：被并入的页**整页删除**、编号留空不重用，宿主末尾记一行《标题》；门槛与写法见 [ADR-0050](docs/adr/0050-adr-self-contained-and-proposal-rights.md#top) (c)(g)。
 
 ## 冒烟测试
 
