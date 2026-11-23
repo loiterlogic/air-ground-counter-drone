@@ -2,7 +2,7 @@
 
 # ADR 写法（本仓库）
 
-ADR 放 `docs/adr/`，编号四位连续；索引由 `scripts/tools/adr_index.py` 从标题与 `Status` 生成，改完必须重跑 `--check`。规则本体见 [ADR-0050](../../../docs/adr/0050-adr-self-contained-and-proposal-rights.md#top)（ADR 怎么写）与 [ADR-0002](../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)（信息住哪、引用纪律）。
+ADR 放 `docs/adr/`，编号四位、**不复用**（并入/取代后留空，允许不连续）；索引由 `scripts/tools/adr_index.py` 从标题与 `Status` 生成，改完必须重跑 `--check`。规则本体见 [ADR-0050](../../../docs/adr/0050-adr-self-contained-and-proposal-rights.md#top)（ADR 怎么写）与 [ADR-0002](../../../docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)（信息住哪、引用纪律）。
 
 ## 一篇自足
 

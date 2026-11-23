@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 感知地图：表示、分层与未知空间策略
 
-> **结论**：障碍表示 = **足迹点 + log-odds 逐格累积**（不保留框层），`/agc/map` 输出**量化概率**（`-1`/`0`/`1–99`/`100`）；证据层 0.25 m、规划层 0.5 m 且整数倍，三层语义分开、规划层保守合并；未知区不可走，目标落未知区走**直连兜底**。
+> **结论**：障碍表示 = **足迹点 + log-odds 逐格累积**（不保留框层），`/agc/map` 输出**规划风险分档**（`-1`/`0`/`1–98`/`99`/`100`，不是概率）；证据层 0.25 m、规划层 0.5 m 且整数倍，三层语义分开、规划层保守合并；未知区不可走，目标落未知区走**直连兜底**。证据有生命周期（occupied 过期回 unknown、衰减停在 unknown），进入占有需跨帧确认与空间支持，深度一致性用 IQR 主判。
 
 ## Status
 
@@ -15,7 +15,7 @@ accepted（2026-11-09）
 
 ### (a) 障碍表示只显示栅格，不保留框层
 
-- RViz 直接显示 `/agc/map` 栅格：`agc_demo.rviz` 的 `Map` 设为 `Enabled: true`、Alpha 0.72（[ADR-0055](0055-rviz-visual-baseline-and-episode-cleanup.md#top)）；框层函数、`/agc/map/obstacles` 话题与配套渲染代码删除。
+- RViz 直接显示 `/agc/map` 栅格：`agc_demo.rviz` 的 `Map` 设为 `Enabled: true`、Alpha 0.72（[ADR-0021](0021-gui-headless-equivalence.md#rviz)）；框层函数、`/agc/map/obstacles` 话题与配套渲染代码删除。
 - **不保留**「只发不画」的僵尸话题，也不保留复活参数入口。
 - 理由：车用的是什么就看到什么；框层是表示误差，平滑只会让错的东西更稳定地错。
 
@@ -26,12 +26,24 @@ accepted（2026-11-09）
 - 栅格内容来自 `LogOddsGrid` 累积：`p_hit=0.70` / `p_miss=0.25` / `p_init=0.30` / `occupied_threshold=0.60` / `p_decay=0.48`。**单帧毛刺画不出来**（从 0.30 起步需约 2 次连续命中才跨过门限）。
 - `carveRay()`（Bresenham，2D 化）：对「相机地面投影 → 障碍落点」的射线途经格打**真实负证据**，**终点格不 carve**。这是「地图只增不减」的根因修复。
 
-### (c) `OccupancyGrid` 输出量化概率，不再三态
+### (c) `/agc/map` 输出**规划风险分档**，不是量化概率
 
-- `snapshot()` 输出：`-1 = unknown`、`0 = free`、`1–99 = 概率×100`、`100 = occupied`。
-- `data` 的语义本来就是「占据概率×100」，压成三态是对该消息的浪费；连续值让 RViz 直接显示梯度，也让消费者能按自己的阈值判「算不算障碍」。
-- 两个门限仍保留，但只用来**保证两端语义**：≥ `occupied_threshold` 饱和为 100、≤ `free_threshold` 为 0，其余量化到 1–99。
-- **不借用 Nav2 的 `lethal_cost_threshold`**：项目与 Nav2 解绑（[ADR-0003](0003-open-source-reference-absorption.md#top)），判据落在本仓自己的 `planning_policy.hpp`。
+`/agc/map` 的 `int8` 取值是「到障碍距离」的风险分档（同一话题、同一消息、同一几何）：
+
+| 值 | 语义 | 判据 |
+|---|---|---|
+| `-1` | 未知 | 该格从未被观测 |
+| `0` | 可通行 | 距离 > `inflation_radius_m` |
+| `1–98` | 有代价但可通行 | `robot_radius < d ≤ inflation_radius`，指数衰减（`risk_cost_scaling`） |
+| `99` | 车心进入即擦碰 | `0 < d ≤ robot_radius` |
+| `100` | 格内即占据 | 几何占据（逐点 ∪ 实例） |
+
+- **未知格短路成 `-1`**：距离场只对有占据的图有意义，把未观测区按距离判成 free 是对规划器的过度承诺。
+- **不借用 Nav2 的 0–252 代价域**：会同时破坏 RViz costmap 着色与 `planning_policy.hpp` 的 `classifyCell`；压进 `1–98` 让「有代价」仍落在既有的「非 0 非 100」区间。
+- **代价映射与 Nav2 `InflationLayer::computeCost` 同构**（指数衰减、以 inscribed 为平台边），但**不借用**它的 `cost_scaling_factor` 数值，本仓自己给 `risk_cost_scaling`。
+- **消费端必须关 `trinary_costmap`**（`agc_ground/config/costmap.yaml`：`trinary_costmap: false`、`lethal_cost_threshold: 100`）：Nav2 `StaticLayer::interpretValue` 在默认 `true` 下把 `1–99` 折成 free，不关它则安全膨胀**静默失效**且日志无异常。这与本小节是同一决策的两半。
+- **生效判据**：`/agc/map` 上五档全部出现（unknown / free / cost / inscribed / lethal），只编译进去不算生效。
+- **口径冲突已消除**：`1–98` 不表示「占据概率×100」；任何按概率读的新消费者都会读错，以本小节为准。
 
 ### (d) 屋顶带过滤：z 直方图剔除侧墙
 
@@ -169,7 +181,7 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 |---|---|---|---|
 | 几何占据率 | `[0,1]` | 评价 / 可视化 | 粗格内被占据子格的**比例**（分母固定 `factor²`） |
 | 感知置信度 | `[0,1]` | 生命周期 / 迟滞 | log-odds 概率（`LogOddsGrid::probAt`） |
-| 规划占据 | `{0,100}` | 只服务规划安全 | **max-pool**（任一子格确认占据 ⇒ 粗格占据）；风险分档另见 [ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) |
+| 规划占据 | `{0,100}` | 只服务规划安全 | **max-pool**（任一子格确认占据 ⇒ 粗格占据）；风险分档另见 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) |
 
 三者**不得互相冒充**。本仓选择**显式分 buffer**：0.5 m 下 1 格障碍的膨胀会吃掉整条通道，混在一个 buffer 里无法诊断。
 
@@ -182,7 +194,7 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - **未知高于自由**：只要还有子格没看过，就不能对规划器承诺「这格确认安全」。
 - **全自由才报 0**。
 
-`/agc/map` 的 `1–99` 是量化占据概率，消费者按自己的阈值判。与 Nav2 默认行为**有意不同**：Nav2 的 `trinary_costmap=true` 会把 `1–99` 折叠成可通行。**集成风险（已登记）**：任何 Nav2 消费者订阅本仓 `/agc/map` 时必须显式设 `trinary_costmap: false`。
+`/agc/map` 的 `1–98` 是**风险代价档**（见 (c)），不是占据概率；消费者按分档判。与 Nav2 默认行为**有意不同**：`trinary_costmap=true` 会把 `1–99` 折叠成可通行，故任何 Nav2 消费者订阅本仓 `/agc/map` 时必须显式设 `false`。
 
 ### (v) 膨胀按**米**，不按格
 
@@ -206,13 +218,53 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 
 - **几何重建**（对真值几何）：precision / recall / IoU / 双向边界距离（米）/ 实例中心误差；
 - **规划可用性**（规划层）：`missed_danger`（真值障碍被标成可通行——会撞）与 `over_blocked`（规划占据但离真值超过车半径——只是绕远）**分开报**；
-- **实例稳定性**：连通域中心位移（米）+ 集合 IoU。
+- **实例稳定性**：连通域中心位移（米）+ 集合 IoU；另有边界 Hausdorff 抖动、实例面积抖动。
+- **几何重建补充**：Hausdorff 距离（双向）、障碍中心误差、面积误差；**规划可用性补充**：是否碰撞（判 free 但真值是障碍）、安全间隙（最小 / p05，只统计非碰撞自由格——碰撞格距离必为 0，算进去会让最小间隙恒为 0）。**逐障碍配对用「质心最近」不用 IoU**：小障碍在 0.5 m 格上只有 1–3 格，边界一偏 IoU 就掉到 0，按 IoU 会大面积配对失败（表现为「全部漏检」）。规划成功率离线不可得（不跑规划器），**如实标注不伪造**。
 
 拿规划膨胀图去和几何真值算 precision/IoU，等于把「为规划安全而做的保守化」记成「感知画错了」。**既有六项判据（`GATES`）保持不动**：它们是预登记的，事后调整等于伪造结论；新增的三层指标**只做诊断、不参与 verdict**。
+
+### (y) 证据生命周期与支持门：occupied 会过期，衰减停在 unknown
+
+- **occupied 有生命周期**：`occupied_expire_s`（按实测帧率换算成帧）内连续没有**正向 hit** 就按 `p_decay` 分拍削弱，降到 `occupied_exit_threshold` 以下退出 occupied。用 `last_hit_frame_`（只记正向 hit），不用「射线穿过」刷新。**退出到 unknown，不到 free**：很久没再看到它 ≠ 看到它是空的；只有真实射线穿过才允许 free。
+- **时间衰减下限 = `unknown_floor_p`(0.22)，高于 `free_threshold`(0.20)**：epoch/遮挡/画幅边缘造成的「没看到」不携带信息，把它推到 free 等于把没看见当成确认空。`p_min`(0.12) 是旧下限，低于 free 门限，必须改。
+- **小障碍要空间支持**：`min_hit_points_per_cell`(3) —— 单格本帧至少 3 个独立足迹点才进 hit；`max_hit_z_spread_m`(1.5) —— 单格 z 极差超限即判「混了两种表面」（屋顶+侧墙、障碍+地面），整格不记 hit。用 z 不用 XY：单格 XY 散布被格宽限死（≤0.71 m），判不出东西。
+- **进入 occupied 要跨帧确认**：`min_hits_for_occupied`(2)，且计数挂在**地图帧**时钟（`beginMapFrame`/`mapFrameHitsAt`），不挂 10 Hz 感知帧 —— 否则「2 帧确认」在 2 Hz 地图上只有 0.2 s，语义随帧率漂移。
+- **遮挡体要够可信**：`occluder_min_confidence`（= `occupied_threshold`）以下的格不终止射线，只施加弱负证据（`p_decay`，不降到 free 以下）。
+- **标签↔深度错位要补偿**：按深度时刻与标签时刻的机体位移平移补偿（≤0.15 s）；查不到 odom 时**不补偿**并计数。残余不确定度 = 速度 × 时间残差，与补偿位移同源；**不确定度 ≥ 半格时本帧不给正证据**（阈值 `res/2`，不设参数）。
+- **深度一致性判据 = IQR 主判 + 多数点兜底**：`q3 − q1 ≤ 2·floor` ⇒ 一致；IQR 大时看落在 floor 内的点数是否过半。**不用 MAD 当主判据**：双峰数据下中位数落在两簇中间，`tol ∝ MAD` 会被自身撑到恒真。单格样本 `depth_sample_cap`(16)，满员按 2 的幂降采样；首格直接 `return` 会让每格恒少一个样本，必须避免。
+- **误覆盖诊断按距真值格距分档**（`perception_quality.py`，只诊断不判定）：`0–1 格` = 量化/边界，`1–3 格` = 投影/时间错位/形态外扩，`>3 格` = 错误投影/残影/carving。
+- **可回滚**：`occupied_expire_s: 0`、`min_hit_points_per_cell: 1`、`max_hit_z_spread_m: 0`、`min_hits_for_occupied: 1` 即退回本 ADR 旧口径；`unknown_floor_p` 无关闭值（它修的是语义错误）。
+- **已知语义漂移（如实登记）**：上述门槛的语义不变，但作用对象从 0.5 m 变成 0.25 m 证据格 —— 同一点数门槛覆盖的物理面积只有 1/4，**未按 0.25 m 重新标定**，不得据此声称已按新分辨率标定。`shape_jitter = 0` 已失去区分能力（地图由足迹点逐格累积，形状稳定 ≠ 足迹稳定）。
+
+### (z) 几何层点级元数据 + 实例层与逐点累积**取并集**
+
+- `ObstacleFootprintArray` 增两个与 `points` **等长的并行数组**：`string[] point_instance_id`（空串 = 未归属，与 `/agc/obstacles` 的 `obstacle_id` 同命名空间）、`uint8[] point_class`（`0` 未分类 / `1` 屋顶 / `2` 墙·侧墙 / `3` 边缘 / `4` 遮挡）。**不给点结构加字段**：24 B/点 × 10 Hz × 3–7 MB/s 的热路径数组不能被只有发布时才用的标签撑大；并行数组沿用 `kept` 的「同下标」纪律。
+- `point_class` 与 `kept` 用同一个 `z_cut`，但**兜底时不改类别**：立面为主时 `kept` 全置 1 只为不开洞，点的类别仍是「墙」——用一次兜底抹掉语义，评价就再也看不出「这批点不可信」。
+- **发布必须在跨帧关联之后**，否则点永远拿不到实例 id；`aggregateObbs` 必须显式输出每个 OBB 的连通域 label（它会跳过空段，OBB 下标 ≠ label，用下标猜会把 id 贴错且错得很安静）。
+- **实例层接入主链并与逐点累积取并集，不替换**：大建筑被画幅切碎时逐点累积天然跨帧合并（实例会分裂），1–3 格小障碍则靠实例的跨帧一致几何（逐点边界点在相邻格之间跳）。替换会让覆盖率崩，只有逐点则小障碍不稳。
+- 实例半径取质心的 **90% 分位**（不是最大值：一个错位点就能把 0.30 m 撑到 5 m）；中心不确定度用质心标准误 `σ/√n`，不用点的散布（散布大 ≠ 中心不确定）。**实例栅格化用按朝向的椭圆** `(u/hx)²+(v/hy)² ≤ 1`，不是外接圆：0.6×0.15 m 长条的外接圆面积是矩形的 **3.34 倍**，整图 occupied 会翻倍。椭圆仍偏保守（矩形外四角被多算），量级相当、方向安全。
+- `instance_confirm_hits` 等参数沿用 0.5 m 时代量级，**未按 0.25 m 证据层重新标定**（与 (y) 同一登记）。
+
+### (aa) 逐点不确定度、证据层发布、逐格元数据与可达率
+
+- **逐点位置协方差只含逐点随机项**：`ObstacleFootprintArray` 增四条与 `points` 等长的并行数组 `point_cov_xx` / `point_cov_xy` / `point_cov_yy` / `point_view_cos`（2×2 对称只需 3 个 float；不用 `PoseWithCovariance` 的 36 个 double）。由**唯一一个纯函数** `pointCovariance()` 给出，输入与 `pixelDepthToWorld()` 同一组量，避免「算点」与「算多准」分裂成两套几何：深度轴向 `σ_d·(|r|/d)` 沿射线、像素落位 `σ_px·d/f` 沿相机 u/v 轴。
+- **位姿误差不进逐点协方差**：位置与偏航是**帧级相关**误差（整帧同向平移/旋转），逐点门控只会让每格都被拒（实测「唯一命中」恒 0 而 occupied 仍上千格，自相矛盾）；它们由批次级 `framePoseSigma()` 承担——相关误差只能靠跨帧抵消。
+- **门控**：格的**最大**逐点主方向 1σ 超过 `sigma_reject_ratio`(0.5) × **证据层格宽**时本帧该格不进 hit。取最大不取平均（一个糊点就否定整格）；按格宽不按固定米数（「可能落到隔壁格」由格宽定义）。发布端不给协方差时 `frameSigmaMax = -1`、**不拦**（加字段不得静默改变旧行为）。
+- **观测时间与视角是批次级**：一帧正下视是一次曝光，逐点存时间戳纯浪费；增 `depth_time_offset_s` 与 `observer_origin`，逐点时刻由 `header.stamp` 承载，视角质量由 `point_view_cos`（射线与水平面法向夹角余弦）承载——起作用的只有入射角。
+- **证据层可任意整数倍派生并对外发布**：`factor = res / perception_resolution`，1/2/3/4/5/7 全部成立；**非整数倍拒绝启动**（半格错位随坐标漂移）。新增 `/agc/map/evidence`（几何层裸 log-odds 四态）：「看到多少」与 `/agc/map` 的「能不能走」互不替代，评价器必须在证据层量几何精度。
+- **逐格元数据用独立消息** `PerceptionCellMeta` → `/agc/map/cell_meta`：五元组装不进 `data` 的一个 int8。五字段 = `occupancy_ratio`（被占多少）/ `confidence`（判断多可靠，与占据率正交）/ `last_seen_s`（时间，不是帧号）/ `source_instance_id`（稳定 id）/ `fully_visible`（「没看过」vs「看不清」）。`fully_visible` 只标非画幅边缘带的射线，**每帧清空**（否则退化成「曾经看过」）。实例格必须同时记录自身置信度，发布时与逐点置信度**取较大者**（不相加——同一量的两条路径）。
+- **实例轨迹历史有界、只读、不参与栅格化**：每点存 `(t,x,y)`，只增尾丢头；**不预测**（小障碍运动学未知，外推是编的）；历史只回答「动了多少」；路径长度**逐段累加**（来回抖动首尾距离为 0）；时刻由调用方注入，未注入则不记录。
+- **实例 `visible` 与 `alive` 正交**：`alive && !visible` = 暂时被遮挡/出画幅，实例仍在（靠几何模型撑着），不得撤销地图上的障碍。
+- **栅格可达率是真搜索**：`astar_grid()` 在风险图上 8 邻域 A*，`0` 可通行、`1..99` 可通行但代价高、`>=100` 不可通行、`-1` 在 `allow_unknown=False` 时不可通行（未知默认不可走，放行会让成功率虚高）。不做端点就近脱困（那是替规划器作弊）、预算用尽即失败。字段名是 `reachability`，打印必须带「**不含动力学**：只答图上通不通」；**不能用「碰撞格 = 0」冒充**（碰撞格为 0 不代表存在通路）。
+- **稳定性主判据**（预登记在取数之前冻结）：`boundary_jitter_p90 ≤ 0.50 m`、`instance_drift_p50 ≤ 0.15 m` 进 verdict；`set_iou_p50 ≥ 0.85` 仅诊断（集合口径会把边界翻滚放大，与实例口径结论相反）；配对一律按**实例 id**、取中位。分位数选择见 [ADR-0022](0022-research-propositions-and-decision-rule.md#stability-p50) (n)。
 
 ## 不做什么
 
 - **不**做物体级跟踪 / 多目标数据关联的语义升级。
+- **不**把「没看到」当 free（弱衰减一律停在 unknown）；occupied 过期不直接降 free。
+- **不**给 `ComponentPoint` 加点级 `label`/`class` 字段（热路径成本 + 搬点风险），用并行数组。
+- **不**用 OBB 下标猜连通域 label，**不**让实例层替换逐点累积，**不**用实例半径最大值。
+- **不**让 `/agc/map` 保持裸占据另发风险图话题（第二个真相来源），**不**用 Nav2 0–252 代价域，**不**保留 `trinary_costmap: true`。
 - **不**引入 Nav2 的私有参数作为判据来源。
 - **不**做「感知失效回退静态先验」的第二条路：丢包 / 遮挡时地图开洞是**已登记边界**。
 - **不**承诺「墙与屋顶能被完全分离」（见 (d) 方法边界）。
@@ -238,7 +290,7 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 
 ### 已知缺口（如实登记，不得当成已达标）
 
-- **稳定性 p99 未达标**（判据 ≤50，仅作**诊断**、不进 verdict）：离线闸门在补齐「射线遇 occupied 即停」的保真度修正后为 54，剩余差距来自饱和段缓慢爬升（新进入画幅的障碍）——**不得**据此放宽阈值。稳定性主判据是 [ADR-0042](0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top) 的三条空间量（`set_iou_p50` / `boundary_jitter_p90_m` / `instance_drift_p50_m`），与 p99 不是同一把尺子。
+- **稳定性 p99 未达标**（判据 ≤50，仅作**诊断**、不进 verdict）：离线闸门在补齐「射线遇 occupied 即停」的保真度修正后为 54，剩余差距来自饱和段缓慢爬升（新进入画幅的障碍）——**不得**据此放宽阈值。稳定性主判据是 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 的三条空间量（`set_iou_p50` / `boundary_jitter_p90_m` / `instance_drift_p50_m`），与 p99 不是同一把尺子。
 - **误覆盖率：已换口径，判据通过**（判据 ≤0.35）。真值栅格化改用**格与形状相交**（2026-11-19 用户裁定），与地图侧「点落在格内即命中」对齐——两侧回答同一个问题「这个格里有没有障碍」。`sparse_map` 真值格 647 → 943（+45.7%），实测误覆盖率 **0.269**、覆盖率 **0.672**、IoU **0.538**，三项均过。
   - 为什么必须换：旧口径「格中心在形状内」会漏掉小障碍的边缘格，使地图侧**正确**标出的格被判成误覆盖。用户观察与裁定依据是「那张图确实太密集」——`sparse_map` 是密集小障碍布局，口径差异被放大到不可忽略。
   - 相切不算相交（容差 `1e-9`）：恰好贴边时重叠面积为 0，算命中会让 0.5 m 的障碍凭空占 9 格。
@@ -267,4 +319,8 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - 规划契约与地图签名口径：[ADR-0013](0013-ground-planning-path-contract.md#top)
 - nadir 相机能力与挂载：见本篇 (r)
 - 证据层分辨率与规划层派生：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers)
-- 证据生命周期与支持门：[ADR-0039](0039-occupied-evidence-lifecycle-and-support-gates.md#top)
+- 证据生命周期与支持门：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
+- 并入：《机载正下视（nadir）相机能力》
+- 并入：《占据证据的生命周期、空间支持与遮挡置信度》
+- 并入：《几何层元数据、障碍实例层与规划风险图》
+- 并入：《逐点不确定度、任意分辨率派生、逐格元数据与栅格可达率》

@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 启动就绪门：以可观测判据替代固定秒数
 
-> **结论**：启动依赖只允许由可观测事实承载，固定秒数只作上界或可选下限；实体创建是事务、PX4 由事件链启动、复位失败有界重试。
+> **结论**：启动依赖只允许由可观测事实承载，固定秒数只作上界或可选下限；实体创建是事务、PX4 由事件链启动、复位失败有界重试。生命周期可重建（configure 幂等、cleanup 释放、shutdown / error 完整清理），bond 失联双向可判，控制权只在悬停后移交。
 
 ## Status
 
@@ -166,6 +166,19 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 
 两者都**成功与失败都发布**（只发 true 会让下游永远等不到结论）。
 
+<a id="lifecycle-rebuild"></a>
+### (i) 生命周期可重建：幂等、bond 失联与失败语义
+
+- **可重建拓扑**：基类提供 `declare_param_idempotent<T>(name, default)`（`has_parameter` 先判，已声明则直接读取）；被管空中节点 `px4_adapter` / `takeoff_controller` / `trajectory_tracker` / `standoff_follower` 与 `OffboardInterface` 一律改用。`cleanup` 释放全部资源（订阅 / 发布器 / 定时器 / 服务 reset），`configure→activate→deactivate→cleanup→configure` 可重复，第二轮不抛重复参数异常。rclcpp **静态类型参数不可 `undeclare`**，幂等只由 `has_parameter` 守卫，不靠注销。
+- **完整清理**：基类 `on_shutdown_impl` / `on_error_impl` 默认复用 cleanup 语义，`final` 转发 `on_shutdown` / `on_error`：停看门狗 → 运行清理 → `destroyBond`；`on_error` 返回 SUCCESS → 状态回 **UNCONFIGURED**（保留可恢复性）。`deactivate / cleanup / shutdown / error` 时停止产出控制数据，**不**残留有效 setpoint。
+- **bond 拓扑（故意偏离 `nav2_util` 一处）**：`bond::Bond("bond", get_name, shared_from_this)` + `setHeartbeatPeriod(bond_heartbeat_period)` + `setHeartbeatTimeout(4.0)`；节点侧**不**置 `bond_disable_heartbeat_timeout`（保留节点侧心跳超时，使节点能检出 manager 失联），launch `bond_timeout` 由 `0.0` 改为 **5.0**；manager 5 s / 节点心跳 0.1 s 不动。manager 检出节点死亡 → 硬复位；节点检出 manager 死亡 → 失效停机回 UNCONFIGURED。
+- **失效判据**：`on_activate` 建 **250 ms** 看门狗轮询 `bond_->isBroken`；**仅当 bond 曾建立**（`on_formed` 置位）后断开才触发 `on_bond_broken`（默认真实 `deactivate→cleanup`、停发 setpoint）；从未建立（无 manager 的 standalone / 既有台架）**不**误停。bond 改在 `on_activate` 建立（与 manager 的 activate 侧 bond 同拍），`on_configure` 不再建。
+- **启动 prewarm**：`air_lifecycle_prewarm.py` 对四个被管节点各调一次 `/<node>/get_state`（3 次重试，容忍首次发现超时），**只预热、不改状态**；失败打印 `[prewarm] ... unavailable/timed out`。它只是可选性能优化，正确性由 (e) 的真实信号承载。
+- **控制权交接**：`takeoff_controller` 是**唯一**发 ARM / Offboard-mode 的节点；`task_manager` 在 `reset_phase` 后等「起飞完成（悬停）」再调 `/agc/air/release_control`。悬停判据 = `/agc/air/odom` 世界 ENU z 相对起飞前最小 z（本次起飞前实测）的爬升量 ≥ `air_hover_climb_m`（默认 **2.3**；对齐 `air.yaml` 的 `takeoff_altitude_m=2.5` / `hover_tolerance_m=0.25`），`air_hover_timeout_s`（默认 **45.0**）超时如实拒绝 start（`INFRA_FAILURE`）；悬停约在 start 后 10–14 s，提前 release 会停其 tick → **永不 arm**，或以近地高度为基准不再爬升。参数 `release_service` / `air_odom_topic` / `air_hover_climb_m` / `air_hover_timeout_s` 单一来源 `base.yaml`；`release_control` 每进程一次（`released_` 锁存）→ 每次 launch 单 episode，多 episode 需重启 launch。
+- **姿态字段序**：`VehicleOdometry.q` 为 `float32[4]` Hamilton `[w,x,y,z]`（`q[0]=w`）；实测按此解析 ENU 偏航 **32.7°**（PX4 `vehicle_attitude` 31.9°、被令偏航 32.7°、目标方位约 33°），按 `[x,y,z,w]` 得 **89.5°**（错约 58°）。`px4AttitudeToEnu` 按 `w=q[0]` 解析（它是 `/agc/air/odom` 姿态的唯一归一化入口，依赖该姿态 / 机体速度的结论须复核）；单测 identity 字面 `{0,0,0,1}` 改 `{1,0,0,0}`，回归用例 `AttitudeFieldOrderIsPx4HamiltonWxyz`（58.1° NED → 31.9° ENU，容差 1e-3°）拦字段序回退。修后因果链：相位复位 → 悬停 → `release_control` → tracker 接管 → `start OK`（`TRACKING_SUCCESS`、`visibility_rate=0.982`；错解析时约 1.4% → `TIMEOUT`）。
+- **被否 / 未实现**：`undeclare_parameter` 做 cleanup；节点侧关心跳超时（manager 死则静默继续）；固定延时启动 manager / 自写 manager / 关 bond / 延长超时；`takeoff_controller` 自动释放；按「差角补偿」修姿态或只在 `air_perception` 内修。`bond_respawn` 未启用、实机独立急停不在范围；感知 v2（站距上限约 11.5 m 或量程 16 m 二选一）另立决策；`range_max_m=30.0` 由相机能力反算（物理上限 112.9 m：640×480 / hfov 1.74 rad → 367.8 px/rad，高亮球 1.2 m，`min_area_px=12`），`rmax` 占比偏高是真问题。
+- **代码**：`src/agc_air/include/agc_air/lifecycle_node_base.hpp`、`agc_lifecycle_node.hpp`；`src/agc_air/src/px4_adapter.cpp`、`test/test_attitude_field_order.cpp`；`src/agc_air/launch/air_lifecycle_prewarm.py`；`src/agc_task/src/task_manager.cpp`、`src/agc_task/config/base.yaml`。
+
 ## 代码位置
 
 - 就绪门脚本：`src/agc_sim/scripts/startup_gate.py`（判据 `entity:` / `gzservice:` / `graph-stable:` / ...）
@@ -217,3 +230,4 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
   来**提前**报出"卡在哪一段"，但那是呈现层改造，不在本次范围。
 
 - 外部对照：成熟 ROS 2 栈（Nav2 `nav2_lifecycle_manager`、`crazyswarm2`）都用 `wait_for_service` + 状态查询承载「是否就绪」，而不是固定 sleep；本仓 `lifecycle_manager_air` 沿用该范式，本篇补上的是**它之前**那一段。
+- 并入：《生命周期可重建与启动健壮性》

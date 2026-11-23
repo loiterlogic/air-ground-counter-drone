@@ -12,7 +12,7 @@ accepted（2026-11-02）
 三个相互咬合的缺口把「一回合」变成不可判定的东西：
 
 - **起始门禁竞态**：起始服务在单线程回调内阻塞等待复位，等待期间自身的订阅**停止更新**，于是「reset 后再校验」实际读的是阻塞前缓存；且数据无年龄、时钟仅判 `now > 0`。
-- **复位非事务**：复位只有两次非原子写位姿，目标写失败会留下「车已移动、目标未复位」的中间态；可复位态集合漏掉成功拦截终态；启动定时器绕过门控。
+- **复位非事务**：复位只有两次非原子写位姿，目标写失败会留下「车已移动、目标未复位」的中间态；可复位态集合漏掉成功捕获终态；启动定时器绕过门控。
 - **命令非幂等**：start 无允许态检查（active 期间重入会先复位再无条件置失败）、abort 无条件覆写终态、终态不记归属 episode、调用结果把「超时」与「失败」混为一谈。
 
 此外入侵者按**首帧里程计**起算运动（起点依赖启动快慢、多回合累积偏差），capture 场景里「跟踪里程碑先锁存终态、交火窗口被提前关闭」。本篇一并收敛。
@@ -63,17 +63,17 @@ start 成功路径清锁存；reset 前记当前 epoch，reset 成功后**有界
 
 ### (l) 入侵者 episode 起点协议
 - **预热独立于 episode 计时**：启动即记预热起点，达到预热时长才请求 ARM，armed 且不在 offboard 时请求切 offboard（带重试）。预热时间**不进入**轨迹参数——它属链路就绪，不是任务推进。
-- **epoch 订阅**：订阅复位 epoch（transient_local）。值变化即新 episode：重锚原点（下一条里程计起算）、清起始时刻、解除 armed / jammed / terminated 状态。
+- **epoch 订阅**：订阅复位 epoch（transient_local）。值变化即新 episode：重锚原点（下一条里程计起算）、清起始时刻、解除 armed / link_lost / terminated 状态。
 - **起点协议**：起始位姿 = 轨迹在 t=0 的参考；未进入 episode 时 setpoint **恒定**悬停、**不推进**；位置与速度同时满足阈值并持续一段时长才置起始时刻。切换瞬间 t ≈ 0，与起始位姿连续、无跳跃。
 - **轨迹**：`static` 保持原点；`linear` 沿 +y 匀速；`maneuver` 走圆周，**t=0 落在圆周定义点**（与场景登记一致）；高度 = 原点高度 − 相对高度。
 - **运行区边界**：setpoint 水平距原点超过半径时**夹持到边界点**并置终止标志，此后时间继续但 setpoint 停在边界（**不外推**）；起始位姿同样受夹持。
-- **CLEAR 重基准**：从 jammed 恢复到 false 且起始时刻已定时，把暂停时长加回起始时刻，参考从**干扰发生时刻**连续续上（不跳变）。jammed 期间停发 Offboard 流触发失效保护的语义不变。干扰命令的来源见 [ADR-0015](0015-jam-authorization-and-confirmation.md#top)。
+- **CLEAR 重基准**：从 link_lost 恢复到 false 且起始时刻已定时，把暂停时长加回起始时刻，参考从**链路中断发生时刻**连续续上（不跳变）。link_lost 期间停发 Offboard 流触发失效保护的语义不变。链路中断命令的来源见 [ADR-0015](0015-link-loss-authorization-and-confirmation.md#top)。
 - **参数**（单一注入，节点不得覆写）：命名空间 / 目标系统号 / 运动模式 / 高度 / 速度 / 半径 / 频率 / ARM 重试 / 起点容差与速度阈值 / 起始驻留时长 / 运行区半径；场景层只覆盖运动模式 / 速度 / 半径。
 
 ### (m) capture 场景：跟踪里程碑不再等价终态
 capture 场景里里程碑若先锁存终态，状态即离开接近态、交火窗口关闭，捕获永不发生（里程碑总是赢）。
 
-新增**单一注入**参数 `tracking_milestone_is_terminal`：缺省 `true`（既有行为完全不变）；置 `false` 时里程碑仍置标志位并随状态话题正常发布（**指标口径不变**）但**不**进终态，FSM 留在接近态，结局交由捕获裁决器（拦截终态）或时限超时（超时一律失败）。仅需要捕获的场景在场景层覆盖为 `false`；同时关闭里程碑终态而授权又未开启的场景会注定超时，已显式登记为待办。不改驻留时长 / 跟踪距离 / 时限 / 网弹道 / 火控门限，也不改场景期望终态（**不**用「改期望」迁就实现）。
+新增**单一注入**参数 `tracking_milestone_is_terminal`：缺省 `true`（既有行为完全不变）；置 `false` 时里程碑仍置标志位并随状态话题正常发布（**指标口径不变**）但**不**进终态，FSM 留在接近态，结局交由捕获裁决器（捕获终态）或时限超时（超时一律失败）。仅需要捕获的场景在场景层覆盖为 `false`；同时关闭里程碑终态而授权又未开启的场景会注定超时，已显式登记为待办。不改驻留时长 / 跟踪距离 / 时限 / 捕获网弹道 / 捕获门限，也不改场景期望终态（**不**用「改期望」迁就实现）。
 
 ### (n) 任务门控与场景复位
 
@@ -86,12 +86,12 @@ capture 场景里里程碑若先锁存终态，状态即离开接近态、交火
 
 <a id="terminal-semantics"></a>
 
-- 阶段划分：**阶段 A = 跟踪**；**阶段 B = 拦截**。
-- 地面任务**跟踪**终态统一为 `TRACKING_SUCCESS`（"抵近并持续跟踪"）；**不得**表述为"拦截完成"。
-- **拦截达成**终态为 **`INTERCEPT_CONFIRMED`**（阶段 B 启用，见
-  [ADR-0011](0011-interception-and-fire-control.md#top)），由 `reason_code` 区分方式：
-  物理捕获 `CAPTURE_NET`（[ADR-0011](0011-interception-and-fire-control.md#top)）/
-  行为级干扰 `JAM_RTL|JAM_LAND|JAM_HOLD|JAM_LOST`；**不新增消息枚举**
+- 阶段划分：**阶段 A = 跟踪**；**阶段 B = 捕获**。
+- 地面任务**跟踪**终态统一为 `TRACKING_SUCCESS`（"抵近并持续跟踪"）；**不得**表述为"捕获达成"。
+- **捕获达成**终态为 **`CAPTURE_CONFIRMED`**（阶段 B 启用，见
+  [ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)），由 `reason_code` 区分方式：
+  物理捕获 `CAPTURE_NET`（[ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)）/
+  行为级链路中断 `LINK_LOSS_RTL|LINK_LOSS_LAND|LINK_LOSS_HOLD|LINK_LOSS_LOST`；**不新增消息枚举**
   （消息字段 / 顺序不得变更，见 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#messages)）。
 - 失败 / 中止终态：`MISSION_FAILED`（超时 / 未达成）、`ABORTED`（外部中止）、
   `INFRA_FAILURE`（门禁失败）。
@@ -113,7 +113,7 @@ capture 场景里里程碑若先锁存终态，状态即离开接近态、交火
 - **用 `/agc/task/state` 相位变化当 episode 信号** —— 被否：相位不是「复位完成」的权威时刻。
 - **`maneuver` 从原点起跳渐进到圆周 / 越界后继续外推** —— 被否：前者使 t=0 与场景登记不符，
   后者越出实验口径边界。
-- **把 s08 的 `expected_terminal` 改成 `TRACKING_SUCCESS` / 放宽交战包络** —— 被否：前者把捕获场景
+- **把 s08 的 `expected_terminal` 改成 `TRACKING_SUCCESS` / 放宽捕获包络** —— 被否：前者把捕获场景
   降级成跟踪场景，后者改变任务难度。
 - **无条件取消里程碑终态（不加参数）** —— 被否：会改变所有跟踪类场景的既有行为，破坏历史证据可比性。
 
@@ -124,22 +124,22 @@ capture 场景里里程碑若先锁存终态，状态即离开接近态、交火
 - **代价 / 限制**：capture 场景 episode 时长从 ~16 s 变为 ~28 s 或至 `t_max` ⇒ 固定观测窗口内的行为
   随之改变，**本改动前后的 P1 数值不可混用**；语义改变前产生的旧判定保留原样，只标注其口径已被取代。
 - **验证**：起始门禁（epoch + 年龄 + 时钟进展）有专项核查；幂等 / 锁存 / 慢应答由台架用例覆盖；capture 场景恢复登记语义有整链证据。
-- **回归防线**：配置断言 `capture_authorized_requires_nonterminal_milestone`（授权射击 ⇒ 必须关闭里程碑终态，自相矛盾即**拒绝运行**）+ 全场景静态扫描（已接入 `coltest`，红-绿验证）。
+- **回归防线**：配置断言 `capture_authorized_requires_nonterminal_milestone`（授权释放 ⇒ 必须关闭里程碑终态，自相矛盾即**拒绝运行**）+ 全场景静态扫描（已接入 `coltest`，红-绿验证）。
 - **风险标注**：入侵者闭环跃迁以**已观测 setpoint 流**验证（台架飞控无真实机体动力学）；真实飞控 Offboard 下从起点稳定到接管的行为需整链对拍。
 
 ## 代码位置
 
 - 任务状态机：`src/agc_task/src/task_manager.cpp`（`enterTerminal` / 服务回调组 / 门禁）
-- 复位事务：`src/agc_task/src/scenario_reset.cpp`（[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)）
+- 复位事务：`src/agc_task/src/scenario_reset.cpp`（[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)）
 - 入侵者起点协议：`src/agc_task/src/intruder_driver.cpp`
 - 参数：`src/agc_task/config/base.yaml`（单一注入）、`src/agc_task/config/scenarios.yaml`（场景层覆盖）
 - 状态与门控话题：`/agc/task/state`、`/agc/task/episode`、`/agc/scenario/reset_epoch`、`/agc/scenario/car_start`
 
 ## 参考
-- [ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（出生净空与场景复位事务）
-- [ADR-0011](0011-interception-and-fire-control.md#top)（拦截口径与火控：交火窗口）
-- [ADR-0015](0015-jam-authorization-and-confirmation.md#top)（干扰授权与真实确认）
+- [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（出生净空与场景复位事务）
+- [ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)（捕获口径与解算：交火窗口）
+- [ADR-0015](0015-link-loss-authorization-and-confirmation.md#top)（链路中断授权与真实确认）
 - [ADR-0016](0016-episode-window-and-sample-validity.md#top)（episode 窗口与有效样本掩码）
-- [ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算口径与时钟源）
-- [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期可重建与启动健壮性）
+- [ADR-0016](0016-episode-window-and-sample-validity.md#time-budgets)（时间预算口径与时钟源）
+- [ADR-0038](0038-startup-readiness-gates.md#lifecycle-rebuild)（生命周期可重建与启动健壮性）
 - [ADR-0022](0022-research-propositions-and-decision-rule.md#top)（裁定记录与出口闭合）

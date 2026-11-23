@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 开源参照项目：学习矩阵与边界
 
-> **结论**：方法论来源改为外部只读开源项目（Fast-Planner / GCOPTER / RACER / aerial-autonomy-stack / crazyswarm2 / PANTHER / Composite CBF / MRS 多机检测与拦截 / OpenUxAS；FAPP 单列为长远计划），按能力域吸收；**只学方法与结构，不复制代码 / 资产、不引入运行时依赖**；Nav2 不再是范式来源，既有 nav2 组件只保留为离线基线与生命周期工具。
+> **结论**：方法论来源改为外部只读开源项目（Fast-Planner / GCOPTER / RACER / aerial-autonomy-stack / crazyswarm2 / PANTHER / Composite CBF / MRS 多机检测与捕获 / OpenUxAS；FAPP 单列为长远计划），按能力域吸收；**只学方法与结构，不复制代码 / 资产、不引入运行时依赖**；Nav2 不再是范式来源，既有 nav2 组件只保留为离线基线与生命周期工具。
 
 ## Status
 
@@ -27,7 +27,7 @@ Nav2 不再是范式来源：它解决的是**通用 ROS 2 导航集成**，不�
 | **PANTHER** | 动态环境感知约束轨迹规划（T-RO 2022） | 动态障碍预测、视场与模糊代价、滚动时域重规划 |
 | **FAPP** | 动态杂乱环境的快速感知与规划（T-RO 2024） | **长远计划**：动静分离、动态障碍感知与规划耦合 |
 | **Composite CBF** | 复合控制屏障函数安全过滤（2025；首页未标注会议，会议名待核） | 安全过滤、最小干预、碰撞不变性 |
-| **MRS 多机检测与拦截** | 多机检测与目标消除系统（ICRA 2021） | 检测 / 估计 / 跟踪 / 拦截链路、多目标分配 |
+| **MRS 多机检测与捕获** | 多机检测与目标消除系统（ICRA 2021） | 检测 / 估计 / 跟踪 / 捕获链路、多目标分配 |
 | **OpenUxAS** | 任务级多平台协同决策框架 | 任务分解、能力建模、任务分配 |
 
 > 项目名只用于说明学习对象；**不写外部路径、不写链接、不把外部目录当本仓依赖**。RACER 仓库无 LICENSE，任何代码都不得复制；GPL 项目只学思想，不复制实现。
@@ -36,11 +36,11 @@ Nav2 不再是范式来源：它解决的是**通用 ROS 2 导航集成**，不�
 
 | 能力域 | 参照 | 吸收什么 | 落点 |
 |---|---|---|---|
-| 仿真与平台 | aerial-autonomy-stack、crazyswarm2 | ROS 2 Jazzy + Gazebo Harmonic 工程、faster-than-real-time、多实例、启动 / 生命周期 | [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)、[ADR-0038](0038-startup-readiness-gates.md#top) |
+| 仿真与平台 | aerial-autonomy-stack、crazyswarm2 | ROS 2 Jazzy + Gazebo Harmonic 工程、faster-than-real-time、多实例、启动 / 生命周期 | [ADR-0038](0038-startup-readiness-gates.md#lifecycle-rebuild)（启动 / 生命周期） |
 | 路径搜索与轨迹优化 | Fast-Planner、GCOPTER | B-spline / MINCO 轨迹表示、拓扑路径、滚动时域重规划 | [ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top) |
-| 动态环境与目标 | PANTHER；FAPP（长远） | 动态障碍预测、视场 / 模糊代价、动静分离与规划耦合 | [ADR-0031](0031-target-motion-and-speed-regime.md#top)、[ADR-0011](0011-interception-and-fire-control.md#top) |
+| 动态环境与目标 | PANTHER；FAPP（长远） | 动态障碍预测、视场 / 模糊代价、动静分离与规划耦合 | [ADR-0031](0031-target-motion-and-speed-regime.md#top)、[ADR-0011](0011-capture-protocol-and-net-ballistics.md#top) |
 | 安全过滤 | Composite CBF | 安全集、最小干预、QP 过滤 | [ADR-0045](0045-ground-safety-layer-self-owned.md#top) |
-| 目标跟踪与拦截 | MRS 多机检测与拦截 | 检测 → 估计 → 跟踪 → 拦截链路、多目标分配 | [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)、[ADR-0011](0011-interception-and-fire-control.md#top) |
+| 目标跟踪与捕获 | MRS 多机检测与捕获 | 检测 → 估计 → 跟踪 → 捕获链路、多目标分配 | [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)、[ADR-0011](0011-capture-protocol-and-net-ballistics.md#top) |
 | 多机协同与任务 | RACER、OpenUxAS | 去中心化协同、通信受限协调、任务分解与能力建模 | [ADR-0001](0001-project-positioning-and-execution-scope.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top) |
 | 地图与感知 | Fast-Planner（map generator） | 栅格 / 随机地图生成范式、传感器假设 | [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)、[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) |
 | 工程与验证 | aerial-autonomy-stack、crazyswarm2 | 多机 CI、启动编排、可复现实验入口 | [ADR-0029](0029-continuous-validation-layers.md#top)、[ADR-0052](0052-script-single-tree-and-base-lib.md#top) |
@@ -62,7 +62,7 @@ Nav2 不再是范式来源：它解决的是**通用 ROS 2 导航集成**，不�
 
 Nav2 不再是**范式来源**，也不再作为「吸收矩阵」的对照。既有 nav2 组件只保留为**离线基线 / 生命周期工具**：
 
-- 离线对照基线（Navfn planner + 自持 costmap）与 `nav2_lifecycle_manager` 属实现事实，分别由 [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top) 约束；
+- 离线对照基线（Navfn planner + 自持 costmap）与 `nav2_lifecycle_manager` 属实现事实，分别由 [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0038](0038-startup-readiness-gates.md#lifecycle-rebuild) 约束；
 - 不再以 Nav2 的 costmap / planner / controller / 行为树作为新能力的默认范式；
 - 不再新增 nav2 组件，除非对应 ADR 明确证明它是当前唯一可行实现。
 
@@ -89,10 +89,10 @@ Nav2 不再是**范式来源**，也不再作为「吸收矩阵」的对照。�
 - 空中轨迹 / 规划吸收：`src/agc_air/src/trajectory_tracker.cpp`、`src/agc_ground/src/hybrid_astar_se2_planner.cpp`
 - 地图 / 场景吸收：`scripts/tools/gen_dense_map.py`、`src/agc_sim/launch/world_bringup.launch.py`
 - 仿真 / 生命周期吸收：`src/agc_task/launch/main.launch.py`、`src/agc_ground/launch/ground_bringup.launch.py`
-- 安全过滤 / 拦截 / 协同任务：仍在自研实现内，落点随对应 ADR 更新（[ADR-0045](0045-ground-safety-layer-self-owned.md#top)、[ADR-0011](0011-interception-and-fire-control.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)）
+- 安全过滤 / 捕获 / 协同任务：仍在自研实现内，落点随对应 ADR 更新（[ADR-0045](0045-ground-safety-layer-self-owned.md#top)、[ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)）
 - RL 训练 / 评估：`src/agc_rl/agc_rl/`、`src/agc_rl/config/research_prereg.yaml`（本仓自持定义，无外部参照）
 
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 相关决策：[ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)、[ADR-0038](0038-startup-readiness-gates.md#top)、[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)
+- 相关决策：[ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)、[ADR-0013](0013-ground-planning-path-contract.md#top)、[ADR-0038](0038-startup-readiness-gates.md#top)（启动就绪与生命周期）、[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)

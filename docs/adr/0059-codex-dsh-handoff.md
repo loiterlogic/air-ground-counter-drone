@@ -49,3 +49,4 @@ Codex 和 dsh 在任务进行中就把需要保留的内容放到对应位置。
 - 项目入口：[AGENTS.md](../../AGENTS.md#handoff)。
 - 操作与模板：[交接工作区](../../.handoff/README.md#top)。
 - 发布边界：[ADR-0025](0025-publishing-boundary-and-retirement.md#top)，忽略规则在 `.gitignore`。
+- 并入：《协作机制：同进程双模型分工与批次授权》

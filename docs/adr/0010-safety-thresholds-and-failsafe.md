@@ -23,7 +23,7 @@ accepted（2026-11-02）
 
 ### (c) 地面平台保形换装（不改驱动内核）
 
-地面平台改为**差速轮式 UGV（Husky 级尺度）**，模型取自 Gazebo Fuel 官方模型，**保形换装**：只替换**视觉 mesh + 碰撞体**，并按新尺度回填质量 / 惯量 / 几何；**保留** `DiffDrive` 真实物理内核（不改阿克曼、不动执行口语义）。保留的不变量：`car/base_link`、`car/lidar_link` 及话题 `/agc/car_lidar`、`car/capture_net`（2 m 网面）+ `car/jammer`、GZ `DiffDrive`、桥入 `/model/agc_car/cmd_vel`、桥出 `/agc/sim/ground_odom_raw`、`src/agc_sim/config/car.yaml` 为**唯一**参数源。
+地面平台改为**差速轮式 UGV（Husky 级尺度）**，模型取自 Gazebo Fuel 官方模型，**保形换装**：只替换**视觉 mesh + 碰撞体**，并按新尺度回填质量 / 惯量 / 几何；**保留** `DiffDrive` 真实物理内核（不改阿克曼、不动执行口语义）。保留的不变量：`car/base_link`、`car/lidar_link` 及话题 `/agc/car_lidar`、`car/capture_net`（2 m 网面）+ `car/link_loss_monitor`、GZ `DiffDrive`、桥入 `/model/agc_car/cmd_vel`、桥出 `/agc/sim/ground_odom_raw`、`src/agc_sim/config/car.yaml` 为**唯一**参数源。
 
 配套模型修正：2 m 捕获网面原竖在车头正前方、遮挡 `gpu_lidar`（正前方恒返回 0.50 m，安全层"看不见"障碍）→ 网面抬至 `x 0.55 / z 1.60`（网面下沿 base z 0.60 > 雷达 z 0.48），既解开遮挡又贴合目标机 ~2 m 高度。
 
@@ -172,6 +172,6 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[实验产物规范](../conventions/实验产物规范.md#top)（产物与证据）、[ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（地面主控与安全层）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）、[ADR-0017](0017-time-budget-and-clock-sources.md#top)（时间预算与源时刻）、[ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期）
+- 相关决策：[ADR-0002](0002-docs-source-of-truth-and-reference-discipline.md#top)（引用纪律）、[实验产物规范](../conventions/实验产物规范.md#top)（产物与证据）、[ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（地面主控与安全层）、[ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目吸收）、[ADR-0016](0016-episode-window-and-sample-validity.md#time-budgets)（时间预算与源时刻）、[ADR-0038](0038-startup-readiness-gates.md#lifecycle-rebuild)（生命周期可重建）
 - 第三方资产与许可：[`docs/conventions/第三方资产与许可.md`](../conventions/第三方资产与许可.md)
 - 证据：`experiments/ground-nav-safety/`（r008 / r009）、`experiments/mission-eval/<run_id>/metrics/r027.json`

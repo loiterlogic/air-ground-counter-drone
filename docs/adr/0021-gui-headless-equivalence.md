@@ -1,7 +1,7 @@
 <a id="top"></a>
-# GUI/headless 等价、确定性探针与平台冻结
+# GUI/headless 等价、确定性探针、平台冻结与地面 RViz 视觉基线
 
-> **结论**：headless 只可用于规模统计，前提是通过 GUI ↔ headless **等价检验**（95% CI 完全落入 ±δ，禁止用「差异不显著」代替）；当前 gate 为 `not_evaluable_as_specified`，headless 规模统计**未授权**；平台状态为 `conditional` freeze，live 新旧 parity = `not_established`。
+> **结论**：headless 只可用于规模统计，前提是通过 GUI ↔ headless **等价检验**（95% CI 完全落入 ±δ，禁止用「差异不显著」代替）；当前 gate 为 `not_evaluable_as_specified`，headless 规模统计**未授权**；平台状态为 `conditional` freeze，live 新旧 parity = `not_established`。GUI 侧显示另有地面 RViz 视觉基线（六层分组、语义色板、删除 `Odometry` display、episode 清理以 `/agc/task/episode` 为唯一依据，见 (l)），不改变等价判定口径。
 
 ## Status
 
@@ -20,7 +20,7 @@ accepted（2026-11-02）
 
 最小平台产出「语义正确、可复现、可被训练的环境 + 一致的 train / eval 协议」，验收锚 = 同 seed 可复现 / 指标齐全。**RL 算法、网络、奖励、训练步数、论文问题不在入口出口内**（属 [ADR-0022](0022-research-propositions-and-decision-rule.md#top)）。
 
-四件套：obs / action 版本化（`obs_version` + 归一化 + checkpoint 元数据 + 旧版本回放）、train / eval 终止与预算（超时一律失败、infra 单列不吞）、种子分解（spawn / sensor / channel / target / policy / physics 分离 + 派生规则）、单 worker 可重放（多 worker 隔离属 [ADR-0024](0024-multi-worker-isolation.md#top)）。
+四件套：obs / action 版本化（`obs_version` + 归一化 + checkpoint 元数据 + 旧版本回放）、train / eval 终止与预算（超时一律失败、infra 单列不吞）、种子分解（spawn / sensor / channel / target / policy / physics 分离 + 派生规则）、单 worker 可重放（多 worker 隔离属 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#multi-worker)）。
 
 训练环境 = 同一 full 栈的参数化「训练视图」，**不建**独立简化训练环境——最致命的一类风险正是 train / eval 语义分叉。每条前置依赖须指向 `run_id` + 验收命题，不以「代码 / ADR 已记录」为满足。并行 / 向量化不在入口范围；包边界不动。
 
@@ -34,8 +34,8 @@ accepted（2026-11-02）
 ### (c) 模式等价：预声明设计、判定规则与执行闸门
 
 - **pilot 预声明**：`src/agc_rl/config/gui_headless_plan.yaml`（version 1，`frozen_before_runs`，sha256 `3afa82c4…a292`）；P1 `s15_static_none_fov_capture` / `p1_coop` / seed 5、P2 `s08_static_none_nominal_capture` / `p2_rl_high` / seed 0，每场景每模式 5 次；固定 `backend=full`、普通单 worker、`--infra-retries 0`、`--obs-horizon-s 60`、`--timeout 240`、`--ready-timeout-s 180`、`--start-timeout-s 60`；**唯一差异**是 `--mode gui|headless`（gz `-r` vs `-s -r`，ROS 节点图相同），起始模式跨场景相反交替。每次 attempt 新 `run_id`，全部尝试保留（含 mission failure / timeout / infra），不重跑替代、不自动重试。pilot 只估 within-mode 散布与成本，**不是**等价判定。
-- **结果口径**：逐 attempt 报终态 / `outcome_class`、active FCO、active 可见率、`env_occ|visible`、active 窗口、首次 FCO、首次包络进入、捕获时间、首发 / 射击数、最小净空、干预段数 / 拍比例 / 时长、RTF、墙钟、硬不变量。超时按契约算 mission 失败并留在分母；infra 单列；率类分母 = mission attempts；未发生事件记 `null` + `occurred=false` + occurrence rate，不插补。
-- **判定**：`Δ = GUI − headless`；等价 iff 95% 双侧 CI **完全落入** `[−δ, +δ]`（等价检验，报两个单侧 p）。**禁止**以「差异检验不显著」「CI 覆盖 0」「pilot Δ 小」代替等价。δ 候选锚点：FCO / 可见率 0.02、率类 0.05、时间 2 s、净空 0.20 m、干预比例 0.05。样本量 `n_per_mode = ceil((z_0.975 + z_0.80)^2 (σ_GUI^2 + σ_headless^2) / (δ − |Δ_pilot|)^2)`，多 co-primary 取最大 n；`|Δ_pilot| ≥ δ` 判为在该 δ 下不可行；成本上限每场景每模式 ≤40 attempts 且每场景正式墙钟 ≤6 h。正式等价设计须在 pilot 后冻结，**不得**在正式结果后回填 / 放宽 δ 或 n。
+- **结果口径**：逐 attempt 报终态 / `outcome_class`、active CCO、active 可见率、`env_occ|visible`、active 窗口、首次 CCO、首次包络进入、捕获时间、首发 / 释放数、最小净空、干预段数 / 拍比例 / 时长、RTF、墙钟、硬不变量。超时按契约算 mission 失败并留在分母；infra 单列；率类分母 = mission attempts；未发生事件记 `null` + `occurred=false` + occurrence rate，不插补。
+- **判定**：`Δ = GUI − headless`；等价 iff 95% 双侧 CI **完全落入** `[−δ, +δ]`（等价检验，报两个单侧 p）。**禁止**以「差异检验不显著」「CI 覆盖 0」「pilot Δ 小」代替等价。δ 候选锚点：CCO / 可见率 0.02、率类 0.05、时间 2 s、净空 0.20 m、干预比例 0.05。样本量 `n_per_mode = ceil((z_0.975 + z_0.80)^2 (σ_GUI^2 + σ_headless^2) / (δ − |Δ_pilot|)^2)`，多 co-primary 取最大 n；`|Δ_pilot| ≥ δ` 判为在该 δ 下不可行；成本上限每场景每模式 ≤40 attempts 且每场景正式墙钟 ≤6 h。正式等价设计须在 pilot 后冻结，**不得**在正式结果后回填 / 放宽 δ 或 n。
 - **闸门**：**go** = 每场景 / 模式至少 3 个有效 mission attempts、`|Δ_pilot| < δ`、n ≤ 成本上限。**pass** = 全部 co-primary 的 CI 落入 ±δ、secondary 无未解释 material difference、infra 率不高于预声明上限、硬不变量无缺陷 ⇒ 授权 headless 用于规模统计，产物标 `backend` / `mode`，GUI 定性 / 关键场景验收仍保留。**fail / 不可行** = **不**授权，定位模式差异（RTF / 渲染 / 调度 / 启动时序）或改用 GUI 完成验证并记录成本，**不静默切换**。
 - **infra 单列**：`cmd_vel_loopback_missing`（ground lifecycle 未 activate、无 shot）是独立 infra 项，**不归因于** GUI / headless 或隔离栈。
 
@@ -60,43 +60,43 @@ accepted（2026-11-02）
 | `> 0.27` | 超出参考范围 |
 | 样本不足 / 缺测 | 不判定 |
 
-实测：首批 5 个有效 attempt 的 active FCO 极差 **0.0768**，active window 长度极差 **99.8 s**；独立重做批次 5/5 捕获、infra=0，active FCO 极差 **0.0710**、窗口长度极差 **33.5 s** ⇒ 两批均为 `execution_level_variability_observed`，方向一致。5/5 捕获也说明窗口散布不只来自成功 / 超时类别切换。n=5 是描述性诊断，**不是**等价检验或因果识别，结果不外推到其它场景 / seed / 模式。
+实测：首批 5 个有效 attempt 的 active CCO 极差 **0.0768**，active window 长度极差 **99.8 s**；独立重做批次 5/5 捕获、infra=0，active CCO 极差 **0.0710**、窗口长度极差 **33.5 s** ⇒ 两批均为 `execution_level_variability_observed`，方向一致。5/5 捕获也说明窗口散布不只来自成功 / 超时类别切换。n=5 是描述性诊断，**不是**等价检验或因果识别，结果不外推到其它场景 / seed / 模式。
 
 **结论**：`δ=0.02` 的等价目标在这套测量规格下停止推进，gate 记为 **`not_evaluable_as_specified`**——**不得**记为平台 fail 或跳过。仅凭窗口差异不能归因为调度，也不能证明某一等价界限在数学上不可达。下一规格候选为同 seed 复现率、或与终态无关的固定窗口 / 更长观测，具体由 (g)(i) 裁定。
 
 <a id="measurement-amendment"></a>
 ### (f) co-primary 集合的现行口径
 
-co-primary = **固定预算任务 FCO、完整任务捕获成功率、超时率**；active FCO / 可见率降为 secondary（见 (i)）。新规格须先实现新记录器，再预声明新设计、界限、n 与成本；headless 规模统计**不授权**。
+co-primary = **固定预算任务 CCO、完整任务捕获成功率、超时率**；active CCO / 可见率降为 secondary（见 (i)）。新规格须先实现新记录器，再预声明新设计、界限、n 与成本；headless 规模统计**不授权**。
 
 <a id="metric"></a>
-### (g) 固定预算任务 FCO 的度量口径（`mission_fco_fixed_budget_v1`）
+### (g) 固定预算任务 CCO 的度量口径（`mission_cco_fixed_budget_v1`）
 
 - `t0` = 首个 `GROUND_APPROACH` 状态转换的仿真时刻；缺少可验证转换则不可计算，**不用**首个 logger timer 拍代替。
 - 固定评估预算 **T=60 仿真秒**，区间 `[t0, t0+T)`；这是**任务机会预算**，沿用既有 60 s 尺度，**并非**声称所有任务能存活 60 s。
-- `τ` = 该任务首个已确认 mission 终态时刻；`I_FCO(t)` 沿用「新鲜目标可见且新鲜包络内」的布尔谓词及参数，须记录各源时间戳与实际新鲜度阈值。
-- `fco_exposure_s = ∫[t0,t0+T) 1(t<τ) I_FCO(t) dt`；`mission_fco_fraction = fco_exposure_s / T`。单回合取值 `[0,1]`，跨回合等权，**禁止**把所有回合拍数合并成总比例。到达 T 仍未终态时**只关闭测量积分**，任务照常继续至场景原有预算，不把 T 当超时，也不更改捕获 / 失败裁决。
+- `τ` = 该任务首个已确认 mission 终态时刻；`I_CCO(t)` 沿用「新鲜目标可见且新鲜包络内」的布尔谓词及参数，须记录各源时间戳与实际新鲜度阈值。
+- `cco_exposure_s = ∫[t0,t0+T) 1(t<τ) I_CCO(t) dt`；`mission_cco_fraction = cco_exposure_s / T`。单回合取值 `[0,1]`，跨回合等权，**禁止**把所有回合拍数合并成总比例。到达 T 仍未终态时**只关闭测量积分**，任务照常继续至场景原有预算，不把 T 当超时，也不更改捕获 / 失败裁决。
 
-语义边界：终态后的剩余预算是「任务已结束、无新的任务机会」，按定义贡献 0（这与「传感器缺测填零」不同）；已确认早终态无需为测量继续物理仿真到 T，但须记录终态证据与 `post_terminal_budget_s`；终态前的真实机会**不因任务最终失败被抹零**；`ABORTED` / infra 不静默当作正常早终态，须单列原因与可计算性。该指标是「任务结束前累计可用机会占预算的比例」，不是持续跟踪能力或捕获效率——早捕获会缩短积累机会的时间、可能使该值更低；必须联合完整任务成功率与超时率解释，**不能单独用 FCO 高低判断系统优劣**，也不与科研原 DV 混读。
+语义边界：终态后的剩余预算是「任务已结束、无新的任务机会」，按定义贡献 0（这与「传感器缺测填零」不同）；已确认早终态无需为测量继续物理仿真到 T，但须记录终态证据与 `post_terminal_budget_s`；终态前的真实机会**不因任务最终失败被抹零**；`ABORTED` / infra 不静默当作正常早终态，须单列原因与可计算性。该指标是「任务结束前累计可用机会占预算的比例」，不是持续跟踪能力或捕获效率——早捕获会缩短积累机会的时间、可能使该值更低；必须联合完整任务成功率与超时率解释，**不能单独用 CCO 高低判断系统优劣**，也不与科研原 DV 混读。
 
 <a id="missing"></a>
 ### (h) 时间权重、缺测与记录要求
 
-积分必须按**仿真时间**加权，不能把 `ticks_fire_control_opportunity / window_s` 当 FCO/s（那是受 timer 频率影响的「采样拍/秒」）；`FCO_seconds / active_window_s` 仍有终态相关分母，也不采用。
+积分必须按**仿真时间**加权，不能把 `ticks_capture_opportunity / window_s` 当 CCO/s（那是受 timer 频率影响的「采样拍/秒」）；`CCO_seconds / active_window_s` 仍有终态相关分母，也不采用。
 
-实现须记录 `t0`、τ、T、逐区间起止仿真时间、各源时间戳、FCO 谓词及其已知性；区间跨新鲜度到期时刻、终态或 T 时必须截断，**不得跨长间隙无限前向保持**。源过期而监听链仍正常是可观测的「不可用」，按既有谓词计 0；logger 掉线、时钟回退、源流 / 终态证据无法核验则属**测量缺失**。
+实现须记录 `t0`、τ、T、逐区间起止仿真时间、各源时间戳、CCO 谓词及其已知性；区间跨新鲜度到期时刻、终态或 T 时必须截断，**不得跨长间隙无限前向保持**。源过期而监听链仍正常是可观测的「不可用」，按既有谓词计 0；logger 掉线、时钟回退、源流 / 终态证据无法核验则属**测量缺失**。
 
-记录 `known_preterminal_s`、`missing_preterminal_s`、`post_terminal_budget_s`，三者须覆盖固定 T，时序或覆盖不一致则拒绝计算。存在未知区间时点估计为 `null`，同时给出 `[known_fco_s/T, (known_fco_s+missing_preterminal_s)/T]` 识别界，**不能删除缺测回合再宣称等价**；缺测纳入等价门的完整性审查，识别界如何用于保守推断或触发不判定须预先声明，**禁止事后决定**。新增指标须用带版本的独立字段，保留 `visibility_metrics` / `episode_window_metrics` 原语义。发布前用「早成功、晚成功、超时、终态后停泊、非均匀采样、长间隙 / 缺测、时间回退」做确定性验证，再做 GUI 关键验证。
+记录 `known_preterminal_s`、`missing_preterminal_s`、`post_terminal_budget_s`，三者须覆盖固定 T，时序或覆盖不一致则拒绝计算。存在未知区间时点估计为 `null`，同时给出 `[known_cco_s/T, (known_cco_s+missing_preterminal_s)/T]` 识别界，**不能删除缺测回合再宣称等价**；缺测纳入等价门的完整性审查，识别界如何用于保守推断或触发不判定须预先声明，**禁止事后决定**。新增指标须用带版本的独立字段，保留 `visibility_metrics` / `episode_window_metrics` 原语义。发布前用「早成功、晚成功、超时、终态后停泊、非均匀采样、长间隙 / 缺测、时间回退」做确定性验证，再做 GUI 关键验证。
 
 <a id="endpoints"></a>
 ### (i) 等价门的指标集合
 
 | 地位 | 指标 | 分母 / 角色 |
 |---|---|---|
-| co-primary | `mission_fco_fraction` | 固定 60 仿真秒；定义见 (g) |
+| co-primary | `mission_cco_fraction` | 固定 60 仿真秒；定义见 (g) |
 | co-primary | 捕获成功率 | 完整任务的全部 mission attempts，含失败；不按捕获者筛选 |
 | co-primary | 超时率 | 同一组全部 mission attempts；超时按既有契约裁决 |
-| secondary | active FCO、active 可见率、`env_occ_given_visible`、首次 FCO / 捕获条件时间 | 过程解释；不单独宣布等价 |
+| secondary | active CCO、active 可见率、`env_occ_given_visible`、首次 CCO / 捕获条件时间 | 过程解释；不单独宣布等价 |
 | 安全 / 完整性门 | 净空、干预、`shield_infeasible_rate`、`reset_failure_rate`、infra / 缺测率 | 沿用原定义；界限须预先声明 |
 
 率类分母是任务数：其**值**依赖终态，其**分母**不依赖成功 / 超时类别。co-primary 之间可以相关，「全部通过」不要求彼此统计独立；只有捕获 / 超时两类结果时两率互补，应识别冗余而非当作独立证据。active 可见率降为 secondary 是测量目的裁定，**不能**解释成由某个已观察方差证明任何预算下都不可能等价。
@@ -113,11 +113,20 @@ gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；�
 
 **冻结范围**：9 消息 / 服务、命名空间、坐标系（`agc_world` ENU）、终态语义、唯一执行口、安全层、[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)。
 
-**可比行为事实**：① `/agc/` 命名空间、`agc_world` 唯一基准、`drone/base_link` / `car/base_link`（禁止裸 `base_link`）；② 单一任务状态机，`TRACKING_SUCCESS` = 「抵近并持续跟踪」，不得表述为「拦截完成」；③ 超时一律算失败，只有显式完成才算成功；④ 每 episode 轨迹相位复位到 t=0、`/use_sim_time=true`；⑤ 评估报告含 `shield_infeasible_rate` / `reset_failure_rate`；⑥ 尝试记账 `attempted = valid_task + infra_failure + aborted`、`valid_task = tracking_success + mission_failure`，固定样例不代表总体成功率。
+**可比行为事实**：① `/agc/` 命名空间、`agc_world` 唯一基准、`drone/base_link` / `car/base_link`（禁止裸 `base_link`）；② 单一任务状态机，`TRACKING_SUCCESS` = 「抵近并持续跟踪」，不得表述为「捕获达成」；③ 超时一律算失败，只有显式完成才算成功；④ 每 episode 轨迹相位复位到 t=0、`/use_sim_time=true`；⑤ 评估报告含 `shield_infeasible_rate` / `reset_failure_rate`；⑥ 尝试记账 `attempted = valid_task + infra_failure + aborted`、`valid_task = tracking_success + mission_failure`，固定样例不代表总体成功率。
 
 `gui_render_backend=auto` 是**部署默认、非冻结条件**——冻结的是**选择逻辑**与「实际 renderer 必须逐 run 记录」这一证据要求。
 
 **重新开启条件**：若获得可运行对照平台或可信对照 run 产物，另立对照任务按同场景 / 同 seed / 同口径重做。
+
+<a id="rviz"></a>
+### (l) 地面 RViz 视觉基线：六层分组、语义色板与 episode 边界
+
+- 背景浅灰 `#EEF1F4`；色板各只有一个维护点（Marker 值在 `viz_markers.py` 常量、原生图层色在 `.rviz`，两处不复制）：活动路径 `#005DB8`（线宽 0.18、`Pose Style: None`）、历史轨迹 `#647784`、地面车 `#006F68`、己方 UAV `#51478E`、目标 UAV `#AA3746`（显示尺度 4.7 vs 4.0）、扫描点 `#9A5BC4`、静态几何 `#6B7887`、作业区边界 `#3E4650`；类别不只靠颜色，线宽 / 明度 / mesh 轮廓共同承担。
+- 六组固定顺序：`World / Frame`（Grid 低对比、默认关；Axes 不在此组）、`Map / Risk`（`/agc/map`、`Draw Behind: true`、Alpha **0.72**，加默认开启的 `/agc/viz/markers/static`、alpha 0.45）、`Planning`（`/agc/ground/path`）、`Vehicles`（`/agc/viz/markers`）、`Sensing`（`/agc/ground/scan`）、`Evidence / Debug`（组级默认关，含 Axes、`/agc/map/evidence`）；Fixed Frame `map`，保存正俯视 / 斜视 3/4 / 近景跟随三个视角。
+- **删除 `rviz_default_plugins/Odometry` 整条**（不是改 `Keep`）：`/agc/ground/odom` 话题保留（位姿输入），历史轨迹只由 `car_path` 单一 Marker 表达；任何 Pose / TF 箭头 display 不得进默认 preset，三机各一个模型 marker。
+- episode 清理唯一依据 `/agc/task/episode`（`Int32`、transient_local，仅 start / reset 成功后递增）：值变即清 `car_path`，并显式 `DELETE` 旧 `(car_path, 1)` 与 `target_*_body`；**不用**"收到 odom"、**不用**时间倒退判断（暂停 / 跳时 / 晚订阅都会误判）。静态几何走独立 latched 发布器，晚订阅可重建。
+- 可视化只读：清轨迹 / 删 marker 只走可视化输出，不向控制或规划话题发假路径 / 空速度；契约测试 `scripts/checks/self/test_rviz_config_contract.py`、`test_viz_markers_style.py` 锁死以上取值与「旧高饱和配色不得回流」。
 
 ## 不做什么
 
@@ -152,4 +161,4 @@ gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；�
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#terminal-semantics](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)
-- 相关决策：[ADR-0024](0024-multi-worker-isolation.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0027](0027-uxrce-startup-reproducibility.md#top)、[实验产物规范](../conventions/实验产物规范.md#top)、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)、[ADR-0025](0025-publishing-boundary-and-retirement.md#top)
+- 相关决策：[ADR-0020](0020-package-boundaries-and-runtime-topology.md#multi-worker)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#top)、[ADR-0027](0027-uxrce-startup-reproducibility.md#top)、[实验产物规范](../conventions/实验产物规范.md#top)、[ADR-0018](0018-acceptance-and-coverage-matrix.md#top)、[ADR-0025](0025-publishing-boundary-and-retirement.md#top)

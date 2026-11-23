@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 包边界、语言选型与运行拓扑
 
-> **结论**：语言按域固定、依赖按类别分层；导出承诺必须等于安装产物；入口统一为单一参数化入口 + 能力表；硬约束与两条门控不可回退。
+> **结论**：语言按域固定、依赖按类别分层；导出承诺必须等于安装产物；入口统一为单一参数化入口 + 能力表；硬约束与两条门控不可回退。DDS 发现范围与传输由 `lo` 能力单点探测决定，禁止写死 `LOCALHOST`。 worker 隔离以 netns 而非 ROS 域承载，扩容准入按 active 窗口指标预声明判定。
 
 ## Status
 
@@ -39,7 +39,7 @@ accepted（2026-11-02）
 `<exec_depend>` 而**不** `find_package` 链接其库，对编译期使用的库（`nav2_costmap_2d` / `nav2_util`）
 用 `<depend>`—— 即 Nav2 自身已把「链接库」与「起进程」分开声明。
 
-现状（`agc_task` 起各域 + 承载 PX4 驱动 / 干扰注入、跨域合理使用 `nav_msgs` / `geometry_msgs`）在新
+现状（`agc_task` 起各域 + 承载 PX4 驱动 / 链路中断注入、跨域合理使用 `nav_msgs` / `geometry_msgs`）在新
 规则下**合规**，**不**迁包。
 
 ### (c) 内部库的公共性：承诺必须与安装产物一致
@@ -151,7 +151,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 **数组消息的空数组语义**：`TargetTrackArray` 的空数组 = 「本拍无新观测」，不是「目标消失」。
 消费者（`standoff_follower` / `trajectory_tracker` / `task_manager` / `capture_adjudicator`）
 **SHALL** 保持上一有效航迹不动，由**年龄**判定失效——即硬约束「过期即冻结」（见 (k) 第 10 条）。
-判定口径与四个消费者的误判后果见 [ADR-0017](0017-time-budget-and-clock-sources.md#top) (g)。
+判定口径与四个消费者的误判后果见 (i)。
 
 ### (k) 硬约束（逐条复验）
 
@@ -170,9 +170,9 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 <a id="hc-6"></a>
 6. 安全滤波器参数须用**真实逃逸能力**（如 `lateral_speed = min(max_offset_xy, max_offset_change/dt)`）。
 <a id="hc-7"></a>
-7. 场景生成须保证**出生净空 ≥ 可标定下限**（按安全档 + 实体外伸推导，见 [ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)）；复位失败最多重试 3 次且不占 episode 预算。
+7. 场景生成须保证**出生净空 ≥ 可标定下限**（按安全档 + 实体外伸推导，见 [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)）；复位失败最多重试 3 次且不占 episode 预算。
 <a id="hc-8"></a>
-8. 状态机终态为"抵近并持续跟踪"，`SUCCESS` **不得**表述为"拦截完成"。
+8. 状态机终态为"抵近并持续跟踪"，`SUCCESS` **不得**表述为"捕获达成"。
 <a id="hc-9"></a>
 9. 评估报告须含 `shield_infeasible_rate` 与 `reset_failure_rate`。
 <a id="hc-10"></a>
@@ -187,6 +187,30 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 
 - **起始事务先 reset 后校验**：`/agc/task/start` 必须先调 `/agc/scenario/reset` 再校验 odom，否则 `odom_valid` 被无条件置 false、`evaluate()` 读到 `ODOM_INVALID`。
 - **写位姿必须运行期门控**：非运行期写车体位姿会覆盖 `car_start`，必须用 `/agc/task/state` 门控。
+
+<a id="dds-discovery"></a>
+<a id="guard"></a>
+
+### (m) DDS 发现范围与传输：按 `lo` 能力探测，禁止写死 `LOCALHOST`
+
+- **单一真源**：唯一决定点是 `scripts/demo/dds_transport.py`；其它任何位置**禁止**写死 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。
+- **探测判据**：只读内核标志 `/sys/class/net/lo/flags`。`lo` 实测 `0x9` = `UP|LOOPBACK`，无 `IFF_MULTICAST(0x1000)`；`ip link set lo multicast on` 回报 `Operation not permitted`；凭 `0.0.0.0` 加入的组套接字收不到 `lo` 组播包，须显式按 `lo` 加入。有组播 → `LOCALHOST` + 默认传输（原生 Linux 行为**不变**）；无组播 → `SUBNET` + `FASTDDS_BUILTIN_TRANSPORTS=SHM`（本机唯一稳定组合）；**未知 / 读不到 flags → 按「无组播」处理**，不得假设有。显式覆盖 `AGC_DDS_TRANSPORT_POLICY=auto|localhost-udp|subnet-shm|subnet-udp`。
+- **禁止试发探活**：选择器不得引入 `rclpy` / `socket` / `subprocess` / `publish`；多 participant 并存时 1 订阅 ↔ N≥2 发布会被其它 participant 侧信道补通告，产生假阳性。`scripts/checks/self/test_dds_transport.py` 静态守护；防复发闸门 `scripts/checks/check_dds_contract.py::case_e_no_hardcoded_localhost` 扫描 `.py/.sh/.bash/.xml/.yaml/.yml`，写死即 FAIL，加入默认冒烟组 `dds`；豁免仅 `experiments/`、`build/`/`install/`、策略表自身与契约测试。
+- **失败处理**：`LOCALHOST` 是「按拓扑不可靠」而非「恒废」——1 pub ↔ 1 sub 稳定零送达，1 sub ↔ N≥2 pub 偶通，故判定 DDS 通不通**必须用与目标同构的 1:1 拓扑**，多进程探活会骗人。矩阵（送达条数）：`SUBNET` + 默认 **0**、`SUBNET` + 仅 `SHM` **238**、`SUBNET` + 仅 `UDPv4` **0**、`LOCALHOST`（`SHM` / `UDPv4` / 默认）**0 / 0 / 0**。worker 隔离见 (n)（禁 SHM）只覆盖 `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`，发现范围沿用探测结果。
+- **被否**：改 `lo` 组播标志（宿主 / 内核层，不可修）；把 `SHM` 当通用修复（仅同主机多进程有效，跨机器仍须 UDP）；用 `pytest.skip` 绕过受影响测试；把 `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` 当本机修复（实测零送达）；本次引入「UDP 绑定具体网卡」XML profile（`useBuiltinTransports=false`，1:1 拓扑 3/3 通过且不产生 SHM 段，但要求精确配置、绑定 DHCP 地址、多网卡选路规则未定，留作跨机器 UDP 候选取 `nic-udp`）。
+- **代码**：`scripts/demo/dds_transport.py`、`scripts/checks/check_dds_contract.py`、`scripts/checks/self/test_dds_transport.py`。
+
+### (n) 多 worker 隔离与扩容准入
+
+<a id="multi-worker"></a>
+
+- **隔离单元 = 每 worker 一个 rootless user+net namespace，而非 ROS 域**：硬约束禁止按 `ROS_DOMAIN_ID` 隔离；独立 netns 下每 worker 各有 loopback，故所有 worker 统一 `ROS_DOMAIN_ID=0`（规避非 0 域 lifecycle 服务面缺陷），DDS 发现（`LOCALHOST`）天然不出 netns，PX4 MAVLink / agent UDP 端口互不冲突。以 `unshare -Urn` 实现（本机无 docker / podman；`unshare -n` 单独被拒）；每 worker 独立 mount ns（`unshare -Urnm`）+ private tmpfs `/tmp`（实测 25/25 同时启动会争同一 `/tmp/px4_lock-<instance>`），gz 每 worker 独立进程（世界名可同名），`GZ_PARTITION=agc_w_<worker_id>`。
+- **`/dev/shm` 全局共享**（POSIX shm 不随 netns 隔离）：所有 worker 进程 `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`（关 SHM 传输，防跨 worker 互发现），发现范围仍沿用 (m) 的探测结果；单 run 约余 100 段、累积数百段即 SHM 端口初始化失败。
+- **独占资源**：uXRCE agent 端口 `8890 + 10*worker_id` / `+1`；PX4 实例在 worker 内仍 0 / 1；产物 `experiments/<campaign>/<run_id>/worker_<worker_id>/`；worker 模式注入 `run_id_override=<date>-<scene>-<seed>-<HHMMSS>-w<id>-<rand>`；进程继承 `AGC_WORKER_ID=<worker_id>`；`px4_run_root` 令 own / intruder / warmup 各实例独占 `dataman` / `parameters*.bson` / `log/` / `eeprom/`（私有 `etc` 副本由 `lock_px4_failsafe_params.sh` 写入 `px4-rc.params`，共享 build 只读，缺省空值保持既有命令 / cwd / 行为）。
+- **清场归属**：`sweep_stale_processes(worker_id)` 凭 `/proc/<pid>/environ` 的 `AGC_WORKER_ID` 只清本 worker，无标记一律不杀；`worker_id=None` 保持既有全局清场。**禁止** worker 自动 `rm -f /dev/shm/fastrtps_*`（会误删同机其它 worker 的段）；处置须明确授权 + 精确路径 + 归属证明 + 无活跃持有者，归属不明停报。
+- **准入指标改用 active 窗口**（口径见 [ADR-0016](0016-episode-window-and-sample-validity.md#top)）：primary `capture_opportunity_rate_active = episode_window_metrics.ticks_capture_opportunity / vis_ticks_total`，可见性 `episode_window_metrics.visibility_rate`；legacy `window_fixed_v1`（`arms.json.visibility_rate` / `capture_opportunity_rate`）降为描述 / 历史，**不得**用于准入（含终态后停泊，与 primary 不可比，曾把口径差异误归因并行负载）。
+- **准入判据预声明**：`src/agc_rl/config/multi_worker_admission.yaml`（version 1，`frozen_before_runs`，首个 run 后不改、偏离单登）。设计 A 普通单 worker ×3 / B 隔离单 worker ×3 / A-B 交替 / P 两隔离 worker ×3 对（仅门通过时）；固定 `backend=full` / `s08_static_none_nominal_capture` / `p2_rl_high` / seed0 / headless / `--infra-retries 0`，错峰 own 25 s / intruder 35 s / warmup 关闭 / air odom 门。包络：`vis_rate` / `cco_rate` 取串行 `[min, max]` 且至少 ±0.01，计数 ±1 tick，`flight_s` ±0.05 s，重规划 ±1；硬不变量 = 3/3 `CAPTURE_CONFIRMED`、每发 `CAPTURE_FIRED` 恰一终局、事件身份一致（`ep=2`、`shot=2-*`）、0 条身份拒收（释放数 1–2 为物理 / 时序边界，**不**作硬门）。A/B 门：B 硬不变量全过、共享 PX4 可写文件零写入、infra ≤ A、active 窗口 `enter_s` 落在 A `[min−5 s, max+5 s]`、active 可见率 ≥0.90、无 `unexplained`。P 门：两 worker 硬不变量与身份通过、共享 build 只读、infra ≤ B、无跨 worker 污染。收尾：无跨 worker 残留、`/dev/shm` 增长近线性、`episode_window_metrics.ticks_total` ≥ 单 worker 中位数的 90%（RTF 未劣化到采不满窗口）。
+- **任一失败 ⇒ 显式接受单 worker**；P 通过也只记「当前主机并行可行」，**不启动全量批跑**。**并行扩容仍 deferred**（A/B 门未过，不是隔离方案不可行），重试须先满足全部门并重新预声明容差。**不**按 `ROS_DOMAIN_ID` 隔离、**不**共享一个 gz 世界 + 多套节点（破坏 episode 隔离与复位语义）、**不**做「共享仿真 / 多策略」省资源变体；串行预启动下一个 gz 的流水线化只作备选（收益小、复杂度不低）；**不**在内改阈值 / 样本量；不改冻结 ABI / 唯一执行口语义 / 终态语义。
 
 ## 不做什么（边界）
 - **不**允许任意包互依赖（无类别区分即退化为无架构）。
@@ -214,7 +238,7 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
   随实际就绪启动（不早于入侵者 PX4 ≈25 s）。
 - **代价 / 限制**：`lightweight` / `full` 除入口身份与就绪改动外**等价**；gz 引擎 spawn 段由就绪门承载
   （[ADR-0038](0038-startup-readiness-gates.md#top)），不再计时。
-- **未决**：`intruder_driver` / `jammer` 是否应归入独立「设备域」——若迁，按类别 ③ 调整 `exec_depend`、
+- **未决**：`intruder_driver` / `link_loss_monitor` 是否应归入独立「设备域」——若迁，按类别 ③ 调整 `exec_depend`、
   **不**引入库链接。
 
 ## 代码位置
@@ -224,10 +248,17 @@ manifest 记 `launch='main.launch.py'` + 实际 `backend` + `nodes`（完整展�
 - 单一参数注入：`src/agc_task/config/base.yaml`、`src/agc_air/config/air.yaml`
 - 消息定义：`src/agc_msgs/msg/`、`src/agc_msgs/srv/`
 - 边界核查：`scripts/tools/dep_audit.py`、`scripts/checks/self/test_branch_ledger.py`
+- worker 环境与清场：`scripts/demo/`（`AGC_WORKER_ID` 注入、`sweep_stale_processes(worker_id)`）、`scripts/tools/episode_runner.py`
+- 准入预声明：`src/agc_rl/config/multi_worker_admission.yaml`
+- PX4 可写目录隔离：`src/agc_task/launch/main.launch.py`（`px4_run_root`）、`scripts/tools/lock_px4_failsafe_params.sh`
 
 ## 参考
 - [ADR-0003](0003-open-source-reference-absorption.md#top)（开源参照项目：学习矩阵与边界）
 - [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（共享控制库 `agc_control`）
-- [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)（生命周期可重建与启动健壮性）
+- [ADR-0038](0038-startup-readiness-gates.md#lifecycle-rebuild)（生命周期可重建与启动健壮性）
 - [ADR-0021](0021-gui-headless-equivalence.md#top)（backend 与 GUI / headless 等价）
 - 规范真源：[包边界](../conventions/包边界.md)、[目录与命名规范](../conventions/目录与命名规范.md#10-产物分类与生命周期)
+- [ADR-0027](0027-uxrce-startup-reproducibility.md#top)（uXRCE 预热与错峰）、[ADR-0005](0005-px4-toolchain-and-link.md#top)（PX4 工具链 pin）、[ADR-0016](0016-episode-window-and-sample-validity.md#top)（episode 窗口指标）
+- 证据与运维：[实验产物规范](../conventions/实验产物规范.md#top)（产物与 run 身份）、[整链排障速查](../conventions/整链排障速查.md#top)
+- 并入：《DDS 发现范围与传输：按 `lo` 能力探测，禁止写死 `LOCALHOST`》
+- 并入：《多 worker 隔离与扩容准入》

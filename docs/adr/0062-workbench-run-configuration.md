@@ -1,7 +1,7 @@
 <a id="top"></a>
-# 工作台运行配置与功能验证预设
+# 工作台：前端目录与运行配置
 
-> **结论**：日常运行由地图、目标运动、实体组合和算法组成。功能验证预设用短名登记，统一入口记录实际运行配置。
+> **结论**：前端源码与网页开发规范在 `workbench_ui/`，服务只经固定 URL 提供静态资源。日常运行由地图、目标运动、实体组合和算法组成。功能验证预设用短名登记，统一入口记录实际运行配置。
 
 ## Status
 
@@ -18,6 +18,15 @@ accepted（2026-11-21，用户裁定）
 - **实体组合**分为 `target`（目标）、`air`（己方无人机和目标）、`all`（地面车、己方无人机和目标）。前两项用于组件验证，按实际参与者就绪。`all` 提供地面任务终态和整链度量。
 - 网页使用同一运行入口，并把主用途选项排在专项选项之前。目录只展示入口真正支持的算法。网页说明内容由项目 Markdown 提供，约定见[网页开发规范](../../workbench_ui/网页开发规范.md#manuals)。
 
+<a id="frontend"></a>
+### (a) 前端目录与静态资源边界
+
+- `workbench_ui/` 是前端源码与网页开发规范的**唯一**真源：`index.html`、样式与交互代码、`网页开发规范.md`（主题与系统说明页约定）。
+- 服务按仓库根定位该目录，经现有固定 URL 提供 HTML / CSS / JS；静态资源定位在 `scripts/demo/workbench.py` 的 `ASSETS`，启动命令与仿真编排仍由演示脚本承担。
+- `workbench_ui/` 属公开源码与文档范围，运行归档沿用 [ADR-0025](0025-publishing-boundary-and-retirement.md#top) 的入库边界。
+- 与本篇配置的关系：前端只经统一运行入口读写运行配置（地图 / 目标运动 / 实体 / 算法），不另定一份选项表；说明页按目录读 `docs/manuals/` 的 Markdown。
+- 验证：启动本地工作台，访问 `/`、`/manuals` 与 `/api/options`，核对静态资源位置与 Markdown 渲染来源。
+
 ## 代价与验证
 
 单独的地图和运动选项增加了组合数。固定命题通过预设和整链回归保留，通用规则可以通过显式参数独立验证。分别检查三个实体组合的实际启动和证据、地图几何派生、运动覆盖后的声明与实参一致性，以及工作台说明页的加载。
@@ -26,4 +35,5 @@ accepted（2026-11-21，用户裁定）
 
 - [运行配置登记](../../src/agc_task/config/scenarios.yaml)、[目标运动规则登记](../../src/agc_task/config/scenario_carriers.yaml)
 - [统一运行入口](../../src/agc_task/launch/main.launch.py)、[地图目录](../../src/agc_sim/launch/world_map.py)
-- [工作台服务](../../scripts/demo/workbench.py)、[项目说明书目录](../manuals/)
+- [工作台服务](../../scripts/demo/workbench.py)（`ASSETS` 定位静态资源）、[项目说明书目录](../manuals/)
+- [前端入口](../../workbench_ui/index.html)、[本地规范](../../workbench_ui/网页开发规范.md#palette)
