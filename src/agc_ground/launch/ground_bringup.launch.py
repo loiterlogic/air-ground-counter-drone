@@ -111,10 +111,15 @@ def _nodes(context, *args, **kwargs):
     # 旧 `nav2_collision_monitor` 已随本改造退役：不保留"两套实现由开关选择"的路线分支
     # （[路线分支治理](../../../docs/conventions/路线分支治理.md#rule)）；
     # 防复活闸门见 scripts/checks/self/test_retirement_ledger.py。
+    # `safety_enforce`：执行开关（[ADR-0045](../../../docs/adr/0045-ground-safety-layer-self-owned.md#top)
+    # (k)）。true = 正常链路中断；false = **只判定不执行**（诊断照发、命令透传），供算法评估。
+    # 它不是"关掉安全层"：判定永远跑，关的只是执行。默认 true。
     managed = []
     actions.append(Node(
         package='agc_ground', executable='ground_safety_filter',
-        name='ground_safety_filter', parameters=common, output='screen',
+        name='ground_safety_filter',
+        parameters=common + [{'enforce': LaunchConfiguration('safety_enforce')}],
+        output='screen',
     ))
     # 唯一执行口中继
     actions.append(Node(
@@ -153,7 +158,7 @@ def _nodes(context, *args, **kwargs):
             launch_arguments={'use_sim_time': use_sim_time}.items(),
         ))
 
-    # lifecycle 编排：复用 Nav2 lifecycle_manager 统一 configure→activate（ADR-0019）
+    # lifecycle 编排：复用 Nav2 lifecycle_manager 统一 configure→activate（ADR-0038）
     if managed:
         actions.append(Node(
             package='nav2_lifecycle_manager', executable='lifecycle_manager',
@@ -175,5 +180,11 @@ def generate_launch_description():
                         '（train / rl_high 已于 2026-11-04 随研究结档清退，'
                         '见 docs/conventions/路线分支治理.md 5.3）'),
         # 清退：`shield` 开关已删除——安全层恒定启用。
+        # 现存的是**执行开关**（ADR-0045 (k)），不是"启用/停用安全层"：判定恒开、执行可关。
+        DeclareLaunchArgument(
+            'safety_enforce', default_value='true', choices=['true', 'false'],
+            description='安全层执行开关：true=正常链路中断；'
+                        'false=只判定不执行（诊断照发、/agc/ground/cmd_vel 透传原值），'
+                        '供算法评估，不可部署'),
         OpaqueFunction(function=_nodes),
     ])

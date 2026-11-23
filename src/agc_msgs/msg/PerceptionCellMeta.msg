@@ -14,7 +14,7 @@
 #
 # **为什么是新话题而不是改 OccupancyGrid**：`OccupancyGrid.data` 的宽度是消息定义
 # 固定的（`int8[]`），改不了；而把五个量塞进一个 int8 是编码谜题，不是表达。
-# 新消息是"加"不是"改"，与 ADR-0041 新增 `ObstacleFootprintArray` 同一先例。
+# 新消息是"加"不是"改"，与 ADR-0035 新增 `ObstacleFootprintArray` 同一先例。
 #
 # **为什么用并行数组而不是每格一个嵌套消息**：与 `ObstacleFootprintArray` 的点级
 # 并行数组同一纪律 —— 下游按同一个下标读，不需要搬数据、不需要嵌套类型。

@@ -1195,7 +1195,7 @@ TEST(LogOddsCarve, ObstacleCellsAreNotErasedByTheirOwnRay)
   std::vector<char> obstacle(static_cast<size_t>(W * 100), 0);
   for (int y = 30; y < 70; ++y) {
     // ****：每格每帧一次 ⇒ 打满必须跨帧。
-    // **ADR-0039 补正**：确认门按**地图帧**计数，两个时钟必须一起推进，
+    // **ADR-0035 补正**：确认门按**地图帧**计数，两个时钟必须一起推进，
     // 否则 `map_frame_hits_` 恒为 1，墙永远到不了 occupied（本用例的前提失效）。
     for (int f = 1; f <= 8; ++f) {
       g.beginFrame(f);
@@ -1233,7 +1233,7 @@ TEST(LogOddsCarve, ObstacleCellsAreNotErasedByTheirOwnRay)
   for (int y = 30; y < 70; ++y) {
     for (int f = 1; f <= 8; ++f) {
       g2.beginFrame(f);
-      g2.beginMapFrame(f);   // 确认门按地图帧计数（ADR-0039 补正）
+      g2.beginMapFrame(f);   // 确认门按地图帧计数（ADR-0035 补正）
       g2.observeHit(static_cast<size_t>(y) * W + 50);
     }
   }
@@ -1274,7 +1274,7 @@ TEST(LogOddsCarve, RayStopsAtOccupiedCellAndDoesNotEraseBehind)
   // ****：证据单位改为"每格每帧一次"，打满必须**跨帧**。
   for (int f = 1; f <= 8; ++f) {
     g.beginFrame(f);
-    // **ADR-0039 补正**：确认门按**地图帧**计数，两个时钟必须一起推进。
+    // **ADR-0035 补正**：确认门按**地图帧**计数，两个时钟必须一起推进。
     g.beginMapFrame(f);
     g.observeHit(static_cast<size_t>(50) * W + 50);   // 墙
     g.observeHit(static_cast<size_t>(50) * W + 60);   // 墙后的目标
@@ -1458,7 +1458,7 @@ TEST(LogOdds, MaskedDecayLeavesOutsideCellsAlone)
   g.reset(10, 1, p);
   for (int f = 1; f <= 6; ++f) {
     g.beginFrame(f);
-    // **地图帧必须同步推进**（ADR-0039 补正）：`min_hits_for_occupied` 的计数单位
+    // **地图帧必须同步推进**（ADR-0035 补正）：`min_hits_for_occupied` 的计数单位
     // 是**地图帧**，只推感知帧会让 `map_frame_hits_` 停在 1，occupied 永远建不起来。
     // 本用例表达"每拍都发布"的简化情形，故两个时钟 1:1 推进。
     g.beginMapFrame(f);
@@ -1679,7 +1679,7 @@ TEST(FootprintGeometry, TrustedRadiusBoundsBothHitAndCarve)
 }
 
 // =================================================================================
-// ADR-0041：点级元数据（实例归属 + 类别）
+// ADR-0035：点级元数据（实例归属 + 类别）
 // =================================================================================
 //
 // 判据核心：几何层不再是"一批没有来历的点"。每个点必须能回答"我属于哪个实例"

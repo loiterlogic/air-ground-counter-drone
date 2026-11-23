@@ -55,7 +55,7 @@ import gui_capture   # noqa: E402
 import skyband as skyband_mod   # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-TERMINALS = ('TRACKING_SUCCESS', 'INTERCEPT_CONFIRMED', 'MISSION_FAILED', 'ABORTED',
+TERMINALS = ('TRACKING_SUCCESS', 'CAPTURE_CONFIRMED', 'MISSION_FAILED', 'ABORTED',
              'INFRA_FAILURE')
 TOPDOWN_POSITION = (0, 0, 118)
 TOPDOWN_ORIENTATION = (-0.5, 0.5, 0.5, 0.5)
@@ -111,7 +111,7 @@ def parse_timeline(path):
 def _state_of(text):
     """从时间线文本里取状态名（形如 `进入 GROUND_APPROACH（…）` / `终态 TRACKING_SUCCESS`）。"""
     for name in ('AIR_SEARCH', 'TARGET_ACQUIRED', 'GROUND_APPROACH', 'TRACKING_SUCCESS',
-                 'INTERCEPT_CONFIRMED', 'MISSION_FAILED', 'ABORTED', 'INFRA_FAILURE'):
+                 'CAPTURE_CONFIRMED', 'MISSION_FAILED', 'ABORTED', 'INFRA_FAILURE'):
         if name in text:
             return name
     return None

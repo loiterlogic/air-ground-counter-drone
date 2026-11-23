@@ -97,7 +97,7 @@ def full_chain_note(backend):
     if backend == 'full':
         return ('本报告 backend=full（main.launch.py 双 PX4 整链）；pass 仅绑定本报告的明确命题，'
                 'headless 结果**不代表** GUI 验收（契约 #hc-3）。')
-    return ('本报告 backend=lightweight（main.launch.py 轻量栈：m0_skeleton+capture_adjudicator+jammer，'
+    return ('本报告 backend=lightweight（main.launch.py 轻量栈：m0_skeleton+capture_adjudicator+link_loss_monitor，'
             '无 PX4/空中链路）；pass 仅绑定本报告的明确命题，**不代表**整链 / GUI 验收（契约 #hc-3）。')
 
 
@@ -107,7 +107,7 @@ FULL_CHAIN_NOTE = full_chain_note(BACKEND)
 def build_proposition(backend, mode, scene, expected_terminal, expected_reason):
     """由 expected_terminal/expected_reason/backend 生成**明确验收命题**（pass 与命题强绑定）。"""
     if backend == BACKEND:
-        head = '轻量栈（m0_skeleton+capture_adjudicator+jammer，%s）' % mode
+        head = '轻量栈（m0_skeleton+capture_adjudicator+link_loss_monitor，%s）' % mode
         tail = '（非整链 / 非 GUI 验收）'
     else:
         head = '整链 main.launch.py backend:=full（双 PX4，%s）' % mode
@@ -132,7 +132,7 @@ def build_coverage(mode, episodes, backend=None):
     return {
         'backend': {'value': backend,
                     'evidence': 'episode_runner 起 main.launch.py backend:=%s（%s）' % (
-                        backend, '双 PX4 / 空中链路' if full else 'm0_skeleton+capture_adjudicator+jammer；无 PX4/空中链路')},
+                        backend, '双 PX4 / 空中链路' if full else 'm0_skeleton+capture_adjudicator+link_loss_monitor；无 PX4/空中链路')},
         'gui': {'value': mode, 'evidence': '--mode（headless / gui）'},
         'task_start': {'value': '%d/%d episodes started' % (len(started), len(episodes)),
                        'evidence': '每 episode /agc/task/start Trigger 响应（started + start_message）'},
@@ -403,7 +403,7 @@ STALE_PROCESS_RULES = (
 
 
 def _proc_env_has(pid, key, value):
-    """ADR-0024：读取 /proc/<pid>/environ，判断是否带指定环境变量。
+    """ADR-0020：读取 /proc/<pid>/environ，判断是否带指定环境变量。
 
  仅用于 的**清场归属**；读不到（权限 / 已退出）→ False，绝不误杀。
     """
@@ -477,7 +477,7 @@ def _reap_process_group(proc, pgid):
  仅回收**本 run 的进程组**（Popen `start_new_session=True`；`pgid` 在 Popen 后即取，防 leader 先死
     无法按 pid 反查组）。**不**匹配裸名、**不**杀其它会话。`ros2 launch` 可能先退出而让子进程（如 gz sim）
  **忽略 SIGINT 存活**，故**无论 launch 是否已退**都补发组 SIGKILL，并轮询至整组回收（避免跨回合残留
- 相互干扰）。返回 `(exit_confirmed, returncode)`。
+ 相互链路中断）。返回 `(exit_confirmed, returncode)`。
     """
     def _sig(sig):
         try:
@@ -560,10 +560,10 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         launch_args.append('px4_warmup:=%s' % px4_warmup)
     if intruder_px4_delay_s is not None:
         launch_args.append('intruder_px4_delay_s:=%s' % intruder_px4_delay_s)
-    # （ADR-0024）：PX4 每实例可写运行根（仅显式给出时透传；空 = 既有共享 build 行为不变）
+    # （ADR-0020）：PX4 每实例可写运行根（仅显式给出时透传；空 = 既有共享 build 行为不变）
     if px4_run_root:
         launch_args.append('px4_run_root:=%s' % px4_run_root)
-    # ADR-0024： worker 模式下给 run_logger 一个含 worker id 的唯一 run_id，
+    # ADR-0020： worker 模式下给 run_logger 一个含 worker id 的唯一 run_id，
     # 避免同秒启动的两个 worker 写同一 experiments/mission-eval/<run_id>/（实测碰撞）。
     if worker_id is not None:
         _rid = '%s-%s-%d-%s-w%d-%04d' % (
@@ -581,7 +581,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         launch_env['AGC_DDS_POLICY_USED'] = demo_dds.apply(launch_env)
     except ValueError as exc:
         raise SystemExit('[episode_runner] DDS 传输策略非法：%s' % exc) from exc
-    # ADR-0024： worker 归属 / 隔离环境（单 worker 不设，保持既有行为不变）。
+    # ADR-0020： worker 归属 / 隔离环境（单 worker 不设，保持既有行为不变）。
     if worker_id is not None:
         launch_env['AGC_WORKER_ID'] = str(worker_id)
         launch_env['GZ_PARTITION'] = 'agc_w_%s' % worker_id

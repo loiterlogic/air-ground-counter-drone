@@ -340,7 +340,7 @@ private:
     last_depth_dt_s_ = dt;
     last_odom_dt_s_ = odom_dt;
 
-    // ---- 标签↔深度时间错位的**空间补偿**（ADR-0039）----
+    // ---- 标签↔深度时间错位的**空间补偿**（ADR-0035）----
     //
     // 标签像素来自「标签时刻」，而它的深度值来自**另一帧**（最近深度帧，可能早/晚
     // ≤`depth_pair_tolerance_s`）。直接反投影等于假设"两帧之间相机没动" —— 2 m/s
@@ -493,7 +493,7 @@ private:
           if (is_self_occlusion) {record_self(u, v, SelfStage::kInvalidProjection);}
           continue;
         }
-        // **时间错位补偿**（ADR-0039）：把点从"深度时刻的相机系"平移到标签时刻。
+        // **时间错位补偿**（ADR-0035）：把点从"深度时刻的相机系"平移到标签时刻。
         p = agc_perception::shiftPointByBodyMotion(p, depth_body_shift);
         // 只保留地面以上的点：地面本身不是障碍（分割已排除，但深度噪点可能落到 z<0）。
         if (p.z < -0.5) {
@@ -543,13 +543,13 @@ private:
     merge.max_dz_m = fragment_merge_dz_m_;
     const auto comp_points = agc_perception::collectComponentPoints(
       mask, xs, ys, zs, min_area_px_, merge, &depth);
-    // `obb_labels[k]` = 第 k 个 OBB 所属的连通域 label（ADR-0041）。
+    // `obb_labels[k]` = 第 k 个 OBB 所属的连通域 label（ADR-0035）。
     // **必须显式取**：OBB 下标与 label 不一一对应（有段被跳过），用下标猜会把实例 id
     // 贴到错误的点上，而且错得很安静。
     std::vector<int> obb_labels;
     auto obbs = agc_perception::aggregateObbs(comp_points, min_area_px_, &obb_labels);
 
-    // **足迹点发布移到跨帧关联之后**（ADR-0041）：点要带实例 id，而 id 由下面的
+    // **足迹点发布移到跨帧关联之后**（ADR-0035）：点要带实例 id，而 id 由下面的
     // `associateNearest` 分配。改造前这里先发点、后关联，于是点永远拿不到实例归属 ——
     // 这正是"几何层不是第一等公民"的具体表现。
 
@@ -562,7 +562,7 @@ private:
     // ---- 跨帧 id 关联 + 尺寸平滑（修「地图一直跳变」）----
     // 旧做法 id = 质心量化格，质心一抖 id 就翻格 → 下游同一障碍反复画/擦。
     // 现改为最近邻关联：id 一旦分配就随目标走，不随质心漂移。
-    // 连通域 label → 实例 id（ADR-0041）。键是 `comp_points.group_of` 的**母体 label**，
+    // 连通域 label → 实例 id（ADR-0035）。键是 `comp_points.group_of` 的**母体 label**，
     // 这样被并入母体的碎片点也会跟着拿到母体的 id。
     std::unordered_map<int, std::string> label_to_id;
     std::vector<std::pair<double, double>> obs;
@@ -656,7 +656,7 @@ private:
       next_tracks.push_back(st);
       next_ids.push_back(id);
 
-      // label → 实例 id（ADR-0041）：供足迹点按点填 `point_instance_id`。
+      // label → 实例 id（ADR-0035）：供足迹点按点填 `point_instance_id`。
       // 用**同一个** id 变量，保证点与 OBB 的实例归属不可能分叉。
       if (oi - 1 < obb_labels.size()) {
         label_to_id[static_cast<size_t>(obb_labels[oi - 1])] = id;
@@ -710,7 +710,7 @@ private:
 
     pub_->publish(arr);
 
-    // ---- 足迹点发布（用户裁定 ；ADR-0041 移到此处）----
+    // ---- 足迹点发布（用户裁定 ；ADR-0035 移到此处）----
     // 与 OBB 并行发：OBB 供 viz 与跨帧关联用。
     // 只发**属于有效连通域**的点：孤立噪点（不达物理门限）不得进地图，
     // 否则"最小可测尺寸"的判据在点层就被绕过了。
@@ -764,11 +764,11 @@ private:
     // 现在掩码 `comp_points.kept` 在点池层算一次，OBB 聚合与足迹点发布**共用**它，
     // 两边不可能再分叉。z 已保证有限，这里只需再校验 x/y。
     out.points.reserve(comp_points.points.size());
-    // 并行数组与 `points` **同下标**（ADR-0041）：三个数组必须等长，
+    // 并行数组与 `points` **同下标**（ADR-0035）：三个数组必须等长，
     // 下游按同一个下标读。长度在下面逐个 push，天然对齐。
     out.point_instance_id.reserve(comp_points.points.size());
     out.point_class.reserve(comp_points.points.size());
-    // 逐点不确定度（ADR-0042）：与 `points` 同下标，四条并行数组。
+    // 逐点不确定度（ADR-0035）：与 `points` 同下标，四条并行数组。
     // **只在点池带了观测几何时才填**（`point_depth` 非空）。不填就留空数组 =
     // "本发布端不提供该信息"，下游按无信息处理 —— 这比填 0 更诚实
     // （0 协方差会被读成"非常准"）。
@@ -781,7 +781,7 @@ private:
     }
     const agc_perception::PointUncertaintyParams up;
     double max_sigma = 0.0;
-    // 批次级元数据（ADR-0042）：一次曝光共享，故不逐点存。
+    // 批次级元数据（ADR-0035）：一次曝光共享，故不逐点存。
     out.depth_time_offset_s = static_cast<float>(depth_time_offset_s);
     const agc_perception::Vec3 cam_world = agc_perception::cameraWorldOrigin(pose);
     out.observer_origin.x = cam_world.x;
@@ -822,7 +822,7 @@ private:
         : static_cast<uint8_t>(agc_perception::kPointUnclassified);
       out.point_class.push_back(cls);
 
-      // 逐点协方差 + 观测视角（ADR-0042）。
+      // 逐点协方差 + 观测视角（ADR-0035）。
       // **与 `pixelDepthToWorld` 同一组输入**（内参 / 像素 / 深度 / 位姿），
       // 保证"算点的公式"与"算它有多准的公式"不会分裂成两套几何。
       if (have_uncertainty) {
@@ -902,7 +902,7 @@ private:
   double last_depth_dt_s_{0.0};
   double last_odom_dt_s_{0.0};
   long depth_edge_rejected_{0};
-  // 标签↔深度时间错位补偿（ADR-0039）：补偿量与被跳过次数
+  // 标签↔深度时间错位补偿（ADR-0035）：补偿量与被跳过次数
   double last_depth_shift_m_{0.0};
   long depth_shifted_frames_{0};
   long depth_shift_missing_frames_{0};
@@ -912,8 +912,8 @@ private:
   int label_id_{kObstacleLabel};
   std::string footprint_topic_;
   long footprint_points_{0};          // 上一帧发布的足迹点数（诊断）
-  long footprint_with_id_{0};         // 其中带实例 id 的点数（ADR-0041 诊断）
-  double footprint_max_sigma_{0.0};   // 本帧最大主方向 1σ（m，ADR-0042 诊断）
+  long footprint_with_id_{0};         // 其中带实例 id 的点数（ADR-0035 诊断）
+  double footprint_max_sigma_{0.0};   // 本帧最大主方向 1σ（m，ADR-0035 诊断）
   double min_obstacle_side_m_{0.24};   // 物理门限（m）；像素门限由 GSD 实时换算
   int min_area_px_{20};               // 本帧换算结果（诊断 / 内部用）
   double depth_tol_s_{0.05};

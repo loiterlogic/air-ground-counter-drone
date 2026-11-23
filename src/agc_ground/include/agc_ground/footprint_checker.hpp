@@ -1,6 +1,6 @@
 // footprint_checker —— 车体 footprint 的栅格碰撞与扫掠（纯逻辑，不 include ROS）。
 // 登记过的同一类错误一致：障碍用外接圆会把长条 box 放大 3 倍以上，造出「必须移出」的假阳性。
-// 见 ADR-0041、ADR-0048。
+// 见 ADR-0035、ADR-0048。
 
 #ifndef AGC_GROUND__FOOTPRINT_CHECKER_HPP_
 #define AGC_GROUND__FOOTPRINT_CHECKER_HPP_
@@ -121,7 +121,7 @@ inline const std::vector<Pose2D> & footprintProbesCached(
 // 位姿的 footprint 是否与「不可压档」相交。
 //
 // `margin` 是全向外扩（半格量化 + 定位/跟踪误差）。**不是** `d_collision=2.0`：
-// 那会造出全向 2 m 禁行区，`dense_map` 上直接无解（ADR-0047 的教训）。
+// 那会造出全向 2 m 禁行区，`dense_map` 上直接无解（ADR-0045 的教训）。
 //
 // **探针必须覆盖完整的「外扩后矩形」**（不是「未外扩矩形 + 8 个外扩角」）。
 // 这是抓到的缺陷：只查 8 个外扩角时，一个 0.5 m 的障碍格可以整个落在
@@ -220,7 +220,14 @@ inline double corridorClearance(
 {
   if (!gridGeometryOk(g)) {return 0.0;}
   const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
-  const double band = half_width + margin;
+  // 带宽按**阻挡集**分开（ADR-0057 (d) 修订）：
+  //  · lethal 档沿用 `half_width + margin`——质量偏好，宁可提前减速；
+  //  · 未知档只用 `half_width`——**不含** footprint 外扩量。外扩量是给「已知障碍的
+  //    定位/跟踪误差」留的余量，拿它去扫未知会把车侧后方的自车遮挡残格卷进前向带：
+  //    航向偏 55° 时 `margin=0.354` 让带宽从 0.285 涨到 0.639，侧后格落进带内，
+  //    于是每拍都报 `unknown within braking horizon`（实测 `sparse_map` 连拒 4 次）。
+  //    未知本来就等于「没证明能停住」，它不需要再叠加障碍余量。
+  const double band = block_unknown ? half_width : (half_width + margin);
   const double half_diag = std::hypot(g.resolution * 0.5, g.resolution * 0.5);
   const double dir = (direction_sign >= 0.0) ? 1.0 : -1.0;
 

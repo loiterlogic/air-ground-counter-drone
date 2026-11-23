@@ -1,27 +1,27 @@
 """episode 结束判定**单一来源**。
-本模块是 的 episode 终止 / 预算语义**配置文件**：**训练 adapter 与评估 adapter。 见 ADR-0018、ADR-0017。
+本模块是 的 episode 终止 / 预算语义**配置文件**：**训练 adapter 与评估 adapter。 见 ADR-0018、ADR-0016。
 """
 
 from agc_msgs.msg import AgcTaskState
 
 # 任务终态集合（`/agc/task/state` 观测；task_manager 锁存，ADR-0014）。
 TERMINALS = {
-    AgcTaskState.TRACKING_SUCCESS, AgcTaskState.INTERCEPT_CONFIRMED,
+    AgcTaskState.TRACKING_SUCCESS, AgcTaskState.CAPTURE_CONFIRMED,
     AgcTaskState.MISSION_FAILED, AgcTaskState.ABORTED, AgcTaskState.INFRA_FAILURE,
 }
 TERMINAL_NAMES = {
     AgcTaskState.TRACKING_SUCCESS: 'TRACKING_SUCCESS',
-    AgcTaskState.INTERCEPT_CONFIRMED: 'INTERCEPT_CONFIRMED',
+    AgcTaskState.CAPTURE_CONFIRMED: 'CAPTURE_CONFIRMED',
     AgcTaskState.MISSION_FAILED: 'MISSION_FAILED',
     AgcTaskState.ABORTED: 'ABORTED',
     AgcTaskState.INFRA_FAILURE: 'INFRA_FAILURE',
 }
 
-SUCCESS_TERMINALS = {'TRACKING_SUCCESS', 'INTERCEPT_CONFIRMED'}
+SUCCESS_TERMINALS = {'TRACKING_SUCCESS', 'CAPTURE_CONFIRMED'}
 
 
 # 三类时间预算口径标签（互不冒充）。clock 标注时钟来源；owner 标注归属节点 / 进程。
-# 复用 ADR-0017，不新增第三套口径。
+# 复用 ADR-0016，不新增第三套口径。
 TIME_BUDGETS = {
     'mission_sim_budget': {
         'clock': 'ros_sim', 'owner': 'task_manager', 'param': 't_max_s',

@@ -39,7 +39,7 @@ costmap:
       plugin: "nav2_costmap_2d::StaticLayer"
       map_subscribe_transient_local: True
       map_topic: "/agc/map"
-      # **必须关掉 trinary（ADR-0041）**：`/agc/map` 自 ADR-0041 起输出**风险分档**，
+      # **必须关掉 trinary（ADR-0035）**：`/agc/map` 自 ADR-0035 起输出**风险分档**，
       # `1–98` 表示"有代价但可通行"（几何占据 + 米制膨胀的共同结果）。
       #
       # Nav2 `StaticLayer::interpretValue` 在 `trinary_costmap: true`（默认）下把

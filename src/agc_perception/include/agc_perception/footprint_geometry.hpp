@@ -389,6 +389,30 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
   }
   if (observed_self.empty() && require_observation) {return candidates;}
 
+  // **车心所在粗格一律纳入候选**（ADR-0063 修订）。车就在这一格上，这一格必然是
+  // 可通行的——它不是"被观测到自由"，而是"车已经在那儿"。
+  //
+  // 为什么必须在这里补：`inside()` 判的是**细格中心**是否落在车体矩形内。车心刚跨过
+  // 粗格边界时，车心所在粗格里位于车体外的那些细格不满足 `inside`，于是整格不进
+  // `observed_self` → 该格不进 `coarse_indices` → 规划器的自车豁免看不到它 →
+  // 起步门每拍判 `start_not_free` 并等证据，等到窗满报 `start_evidence_missing`
+  // （实测 `sparse_map`：94 次，占全部失败 105 次中的 94 次，任务因此超时）。
+  //
+  // 掩码只标该粗格里**落在车体内的**子格（与 `inside` 同口径），其余子格不标，
+  // 因此下游 `verifiedCells` 仍按"车体覆盖即证据"逐子格核验，不会抹掉同格里的
+  // 真实障碍——那些子格若真有障碍，`filterGroundSnapshot` 会把整格从候选里剔掉。
+  {
+    const int cx_cell = static_cast<int>(std::floor((cx - geometry.fine_origin_x) / resolution));
+    const int cy_cell = static_cast<int>(std::floor((cy - geometry.fine_origin_y) / resolution));
+    if (cx_cell >= 0 && cy_cell >= 0 && cx_cell < width && cy_cell < height) {
+      const uint32_t coarse = static_cast<uint32_t>(cy_cell / factor) * coarse_width +
+        static_cast<uint32_t>(cx_cell / factor);
+      if (coarse < static_cast<uint32_t>(coarse_width) * coarse_height) {
+        observed_coarse.push_back(coarse);
+      }
+    }
+  }
+
   // 粗格是证据粒度：只处理含自车观测的粗格，且粗格内每个子格须为自由、
   // 本次观测到的自车格，或车体之外但仍有自由观测（ADR-0063）。
   // 先整格判定再落标记，避免留下没有候选记录的自车格。
@@ -401,6 +425,15 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
   for (const auto coarse : observed_coarse) {
     const int base_x = static_cast<int>(coarse % coarse_width) * factor;
     const int base_y = static_cast<int>(coarse / coarse_width) * factor;
+    // 车心所在粗格：**不要求**车体外的子格是自由观测——车就在这一格上，格内车体外的
+    // 部分只要不是**已知障碍**就不该否决自车标记。环境未知保留原值，由地图决定。
+    // 真实占据（`> 0`）在车心格里**照样拒绝**：车压到障碍上就是真碰撞，不能靠
+    // 「车心在这格」把障碍抹掉。
+    // 其余粗格仍按原口径（车体外的子格必须自由）严格判，避免把「车蹭到的邻格」整格清空。
+    const int center_cx = static_cast<int>(std::floor((cx - geometry.fine_origin_x) / resolution));
+    const int center_cy = static_cast<int>(std::floor((cy - geometry.fine_origin_y) / resolution));
+    const bool center_cell = base_x <= center_cx && center_cx < base_x + factor &&
+      base_y <= center_cy && center_cy < base_y + factor;
     uint64_t mask = 0;
     bool markable = true;
     for (int k = 0; k < factor * factor; ++k) {
@@ -415,7 +448,12 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
           break;
         }
         mask |= uint64_t{1} << k;
-      } else if (fine[idx] != 0) {
+      } else if (fine[idx] > 0) {
+        // 真实占据：车心格与邻格**都不许**抹掉。
+        markable = false;
+        break;
+      } else if (fine[idx] != 0 && !center_cell) {
+        // 未知：邻格拒绝（车体外必须自由观测），车心格放行。
         markable = false;
         break;
       }

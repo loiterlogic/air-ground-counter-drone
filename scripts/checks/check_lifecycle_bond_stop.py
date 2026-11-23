@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """生命周期失联停机核查（L4，需 ROS 图，**不需仿真**）：独立启动 / bond 失联 / 再配置。
 
-判据来自 [ADR-0019](../../docs/adr/0019-lifecycle-and-startup-robustness.md#top)：
+判据来自 [ADR-0038](../../docs/adr/0038-startup-readiness-gates.md#top)：
 
 | # | 阶段 | 期望 |
 |---|---|---|
@@ -206,7 +206,7 @@ def run_probe(out_dir, resources):
     with open(os.path.join(out_dir, 'timeline.json'), 'w', encoding='utf-8') as f:
         json.dump(timeline, f, ensure_ascii=False, indent=1)
 
-    # 判据逐条判定（ADR-0019）
+    # 判据逐条判定（ADR-0038）
     # 同名 stage 有多行时取**最后一行**（如 configure / activate 各两轮）
     by = {}
     for row in timeline:

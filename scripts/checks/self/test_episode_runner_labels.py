@@ -41,7 +41,7 @@ def test_acceptance_requires_valid_rate(invalid_rate):
 
 def test_proposition_labels_full_chain():
     p = er.build_proposition('full', 'headless', 'capture_check',
-                             'INTERCEPT_CONFIRMED', 'CAPTURE_NET')
+                             'CAPTURE_CONFIRMED', 'CAPTURE_NET')
     assert '整链' in p and '轻量栈' not in p
 
 

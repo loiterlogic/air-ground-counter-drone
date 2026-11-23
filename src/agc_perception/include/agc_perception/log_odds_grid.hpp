@@ -58,7 +58,7 @@ struct LogOddsParams
   // 若取 0.50（"中性"直觉值），一次命中就到 0.70 直接越过门限 —— 毛刺会立刻画进地图。
   double p_init{0.30};
 
-  // ---- 小障碍的**空间支持门槛**（ADR-0039）----
+  // ---- 小障碍的**空间支持门槛**（ADR-0035）----
   //
   // 一个格要在**单帧内**成为候选 hit，必须至少有这么多**独立足迹点**落在它里面。
   // 0 或 1 = 关闭（旧口径：一个点就够）。
@@ -74,7 +74,7 @@ struct LogOddsParams
   // 通常只有 1–2 个。这个门槛不改变"大建筑容易确认"的既有行为。
   int min_hit_points_per_cell{3};
 
-  // ---- 逐点不确定度的**门控**（ADR-0042）----
+  // ---- 逐点不确定度的**门控**（ADR-0035）----
   //
   // 一个格本帧要成为候选 hit，其**最大**逐点主方向 1σ 不得超过
   // `sigma_reject_ratio × 证据层格宽`。0 = 关闭门控（旧口径）。
@@ -85,7 +85,7 @@ struct LogOddsParams
   // 与格相关的用格，与物理相关的用米）。
   //
   // 取 0.5：σ 超过半个格宽时，该点自身的位置误差已能把占据判到相邻格，
-  // 单帧不足以确认 —— 与 ADR-0039 的"错位超半格则本帧不给正证据"同一条纪律，
+  // 单帧不足以确认 —— 与 ADR-0035 的"错位超半格则本帧不给正证据"同一条纪律，
   // 只是那条用的是**帧级**错位量，这条用的是**逐点**误差。
   double sigma_reject_ratio{0.5};
 
@@ -93,7 +93,7 @@ struct LogOddsParams
   // 0 = 未知（门控自动关闭，不做静默收紧）。
   double cell_size_m{0.0};
 
-  // ---- 进入 occupied 的**跨帧确认次数**（ADR-0039）----
+  // ---- 进入 occupied 的**跨帧确认次数**（ADR-0035）----
   //
   // 一个格要被判为 occupied，除了概率过门限，还必须累计这么多次**跨帧** hit。
   // 1 = 只靠概率门限（旧口径）。取 2：与 `p_init`/`p_hit` 推导出的"两帧才画"一致。
@@ -103,14 +103,14 @@ struct LogOddsParams
   // "单帧即画"，而那种改动在代码里看不出来。把"至少两帧"写成独立的门，
   // 参数标定就无法绕过它。
   //
-  // **计数单位 = 地图帧，不是感知帧**（ADR-0039 补正）。
+  // **计数单位 = 地图帧，不是感知帧**（ADR-0035 补正）。
   // 感知回调 10 Hz、`/agc/map` 发布 2 Hz，迟滞状态（`occupied_now_`）只在发布拍推进。
   // 若按感知帧计数，"K=2 帧确认"在 2 Hz 的地图上看实际只要 0.2 s —— 语义比设计意图
   // 弱 5 倍，且随感知帧率漂移。现在 `map_frame_hits_` 只在**快照拍**推进一次，
   // 与 `occupied_now_` 同一个时钟，K 的语义因此与对外地图一致。
   int min_hits_for_occupied{2};
 
-  // **深度一致性门槛**（ADR-0039 补正）：一帧内同一格的 z 样本，用**中位数 + MAD**
+  // **深度一致性门槛**（ADR-0035 补正）：一帧内同一格的 z 样本，用**中位数 + MAD**
   // 判"这些点是不是同一个平面"，而不是只看极差。
   //
   // **为什么极差不够**：极差对单个离群点极其敏感（一个错位点就能让整格被拒），
@@ -150,7 +150,7 @@ struct LogOddsParams
   // 规划器仍可通行，只是不再享受"已确认安全"的待遇。
   double unknown_floor_p{0.22};
 
-  // ---- occupied 的**生命周期**（ADR-0039，temp.md 的 P1 根因）----
+  // ---- occupied 的**生命周期**（ADR-0035，temp.md 的 P1 根因）----
   //
   // 一个格进入 occupied 后，若连续这么多帧**没有被任何正向 hit**，则把它降为
   // unknown（**不是 free**）。0 = 关闭（旧口径：occupied 永不因"没再看"而退出）。
@@ -172,7 +172,7 @@ struct LogOddsParams
   // 这样"刚过期"与"过期很久"仍可区分，且不会让 occupied 集合出现整批同时消失的台阶。
   // 过期判定用帧数（与 `occupied_expire_frames` 同口径），削弱用 `p_decay`（弱证据）。
   //
-  // ---- 遮挡体的**最低置信度**（ADR-0039，temp.md 的 P3）----
+  // ---- 遮挡体的**最低置信度**（ADR-0035，temp.md 的 P3）----
   //
   // carving 射线遇到一个格时，只有该格置信度 ≥ 此值才把它当作**遮挡体**并终止射线。
   // 低于此值的格（候选 / 弱证据）射线可以穿过，但只施加**弱**负证据。
@@ -239,19 +239,19 @@ public:
     hit_count_.assign(n, 0);
     last_seen_frame_.assign(n, 0);
     // **最后被正向 hit 的帧号**（与 last_seen_frame_ 不同：后者含射线穿过的帧）。
-    // occupied 生命周期用它判"多久没被重新命中"（ADR-0039）。
+    // occupied 生命周期用它判"多久没被重新命中"（ADR-0035）。
     last_hit_frame_.assign(n, 0);
-    // 地图帧口径的确认计数（ADR-0039 补正）：与 hit_count_ 分开，因为两者时钟不同。
+    // 地图帧口径的确认计数（ADR-0035 补正）：与 hit_count_ 分开，因为两者时钟不同。
     map_hit_frame_.assign(n, -1);
     map_frame_hits_.assign(n, 0);
-    // 本帧的**独立点数**与 z 展布（空间支持门槛，ADR-0039）
+    // 本帧的**独立点数**与 z 展布（空间支持门槛，ADR-0035）
     point_frame_.assign(n, -1);
     frame_points_.assign(n, 0);
     frame_zs_.clear();
     frame_zs_.resize(n);
     frame_zmin_.assign(n, 0.0);
     frame_zmax_.assign(n, 0.0);
-    // 本帧该格的最大主方向 1σ（ADR-0042）：-1 = 本帧无该信息。
+    // 本帧该格的最大主方向 1σ（ADR-0035）：-1 = 本帧无该信息。
     frame_sigma_max_.assign(n, -1.0);
     occupied_now_.assign(n, 0);
     // 每帧去重槽位（**证据单位 = 每格每帧一次**）：-1 = 本帧尚未记账。
@@ -304,7 +304,7 @@ public:
     markEvidence(idx);
   }
 
-  // ---- 带**空间支持**的 hit（ADR-0039）----
+  // ---- 带**空间支持**的 hit（ADR-0035）----
   //
   // 与 `observeHit` 的区别：只有**通过空间支持门槛**的格才记账。调用方在一帧内
   // 先把该格的独立点数与 z 展布攒出来，再调这里判一次（**一帧一次**，与
@@ -313,7 +313,7 @@ public:
   // 门槛（任一不满足 → 本帧该格不进 hit 证据）：
   //   * 独立点数 ≥ `min_hit_points_per_cell`（0/1 = 关闭）—— 排除孤立错位点；
   //   * z 展布 ≤ `max_hit_z_spread_m`（0 = 关闭）—— 排除"同格混了两种表面"；
-  //   * 逐点最大 1σ ≤ `sigma_reject_ratio × cell_size_m`（ADR-0042；ratio=0 关闭）
+  //   * 逐点最大 1σ ≤ `sigma_reject_ratio × cell_size_m`（ADR-0035；ratio=0 关闭）
   //     —— 排除"这个点自己就可能落到隔壁格"的观测。
   //
   // 返回 true 表示本次记账成功（调用方据此统计"被支持门槛拒掉的格数"）。
@@ -327,7 +327,7 @@ public:
     if (params_.max_hit_z_spread_m > 0.0 && z_spread_m > params_.max_hit_z_spread_m) {
       return false;
     }
-    // 逐点不确定度门控（ADR-0042）。`frameSigmaMax` 返回 -1 表示"本帧无该信息"
+    // 逐点不确定度门控（ADR-0035）。`frameSigmaMax` 返回 -1 表示"本帧无该信息"
     // ⇒ **不拦**（发布端未提供协方差时行为与旧口径逐字相同，不做静默收紧）。
     if (params_.sigma_reject_ratio > 0.0 && params_.cell_size_m > 0.0) {
       const double s = frameSigmaMax(idx);
@@ -345,7 +345,7 @@ public:
     return inRange(idx) ? frame_points_[idx] : 0;
   }
 
-  // ---- 帧内空间支持累加（ADR-0039）----
+  // ---- 帧内空间支持累加（ADR-0035）----
   //
   // 调用方在一帧内对每个足迹点调一次 `addFramePoint`（**必须在同一帧号内**），
   // 累加出该格的独立点数与 z 极值；本帧记账时调 `observeHitWithSupport` 一次。
@@ -359,7 +359,7 @@ public:
     addFramePoint(idx, z_m, -1.0);
   }
 
-  // 带**逐点不确定度**的版本（ADR-0042）：`sigma_m` < 0 表示"无该信息"。
+  // 带**逐点不确定度**的版本（ADR-0035）：`sigma_m` < 0 表示"无该信息"。
   //
   // 记录本帧该格**最大**的主方向 1σ（最坏的那个点决定这一格可不可信 ——
   // 与 `frameZSpread` 取极值同一纪律：一格里只要有一个很糊的点，
@@ -572,7 +572,7 @@ public:
   // `markStale` 每帧调一次，只处理超窗且仍有证据的格（`hit_count>0`），
   // **未观测过的格不受影响**（与 `decayMiss` 同一纪律：绝不把未知当自由）。
   //
-  // ** 语义修正（ADR-0039）：已确认占据**不再永久保鲜**。**
+  // ** 语义修正（ADR-0035）：已确认占据**不再永久保鲜**。**
   // 旧实现在这里对 `logodds >= occupied_threshold` 的格直接 `continue`，理由是
   // "建筑物不会因为 3 秒没被看到就消失"。那个理由对**真实**障碍成立，但它把
   // "误 hit 建起来的 occupied" 也一起保护了，而误 hit 恰恰最容易落在**画幅外 /
@@ -601,7 +601,7 @@ public:
       if (hit_count_[i] <= 0) {continue;}                 // 从没观测过 → 不动
       if (frame_idx - last_seen_frame_[i] <= stale_after_frames) {continue;}
       if (logodds_[i] >= occ_lo) {
-        // ---- occupied 的生命周期（ADR-0039）----
+        // ---- occupied 的生命周期（ADR-0035）----
         if (expire <= 0) {continue;}                      // 关闭：旧口径
         if (frame_idx - last_hit_frame_[i] <= expire) {continue;}   // 仍在有效期内
         // 已过期：按弱证据削弱，但**只降到 unknown_floor_p**，绝不降到 free。
@@ -655,7 +655,7 @@ public:
 
   int hitsAt(size_t idx) const {return inRange(idx) ? hit_count_[idx] : 0;}
 
-  // 逐格元数据（ADR-0042，temp.md 方向一 / 方向四 A+B）。
+  // 逐格元数据（ADR-0035，temp.md 方向一 / 方向四 A+B）。
   //
   // **为什么置信度不能直接复用 `probAt`**：`probAt` 是"这一格是障碍的概率"，
   // 它同时受"证据方向"（高/低）与"证据量"（多/少）影响。
@@ -715,7 +715,7 @@ public:
     out.resize(logodds_.size());
     const double enter = params_.occupied_threshold;
     const double exit = params_.occupied_exit_threshold;
-    // 确认门使用跨地图拍命中数（ADR-0039）。
+    // 确认门使用跨地图拍命中数（ADR-0035）。
     const int need_hits = std::max(1, params_.min_hits_for_occupied);
     for (size_t i = 0; i < logodds_.size(); ++i) {
       const double p = fromLogOdds(logodds_[i]);
@@ -852,7 +852,7 @@ public:
         // 射线终点是**本帧障碍点的最近者**，但宽障碍的其余格不在射线上 ——
         // 它们靠本帧 hit 保护，不再依赖外部掩码的完整覆盖。
         //
-        // **（ADR-0039）：遮挡体必须够可信。**
+        // **（ADR-0035）：遮挡体必须够可信。**
         // 旧口径把"历史 occupied"一律当墙，而 dense_map 里小障碍的"最近点"会因
         // 投影误差逐帧变化 ⇒ 这一帧的墙挡住射线、下一帧换了一堵墙，各自把对方
         // 后面的区域标 free，occupied 集合大幅互换（稳定性 p99 的主要来源）。
@@ -921,7 +921,7 @@ private:
 
   // 单格时间衰减（两条路径共用，语义见 decayMissMasked 的注释）。
   //
-  // **（ADR-0039）**：削弱下限从 `lo_`(p_min=0.12，**低于 free_threshold**)
+  // **（ADR-0035）**：削弱下限从 `lo_`(p_min=0.12，**低于 free_threshold**)
   // 改成 `unknown_floor_p`(0.22，**高于 free_threshold**)。理由：纯时间流逝不该把格子
   // 推成 free —— 那等于把"没看见"当成"确认是空的"（ADR-0035 (g) 的三态纪律）。
   // free 只由真实射线穿过给出（`observeMiss` / 强 carve）。
@@ -957,13 +957,13 @@ private:
   std::vector<int> hit_count_;
   // 每格最后被观测（hit 或射线穿过）的帧号；用于"观测空窗衰减"
   std::vector<long> last_seen_frame_;
-  // 每格最后被**正向 hit** 的帧号（不含射线穿过）：occupied 生命周期判据（ADR-0039）
+  // 每格最后被**正向 hit** 的帧号（不含射线穿过）：occupied 生命周期判据（ADR-0035）
   std::vector<long> last_hit_frame_;
-  // 地图帧口径的确认计数（ADR-0039 补正）：`min_hits_for_occupied` 判据量。
+  // 地图帧口径的确认计数（ADR-0035 补正）：`min_hits_for_occupied` 判据量。
   // 与 `hit_count_`（感知帧）分开——迟滞状态按发布拍推进，门槛必须挂同一个时钟。
   std::vector<long> map_hit_frame_;
   std::vector<int> map_frame_hits_;
-  // 本帧该格的独立点数与 z 展布（空间支持门槛，ADR-0039）。用帧号惰性重置，
+  // 本帧该格的独立点数与 z 展布（空间支持门槛，ADR-0035）。用帧号惰性重置，
   // 不必每帧清零整张缓冲（见 addFramePoint 注释）。
   std::vector<int> point_frame_;
   std::vector<int> frame_points_;

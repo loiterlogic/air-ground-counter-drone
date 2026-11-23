@@ -26,22 +26,22 @@ def _param(scenarios, base, scene, node, key, default):
 
 
 def test_capture_authorized_scenes_disable_milestone_terminal():
-    """所有授权射击的场景，必须显式关闭「里程碑即终态」。"""
+    """所有授权释放的场景，必须显式关闭「里程碑即终态」。"""
     scenarios, base = _load()
     checked = []
     for scene in scenarios:
         authorized = bool(_param(scenarios, base, scene, 'capture_adjudicator',
-                                 'interception_authorized', False))
+                                 'capture_authorized', False))
         if not authorized:
             continue
         terminal = bool(_param(scenarios, base, scene, 'task_manager',
                                'tracking_milestone_is_terminal', True))
         assert not terminal, (
-            '场景 %s 已授权射击（interception_authorized=true）但 tracking_milestone_is_terminal=true '
+            '场景 %s 已授权释放（capture_authorized=true）但 tracking_milestone_is_terminal=true '
             '→ 捕获结局不可达（ADR-0014）' % scene)
         checked.append(scene)
     # 配置文件里应至少有一个已授权场景（s08）；退化保护：若该轴被误删，测试应失败而非静默通过。
-    assert checked, '未找到任何 interception_authorized=true 的场景——场景配置可能被误改（ADR-0014）'
+    assert checked, '未找到任何 capture_authorized=true 的场景——场景配置可能被误改（ADR-0014）'
 
 
 def test_base_default_keeps_existing_behavior():
@@ -56,7 +56,7 @@ def test_non_capture_scenes_unaffected():
     affected = [
         scene for scene in scenarios
         if not bool(_param(scenarios, base, scene, 'capture_adjudicator',
-                           'interception_authorized', False))
+                           'capture_authorized', False))
         and not bool(_param(scenarios, base, scene, 'task_manager',
                             'tracking_milestone_is_terminal', True))
     ]
@@ -99,7 +99,7 @@ def test_spawn_layout_reaches_tracking_range():
         # 设计上不追求 TRACKING_SUCCESS 的场景：不按本规则判（见 docstring）。
         if str(sc.get('expected_terminal')) != 'TRACKING_SUCCESS':
             continue
-        if bool((params.get('capture_adjudicator') or {}).get('interception_authorized', False)):
+        if bool((params.get('capture_adjudicator') or {}).get('capture_authorized', False)):
             continue
         follow = bool(tm.get('goal_follow_target', base_tm.get('goal_follow_target', False)))
         if follow:
@@ -367,7 +367,7 @@ def test_cruise_altitude_has_single_source_in_base():
     assert 'cruise_alt_m' in idr, (
         'intruder_driver 缺少权威参数 cruise_alt_m（H0：巡航高度必须有唯一有效来源）')
     cruise = float(idr['cruise_alt_m'])
-    assert cruise > 0, 'cruise_alt_m=%r 必须为正（目标在空中，0 会让感知/火控判据静默失真）' % cruise
+    assert cruise > 0, 'cruise_alt_m=%r 必须为正（目标在空中，0 会让感知/捕获判据静默失真）' % cruise
     if 'alt_m' in idr:
         assert abs(float(idr['alt_m']) - cruise) < 1e-9, (
             'alt_m=%r 与 cruise_alt_m=%r 不等 → 节点会拒绝启动；弃用别名必须与权威值一致'
@@ -716,7 +716,7 @@ def test_air_hover_climb_tracks_takeoff_altitude():
 
 
 def test_net_params_derived_only_when_base_cannot_reach():
-    """网弹道只在**基线打不到**该高度时才重标定——否则 minimal 的历史基线会被改写。"""
+    """捕获网弹道只在**基线打不到**该高度时才重标定——否则 minimal 的历史基线会被改写。"""
     mod = _composition_module('adr0112_net')
     base_cap = {'v0': 6.5, 'angle_deg': 75.0, 'g': 9.81}
     # 目标 2.0 m，基线 apex=2.009 → 打得到 → 不派生
@@ -724,7 +724,7 @@ def test_net_params_derived_only_when_base_cannot_reach():
         '目标 2.0 m 在基线包络内，不得重标定（会改写 minimal 历史证据基线）')
     # 目标 12.0 m，基线 apex=2.009 → 打不到 → 必须派生
     d = mod.net_params_for_altitude(12.0, base_cap)
-    assert d is not None, '目标 12.0 m 超出基线包络，必须重标定网弹道'
+    assert d is not None, '目标 12.0 m 超出基线包络，必须重标定捕获网弹道'
     # 派生后 apex 必须覆盖目标高度（否则 capture 场景仍全 TIMEOUT）
     import math as _m
     vy = d['net_v0_mps'] * _m.sin(_m.radians(d['net_angle_deg']))
@@ -970,7 +970,7 @@ def test_spawn_layout_per_map_applies_for_dense_map():
  判据（与 `scene_assertions.spawn_design_goals_met` 同口径）：
  车↔目标 ≥30 m、己方机↔目标 ≥25 m、车↔己方机 ∈[3,8] m。
 
- **车的具体坐标不是本测试的判据**（2026-11-13 ADR-0047 把它从 (-34,-6) 移到 (-40,-6)）：
+ **车的具体坐标不是本测试的判据**（2026-11-13 ADR-0045 把它从 (-34,-6) 移到 (-40,-6)）：
  出生位必须满足"出发即不被安全层误停"这一**几何前置闸门**，见
  `test_dense_map_spawn_is_not_inside_collision_tier`。
     """
@@ -992,7 +992,7 @@ def test_spawn_layout_per_map_applies_for_dense_map():
 def test_dense_map_spawn_is_not_inside_collision_tier():
     """车出生位到最近障碍的净空必须 **> `d_collision` + 余量**，否则一启动就被判停车。
 
- ## 为什么需要这条（ADR-0047，）
+ ## 为什么需要这条（ADR-0045，）
 
  旧出生位 `(-34,-6)` 的车心到最近障碍只有 **1.75 m**，而安全层 `d_collision = 2.0 m`
  ⇒ 整链 20 次实跑 `TRACKING_SUCCESS` = **0/20**、`ticks_triggered` 5,420–7,176。
@@ -1060,7 +1060,7 @@ def test_dense_map_spawn_is_not_inside_collision_tier():
     need = d_collision + margin
     assert car_clearance > need, (
         'dense_map 车出生位 (%.1f,%.1f) 的车体外缘净空 %.2f m <= d_collision+margin %.2f m；'
-        '一启动就会进停车档而零速（ADR-0047 的原始缺陷形态）'
+        '一启动就会进停车档而零速（ADR-0045 的原始缺陷形态）'
         % (cx, cy, car_clearance, need))
 
 

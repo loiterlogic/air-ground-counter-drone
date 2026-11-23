@@ -112,7 +112,7 @@ def ensure_dir(path):
 
 
 # --------------------------------------------------------------------------------------
-# PX4 每实例可写运行根（ADR-0024 (d) 的 demo 默认开关）
+# PX4 每实例可写运行根（ADR-0020 (d) 的 demo 默认开关）
 # --------------------------------------------------------------------------------------
 
 def px4_run_root(run_dir):
@@ -136,7 +136,7 @@ def px4_run_root(run_dir):
  `have_odom` 错误日志与 `target_takeoff_guard`，**不得**依赖感知致盲。
 
  隔离后每实例独占 `instance_<n>/{dataman,parameters*.bson,log/,eeprom/}`，共享 build
- 只读（ADR-0024 (d) 的既有机制，此处只是把 opt-in 打开并固定落点）。
+ 只读（ADR-0020 (d) 的既有机制，此处只是把 opt-in 打开并固定落点）。
     """
     return os.path.join(run_dir, 'px4')
 

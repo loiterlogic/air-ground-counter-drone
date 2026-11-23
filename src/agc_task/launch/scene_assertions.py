@@ -79,7 +79,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
             and abs(float(sr.get('target_y', 1e9)) - tgt['y']) < 1e-9
             and abs(float(sr.get('target_z', 1e9)) - tgt['z']) < 1e-9)
     if layout is not None and entities == 'all':
-        # （ADR-0012）不变量：车↔目标出生距离不得低于标定下限（本任务只许拉大，不许削弱）。
+        # （ADR-0007）不变量：车↔目标出生距离不得低于标定下限（本任务只许拉大，不许削弱）。
         car = effective_spawn['car'] if effective_spawn is not None else layout['car']
         tgt = effective_spawn['target'] if effective_spawn is not None else layout['target']
         # own 用**实际生效**值：显式覆盖时不得拿 layout 的 own 算距离（那会造出自洽假象）。
@@ -135,11 +135,11 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
             pair_min = max(2.0 * uav_radius, float(sr['clearance_min_target_own_uav_m']))
             res['spawn_uav_pair_clearance'] = math.hypot(
                 target['x'] - own['x'], target['y'] - own['y']) >= pair_min
-    # ADR-0014 不变量：**已授权射击**的场景必须关闭「跟踪里程碑即终态」——
+    # ADR-0014 不变量：**已授权释放**的场景必须关闭「跟踪里程碑即终态」——
     # 否则 `capture_adjudicator` 的交火窗口（`task_state == GROUND_APPROACH`）会在
-    # `TRACKING_SUCCESS` 锁存时被提前关闭，捕获（`INTERCEPT_CONFIRMED/CAPTURE_NET`）**永不发生**
+    # `TRACKING_SUCCESS` 锁存时被提前关闭，捕获（`CAPTURE_CONFIRMED/CAPTURE_NET`）**永不发生**
     # （ s08 协同臂 20/20 落 TRACKING_SUCCESS）。此断言把该配置矛盾挡在启动前。
-    authorized = bool((merged.get('capture_adjudicator') or {}).get('interception_authorized', False))
+    authorized = bool((merged.get('capture_adjudicator') or {}).get('capture_authorized', False))
     milestone_terminal = bool(
         (merged.get('task_manager') or {}).get('tracking_milestone_is_terminal', True))
     res['capture_authorized_requires_nonterminal_milestone'] = (not authorized) or (not milestone_terminal)
@@ -216,9 +216,9 @@ def _flight_altitude_assertions(merged, info, air_merged, geometry):
     h_max_env = float(fa['derived']['h_max_env_m'])
     res['own_height_covers_h_max_env'] = (
         fa['own_track_m'] >= h_max_env + fa['own_clearance_min_m'] - 1e-9)
-    # ③ 捕获/干扰包络（K4）：**只对已授权射击的场景**判（tracking 类不判，避免误伤）。
+    # ③ 捕获/链路中断包络（K4）：**只对已授权释放的场景**判（tracking 类不判，避免误伤）。
     cap = merged.get('capture_adjudicator') or {}
-    authorized = bool(cap.get('interception_authorized', False))
+    authorized = bool(cap.get('capture_authorized', False))
     if authorized:
         v0 = float(cap.get('net_v0_mps', 6.5))
         ang = float(cap.get('net_angle_deg', 75.0))

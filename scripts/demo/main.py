@@ -26,6 +26,23 @@ import common          # noqa: E402
 import doctor          # noqa: E402
 
 
+# 安全层**执行开关**的取值口径（ADR-0045 (k)）：'' / 'on' / 'true' = 不显式关（沿用 yaml 的 true）；
+# 'off' / 'false' = 只判定不执行。只接受这四个词，其余一律拒绝——静默兜底会让
+# "想关却没关"变成最危险的一类失败。
+SAFETY_ENFORCE_ON = {'', 'on', 'true'}
+SAFETY_ENFORCE_OFF = {'off', 'false'}
+
+
+def parse_safety_enforce(value):
+    """'--safety-enforce' → None（不传）/ False（关闭）/ True（显式开启）。"""
+    word = (value or '').strip().lower()
+    if word in SAFETY_ENFORCE_ON:
+        return None if word == '' else True
+    if word in SAFETY_ENFORCE_OFF:
+        return False
+    raise ValueError('未知安全层执行开关：%r' % value)
+
+
 def world_map_catalog(*, grouped=False):
     """从地图登记读取所有地图和缺省值，工作台同时读取用途分组。"""
     import importlib.util
@@ -122,6 +139,11 @@ def cmd_start(args):
     motion = (getattr(args, 'target_motion', '') or '').strip()
     planner = (getattr(args, 'planner', '') or '').strip()
     tracker = (getattr(args, 'trajectory_tracker', '') or '').strip()
+    # 安全层执行开关（ADR-0045 (k)）：'' 缺省 = 不传（沿用 yaml 的 true），保持既有命令行不变。
+    try:
+        safety_enforce = parse_safety_enforce(getattr(args, 'safety_enforce', ''))
+    except ValueError as error:
+        return common.fail(str(error), ['可用：on（默认）| off（只判定不执行，评估臂）'])
     if entities not in ('target', 'air', 'all'):
         return common.fail('未知实体组合：%s' % entities, ['可用：target | air | all'])
     if motion and motion not in ('static', 'linear', 'maneuver', 'epicycle', 'irregular'):
@@ -147,6 +169,7 @@ def cmd_start(args):
         'target_motion': motion,
         'planner': planner,
         'trajectory_tracker': tracker,
+        'safety_enforce': safety_enforce,
         'duration': (args.duration or '').strip() or None,
         'gui_render_backend': gui_render_backend,
         'ready_timeout_s': 180.0,
@@ -247,6 +270,8 @@ def main(argv=None):
     p.add_argument('--target-motion', default='')
     p.add_argument('--planner', default='')
     p.add_argument('--trajectory-tracker', default='')
+    p.add_argument('--safety-enforce', default='',
+                   help='安全层执行开关：on/off（off = 只判定不执行，评估臂，不可部署）')
     p.add_argument('--gui-render-backend', default='')
     p.add_argument('--argv', default='')
     p.add_argument('extra', nargs='*')

@@ -45,6 +45,13 @@ ENTITIES = {
 }
 PLANNERS = {'hybrid_astar': 'Hybrid A*'}
 TRAJECTORY_TRACKERS = {'onboard': '车载轨迹跟踪'}
+# 安全层**执行开关**（ADR-0045 (k)）：不是"启用/停用安全层"——判定恒开、执行可关。
+# 关闭时诊断与碰撞风险照常上报，只有命令不被改写，供评估路径规划算法本身。
+SAFETY_MODES = {
+    'enforce': '正常干扰（限速 / 停车）',
+    'observe': '只判定不执行（评估臂）',
+}
+SAFETY_MODE_TO_ARG = {'enforce': 'on', 'observe': 'off'}
 
 
 def _manual_link(value):
@@ -113,6 +120,7 @@ class Workbench:
             'scenes': self.scenes, 'maps': self.maps, 'default_scene': common.DEFAULT_SCENE,
             'target_motions': self.target_motions, 'entities': ENTITIES, 'default_entities': 'all',
             'planners': PLANNERS, 'trajectory_trackers': TRAJECTORY_TRACKERS,
+            'safety_modes': SAFETY_MODES, 'default_safety_mode': 'enforce',
             'algorithms': ALGORITHMS, 'backend': common.DEFAULT_BACKEND, 'seed': common.DEFAULT_SEED,
         }
 
@@ -128,17 +136,22 @@ class Workbench:
         entities = data.get('entities', 'all')
         planner = data.get('planner', next(iter(PLANNERS)))
         tracker = data.get('trajectory_tracker', next(iter(TRAJECTORY_TRACKERS)))
+        safety_mode = data.get('safety_mode', 'enforce')
         for value, allowed, field in (
             (world_map, {*self.maps['main'], *self.maps['validation']}, '地图'),
             (target_motion, self.target_motions, '目标运动规则'),
             (entities, ENTITIES, '实体组合'),
             (planner, PLANNERS, '路径规划算法'),
             (tracker, TRAJECTORY_TRACKERS, '轨迹跟踪算法'),
+            (safety_mode, SAFETY_MODES, '安全层执行方式'),
         ):
             if not isinstance(value, str) or value not in allowed:
                 raise RequestError(HTTPStatus.BAD_REQUEST, f'请选择有效的{field}。')
         argv = [str(ENTRY), '--scene', scene, '--entities', entities,
                 '--gui' if gui else '--headless']
+        # 只在**选到观察臂**时才传：执行臂保持既有命令行逐字不变（默认不传 = 沿用 yaml 的 true）。
+        if safety_mode == 'observe':
+            argv.extend(('--safety-enforce', SAFETY_MODE_TO_ARG[safety_mode]))
         if entities == 'all':
             argv.extend(('--planner', planner, '--trajectory-tracker', tracker))
         if world_map != preset['map']:
@@ -158,6 +171,7 @@ class Workbench:
             self.config = {'scene': scene, 'map': world_map,
                            'target_motion': target_motion, 'entities': entities,
                            'planner': planner, 'trajectory_tracker': tracker,
+                           'safety_mode': safety_mode,
                            'mode': 'gui' if gui else 'headless',
                            'backend': common.DEFAULT_BACKEND, 'seed': common.DEFAULT_SEED}
             self.stopping = False

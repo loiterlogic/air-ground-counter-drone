@@ -141,7 +141,7 @@ inline std::vector<Control> candidateControls(const PlannerParams & p)
 //
 // **`clearance_penalty` 的构造**：`max(0, target - clearance)^2`，`clearance` 由调用方
 // 传入（基元上的最小离障）。用平方而不是线性：远离目标值时迅速趋零，避免「远处一点点
-// 近」把路径推成大绕圈（与 ADR-0041 的指数代价同一条理由）。
+// 近」把路径推成大绕圈（与 ADR-0035 的指数代价同一条理由）。
 //
 // **`mean_cost_band` 必须进代价**：`1–98` 是「可通行但有代价」，若不计代价，搜索会
 // 贴着 `99` 环走，而走廊判据（只看 `100`）会让这类路径看似合格、实际余量极小。

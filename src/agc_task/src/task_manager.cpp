@@ -48,9 +48,9 @@ public:
     fsm_hz_ = declare_parameter<double>("fsm_hz", 10.0);
     // （ADR-0014）：tracking_milestone 是否等价为终态——缺省 true（既有行为不变）；
     // capture 场景置 false 时，里程碑只记指标（tracking_milestone_met_ = true）并发布事件，
-    // **不**进入终态，让 `capture_adjudicator` 仍有机会判定 `INTERCEPT_CONFIRMED`。
+    // **不**进入终态，让 `capture_adjudicator` 仍有机会判定 `CAPTURE_CONFIRMED`。
     tracking_milestone_is_terminal_ = declare_parameter<bool>("tracking_milestone_is_terminal", true);
-    // 目标发布口径：false=固定 goal（兼容）；true=跟随目标当前 XY（移动式拦截，ADR-0001）
+    // 目标发布口径：false=固定 goal（兼容）；true=跟随目标当前 XY（移动式捕获，ADR-0001）
     goal_follow_target_ = declare_parameter<bool>("goal_follow_target", false);
     // 目标失效策略 =「保留有期限的最后有效目标」(bounded hold-last-valid)。
     // 目标不再新鲜时，在 goal_hold_valid_s_ 窗口内保持**最后一次有效目标的原位置与源时刻**
@@ -84,10 +84,10 @@ public:
       declare_parameter<std::string>("ground_odom_topic", "/agc/ground/odom");
     const auto air_active_topic =
       declare_parameter<std::string>("air_active_controller_topic", "/agc/air/active_controller");
-    // 干扰确认只认「已确认事件」（jammer 观测到真实 nav_state 持续达标后发布）；
-    // 授权事件 /agc/task/jam_state不再参与确认，故不订阅。
-    const auto jam_confirm_topic =
-      declare_parameter<std::string>("jam_confirm_topic", "/agc/task/jam_confirm");
+    // 链路中断确认只认「已确认事件」（link_loss_monitor 观测到真实 nav_state 持续达标后发布）；
+    // 授权事件 /agc/task/link_loss_state不再参与确认，故不订阅。
+    const auto link_loss_confirm_topic =
+      declare_parameter<std::string>("link_loss_confirm_topic", "/agc/task/link_loss_confirm");
     // 结算事件改订**配套事件**（携带 episode / 时刻 / target），不再消费裸 capture_hit；
     // epoch_topic 学习当前 episode（新 episode 清原因 + 事件 ep 匹配）。
     const auto capture_event_topic =
@@ -188,17 +188,17 @@ public:
         if (air_z_ < air_z_min_) {air_z_min_ = air_z_;}   // 本 run 最小 z = 起飞前基准（地面高度）
         have_air_odom_ = true;
       });
-    jam_sub_ = create_subscription<std_msgs::msg::String>(
-      jam_confirm_topic, 10,
+    link_loss_sub_ = create_subscription<std_msgs::msg::String>(
+      link_loss_confirm_topic, 10,
       [this](std_msgs::msg::String::SharedPtr m) {
-        // 仅正向确认集合构成干扰终态；授权 / 发送 / ACK 单独不结算。
+        // 仅正向确认集合构成链路中断终态；授权 / 发送 / ACK 单独不结算。
         // 无 episode 字段的 jam 事件以「已存在本 episode（start 后）且在到达时刻记序」为门槛；
         // start 前到达（episode_epoch_ < 0）一律忽略，新 episode 亦在 onStart 清空。
         const std::string & d = m->data;
-        if (d == "JAM_RTL" || d == "JAM_LAND" || d == "JAM_HOLD" || d == "JAM_LOST") {
+        if (d == "LINK_LOSS_RTL" || d == "LINK_LOSS_LAND" || d == "LINK_LOSS_HOLD" || d == "LINK_LOSS_LOST") {
           if (episode_epoch_ < 0) {return;}
-          jam_reason_ = d;
-          jam_rx_ = now();   // 记录到达时刻（先命中者胜按时刻定序）（ADR-0014）
+          link_loss_reason_ = d;
+          link_loss_rx_ = now();   // 记录到达时刻（先命中者胜按时刻定序）（ADR-0014）
         }
       });
     // 结算 capture 改订配套事件（ep / 时刻 / target）；ep 不匹配当前 episode → 拒收。
@@ -296,7 +296,7 @@ private:
       case AgcTaskState::TRACKING_SUCCESS: return "TRACKING_SUCCESS";
       case AgcTaskState::MISSION_FAILED: return "MISSION_FAILED";
       case AgcTaskState::ABORTED: return "ABORTED";
-      case AgcTaskState::INTERCEPT_CONFIRMED: return "INTERCEPT_CONFIRMED";
+      case AgcTaskState::CAPTURE_CONFIRMED: return "CAPTURE_CONFIRMED";
       case AgcTaskState::INFRA_FAILURE: return "INFRA_FAILURE";
       default: return "OTHER";
     }
@@ -310,7 +310,7 @@ private:
 
   static bool isTerminal(uint8_t s)
   {
-    return s == AgcTaskState::TRACKING_SUCCESS || s == AgcTaskState::INTERCEPT_CONFIRMED ||
+    return s == AgcTaskState::TRACKING_SUCCESS || s == AgcTaskState::CAPTURE_CONFIRMED ||
            s == AgcTaskState::MISSION_FAILED || s == AgcTaskState::ABORTED ||
            s == AgcTaskState::INFRA_FAILURE;
   }
@@ -423,7 +423,7 @@ private:
       }
     }
     // 1) 先 reset（ADR-0020 的 #lessons 竞态修复：reset 在前，不得先校验 odom，否则自伤 ODOM_INVALID）
-    // 复位失败最多重试 3 次（口径，ADR-0012）；重试不占 episode 预算（episode 计时自 start 成功起）
+    // 复位失败最多重试 3 次（口径，ADR-0007）；重试不占 episode 预算（episode 计时自 start 成功起）
     // reset 前记录 epoch（避免 reset 后 epoch 投递竞态）。
     const int ep_before_reset = current_epoch_;
     CallOutcome reset_outcome = CallOutcome::Failed;
@@ -577,9 +577,9 @@ private:
     latched_epoch_ = -1;
     // 新 episode 起点——清 capture / jam 原因与事件时刻（episode_epoch_ 已在 reset 后按 epoch 记录）。
     capture_reason_.clear();
-    jam_reason_.clear();
+    link_loss_reason_.clear();
     capture_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
-    jam_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    link_loss_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     setState(AgcTaskState::AIR_SEARCH, "ok");
     res->success = true;
     res->message = "started: AIR_SEARCH " + evid;
@@ -754,9 +754,9 @@ private:
     in.tracking_milestone_is_terminal = tracking_milestone_is_terminal_;
 
     in.capture_reason = capture_reason_;
-    in.jam_reason = jam_reason_;
+    in.link_loss_reason = link_loss_reason_;
     in.capture_rx_s = capture_rx_.seconds();
-    in.jam_rx_s = jam_rx_.seconds();
+    in.link_loss_rx_s = link_loss_rx_.seconds();
     return in;
   }
 
@@ -1010,13 +1010,13 @@ private:
 
   std::string air_controller_{};
   bool air_control_conflict_{false};   // 只读记录的空中控制冲突（**不**入状态机判据）（ADR-0010）
-  std::string jam_reason_{};
+  std::string link_loss_reason_{};
   std::string capture_reason_{};
   // episode 身份 + 事件到达时刻（先命中者胜按时刻定序）
   int current_epoch_{-1};     // 订阅 /agc/scenario/reset_epoch 学习的当前 epoch
   int episode_epoch_{-1};     // 本 episode epoch（start 成功后置为 current_epoch_；<0 = 尚无 episode）
   rclcpp::Time capture_rx_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time jam_rx_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time link_loss_rx_{0, 0, RCL_ROS_TIME};
   bool tracking_milestone_met_{false};
   // ADR-0014：tracking_milestone 是否等价终态（capture 场景 false → 只记指标、不改终态）
   bool tracking_milestone_is_terminal_{true};
@@ -1027,7 +1027,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_sub_;
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ground_odom_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_active_sub_, jam_sub_, capture_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_active_sub_, link_loss_sub_, capture_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr air_conflict_sub_;   // 只读 control_conflict（ADR-0010）
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr air_odom_sub_;   // 起飞完成（悬停）判据
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr epoch_sub_;   // episode epoch 学习（ADR-0014）

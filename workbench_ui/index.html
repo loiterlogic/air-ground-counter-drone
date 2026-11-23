@@ -57,6 +57,11 @@
               <label for="trajectory-tracker">轨迹跟踪算法</label>
               <select id="trajectory-tracker" required></select>
             </div>
+            <div class="field">
+              <label for="safety-mode">安全层执行方式</label>
+              <select id="safety-mode" aria-describedby="safety-mode-note" required></select>
+              <p id="safety-mode-note" class="field-note"></p>
+            </div>
             <fieldset class="window-mode" aria-describedby="rviz-note mode-note">
               <legend>Gazebo GUI</legend>
               <div class="choices">
@@ -85,12 +90,18 @@
             <p id="task-state" class="task-state" hidden></p>
             <p id="task-reason" class="muted" hidden></p>
           </div>
+          <dl class="speed" id="speed" hidden aria-label="地面车速度">
+            <div><dt>实测速度</dt><dd id="speed-now">—</dd></div>
+            <div><dt>峰值</dt><dd id="speed-peak">—</dd></div>
+            <div><dt>命令</dt><dd id="speed-cmd">—</dd></div>
+          </dl>
           <ol class="lifecycle" aria-label="运行阶段">
             <li data-phase="preparing">启动准备</li>
             <li data-phase="executing">任务执行</li>
             <li data-phase="archiving">收尾归档</li>
           </ol>
           <dl class="run-meta" id="run-meta" hidden></dl>
+          <p id="copy-note" class="sr-only" role="status" aria-live="polite"></p>
         </section>
 
         <section class="module-section" aria-labelledby="modules-heading">

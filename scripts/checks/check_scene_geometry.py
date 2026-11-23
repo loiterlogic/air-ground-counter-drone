@@ -664,7 +664,7 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
         worst[name] = None if clear is None else round(clear, 6)
     g['min_footprint_clearance_m'] = worst
     g['all_spawns_clear'] = all(v is None or v > 0.0 for v in worst.values())
-    # 车↔目标 标定值 6.0 m（ADR-0012）
+    # 车↔目标 标定值 6.0 m（ADR-0007）
     car_target = math.hypot(car_xy[0] - tgt_xy[0], car_xy[1] - tgt_xy[1])
     own_target = math.hypot(own_xy[0] - tgt_xy[0], own_xy[1] - tgt_xy[1])
     car_own = math.hypot(car_xy[0] - own_xy[0], car_xy[1] - own_xy[1])

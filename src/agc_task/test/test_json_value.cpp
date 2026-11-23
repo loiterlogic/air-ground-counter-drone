@@ -1,5 +1,5 @@
 // test_json_value.cpp —— JSON 标量序列化：转义正确性与数值可往返。
-// 为什么这些断言值得写：`run_logger` 的 summary / mission_fco 证据是**论文与验收的核验对象**。
+// 为什么这些断言值得写：`run_logger` 的 summary / mission_cco 证据是**论文与验收的核验对象**。
 
 #include <cmath>
 #include <string>

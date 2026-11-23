@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -87,6 +88,16 @@ public:
     plan_budget_search_s_ = declare_parameter<double>("plan_budget_search_s", 3.0);
     plan_budget_optimization_s_ = declare_parameter<double>("plan_budget_optimization_s", 0.35);
     plan_budget_commit_s_ = declare_parameter<double>("plan_budget_commit_s", 0.25);
+    // 起步证据等待的**独立**上限（ADR-0057 (a)、ADR-0063 决策 6）：等配套自车遮挡证据
+    // 不该吃掉整段规划预算，也不该被记成「搜索超时」——它是可恢复的输入缺口。
+    start_evidence_wait_s_ = declare_parameter<double>("start_evidence_wait_s", 0.6);
+    // 失败重试的**快**节拍：只有等待类失败（`start_evidence_missing`，即证据缺口）用它；
+    // 真失败（搜索穷尽 / 复核不过 / 已知阻挡）仍用 `replan_period_s`（ADR-0057 (b)）。
+    replan_retry_period_s_ = declare_parameter<double>("replan_retry_period_s", 0.4);
+    // 地图仍在快速铺开（已知自由格增量 ≥ 该值）时，搜索预算按 `map_growth_search_budget_s`
+    // 压缩：搜索期间地图换代会把「搜索时通过的路径」在提交复核时判成 footprint collision。
+    map_growth_free_delta_cells_ = declare_parameter<int>("map_growth_free_delta_cells", 200);
+    map_growth_search_budget_s_ = declare_parameter<double>("map_growth_search_budget_s", 1.0);
 
     // ---- 路径 ----
     goal_tol_m_ = declare_parameter<double>("goal_reached_tol_m", 0.3);
@@ -232,7 +243,10 @@ public:
       [this](nav_msgs::msg::OccupancyGrid::SharedPtr msg) {onMap(msg);}, input_options);
     ground_snapshot_sub_ = create_subscription<GroundMapSnapshotView::Snapshot>(
       map_topic_ + "/ground_snapshot", latched,
-      [this](GroundMapSnapshotView::Snapshot::ConstSharedPtr msg) {ground_snapshot_ = msg;}, input_options);
+      [this](GroundMapSnapshotView::Snapshot::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> guard(input_mutex_);
+        ground_snapshot_ = msg;
+      }, input_options);
     map_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
       map_valid_topic_, latched,
       [this](std_msgs::msg::Bool::SharedPtr msg) {
@@ -252,7 +266,10 @@ public:
         odom_valid_ = msg->data;
         have_odom_valid_ = true;
         if (!odom_valid_) {
-          ground_snapshot_.reset();
+          {
+            std::lock_guard<std::mutex> guard(input_mutex_);
+            ground_snapshot_.reset();
+          }
           deferred_start_.reset();
           deferred_commit_.reset();
         }
@@ -309,14 +326,26 @@ private:
   {
     have_map_ = true;
     if (!planner::gridStorageMatches(msg->info.width, msg->info.height, msg->data.size())) {
+      std::lock_guard<std::mutex> guard(input_mutex_);
       map_.reset();
       force_replan_ = true;
       return;
     }
     // **不在回调里规划**：地图 2 Hz 发布，规划可能跑数百毫秒到数秒；
     // 在这里规划会把地图发布线程（以及同执行器里的其它回调）阻塞。
+    // 赋值在互斥量内：规划线程在节拍入口复制 `shared_ptr`（ADR-0057）。
+    int free_cells = 0;
+    for (const int8_t v : msg->data) {
+      if (v == 0) {++free_cells;}
+    }
+    std::lock_guard<std::mutex> guard(input_mutex_);
     map_ = msg;
     map_stamp_ = rclcpp::Time(msg->header.stamp);
+    // 已知自由格数的增量：判「地图是否仍在快速铺开」。只在 2 Hz 地图帧上算，
+    // 与 `signature_free_delta_cells` 同源同义（已知自由格 +1）。
+    map_growth_free_delta_ = have_map_free_cells_ ? free_cells - last_map_free_cells_ : 0;
+    last_map_free_cells_ = free_cells;
+    have_map_free_cells_ = true;
   }
 
   void onOdom(const nav_msgs::msg::Odometry::SharedPtr msg)
@@ -364,20 +393,30 @@ private:
     return state_ == agc_msgs::msg::AgcTaskState::GROUND_APPROACH;
   }
 
-  // 地图视图借用本拍缓存，供签名与不使用自车豁免的查询。
+  // 地图视图借用**本轮快照**（ADR-0057），供签名与不使用自车豁免的查询。
   planner::GridView gridView() const
   {
     planner::GridView g;
-    if (!map_) {return g;}
-    g.cells = map_->data.data();
-    g.width = static_cast<int>(map_->info.width);
-    g.height = static_cast<int>(map_->info.height);
-    g.resolution = map_->info.resolution;
-    g.origin_x = map_->info.origin.position.x;
-    g.origin_y = map_->info.origin.position.y;
-    g.frame = map_->header.frame_id;
-    g.stamp_s = map_stamp_.seconds();
+    if (!map_tick_) {return g;}
+    g.cells = map_tick_->data.data();
+    g.width = static_cast<int>(map_tick_->info.width);
+    g.height = static_cast<int>(map_tick_->info.height);
+    g.resolution = map_tick_->info.resolution;
+    g.origin_x = map_tick_->info.origin.position.x;
+    g.origin_y = map_tick_->info.origin.position.y;
+    g.frame = map_tick_->header.frame_id;
+    g.stamp_s = map_stamp_tick_.seconds();
     return g;
+  }
+
+  // 延后提交允许的位姿漂移：车按本拍车速正常前进的位移 + 车体外扩裕量（ADR-0057）。
+  // 固定用 `footprint_margin` 时，1.45 m/s 下车 0.24 s 就超限 —— 而暂存窗口受
+  // 地图 2 Hz 与证据 0.5 s 时效约束，等于任何延后提交都必然作废。
+  double commitPoseTolerance(double elapsed_s) const
+  {
+    const double tick = 1.0 / std::max(rate_hz_, 1e-3);
+    return params_.footprint_margin +
+           std::max(0.0, car_speed_) * std::max(0.0, elapsed_s + tick);
   }
 
   // 把 goal 投影到最近的**可通行**位姿（ADR-0013）。
@@ -456,13 +495,18 @@ private:
       return true;
     }
     // **尝试**与**提交**分开：失败只影响重试节拍，不得刷新已提交路径的寿命。
+    // 失败分两类、两种节拍（ADR-0057 (b)）：等待类失败是**输入还没到**（证据未就绪、
+    // 起点仍被未知格挡住），几十毫秒后就可能自愈，用 `replan_retry_period_s`；
+    // 真失败（搜索穷尽 / 复核不过 / 超时）用 `replan_period_s`，重试再快也是白算。
     if (!last_attempt_ok_) {
       replan_reason_ = "retry";
-      return now_s - last_attempt_s_ >= replan_period_s_;
+      const double period = last_attempt_retryable_ ? replan_retry_period_s_ : replan_period_s_;
+      return now_s - last_attempt_s_ >= period;
     }
     if (!have_plan_) {
       replan_reason_ = "retry";
-      return now_s - last_attempt_s_ >= replan_period_s_;
+      const double period = last_attempt_retryable_ ? replan_retry_period_s_ : replan_period_s_;
+      return now_s - last_attempt_s_ >= period;
     }
     const double age = now_s - last_commit_s_;
     // 判据顺序固定：目标变 → 地图变 → 超时 → 周期（ADR-0013 (a)）。
@@ -638,7 +682,8 @@ private:
   {
     auto grid = gridView();
     if (have_odom_valid_ && odom_valid_ && odom_orientation_valid_ && grid.frame == world_frame_) {
-      grid.cells = ground_map_view_.cells(*map_, ground_snapshot_.get(), body, stamp.nanoseconds());
+      grid.cells = ground_map_view_.cells(
+        *map_tick_, ground_snapshot_tick_.get(), body, stamp.nanoseconds());
     }
     return grid;
   }
@@ -697,7 +742,7 @@ private:
       result.detail = "no fresh self occlusion snapshot within the commit budget";
     } else if (replan_requested_ ||
       std::hypot(goal_x_ - candidate.goal_x, goal_y_ - candidate.goal_y) > replan_displacement_m_ ||
-      std::hypot(car_x_ - start.x, car_y_ - start.y) > params_.footprint_margin)
+      std::hypot(car_x_ - start.x, car_y_ - start.y) > commitPoseTolerance(elapsed()))
     {
       result.success = false;
       result.failure = planner::PlanFailure::kValidationFailed;
@@ -707,9 +752,9 @@ private:
       planner::PlannerSnapshot verify;
       verify.grid = planningGrid(body, tick_stamp);
       if (!startPassable(verify.grid, body)) {return;}
-      const bool used_self_occlusion = verify.grid.cells != map_->data.data();
+      const bool used_self_occlusion = verify.grid.cells != map_tick_->data.data();
       if (used_self_occlusion &&
-        rclcpp::Time(ground_snapshot_->observation_stamp) <= candidate.observation_stamp)
+        rclcpp::Time(ground_snapshot_tick_->observation_stamp) <= candidate.observation_stamp)
       {
         return;
       }
@@ -730,7 +775,7 @@ private:
       }
       commit_stamp = now();
       if (result.success && (elapsed() >= plan_budget_s_ || (used_self_occlusion &&
-        !GroundMapSnapshotView::fresh(*ground_snapshot_, body, commit_stamp.nanoseconds()))))
+        !GroundMapSnapshotView::fresh(*ground_snapshot_tick_, body, commit_stamp.nanoseconds()))))
       {
         result.success = false;
         result.failure = planner::PlanFailure::kMapStale;
@@ -746,6 +791,18 @@ private:
   {
     const rclcpp::Time tick_stamp = now();
     const double now_s = tick_stamp.seconds();
+
+    // ---- 本轮输入快照（ADR-0057）----
+    // 一次 `plan()` 必须只看一张**不可变**的图：`GridView.cells` 是裸指针，
+    // 直接指向 `map_` 的消息缓冲，而 2 Hz 的 `onMap` 在独立回调组里换 `map_`。
+    // 复制 `shared_ptr` 即把旧消息保活到本轮结束，跨代别名不再可能。
+    {
+      std::lock_guard<std::mutex> guard(input_mutex_);
+      map_tick_ = map_;
+      ground_snapshot_tick_ = ground_snapshot_;
+      map_stamp_tick_ = map_stamp_;
+      map_growth_delta_tick_ = map_growth_free_delta_;
+    }
 
     // episode 边界：离开 GROUND_APPROACH（reset / 终态）即作废旧路径前缀 —— 锚点不跨 episode。
     if (have_state_ && state_ != last_task_state_) {
@@ -768,7 +825,7 @@ private:
     // 现在每项拒绝都记一条**节流**诊断（原因变化时才打），既不刷屏也能定位。
     const char * blocked = nullptr;
     if (!have_map_) {blocked = "no_map";}
-    else if (!map_) {blocked = "map_invalid_size";}
+    else if (!map_tick_) {blocked = "map_invalid_size";}
     else if (!have_odom_) {blocked = "no_odom";}
     else if (!have_goal_) {blocked = "no_goal";}
     else if (!fresh(odom_stamp_, odom_timeout_s_)) {blocked = "odom_stale";}
@@ -777,7 +834,7 @@ private:
     else if (have_odom_valid_ && !odom_valid_) {blocked = "odom_valid_false";}
     else if (have_goal_info_ && !goal_info_valid_) {blocked = "goal_info_invalid";}
     else if (!authorized()) {blocked = "not_authorized";}
-    else if (!fresh(map_stamp_, map_timeout_s_)) {blocked = "map_stale";}
+    else if (!fresh(map_stamp_tick_, map_timeout_s_)) {blocked = "map_stale";}
     if (blocked != nullptr) {
       deferred_start_.reset();
       deferred_commit_.reset();
@@ -800,10 +857,14 @@ private:
       request_stamp = waiting.request_stamp;
       const double waited = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t_begin).count();
-      if (waited + plan_budget_optimization_s_ + plan_budget_commit_s_ >= plan_budget_s_) {
+      // 等待上限**就是** `start_evidence_wait_s_`：它是独立的等待窗，不是「预算减去
+      // 后续两段」的余数 —— 后者在 0.6 s 窗下会恒为负，等于当场判超时。
+      if (waited >= start_evidence_wait_s_) {
         planner::PathResult timeout;
-        timeout.failure = planner::PlanFailure::kSearchTimeout;
-        timeout.detail = "no usable paired start snapshot within planning budget";
+        // **独立的失败码**：证据缺口不是搜索超时（ADR-0057 (a)）。混用会让
+        // 「等了多久证据」与「搜索跑了多久」在指标上无法区分。
+        timeout.failure = planner::PlanFailure::kStartEvidenceMissing;
+        timeout.detail = "no usable paired start snapshot within the start evidence wait";
         start_snapshot_wait_ms_ = waited * 1000.0;
         deferred_start_.reset();
         finishPlan(timeout, tick_stamp, request_stamp, t_begin);
@@ -860,12 +921,12 @@ private:
     planner::PlannerSnapshot snap;
     const auto body = groundFootprint();
     snap.grid = planningGrid(body, tick_stamp);
-    planning_map_stamp_ns_ = map_stamp_.nanoseconds();
-    const bool checked_self_occlusion = snap.grid.cells != map_->data.data();
-    planning_self_map_stamp_ns_ = ground_snapshot_ ?
-      rclcpp::Time(ground_snapshot_->map.header.stamp).nanoseconds() : 0;
-    planning_self_observation_stamp_ns_ = ground_snapshot_ ?
-      rclcpp::Time(ground_snapshot_->observation_stamp).nanoseconds() : 0;
+    planning_map_stamp_ns_ = map_stamp_tick_.nanoseconds();
+    const bool checked_self_occlusion = snap.grid.cells != map_tick_->data.data();
+    planning_self_map_stamp_ns_ = ground_snapshot_tick_ ?
+      rclcpp::Time(ground_snapshot_tick_->map.header.stamp).nanoseconds() : 0;
+    planning_self_observation_stamp_ns_ = ground_snapshot_tick_ ?
+      rclcpp::Time(ground_snapshot_tick_->observation_stamp).nanoseconds() : 0;
     planning_self_used_ = checked_self_occlusion;
     snap.start.x = car_x_;
     snap.start.y = car_y_;
@@ -910,8 +971,15 @@ private:
       };
     const auto remaining = [&]() {return plan_budget_s_ - elapsed();};
     // 搜索 / 优化的分配不得超过硬预算，也不得吃掉提交复核的余量。
+    // **地图快速铺开时压缩搜索**（ADR-0057 (a)）：搜索耗 1–2 s，期间地图会换 2–4 代，
+    // 搜索时通过的路径到提交复核时已被新帧判成 footprint collision——那次搜索整段作废。
+    // 与其算一条必然过期的长路径，不如先用短预算产出一条能立刻提交的路径，下一拍再刷新。
+    const bool map_growing = map_growth_delta_tick_ >= map_growth_free_delta_cells_;
+    const double search_cap = map_growing ?
+      std::min(params_.search_time_budget_s, map_growth_search_budget_s_) :
+      params_.search_time_budget_s;
     snap.params.search_time_budget_s = std::max(
-      0.0, std::min(params_.search_time_budget_s,
+      0.0, std::min(search_cap,
       remaining() - plan_budget_optimization_s_ - plan_budget_commit_s_));
     snap.params.optimization_time_budget_s = std::max(
       0.0, std::min(params_.optimization_time_budget_s, plan_budget_optimization_s_));
@@ -998,10 +1066,11 @@ private:
       return;
     }
     if (result.success && checked_self_occlusion &&
-      !GroundMapSnapshotView::fresh(*ground_snapshot_, body, commit_stamp.nanoseconds()))
+      !GroundMapSnapshotView::fresh(*ground_snapshot_tick_, body, commit_stamp.nanoseconds()))
     {
       deferred_commit_ = DeferredCommit{
-        std::move(result), t_begin, request_stamp, rclcpp::Time(ground_snapshot_->observation_stamp),
+        std::move(result), t_begin, request_stamp,
+        rclcpp::Time(ground_snapshot_tick_->observation_stamp),
         goal_x_, goal_y_};
       return;
     }
@@ -1016,6 +1085,28 @@ private:
       std::chrono::steady_clock::now() - started).count() * 1e3;
     last_attempt_s_ = request_stamp;
     last_attempt_ok_ = result.success;
+    // 等待类失败 = 输入缺口，下一次尝试几十毫秒后就可能成立（ADR-0057 (b)）。
+    // 只由**失败码 + 当前栅格档**判定，不由「连续失败几次」判定：连续失败是观测，不是判据。
+    // 「未知」是可恢复的（感知正在铺开）；「内切 / lethal」是真阻挡，重试再快也是白算。
+    last_attempt_retryable_ = false;
+    if (!result.success) {
+      if (result.failure == planner::PlanFailure::kStartEvidenceMissing) {
+        last_attempt_retryable_ = true;
+      } else if (result.failure == planner::PlanFailure::kStartNotFree ||
+        result.failure == planner::PlanFailure::kStartCollision)
+      {
+        // 用**原图**判（不含自车豁免）：原图说未知 → 可恢复；说内切/lethal → 真阻挡。
+        const auto grid = gridView();
+        const auto body = groundFootprint();
+        last_attempt_retryable_ = planner::gridGeometryOk(grid) &&
+          !startBlockedByKnownRisk(grid, body);
+      } else if (result.failure == planner::PlanFailure::kGoalNotFree) {
+        const auto grid = gridView();
+        last_attempt_retryable_ = planner::gridGeometryOk(grid) &&
+          planner::classifyPlanningCell(
+          planner::cellValueAtWorld(grid, goal_x_, goal_y_)) == planner::CellBand::kUnknown;
+      }
+    }
 
     if (!result.success) {
       // 规划失败 → **不发布**（ADR-0013）。由消费侧 `path.max_age_s` 过期门零速。
@@ -1024,7 +1115,10 @@ private:
       // "规划器失败"伪装成"有路径"，同时污染 `goal_consistency` 语义。
       // 真正该做的事在**搜索层**：`kBestApproach` 兜底会把车推到离 goal 最近的
       // **真实可通行节点**（见 kinodynamic_search.hpp），失败时才有真实路径可用。
-      ++consecutive_failures_;
+      //
+      // 等待类失败**不**计入 `consecutive_failures_`：它的语义是「路径规划反复
+      // 失败到需要恢复」，而输入缺口既不是搜索失败，也不该触发恢复（ADR-0054）。
+      if (!last_attempt_retryable_) {++consecutive_failures_;}
       ++failed_attempts_;
       publishStatus(&result, replan_reason_);
       RCLCPP_WARN_THROTTLE(
@@ -1167,6 +1261,11 @@ private:
     json += ",\"anchor_lateral_m\":" + planner::fmt(anchor_lateral_m_);
     json += ",\"plan_wall_ms\":" + planner::fmt(last_plan_wall_ms_);
     json += ",\"start_snapshot_wait_ms\":" + planner::fmt(start_snapshot_wait_ms_);
+    // 重试节拍与地图铺开度：让「为什么这么久没出路径」在诊断里可归因
+    // （等待类失败用快节拍、地图仍在铺开时搜索被压缩）。
+    json += ",\"retryable_failure\":" +
+      std::string(last_attempt_retryable_ ? "true" : "false");
+    json += ",\"map_growth_free_delta\":" + std::to_string(map_growth_free_delta_);
     json += ",\"planning_map_stamp_ns\":" + std::to_string(planning_map_stamp_ns_);
     json += ",\"planning_self_map_stamp_ns\":" + std::to_string(planning_self_map_stamp_ns_);
     json += ",\"planning_self_observation_stamp_ns\":" +
@@ -1219,6 +1318,14 @@ private:
   double plan_budget_search_s_{3.0};
   double plan_budget_optimization_s_{0.35};
   double plan_budget_commit_s_{0.25};
+  // 起步证据等待的独立上限；与失败快/慢节拍（ADR-0057 (a)(b)）。
+  double start_evidence_wait_s_{0.6};
+  double replan_retry_period_s_{0.4};
+  int map_growth_free_delta_cells_{200};
+  double map_growth_search_budget_s_{1.0};
+  int last_map_free_cells_{0};
+  int map_growth_free_delta_{0};
+  bool have_map_free_cells_{false};
   double goal_tol_m_{0.3};
   // goal 投影搜索半径（m）；0 = 关闭。见 projectGoalToPassable 的注释与 ADR-0013。
   double goal_projection_max_m_{3.0};
@@ -1243,6 +1350,14 @@ private:
   // ---- 输入缓存 ----
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_;
   GroundMapSnapshotView::Snapshot::ConstSharedPtr ground_snapshot_;
+  // 本轮快照（ADR-0057）：节拍入口在 `input_mutex_` 下各取一次，本轮全部栅格与
+  // 证据访问只读这两个。`GridView.cells` 是裸指针，直连消息成员会让 1 s 的搜索
+  // 期间被 2 Hz 的地图换代换掉（UAF / 跨代别名）。
+  nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_tick_;
+  GroundMapSnapshotView::Snapshot::ConstSharedPtr ground_snapshot_tick_;
+  rclcpp::Time map_stamp_tick_{0, 0, RCL_ROS_TIME};
+  int map_growth_delta_tick_{0};
+  std::mutex input_mutex_;
   GroundMapSnapshotView ground_map_view_;
   rclcpp::Time map_stamp_{0, 0, RCL_ROS_TIME};
   bool have_map_{false};
@@ -1286,6 +1401,7 @@ private:
   double last_commit_s_{0.0};
   double last_attempt_s_{0.0};
   bool last_attempt_ok_{false};
+  bool last_attempt_retryable_{false};   // 上一次失败是否属等待类（决定重试节拍）
   int path_version_{0};
   bool have_plan_{false};
   bool force_replan_{false};

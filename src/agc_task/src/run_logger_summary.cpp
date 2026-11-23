@@ -37,8 +37,8 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
-#include "agc_task/mission_fco_fixed_budget.hpp"
-#include "agc_task/mission_fco_json.hpp"
+#include "agc_task/mission_cco_fixed_budget.hpp"
+#include "agc_task/mission_cco_json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -58,8 +58,8 @@ void RunLogger::finalize()
       std::chrono::system_clock::now().time_since_epoch()).count();
     if (now().seconds() > 0.0) {sim_end_s_ = now().seconds(); have_sim_ = true;}
     // ADR-0021：在写 summary 前闭合新固定预算记录器并落独立区间账。
-    mission_fco_.finalize(have_sim_ ? sim_end_s_ : now().seconds());
-    writeMissionFcoLedger();
+    mission_cco_.finalize(have_sim_ ? sim_end_s_ : now().seconds());
+    writeMissionCcoLedger();
     const double sim_delta = have_sim_ ? (sim_end_s_ - sim_start_s_) : 0.0;
     const double ratio = odom_valid_total_ > 0 ?
       static_cast<double>(odom_valid_true_) / odom_valid_total_ : 0.0;
@@ -104,7 +104,7 @@ void RunLogger::finalize()
     double agg_vis_gap_longest = 0.0, agg_vis_recovery_last = 0.0;
     // （T4）：窗口级新诊断的聚合（只增不改；相对时刻取各窗口最早值，窗口起点仍为各自 enter_s）。
     long agg_envelope_in = 0;
-    double agg_first_fco_s = -1.0, agg_first_envelope_in_s = -1.0;
+    double agg_first_cco_s = -1.0, agg_first_envelope_in_s = -1.0;
     for (const auto & w : windows_) {
       agg_ticks_total += w.ticks_total;
       agg_ticks_valid += w.ticks_valid;
@@ -118,10 +118,10 @@ void RunLogger::finalize()
       agg_vis_visible += w.vis_ticks_visible;
       agg_vis_opportunity += w.vis_ticks_opportunity;
       agg_envelope_in += w.envelope_in_ticks;
-      if (w.first_fire_control_opportunity_s >= 0.0 &&
-        (agg_first_fco_s < 0.0 || w.first_fire_control_opportunity_s < agg_first_fco_s))
+      if (w.first_capture_opportunity_s >= 0.0 &&
+        (agg_first_cco_s < 0.0 || w.first_capture_opportunity_s < agg_first_cco_s))
       {
-        agg_first_fco_s = w.first_fire_control_opportunity_s;
+        agg_first_cco_s = w.first_capture_opportunity_s;
       }
       if (w.first_envelope_in_s >= 0.0 &&
         (agg_first_envelope_in_s < 0.0 || w.first_envelope_in_s < agg_first_envelope_in_s))
@@ -233,7 +233,7 @@ void RunLogger::finalize()
         << (have_stopping_margin_ ? std::to_string(stopping_margin_min_m_) : std::string("null")) << ",\n"
         << "  \"stopping_margin_negative_ticks\": " << stopping_margin_negative_ticks_ << ",\n"
         << "  \"ticks_triggered_no_scan\": " << ticks_triggered_no_scan_ << ",\n"
-        // 地面运动里程与规划失败计数（ADR-0058 的整链结论依赖这两项；只增不改）。
+        // 地面运动里程与规划失败计数（ADR-0063 的整链结论依赖这两项；只增不改）。
         // `start_collision_attempts` 只在 planner_status 可订阅时有意义 → 不可订阅时输出 null。
         << "  \"ground_motion_metrics\": {\"travel_m\": "
         << (have_travel_prev_ ? std::to_string(travel_m_) : std::string("null"))
@@ -293,13 +293,13 @@ void RunLogger::finalize()
         << ", \"ticks_intervened\": " << agg_ticks_intervened
         << ", \"vis_ticks_total\": " << agg_vis_total
         << ", \"vis_ticks_visible\": " << agg_vis_visible
-        << ", \"ticks_fire_control_opportunity\": " << agg_vis_opportunity
+        << ", \"ticks_capture_opportunity\": " << agg_vis_opportunity
         // === （T4，ADR-0022 后续诊断）：窗口级机会 / 包络（**只增不改**）===
         // first_* 为**相对窗口 enter_s** 的时刻（s）；-1 = 窗口内未发生（输出 null）。
         // envelope_in_* 为**无条件**包络占用（env_ok ∧ envelope_in_，**不**与 visible 取交）；
         // 分母沿用同窗口逐拍计数 agg_vis_total（与 visibility_rate 分母同源）。
-        << ", \"first_fire_control_opportunity_s\": "
-        << (agg_first_fco_s >= 0.0 ? std::to_string(agg_first_fco_s) : std::string("null"))
+        << ", \"first_capture_opportunity_s\": "
+        << (agg_first_cco_s >= 0.0 ? std::to_string(agg_first_cco_s) : std::string("null"))
         << ", \"envelope_in_ticks\": " << agg_envelope_in
         << ", \"envelope_in_rate\": " << (agg_vis_total > 0 ?
             std::to_string(static_cast<double>(agg_envelope_in) / agg_vis_total) : std::string("null"))
@@ -329,12 +329,12 @@ void RunLogger::finalize()
           << ", \"ticks_intervened\": " << w.ticks_intervened
           << ", \"vis_ticks_total\": " << w.vis_ticks_total
           << ", \"vis_ticks_visible\": " << w.vis_ticks_visible
-          << ", \"ticks_fire_control_opportunity\": " << w.vis_ticks_opportunity
+          << ", \"ticks_capture_opportunity\": " << w.vis_ticks_opportunity
           << ", \"vis_gap_longest_s\": " << w.vis_gap_longest_s
           // （T4）：窗口级机会 / 无条件包络（相对本窗口 enter_s；-1 → null）。
-          << ", \"first_fire_control_opportunity_s\": "
-          << (w.first_fire_control_opportunity_s >= 0.0 ?
-              std::to_string(w.first_fire_control_opportunity_s) : std::string("null"))
+          << ", \"first_capture_opportunity_s\": "
+          << (w.first_capture_opportunity_s >= 0.0 ?
+              std::to_string(w.first_capture_opportunity_s) : std::string("null"))
           << ", \"envelope_in_ticks\": " << w.envelope_in_ticks
           << ", \"envelope_in_rate\": " << (w.vis_ticks_total > 0 ?
               std::to_string(static_cast<double>(w.envelope_in_ticks) / w.vis_ticks_total) :
@@ -354,7 +354,20 @@ void RunLogger::finalize()
         << "    \"definition_version\": \"raw_effective_v2\",\n"
         << "    \"semantics\": \"raw = 安全层输入（命令源原创）；effective = 安全层输出（唯一执行口值）；"
            "同拍=同一 odom 采样拍两话题快照均新鲜；净空可'已知'= 该拍有新鲜 scan 帧（无回波 = 范围内无遮挡）\",\n"
-        << "    \"shield_layer_enabled\": " << (shield_layer_enabled_ ? "true" : "false") << ",\n"
+        // **以观测为准**：安全层状态 JSON 的 `enforced` 是权威判据；launch 标签只是声明。
+        // 两者不一致时（标签恒 true 而实际已关）必须让产物说出真相，否则整臂不可用。
+        << "    \"shield_layer_enabled\": "
+        << ((safety_enforce_known_ ? safety_enforce_observed_ : shield_layer_enabled_) ?
+            "true" : "false") << ",\n"
+        // **观测到的**执行开关（安全层状态 `enforced`）。标签与行为分离时以本字段为准：
+        // false = 只判定不执行，本 run 的 `intervened_ticks` 必然为 0（输出透传）。
+        << "    \"safety_enforce_observed\": "
+        << (safety_enforce_known_ ? (safety_enforce_observed_ ? "true" : "false") : "null") << ",\n"
+        << "    \"judged_ticks\": " << safety_observe_ticks_ << ",\n"
+        << "    \"counterfactual_ticks\": " << safety_counterfactual_ticks_ << ",\n"
+        // 观察臂的产物**不是**安全结论（碰撞不受保护、fail-closed 也关），显式声明不可部署。
+        << "    \"not_deployable\": "
+        << ((safety_enforce_known_ && !safety_enforce_observed_) ? "true" : "false") << ",\n"
         << "    \"raw_msgs_received\": " << raw_msgs_ << ",\n"
         << "    \"effective_msgs_received\": " << eff_msgs_ << ",\n"
         << "    \"ticks_total\": " << attr_ticks_total_ << ",\n"
@@ -378,6 +391,9 @@ void RunLogger::finalize()
         << "    \"clearance_at_intervention_ticks\": " << attr_clearance_intervened_ticks_ << ",\n"
         << "    \"clearance_at_intervention_no_return_ticks\": "
         << attr_clearance_intervened_no_return_ticks_ << ",\n"
+        // 观察臂：`intervened_ticks` 不适用（见 evaluateAttribution 的同名说明）。
+        << "    \"intervention_applicable\": "
+        << ((safety_enforce_known_ && !safety_enforce_observed_) ? "false" : "true") << ",\n"
         << "    \"not_applicable\": {\"raw\": " << (raw_msgs_ == 0 ? "true" : "false")
         << ", \"effective\": " << (eff_msgs_ == 0 ? "true" : "false")
         << ", \"paired_ticks\": " << (attr_ticks_paired_ == 0 ? "true" : "false")
@@ -455,8 +471,8 @@ void RunLogger::finalize()
         << "    \"ticks_visible\": " << obs_vis_visible_ << ",\n"
         << "    \"visibility_rate\": "
         << (obs_vis_total_ > 0 ? std::to_string(static_cast<double>(obs_vis_visible_) / obs_vis_total_) : std::string("null")) << ",\n"
-        << "    \"ticks_fire_control_opportunity\": " << obs_vis_opportunity_ << ",\n"
-        << "    \"fire_control_opportunity_rate\": "
+        << "    \"ticks_capture_opportunity\": " << obs_vis_opportunity_ << ",\n"
+        << "    \"capture_opportunity_rate\": "
         << (obs_vis_total_ > 0 ? std::to_string(static_cast<double>(obs_vis_opportunity_) / obs_vis_total_) : std::string("null")) << ",\n"
         << "    \"longest_outage_s\": " << obs_gap_longest_ << ",\n"
         << "    \"recovery_time_last_s\": " << obs_recovery_last_ << ",\n"
@@ -465,8 +481,8 @@ void RunLogger::finalize()
            "消除早成功臂的饱和 / 选择效应）；tgt_age = 该拍时刻 − 目标 header.stamp。\"\n"
         << "  },\n"
         << "  \"tracking_error_metrics\": " << air_.json() << ",\n"
-        << "  \"mission_fco_fixed_budget_v1\": " << agc_task::missionFcoSummaryJson(
-           mission_fco_, mission_fco_cfg_, mission_fco_.configValid()) << ",\n"
+        << "  \"mission_cco_fixed_budget_v1\": " << agc_task::missionCcoSummaryJson(
+           mission_cco_, mission_cco_cfg_, mission_cco_.configValid()) << ",\n"
         << "  \"process_metrics_note\": \"duration_s / odom_valid_ratio / cmd_vel_rate_hz / ticks_* / "
            "shield_infeasible_rate 为**进程全时长**口径（含预热 / 关闭），与 episode_window_metrics 的 "
            "episode 窗口口径互不冒充。\"\n"

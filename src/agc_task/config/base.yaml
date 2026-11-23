@@ -3,7 +3,7 @@ task_manager:
   ros__parameters:
     world_name: "agc_world"
     goal_topic: "/agc/ground/goal"
-    # 默认场景的固定任务目标；改布局须同步（ADR-0012）。
+    # 默认场景的固定任务目标；改布局须同步（ADR-0007）。
     goal_x: 12.5
     goal_y: -2.0
     goal_follow_target: false
@@ -15,11 +15,11 @@ task_manager:
     state_topic: "/agc/task/state"
     # lightweight 无空中链路；full 由 launch 合并后覆写为 true。
     air_present: false
-    # 整链下等起飞悬停完成后触发控制权交接（ADR-0019）。
+    # 整链下等起飞悬停完成后触发控制权交接（ADR-0038）。
     release_service: "/agc/air/release_control"
     air_odom_topic: "/agc/air/odom"
     air_hover_climb_m: 2.3
-    # 等待起飞完成的有界上限；超时如实拒 start（ADR-0019）。
+    # 等待起飞完成的有界上限；超时如实拒 start（ADR-0038）。
     air_hover_timeout_s: 45.0
     ground_controller_name: "agc_rl"
     d_track_m: 3.0
@@ -28,7 +28,7 @@ task_manager:
     # 跟踪里程碑是否锁存终态；capture 场景在场景层覆盖为 false（ADR-0014）。
     tracking_milestone_is_terminal: true
     odom_valid_max_age_s: 1.0
-    jam_confirm_topic: "/agc/task/jam_confirm"
+    link_loss_confirm_topic: "/agc/task/link_loss_confirm"
     epoch_topic: "/agc/scenario/reset_epoch"
     capture_event_topic: "/agc/task/capture_event"
     reset_call_timeout_s: 8.0
@@ -48,7 +48,7 @@ scenario_reset:
     target_y: -2.0
     target_z: 0.12
     target_yaw: 0.0
-    # 车↔目标出生净空下限（ADR-0012）。
+    # 车↔目标出生净空下限（ADR-0007）。
     spawn_clearance_min_m: 6.0
     clearance_radius_car_m: 0.5037
     clearance_radius_uav_m: 0.25
@@ -103,7 +103,7 @@ intruder_driver:
     start_gate_timeout_s: 120.0
     rate_hz: 20.0
     arm_retry_s: 2.0
-    jam_state_topic: "/agc/task/jam_state"
+    link_loss_state_topic: "/agc/task/link_loss_state"
     epoch_topic: "/agc/scenario/reset_epoch"
     start_tol_m: 0.4
     start_vel_eps_mps: 0.35
@@ -133,7 +133,7 @@ run_logger:
     a_brake_mps2: 0.9
     scan_max_age_s: 0.5
     action_max_age_s: 0.5
-    # 可见 / 火控机会率固定观测时长，须与 runner 同值（ADR-0016）。
+    # 可见 / 捕获机会率固定观测时长，须与 runner 同值（ADR-0016）。
     obs_window_s: 60.0
     episode_topic: "/agc/task/episode"
     world_file: ""
@@ -146,7 +146,7 @@ capture_adjudicator:
     hit_topic: "/agc/task/capture_hit"
     envelope_topic: "/agc/task/envelope_in"
     capture_evidence_topic: "/agc/task/capture_evidence"
-    fire_control_topic: "/agc/task/fire_control"
+    capture_solver_topic: "/agc/task/capture_solver"
     rate_hz: 20.0
     # 网发射初速；目标高度超基线包络时由地图派生（ADR-0011）。
     net_v0_mps: 6.5
@@ -156,9 +156,9 @@ capture_adjudicator:
     net_drag: 0.9
     launcher_height_m: 0.0
     net_t_exp_s: 0.2
-    fire_cooldown_s: 2.0
+    capture_cooldown_s: 2.0
     net_flight_timeout_s: 3.0
-    # 瞄准余量：预演最近距离 ≤ 半径 − 本值才开火（ADR-0011）。
+    # 瞄准余量：预演最近距离 ≤ 半径 − 本值才释放（ADR-0011）。
     net_aim_margin_m: 0.0
     target_fit_window_s: 1.5
     target_fit_min_s: 0.75
@@ -169,13 +169,13 @@ capture_adjudicator:
     target_max_lead_m: 1.5
     model_id: "net_ballistic_frame_v2"
     applicable_min_alt_m: 0.0
-    # 射击授权；缺省 false，按场景 outcome 轴覆盖（ADR-0011）。
-    interception_authorized: false
-    jam_envelope_topic: "/agc/task/envelope_jam"
-    jam_model_id: "behavioral_range_gate"
-    jam_envelope_min_alt_m: 0.0
-    jam_envelope_max_alt_m: 2.0
-    jam_envelope_max_range_m: 1.0
+    # 释放授权；缺省 false，按场景 outcome 轴覆盖（ADR-0011）。
+    capture_authorized: false
+    link_loss_envelope_topic: "/agc/task/envelope_link_loss"
+    link_loss_model_id: "behavioral_range_gate"
+    link_loss_envelope_min_alt_m: 0.0
+    link_loss_envelope_max_alt_m: 2.0
+    link_loss_envelope_max_range_m: 1.0
     task_state_topic: "/agc/task/state"
     episode_topic: "/agc/task/episode"
     capture_event_topic: "/agc/task/capture_event"
@@ -184,18 +184,18 @@ capture_adjudicator:
     confidence_min: 0.5
     required_target_id: ""
 
-jammer:
+link_loss_monitor:
   ros__parameters:
     px4_ns: "px4_1"
     target_system: 2
-    cmd_topic: "/agc/task/jam_cmd"
-    state_topic: "/agc/task/jam_state"
-    envelope_topic: "/agc/task/envelope_jam"
+    cmd_topic: "/agc/task/link_loss_cmd"
+    state_topic: "/agc/task/link_loss_state"
+    envelope_topic: "/agc/task/envelope_link_loss"
     envelope_max_age_s: 0.5
     vehicle_status_topic: "/px4_1/fmu/out/vehicle_status"
-    confirm_topic: "/agc/task/jam_confirm"
-    evidence_topic: "/agc/task/jam_evidence"
-    jam_sustain_s: 1.0
-    jam_confirm_window_s: 3.0
+    confirm_topic: "/agc/task/link_loss_confirm"
+    evidence_topic: "/agc/task/link_loss_evidence"
+    link_loss_sustain_s: 1.0
+    link_loss_confirm_window_s: 3.0
     # LOST 确认期望 nav_state，见 px4_failsafe_lock.yaml（ADR-0010）。
     lost_expected_nav_state: 2

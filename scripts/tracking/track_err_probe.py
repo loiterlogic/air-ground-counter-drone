@@ -15,7 +15,7 @@
 **标称 8 字 base_ref**——机体在 standoff 接管后**本来就不在 8 字上**，故量出来的是
 "standoff 偏离"（实测 mean≈8 m / p95≈18 m），**不是跟踪误差**，判别力很低。
 
-`trajectory_tracker.cpp` ⑨ 的生效参考裁定是（见 ADR-0008）：
+`trajectory_tracker.cpp` ⑨ 的生效参考裁定是（见 ADR-0007）：
 
 | `source` | 生效参考 | 对应话题 |
 |---|---|---|

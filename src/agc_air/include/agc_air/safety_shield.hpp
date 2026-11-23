@@ -6,6 +6,7 @@
 
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rclcpp/node_interfaces/node_parameters_interface.hpp>
@@ -31,6 +32,9 @@ struct SafetyResult
 {
   agc_control::Reference ref;   ///< 修正后的参考（世界系 ENU）
   bool modified{false};         ///< 是否被修正（避障 / 间距 / 不可行）
+  /// 本拍结果是否**真的**改写了参考。`false` = 执行开关关闭（观察臂）：
+  /// 圆盘集 / 可行性 / reason / action 全部照常算出（即"若启用会怎样"），但 `ref` 保持 `desired`。
+  bool enforced{false};
   bool infeasible{false};       ///< 联合约束复检未收敛（无可行参考）→ **显式不可行**
   /// "clear" | "adjusted_obstacle" | "adjusted_target"（**归因**，见 deriveRings）|
   /// "infeasible_joint" | "infeasible_swept"
@@ -100,7 +104,8 @@ public:
     const agc_control::Vector3 & target_pos, bool target_valid) const;
 
   const std::vector<StaticObstacle> & obstacles() const {return obstacles_;}
-  bool enabled() const {return enabled_;}
+  /// 执行开关：`false` = 只判定不执行（诊断照出，参考不动）。见 `enforce_`。
+  bool enabled() const {return enforce_;}
   double targetMinDist() const {return target_min_dist_;}
   double obstacleMargin() const {return obstacle_margin_m_;}
   double targetMargin() const {return target_margin_m_;}
@@ -115,8 +120,14 @@ public:
   }
 
 private:
+  /// `apply` **所有**返回点的统一收口：执行开关关闭时丢弃修正（还原 `desired`、
+  /// `modified=false`）、保留判定（`infeasible` / `reason` / `action` / 圆盘诊断）。
+  SafetyResult finalize(SafetyResult out, const agc_control::Reference & desired) const;
+
   std::vector<StaticObstacle> obstacles_;
-  bool enabled_{true};
+  /// 执行开关（配置键 `safety.enabled`）：`false` = 判定全跑、参考不动（评估臂）。
+  /// 判定路径**不**读它，唯一生效点是 `apply` 末尾的 `finalize()`（丢弃修正、保留诊断）。
+  bool enforce_{true};
   double target_min_dist_{8.0};
   double obstacle_margin_m_{2.5};      ///< 跟踪误差（LQR 滞后）余量
   double target_margin_m_{1.5};

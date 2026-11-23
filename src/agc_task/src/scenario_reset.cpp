@@ -40,10 +40,10 @@ public:
     target_y_ = declare_parameter<double>("target_y", 2.5);
     target_z_ = declare_parameter<double>("target_z", 0.12);  // 2026-11-05：2.0→0.12，见 spawn_layout.yaml
     target_yaw_ = declare_parameter<double>("target_yaw", 0.0);
-    // 出生净空（ADR-0012）：按新 安全档 + 实体外伸推导的可标定下限（暂定 ≈6 m，
+    // 出生净空（ADR-0007）：按新 安全档 + 实体外伸推导的可标定下限（暂定 ≈6 m，
     // 以"车-目标 spawn 中心距"为代理）；旧值 2.4 m 作废。 起为车↔目标对下限（标定值）。
     clearance_min_m_ = declare_parameter<double>("spawn_clearance_min_m", 6.0);
-    // 出生净空统一候选校验（ADR-0012）：实体几何外伸 + 实体对下限 + 作业区边界。
+    // 出生净空统一候选校验（ADR-0007）：实体几何外伸 + 实体对下限 + 作业区边界。
     clearance_radius_car_m_ = declare_parameter<double>("clearance_radius_car_m", 0.5037);
     clearance_radius_uav_m_ = declare_parameter<double>("clearance_radius_uav_m", 0.25);
     clearance_radius_obstacle_m_ = declare_parameter<double>("clearance_radius_obstacle_m", 0.15);
@@ -156,13 +156,13 @@ public:
   }
 
 private:
-  // 可复位态集合 = 全部**非 active** 态：IDLE + 终态（含 INTERCEPT_CONFIRMED， / tasks 3.4）。
+  // 可复位态集合 = 全部**非 active** 态：IDLE + 终态（含 CAPTURE_CONFIRMED， / tasks 3.4）。
   // active（AIR_SEARCH / TARGET_ACQUIRED / GROUND_APPROACH）一律拒（reason not_resettable）。
   bool isResettable() const
   {
     return state_ == agc_msgs::msg::AgcTaskState::IDLE ||
            state_ == agc_msgs::msg::AgcTaskState::TRACKING_SUCCESS ||
-           state_ == agc_msgs::msg::AgcTaskState::INTERCEPT_CONFIRMED ||
+           state_ == agc_msgs::msg::AgcTaskState::CAPTURE_CONFIRMED ||
            state_ == agc_msgs::msg::AgcTaskState::MISSION_FAILED ||
            state_ == agc_msgs::msg::AgcTaskState::ABORTED ||
            state_ == agc_msgs::msg::AgcTaskState::INFRA_FAILURE;
@@ -179,7 +179,7 @@ private:
     return override_min >= 0.0 ? override_min : (r_a + r_b);
   }
 
-  // 统一候选校验（ADR-0012）。按序检查，任一不满足即返回 false 并设 reason。
+  // 统一候选校验（ADR-0007）。按序检查，任一不满足即返回 false 并设 reason。
   bool validateCandidate(double cx, double cy, double tx, double ty,
     std::string & reason) const
   {
@@ -375,7 +375,7 @@ private:
     // (2) 撤销运动许可 + 停止执行（有界观察车静止，非致命）。
     waitForQuiescence();
 
-    // (3) 候选生成 + 统一净空校验（ADR-0012）。
+    // (3) 候选生成 + 统一净空校验（ADR-0007）。
     double cx, cy, tx, ty;
     std::string reason;
     if (!selectCandidate(cx, cy, tx, ty, reason)) {
@@ -542,7 +542,7 @@ private:
   double car_x_, car_y_, car_z_, car_yaw_;
   double target_x_, target_y_, target_z_, target_yaw_;
   double clearance_min_m_{6.0}, spawn_search_radius_m_{4.0};
-  // （ADR-0012）：实体几何外伸 / 实体对下限覆盖 / 作业区边界 / 己方 UAV / 静态障碍
+  // （ADR-0007）：实体几何外伸 / 实体对下限覆盖 / 作业区边界 / 己方 UAV / 静态障碍
   double clearance_radius_car_m_{0.5037}, clearance_radius_uav_m_{0.25};
   double clearance_radius_obstacle_m_{0.15};
   double clearance_min_car_own_uav_m_{-1.0}, clearance_min_target_own_uav_m_{-1.0};

@@ -43,8 +43,8 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
-#include "agc_task/mission_fco_fixed_budget.hpp"
-#include "agc_task/mission_fco_json.hpp"
+#include "agc_task/mission_cco_fixed_budget.hpp"
+#include "agc_task/mission_cco_json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -93,7 +93,7 @@ private:
     double vis_gap_start_s{-1.0};
     // （T4，ADR-0022 后续诊断；**只增不改**）：窗口级机会 / 包络诊断。
     // 相对时刻一律以**本窗口 enter_s**（既有字段）为起点；-1 = 窗口内未发生。
-    double first_fire_control_opportunity_s{-1.0};  // 首次 FCO（visible ∧ envelope_in）相对时刻
+    double first_capture_opportunity_s{-1.0};  // 首次 CCO（visible ∧ envelope_in）相对时刻
     long envelope_in_ticks{0};                      // **无条件**包络占用拍数（env_ok ∧ envelope_in_，不与 visible 取交）
     double first_envelope_in_s{-1.0};               // 首次包络进入相对时刻
   };
@@ -109,7 +109,7 @@ private:
   void onTargets(const agc_msgs::msg::TargetTrackArray & m);
 
 
-  // ：按 episode active 窗口逐拍判可见 / 有效火控机会，记最长失联与恢复时长。
+  // ：按 episode active 窗口逐拍判可见 / 有效捕获机会，记最长失联与恢复时长。
   void evaluateVisibility(double t_now);
 
   static void closeVisibilityGap(EpisodeWindow & w, double t_close);
@@ -153,11 +153,11 @@ private:
   // 分位数（最近秩法）；样本为空时输出 JSON null。
   std::string lateralPercentile(double q) const;
 
-  // === ADR-0021：mission_fco_fixed_budget_v1 的 JSON 证据 ===
+  // === ADR-0021：mission_cco_fixed_budget_v1 的 JSON 证据 ===
   // 标量序列化（字符串转义 / 非有限 → null / 17 位有效数字）在 json_value.hpp，
   // 那里无 ROS 依赖，可直接 gtest。
 
-  void writeMissionFcoLedger() const;
+  void writeMissionCcoLedger() const;
 
   std::string makeRunId() const;
 
@@ -220,6 +220,14 @@ private:
   std::string safety_state_;
   std::map<std::string, uint64_t> safety_state_counts_;
   std::map<std::string, uint64_t> safety_reason_counts_;
+  // **判定 vs 干预**（安全层执行开关）：状态心跳里 `enforced=false` 的拍只算"判定"，
+  // 不算干预。反事实 = 判定会停 / 会限速、但输出透传（观察臂的核心观测量）。
+  std::map<std::string, uint64_t> safety_counterfactual_state_counts_;
+  uint64_t safety_observe_ticks_{0};        ///< 收到 enforced=false 的心跳拍数
+  uint64_t safety_counterfactual_ticks_{0}; ///< 其中判定会介入（STOP_* / SLOW）的拍数
+  /// 执行开关的**观测值**（取自安全层状态 JSON 的 `enforce` 字段，不取 launch 标签）。
+  bool safety_enforce_known_{false};
+  bool safety_enforce_observed_{true};
   uint64_t safety_parse_failures_{0};
   bool have_safety_state_{false};
   double safety_rx_s_{0.0};
@@ -229,7 +237,7 @@ private:
   bool have_odom_{false}, have_scan_frame_{false}, have_scan_{false};
   size_t total_ticks_{0}, triggered_ticks_{0}, infeasible_ticks_{0};
 
-  // 地面运动里程与规划失败计数：ADR-0058 的整链结论（`start_collision` 次数、累计路程）
+  // 地面运动里程与规划失败计数：ADR-0063 的整链结论（`start_collision` 次数、累计路程）
   // 此前只存在于 WARN 日志，`summary.json` 无字段承载，导致数字不可复现。只增不改。
   double travel_m_{0.0};            // 相邻 odom 拍位姿增量的累计（世界系 XY）
   bool have_travel_prev_{false};
@@ -348,9 +356,9 @@ private:
   rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr air_ref_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_status_sub_;
 
-  // ADR-0021：新固定预算任务 FCO（独立组件；不参与旧 visibility_metrics）
-  agc_task::MissionFcoConfig mission_fco_cfg_;
-  agc_task::MissionFcoFixedBudget mission_fco_;
+  // ADR-0021：新固定预算任务 CCO（独立组件；不参与旧 visibility_metrics）
+  agc_task::MissionCcoConfig mission_cco_cfg_;
+  agc_task::MissionCcoFixedBudget mission_cco_;
 
   std::chrono::steady_clock::time_point start_wall_;
   // 起止事件 + RTF（sim 缺省 -1.0；have_sim_ 标注是否采到仿真时间）

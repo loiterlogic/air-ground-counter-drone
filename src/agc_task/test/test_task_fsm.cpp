@@ -301,9 +301,9 @@ TEST(TaskFsm, CaptureSceneDoesNotLatchTrackingSuccess)
   EXPECT_TRUE(fsm.tracking_milestone_met());
 }
 
-// ---------------------------------------------------------------- 捕获 / 干扰结算
+// ---------------------------------------------------------------- 捕获 / 链路中断结算
 
-TEST(TaskFsm, CaptureAloneConfirmsIntercept)
+TEST(TaskFsm, CaptureAloneConfirmsCaptureTerminal)
 {
   auto fsm = to_ground_approach();
   auto in = fresh_inputs(10.0);
@@ -311,50 +311,50 @@ TEST(TaskFsm, CaptureAloneConfirmsIntercept)
   in.capture_rx_s = 9.5;
   const auto d = fsm.step(in);
   ASSERT_TRUE(d.terminal);
-  EXPECT_EQ(d.next_state, AgcTaskState::INTERCEPT_CONFIRMED);
+  EXPECT_EQ(d.next_state, AgcTaskState::CAPTURE_CONFIRMED);
   EXPECT_EQ(d.reason, "CAPTURE_NET");
 }
 
-TEST(TaskFsm, JamAloneConfirmsIntercept)
+TEST(TaskFsm, LinkLossAloneConfirmsCaptureTerminal)
 {
   auto fsm = to_ground_approach();
   auto in = fresh_inputs(10.0);
-  in.jam_reason = "JAM_RTL";
-  in.jam_rx_s = 9.5;
+  in.link_loss_reason = "LINK_LOSS_RTL";
+  in.link_loss_rx_s = 9.5;
   const auto d = fsm.step(in);
   ASSERT_TRUE(d.terminal);
-  EXPECT_EQ(d.reason, "JAM_RTL");
+  EXPECT_EQ(d.reason, "LINK_LOSS_RTL");
 }
 
-TEST(TaskFsm, JamNoneIsNotAConfirmation)
+TEST(TaskFsm, LinkLossNoneIsNotAConfirmation)
 {
-  // `JAM_NONE` 是"干扰无效果"的占位值，**不是**命中——判成命中会把失败记成成功。
+  // `LINK_LOSS_NONE` 是"链路中断无效果"的占位值，**不是**命中——判成命中会把失败记成成功。
   auto fsm = to_ground_approach();
   auto in = fresh_inputs(10.0);
-  in.jam_reason = "JAM_NONE";
+  in.link_loss_reason = "LINK_LOSS_NONE";
   EXPECT_FALSE(fsm.step(in).terminal);
 }
 
-TEST(TaskFsm, FirstArrivalWinsBetweenCaptureAndJam)
+TEST(TaskFsm, FirstArrivalWinsBetweenCaptureAndLinkLoss)
 {
   // 先命中者胜按**事件到达时刻**定序，不固定 capture 优先。
   {
     auto fsm = to_ground_approach();
     auto in = fresh_inputs(10.0);
     in.capture_reason = "CAPTURE_NET";
-    in.jam_reason = "JAM_LAND";
+    in.link_loss_reason = "LINK_LOSS_LAND";
     in.capture_rx_s = 9.0;            // capture 先到
-    in.jam_rx_s = 9.5;
+    in.link_loss_rx_s = 9.5;
     EXPECT_EQ(fsm.step(in).reason, "CAPTURE_NET");
   }
   {
     auto fsm = to_ground_approach();
     auto in = fresh_inputs(10.0);
     in.capture_reason = "CAPTURE_NET";
-    in.jam_reason = "JAM_LAND";
+    in.link_loss_reason = "LINK_LOSS_LAND";
     in.capture_rx_s = 9.6;            // jam 先到
-    in.jam_rx_s = 9.5;
-    EXPECT_EQ(fsm.step(in).reason, "JAM_LAND");
+    in.link_loss_rx_s = 9.5;
+    EXPECT_EQ(fsm.step(in).reason, "LINK_LOSS_LAND");
   }
 }
 
@@ -380,7 +380,7 @@ TEST(TaskFsm, StateConstantsMatchMsgDefinition)
     {"TRACKING_SUCCESS", AgcTaskState::TRACKING_SUCCESS},
     {"MISSION_FAILED", AgcTaskState::MISSION_FAILED},
     {"ABORTED", AgcTaskState::ABORTED},
-    {"INTERCEPT_CONFIRMED", AgcTaskState::INTERCEPT_CONFIRMED},
+    {"CAPTURE_CONFIRMED", AgcTaskState::CAPTURE_CONFIRMED},
     {"INFRA_FAILURE", AgcTaskState::INFRA_FAILURE},
   };
   for (const auto & e : expects) {
@@ -404,7 +404,7 @@ TEST(TaskFsm, ActiveAndTerminalPartition)
   EXPECT_FALSE(TaskFsm::is_active(AgcTaskState::TRACKING_SUCCESS));
 
   EXPECT_TRUE(TaskFsm::is_terminal(AgcTaskState::TRACKING_SUCCESS));
-  EXPECT_TRUE(TaskFsm::is_terminal(AgcTaskState::INTERCEPT_CONFIRMED));
+  EXPECT_TRUE(TaskFsm::is_terminal(AgcTaskState::CAPTURE_CONFIRMED));
   EXPECT_TRUE(TaskFsm::is_terminal(AgcTaskState::MISSION_FAILED));
   EXPECT_TRUE(TaskFsm::is_terminal(AgcTaskState::ABORTED));
   EXPECT_TRUE(TaskFsm::is_terminal(AgcTaskState::INFRA_FAILURE));

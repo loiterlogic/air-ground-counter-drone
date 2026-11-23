@@ -1,4 +1,4 @@
-// target_motion_filter.hpp —— 火控目标运动估计（B2 修复；参考 PX4 TargetEstimator / 社区 α-β / 滑动平均）。
+// target_motion_filter.hpp —— 目标运动估计（B2 修复；参考 PX4 TargetEstimator / 社区 α-β / 滑动平均）。
 // 旧实现把 `twist≈0`（静止目标）当成“无速度”，退化为逐帧位置差分；20 Hz 测量噪声被 1/dt 放大成。
 // 见 ADR-0011。
 

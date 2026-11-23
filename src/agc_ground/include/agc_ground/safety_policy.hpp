@@ -20,7 +20,7 @@ namespace agc_ground
 // 栅格风险分类
 // ---------------------------------------------------------------------------------
 
-// `/agc/map` 的取值按**安全方向**分类（ADR-0010 的档位顺序 + ADR-0041 的风险分档）。
+// `/agc/map` 的取值按**安全方向**分类（ADR-0010 的档位顺序 + ADR-0035 的风险分档）。
 //
 // 关键口径：`99`（车心进入即擦碰）与 `100`（格内即占据）**同等阻挡**；
 // 未知（负值）**不是已知自由**，放行它等于让车从没看过的地方开进去。
@@ -167,6 +167,12 @@ struct SafetyParams
   double unknown_ratio_limit{0.5};   // 制动扫掠区内未知格占比上限
   int sweep_cell_limit{40000};       // 单拍扫掠格数上限（超限按不可证明安全处理）
   int sweep_pose_samples{24};        // 制动轨迹采样位姿数（离散化制动扫掠）
+
+  // **执行开关**（评估臂）：true = 正常链路中断（限幅 / 限速 / 零速）；
+  // false = 只判定不执行——state / reason / diag 逐拍照常产出，out_v/out_w 透传原始命令。
+  // 判定路径**不**读这个字段（`step()` 全文不变），唯一生效点是 `finish()`，
+  // 因此两臂的判定结果逐拍等价，可直接对拍。
+  bool enforce{true};
 
   // 任务许可：允许驱动的 AgcTaskState::state 值（与消息定义同值的本地常量）。
   bool permit_require{true};
@@ -329,7 +335,7 @@ struct SafetyDiagnostics
   double d_min_m{-1.0};          // 车体外缘到最近阻挡/未知格（**各向同性**；诊断用，不定档）
   int d_min_cell_x{-1};
   int d_min_cell_y{-1};
-  // 方向化净空：沿当前运动方向、车体宽度带内的纵向间隙（**定档用**，ADR-0047）。
+  // 方向化净空：沿当前运动方向、车体宽度带内的纵向间隙（**定档用**，ADR-0045）。
   // <0 = 运动方向带内无阻挡（= 无穷净空）；原地旋转时同样为 -1（侧方不参与定档）。
   double d_corridor_m{-1.0};
   int d_corridor_cell_x{-1};
@@ -349,6 +355,9 @@ struct SafetyDiagnostics
 struct SafetyDecision
 {
   SafetyState state{SafetyState::kStartup};
+  /// 本拍输出是否**真的**被执行层改写。`false` = 执行开关关闭（观察臂）：
+  /// `state` 仍是真实判定（即"若启用会怎样"），`out_v/out_w` 是输入原值。
+  bool enforced{false};
   double out_v{0.0};
   double out_w{0.0};
   std::string reason;
@@ -576,10 +585,10 @@ public:
     if (!sweep_err.empty()) {
       out.state = SafetyState::kBudgetExceeded;
       out.reason = sweep_err;
-      out.diag = sw.diag;
+      mergeSweepDiag(out, sw);
       return finish(out, in);
     }
-    out.diag = sw.diag;
+    mergeSweepDiag(out, sw);
 
     const SafetyState geom = tierFromGeometry(sw, in.command.v, in.command.w, &out.reason);
     out.state = applyHysteresis(geom, sw, &out.reason);
@@ -594,6 +603,10 @@ public:
     os << "{"
        << "\"state\":\"" << toString(d.state) << "\","
        << "\"driving\":" << (isDrivingState(d.state) ? "true" : "false") << ","
+       // `state` 是**判定**（即使观察臂也是真实结论）；`enforced` 才是"这一拍有没有真动手"。
+       // 消费方（run_logger / 核查脚本）必须按 `enforced` 归因介入，不得按 state 反推。
+       << "\"enforced\":" << (d.enforced ? "true" : "false") << ","
+       << "\"enforce\":" << (p.enforce ? "true" : "false") << ","
        << "\"reason\":\"" << escape(d.reason) << "\","
        << "\"v_raw\":" << num(g.v_raw) << ",\"w_raw\":" << num(g.w_raw) << ","
        << "\"v_out\":" << num(d.out_v) << ",\"w_out\":" << num(d.out_w) << ","
@@ -628,7 +641,7 @@ private:
     int d_min_cell_x{-1};
     int d_min_cell_y{-1};
     // 方向化净空：只量「沿当前运动方向、车体宽度带内」的纵向间隙（<0 = 无）。
-    // 定档用这个，不用各向同性的 `d_min_m`（ADR-0047）。
+    // 定档用这个，不用各向同性的 `d_min_m`（ADR-0045）。
     double d_corridor_m{-1.0};
     int d_corridor_cell_x{-1};
     int d_corridor_cell_y{-1};
@@ -814,7 +827,7 @@ private:
           ++cost;   // 距离带内的代价格：只影响限速
         }
 
-        // 方向化净空仅使用当前运动方向、车体宽度带内的阻挡与未知格（ADR-0047）。
+        // 方向化净空仅使用当前运动方向、车体宽度带内的阻挡与未知格（ADR-0045）。
         if (!moving || risk == CellRisk::kCost) {continue;}
         const double dx = pc.x - current_pose.center.x;
         const double dy = pc.y - current_pose.center.y;
@@ -861,7 +874,7 @@ private:
 
   // 由几何量定档（不含迟滞）。
   //
-  // **定档用方向化净空 `d_corridor`，不用各向同性的 `d_min_m`**（ADR-0047，用户 裁定）。
+  // **定档用方向化净空 `d_corridor`，不用各向同性的 `d_min_m`**（ADR-0045，用户 裁定）。
   // `d_collision = 2.0 m` 的**数值与安全保证不变**，变的只是它**度量什么**：
   // 从"车周围 2 m 内有任何障碍就停"改为"沿当前运动方向、车体宽度带内，进入障碍前够不够停"。
   // 侧方障碍不再单独触发停车 —— 它只在当前转向/旋转会扫到它时才生效，而那条路径由
@@ -955,7 +968,7 @@ private:
   {
     const SafetyParams & p = params_;
     if (isDegradedState(prev_state_) && geom == SafetyState::kPass) {
-      // 恢复门槛用**方向化**净空（ADR-0047）：侧方障碍不应把车永久钉在降级态。
+      // 恢复门槛用**方向化**净空（ADR-0045）：侧方障碍不应把车永久钉在降级态。
       //
       // `d_corridor_m < 0` 有**两个**互斥含义，必须区分，否则会造出"永远恢复不了"的死锁
       // （踩过：新出生位朝 +x 时走廊带内无阻挡 ⇒ -1，而旧代码把它当成"没有走廊数据"
@@ -994,10 +1007,36 @@ private:
     return geom;
   }
 
+  // 扫掠诊断并入结论诊断：**保留**本拍输入量 `v_raw/w_raw`。
+  // 直接 `out.diag = sw.diag` 会把开头写入的输入值覆盖成恒 0（`SweepResult::diag` 从不写这两项），
+  // 于是诊断里"原始指令"永远读不到——评估臂正需要"指令是多少 / 判定想怎样 / 实际输出什么"三者可对照。
+  void mergeSweepDiag(SafetyDecision & out, const SweepResult & sw)
+  {
+    const double v_raw = out.diag.v_raw;
+    const double w_raw = out.diag.w_raw;
+    out.diag = sw.diag;
+    out.diag.v_raw = v_raw;
+    out.diag.w_raw = w_raw;
+  }
+
   // 统一出口：非驱动态一律零速；驱动态做限幅与 SLOW 裁剪。
+  //
+  // **执行开关**（`p.enforce`）唯一生效点：关闭时判定结果（state / reason / diag）**原样保留**，
+  // 只把输出换成**输入原值**（不做 clamp、不做 SLOW 裁剪、不零速）——限幅也是链路中断，
+  // 留着它会让两臂差异混入 v_cap/w_cap 因素，评估信号不干净。
+  // 迟滞记忆（`prev_state_` / `recover_count_`）必须**照常推进**，否则两臂判定会分叉。
   SafetyDecision finish(SafetyDecision d, const SafetyInputs & in)
   {
     const SafetyParams & p = params_;
+    if (!p.enforce) {
+      d.enforced = false;
+      d.out_v = std::isfinite(in.command.v) ? in.command.v : 0.0;
+      d.out_w = std::isfinite(in.command.w) ? in.command.w : 0.0;
+      prev_state_ = d.state;
+      have_ever_driven_ = true;
+      return d;
+    }
+    d.enforced = true;
     if (!isDrivingState(d.state)) {
       d.out_v = 0.0;
       d.out_w = 0.0;
@@ -1015,7 +1054,7 @@ private:
     } else {
       // SLOW：线速度与角速度按**同一比例**收缩（保持曲率），比例由**方向化**净空线性插值。
       // 必须用 `d_corridor_m` 而不是各向同性的 `d_min_m`：否则侧方 2 m 外的柱子会让
-      // 车在开阔直道上无故减速（ADR-0047）。走廊带内无阻挡（<0）时视为满速。
+      // 车在开阔直道上无故减速（ADR-0045）。走廊带内无阻挡（<0）时视为满速。
       const double dcorr = d.diag.d_corridor_m;
       const double dmin = (dcorr >= 0.0) ? dcorr : d.diag.d_min_m;
       double ratio = p.slow_min_ratio;

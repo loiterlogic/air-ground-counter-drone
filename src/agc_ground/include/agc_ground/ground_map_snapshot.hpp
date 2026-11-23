@@ -1,6 +1,6 @@
 // 本拍自车遮挡核验。当前车体外的未知格继续使用地图原值（ADR-0063）。
-#ifndef AGC_GROUND__GROUND_MAP_SNAPSHOT_HPP_
-#define AGC_GROUND__GROUND_MAP_SNAPSHOT_HPP_
+#ifndef AGC_GROUND__GROUND_MAP_SNAPCAPTURE_HPP_
+#define AGC_GROUND__GROUND_MAP_SNAPCAPTURE_HPP_
 
 #include <algorithm>
 #include <cmath>
@@ -111,22 +111,43 @@ private:
         static_cast<double>(index % raw.info.width) * raw.info.resolution;
       const double coarse_y = raw.info.origin.position.y +
         static_cast<double>(index / raw.info.width) * raw.info.resolution;
-      bool contained = true;
-      for (int child = 0; child < child_count; ++child) {
-        if ((mask & (uint64_t{1} << child)) == 0) {continue;}
-        const double dx = coarse_x + (child % factor + 0.5) * fine_resolution - body.x;
-        const double dy = coarse_y + (child / factor + 0.5) * fine_resolution - body.y;
-        const double u = dx * cosine + dy * sine;
-        const double v = -dx * sine + dy * cosine;
-        if (!std::isfinite(u) || !std::isfinite(v) ||
-          std::fabs(u) + corner_extent > half_length ||
-          std::fabs(v) + corner_extent > half_width)
-        {
-          contained = false;
-          break;
+      // **车心所在粗格一律清，其余粗格要求车体完全覆盖**（ADR-0063 修订）。
+      //
+      // 早先要求该粗格内**每个**自车细格都完整落在车体矩形内才清空；车体压在两个
+      // 粗格交界时两个粗格都「只被覆盖一部分」→ 谁都不清 → 车心旁留一格 `-1`，
+      // 起步门与提交门每拍都把它当成「没证明能停住」而拒绝（实测 `sparse_map`：
+      // 车心 (-22.86,-2.90)、未知格 (-23.0,-3.0) 只差 0.15 m，连拒 4 次 × 4.6 s）。
+      //
+      // 现在分两档：车心格无条件清（车就在这格上，格内车体外的部分是环境未知，
+      // 不该由自车证据否决）；非车心格保持原口径，避免把车蹭到的邻格整格清空。
+      // 车心条件同时保留「车体已经驶离 → 恢复原图判定」的语义。
+      //
+      // 安全性来自**上游**：`coarse_indices` 只收「格内每个子格都是自由、本次观测到
+      // 的自车格，或（仅车心格）车体外的环境未知」，且 `filterGroundSnapshot` 已剔除
+      // 原图非未知、落在风险带内、以及两次地图发布之间收到外部障碍点的格。真有障碍
+      // 它根本进不了这个列表。
+      const bool center_in_cell =
+        body.x >= coarse_x && body.x < coarse_x + raw.info.resolution &&
+        body.y >= coarse_y && body.y < coarse_y + raw.info.resolution;
+      bool touched = center_in_cell;
+      if (!touched) {
+        touched = true;
+        for (int child = 0; child < child_count; ++child) {
+          if ((mask & (uint64_t{1} << child)) == 0) {continue;}
+          const double dx = coarse_x + (child % factor + 0.5) * fine_resolution - body.x;
+          const double dy = coarse_y + (child / factor + 0.5) * fine_resolution - body.y;
+          const double u = dx * cosine + dy * sine;
+          const double v = -dx * sine + dy * cosine;
+          if (!std::isfinite(u) || !std::isfinite(v) ||
+            std::fabs(u) + corner_extent > half_length ||
+            std::fabs(v) + corner_extent > half_width)
+          {
+            touched = false;
+            break;
+          }
         }
       }
-      if (contained) {
+      if (touched) {
         if (!copied) {
           cells_ = raw.data;
           copied = true;
@@ -181,4 +202,4 @@ private:
 
 }  // namespace agc_ground
 
-#endif  // AGC_GROUND__GROUND_MAP_SNAPSHOT_HPP_
+#endif  // AGC_GROUND__GROUND_MAP_SNAPCAPTURE_HPP_

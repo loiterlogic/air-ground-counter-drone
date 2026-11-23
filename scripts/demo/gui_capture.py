@@ -65,9 +65,9 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-SCREENSHOT_SERVICE = '/gui/screenshot'
-SCREENSHOT_REQ_TYPE = 'gz.msgs.StringMsg'
-SCREENSHOT_REP_TYPE = 'gz.msgs.Boolean'
+SCREENCAPTURE_SERVICE = '/gui/screenshot'
+SCREENCAPTURE_REQ_TYPE = 'gz.msgs.StringMsg'
+SCREENCAPTURE_REP_TYPE = 'gz.msgs.Boolean'
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 PNG_END_CHUNK = b'\x00\x00\x00\x00IEND\xaeB`\x82'
 
@@ -94,9 +94,9 @@ def service_present(timeout_ms=3000, *, env=None):
     if proc.returncode != 0:
         return False, 'gz service -l 失败：%s' % (proc.stderr or '').strip()[:200]
     listed = [ln.strip() for ln in (proc.stdout or '').splitlines() if ln.strip()]
-    return (SCREENSHOT_SERVICE in listed,
+    return (SCREENCAPTURE_SERVICE in listed,
             '服务清单里%s %s（共 %d 条）'
-            % ('有' if SCREENSHOT_SERVICE in listed else '没有', SCREENSHOT_SERVICE, len(listed)))
+            % ('有' if SCREENCAPTURE_SERVICE in listed else '没有', SCREENCAPTURE_SERVICE, len(listed)))
 
 
 def snap(out_path, timeout_ms=15000, retries=1, wait_s=6.0, check_service=True, *, env=None):
@@ -120,8 +120,8 @@ def snap(out_path, timeout_ms=15000, retries=1, wait_s=6.0, check_service=True, 
         with tempfile.TemporaryDirectory(prefix='.gui-snap-', dir=save_dir) as staging:
             try:
                 proc = subprocess.run(
-                    [gz, 'service', '-s', SCREENSHOT_SERVICE,
-                     '--reqtype', SCREENSHOT_REQ_TYPE, '--reptype', SCREENSHOT_REP_TYPE,
+                    [gz, 'service', '-s', SCREENCAPTURE_SERVICE,
+                     '--reqtype', SCREENCAPTURE_REQ_TYPE, '--reptype', SCREENCAPTURE_REP_TYPE,
                      '--timeout', str(timeout_ms),
                      '--req', 'data: ' + json.dumps(staging, ensure_ascii=False)],
                     capture_output=True, text=True, timeout=timeout_ms / 1000.0 + 3.0, env=env)

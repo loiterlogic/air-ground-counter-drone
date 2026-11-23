@@ -187,7 +187,7 @@ inline PlanRisk classifyRisk(double distance_m, const InflationParams & params)
   return PlanRisk::kFree;
 }
 
-// 风险档 → `nav_msgs/OccupancyGrid.data` 的取值（ADR-0041：`/agc/map` 输出风险图）。
+// 风险档 → `nav_msgs/OccupancyGrid.data` 的取值（ADR-0035：`/agc/map` 输出风险图）。
 //
 // | 值 | 语义 | 判据 |
 // |---|---|---|

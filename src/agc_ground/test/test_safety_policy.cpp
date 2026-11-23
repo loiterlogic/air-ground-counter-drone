@@ -387,7 +387,7 @@ TEST(SafetyPolicy, EmergencyBandStops)
 
 TEST(SafetyPolicy, InscribedBandBlocksLikeLethal)
 {
-  // 99（车心进入即擦碰）与 100 同等阻挡 —— 这是 ADR-0041 风险分档带来的
+  // 99（车心进入即擦碰）与 100 同等阻挡 —— 这是 ADR-0035 风险分档带来的
   // Nav2 二值 lethal 表达不了的一档。若把 99 降级成代价带，车心会擦碰。
   EXPECT_EQ(classifyCellRisk(99), CellRisk::kBlocked);
   EXPECT_EQ(classifyCellRisk(100), CellRisk::kBlocked);
@@ -662,7 +662,7 @@ TEST(SafetyPolicy, BrakingDistanceIsMonotonicAndPhysical)
 }
 
 // =====================================================================================
-// 方向化净空（ADR-0047，用户 裁定）
+// 方向化净空（ADR-0045，用户 裁定）
 //
 // 判据变更：`d_collision = 2.0 m` 的**数值与停车保证不变**，但它度量的东西从
 // "车周围 2 m 内有任何障碍就停"（各向同性圆形禁行区）改为
@@ -690,7 +690,7 @@ TEST(SafetyPolicy, LateralObstacleWithinCollisionRangeDoesNotStop)
   f.block(0.0, 1.5);
   const auto d = pol.step(f.inputs(1.0, 0.0));
   EXPECT_FALSE(isStopState(d.state))
-    << "侧方障碍不应停车（ADR-0047）: " << toString(d.state) << " " << d.reason;
+    << "侧方障碍不应停车（ADR-0045）: " << toString(d.state) << " " << d.reason;
   // 但诊断必须如实记下"侧方有东西"——各向同性净空仍要量出来。
   EXPECT_GE(d.diag.d_min_m, 0.0) << "d_min_m 应仍记录侧向净空";
   EXPECT_LT(d.diag.d_min_m, 2.0) << "本例构造前提：侧向净空确实小于 d_collision";
@@ -920,6 +920,113 @@ TEST(SafetyPolicy, RecoveryWorksWhenCorridorIsClearButIsotropicIsClose)
   }
   EXPECT_TRUE(recovered)
     << "走廊带内无阻挡 = 无穷净空，必须能恢复；锁在降级态说明退化用了各向同性净空";
+}
+
+// ---------------------------------------------------------------- 执行开关（enforce）
+// 观察臂（enforce=false）：判定结果必须**逐拍不变**，只有输出通道变成透传。
+// 这条是评估臂的全部正当性来源——判定若被开关影响，两臂就不可比。
+TEST(SafetyPolicy, ObserveArmKeepsJudgementBitIdentical)
+{
+  for (int scenario = 0; scenario < 3; ++scenario) {
+    Fixture f;
+    if (scenario == 1) {f.block(3.0, 0.0);}          // 正前方阻挡 → STOP_COLLISION 附近
+    if (scenario == 2) {f.block(6.0, 0.0);}          // 更远 → 只在带内
+
+    SafetyParams enforced_p;
+    enforced_p.enforce = true;
+    SafetyParams observe_p;
+    observe_p.enforce = false;
+
+    SafetyPolicy a, b;
+    a.setParams(enforced_p);
+    b.setParams(observe_p);
+
+    for (int i = 0; i < 5; ++i) {
+      const auto in = f.inputs(1.2, 0.3);
+      const auto ea = a.step(in);
+      const auto eb = b.step(in);
+      EXPECT_EQ(ea.state, eb.state) << "scenario=" << scenario << " tick=" << i;
+      EXPECT_EQ(ea.reason, eb.reason) << "scenario=" << scenario << " tick=" << i;
+      EXPECT_DOUBLE_EQ(ea.diag.d_min_m, eb.diag.d_min_m);
+      EXPECT_DOUBLE_EQ(ea.diag.d_corridor_m, eb.diag.d_corridor_m);
+      EXPECT_EQ(ea.diag.swept_blocked, eb.diag.swept_blocked);
+      EXPECT_EQ(ea.diag.swept_unknown, eb.diag.swept_unknown);
+      EXPECT_TRUE(ea.enforced);
+      EXPECT_FALSE(eb.enforced);
+      // 观察臂输出恒等于输入原值（不 clamp、不 SLOW 裁剪、不零速）。
+      EXPECT_DOUBLE_EQ(eb.out_v, 1.2);
+      EXPECT_DOUBLE_EQ(eb.out_w, 0.3);
+    }
+  }
+}
+
+// 关闭时**不得**因为非驱动态（STOP_*）而零速：那是"若启用会怎样"，不是本拍动作。
+TEST(SafetyPolicy, ObserveArmPassesThroughEvenWhenJudgementWouldStop)
+{
+  Fixture f;
+  f.block(1.0, 0.0);   // footprint 边缘内 → 必然是不可执行的档
+  SafetyParams p;
+  p.enforce = false;
+  SafetyPolicy pol;
+  pol.setParams(p);
+  const auto d = pol.step(f.inputs(1.2, 0.0));
+  EXPECT_FALSE(isDrivingState(d.state)) << "构造前提：判定应为停车档: " << toString(d.state);
+  EXPECT_FALSE(d.enforced);
+  EXPECT_DOUBLE_EQ(d.out_v, 1.2) << "判定停车但输出必须透传";
+}
+
+// 关闭时**不**做 v_cap/w_cap 限幅（限幅也是链路中断，会让两臂差异混入 cap 因素）。
+TEST(SafetyPolicy, ObserveArmDoesNotClamp)
+{
+  Fixture f;   // 全自由地图
+  SafetyParams p;
+  p.enforce = false;
+  SafetyPolicy pol;
+  pol.setParams(p);
+  const auto d = pol.step(f.inputs(9.0, 7.0));
+  EXPECT_FALSE(d.enforced);
+  EXPECT_DOUBLE_EQ(d.out_v, 9.0);
+  EXPECT_DOUBLE_EQ(d.out_w, 7.0);
+}
+
+// 执行臂必须如实标记 enforced=true，且照旧限幅。
+TEST(SafetyPolicy, EnforceArmClampsAndMarksEnforced)
+{
+  Fixture f;
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  const auto d = pol.step(f.inputs(9.0, 7.0));
+  EXPECT_TRUE(d.enforced);
+  EXPECT_LE(d.out_v, pol.params().v_cap + 1e-12);
+  EXPECT_LE(d.out_w, pol.params().w_cap + 1e-12);
+}
+
+// 互操作性：toJson 必须带 enforced / enforce 两个字段，消费方不再靠 state 反推干预。
+TEST(SafetyPolicy, JsonCarriesEnforceFields)
+{
+  Fixture f;
+  SafetyParams p;
+  p.enforce = false;
+  SafetyPolicy pol;
+  pol.setParams(p);
+  const auto d = pol.step(f.inputs(1.0, 0.0));
+  const std::string js = SafetyPolicy::toJson(d, pol.params());
+  EXPECT_NE(js.find("\"enforced\":false"), std::string::npos) << js;
+  EXPECT_NE(js.find("\"enforce\":false"), std::string::npos) << js;
+}
+
+// 诊断必须能读到**本拍原始指令**：`v_raw/w_raw` 曾被 `diag = sw.diag` 覆盖成恒 0，
+// 评估臂靠它回答"指令是多少 / 判定想怎样 / 实际输出什么"。
+TEST(SafetyPolicy, JsonReportsRawCommandNotZero)
+{
+  Fixture f;
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  const auto d = pol.step(f.inputs(1.2, 0.3));
+  EXPECT_DOUBLE_EQ(d.diag.v_raw, 1.2);
+  EXPECT_DOUBLE_EQ(d.diag.w_raw, 0.3);
+  const std::string js = SafetyPolicy::toJson(d, pol.params());
+  EXPECT_NE(js.find("\"v_raw\":1.2"), std::string::npos) << js;
 }
 
 }  // namespace

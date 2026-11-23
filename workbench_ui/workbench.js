@@ -24,6 +24,12 @@ const SAFETY = {
   MAP_INVALID: '地图无效', BODY_INVALID: '车体状态无效', CLOCK_ANOMALY: '时钟异常',
   PARAM_INVALID: '参数无效', BUDGET_EXCEEDED: '安全层计算超时',
 };
+// 安全层执行方式（ADR-0045 (k)）：判定与执行是两件事——观察臂照常报风险，但不改命令。
+const SAFETY_MODE_NOTE = {
+  enforce: '超过安全距离档位时减速或停车，命令由安全层改写。',
+  observe: '照常上报碰撞风险与档位，但命令原样透传。用于评估算法本身，产物不可作为安全结论。',
+};
+const SAFETY_ENFORCE_LABEL = {true: '正常干预', false: '只判定不执行'};
 const RECOVERY = {
   DISABLED: '恢复未启用', TRACKING: '跟随阶段', MONITORING: '监测中',
   FAILED_STOP: '恢复失败 · 停车',
@@ -44,7 +50,48 @@ function showText(node, value) {
   node.hidden = !value;
 }
 
+// 复制运行 ID：终端里最常要做的事（查产物、跑 compare、贴 issue）。
+// `navigator.clipboard` 在本页可用（127.0.0.1 属安全上下文），但仍保留 execCommand 退路：
+// 有人用 localhost / 自定义映射访问时，安全上下文判定未必一致。
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function copyButton(text) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'copy-id';
+  button.dataset.copy = text;
+  button.setAttribute('aria-label', `复制运行 ID ${text}`);
+  button.title = '复制运行 ID';
+  button.textContent = '复制';
+  return button;
+}
+
 function entries(node, pairs) {
+  // 轮询每 850 ms 调一次 render。内容没变就**不重建**：重建会重置子节点状态
+  // （复制按钮的"已复制"文案、键盘焦点），让按钮在点击后瞬间失焦。
+  const signature = JSON.stringify(pairs);
+  if (node.dataset.signature === signature) return;
+  node.dataset.signature = signature;
   node.replaceChildren(...pairs.map(([key, value]) => {
     const row = document.createElement('div');
     const name = document.createElement('dt');
@@ -70,6 +117,9 @@ function previewConfig() {
   const entities = $('entities').value;
   $('planner').disabled = entities !== 'all';
   $('trajectory-tracker').disabled = entities !== 'all';
+  $('safety-mode').disabled = entities !== 'all';
+  setText($('safety-mode-note'), entities === 'all'
+    ? SAFETY_MODE_NOTE[$('safety-mode').value] || '' : '仅三实体整链运行时适用。');
   showText($('entities-note'), entities === 'target' ? '观察目标运动，使用「停止本次运行」结束。'
     : entities === 'air' ? '观察空中感知，使用「停止本次运行」结束。' : '');
   setText($('rviz-note'), entities === 'target' ? '仅目标模式请开启 Gazebo GUI 观察运动。'
@@ -123,8 +173,15 @@ function moduleState(name, data, active, entities) {
     const detail = [data.action, data.classification].filter(Boolean).join(' · ');
     return [label, detail || historical, data.state === 'FAILED_STOP' || data.inputs_trusted === false ? 'warn' : 'neutral'];
   }
-  return [SAFETY[data.state] || data.state || '已收到安全诊断', data.reason || historical,
-    data.state === 'PASS' ? 'good' : 'warn'];
+  // 观察臂：`state` 仍是真实判定（"若启用会怎样"），`enforced===false` 才说明没真动手。
+  // 面板若只显示 state，会把"判定会停车"读成"已经停车"，这是本页最容易骗人的一格。
+  const judged = SAFETY[data.state] || data.state || '已收到安全诊断';
+  const observing = data.enforced === false;
+  const label = observing ? `观察 · ${SAFETY_ENFORCE_LABEL[false]}` : judged;
+  const detail = [observing ? `判定：${judged}` : '',
+    observing ? '命令未改写' : (data.reason || '')].filter(Boolean).join(' · ');
+  return [label, detail || historical,
+    observing ? 'warn' : (data.state === 'PASS' ? 'good' : 'warn')];
 }
 
 function render() {
@@ -144,6 +201,19 @@ function render() {
   const reason = state.error || waiting || (terminal ? terminalReason : (!taskStale && task?.reason ? task.reason_text : ''));
   showText($('task-reason'), reason);
 
+  // 实时速度：主数值是 `/agc/ground/odom` 的**实测**速度，括号里给命令值做对照。
+  // 两者长期背离说明命令没被执行（打滑 / 限幅 / 停发），是排查启停问题的第一手证据。
+  const speed = state.speed;
+  const speedRow = $('speed');
+  speedRow.hidden = !config || entities === 'target';
+  if (!speedRow.hidden) {
+    const measured = speed?.speed_mps;
+    const cmd = speed?.cmd_v_mps;
+    setText($('speed-now'), measured != null ? `${measured.toFixed(2)} m/s` : '—');
+    setText($('speed-peak'), speed?.peak_mps != null ? `${speed.peak_mps.toFixed(2)} m/s` : '—');
+    setText($('speed-cmd'), cmd != null ? `${cmd.toFixed(2)} m/s` : '—');
+  }
+
   let phase = 'preparing';
   if (stage === 'idle') phase = '';
   if (stage === 'running') phase = 'executing';
@@ -158,10 +228,21 @@ function render() {
     const meta = [['地图', MAP_LABELS[config.map] || config.map],
       ['目标运动', options.target_motions[config.target_motion]],
       ['实体组合', options.entities[entities]],
+      ...(config.safety_mode ? [['安全层执行', options.safety_modes[config.safety_mode]
+        || config.safety_mode]] : []),
       ['Gazebo GUI', config.mode === 'gui' ? '开启' : '关闭']];
     if (config.scene !== options.default_scene) meta.unshift(['预设', options.scenes[config.scene]?.label || config.scene]);
     if (state.run_id) meta.push(['运行 ID', state.run_id]);
     entries($('run-meta'), meta);
+    // 运行 ID 那一行追加复制的快捷入口（只在该次运行已有 ID 时出现）。
+    if (state.run_id) {
+      const row = [...$('run-meta').children].find(
+        item => item.firstElementChild?.textContent === '运行 ID');
+      // entries() 在内容不变时不重建节点，这里必须自己幂等，否则每次轮询都追加一个按钮。
+      if (row && !row.lastElementChild.querySelector('.copy-id')) {
+        row.lastElementChild.append(copyButton(state.run_id));
+      }
+    }
   }
   for (const module of document.querySelectorAll('[data-module]')) {
     const name = module.dataset.module;
@@ -196,6 +277,7 @@ function update(data) {
     $('entities').value = data.config.entities;
     $('planner').value = data.config.planner;
     $('trajectory-tracker').value = data.config.trajectory_tracker;
+    if (data.config.safety_mode) $('safety-mode').value = data.config.safety_mode;
     windowMode.value = data.config.mode;
     previewConfig();
   }
@@ -248,6 +330,8 @@ async function init() {
     fillSelect('entities', Object.entries(options.entities));
     fillSelect('planner', Object.entries(options.planners));
     fillSelect('trajectory-tracker', Object.entries(options.trajectory_trackers));
+    fillSelect('safety-mode', Object.entries(options.safety_modes));
+    $('safety-mode').value = options.default_safety_mode;
     $('scene').value = options.default_scene;
     $('entities').value = options.default_entities;
     applyPreset();
@@ -272,8 +356,23 @@ $('config').addEventListener('submit', event => {
   change('/api/run', {
     scene: $('scene').value, map: $('map').value, target_motion: $('target-motion').value,
     entities: $('entities').value, planner: $('planner').value,
-    trajectory_tracker: $('trajectory-tracker').value, gui: windowMode.value === 'gui',
+    trajectory_tracker: $('trajectory-tracker').value,
+    safety_mode: $('safety-mode').value, gui: windowMode.value === 'gui',
   });
+});
+$('run-meta').addEventListener('click', async event => {
+  const button = event.target.closest('.copy-id');
+  if (!button) return;
+  const ok = await copyText(button.dataset.copy || '');
+  const label = ok ? '已复制' : '复制失败';
+  setText(button, label);
+  // 屏幕阅读器看不到按钮文案的瞬时变化，用 role=status 播报一次。
+  const note = $('copy-note');
+  setText(note, ok ? `已复制运行 ID ${button.dataset.copy}` : '复制失败，请手动选中运行 ID');
+  setTimeout(() => {
+    setText(button, '复制');
+    setText(note, '');
+  }, 1600);
 });
 $('stop').addEventListener('click', () => change('/api/stop', {}));
 $('generate').addEventListener('click', () => change('/api/report', {run_id: state.run_id}));

@@ -94,3 +94,75 @@ def test_refresh_between_map_ticks_and_revoke_on_external_observation(tmp_path):
             executor.shutdown()
             node.destroy_node()
             context.shutdown()
+
+
+def test_self_points_outside_body_are_not_self_evidence(tmp_path):
+    """车体外的自车落点不得算作自车观测（ADR-0063）。
+
+    车顶像素在斜视下投到地面时会偏出车体（车高×水平距/相机高）。把它登记成自车格会让
+    该格当帧被 carve 跳过，冻成一格假 unknown：实测 20261122-custom-0-221920-3946 因此
+    把安全层锁在 STOP_EMERGENCY 839 拍（d_iso=0.111 < d_emergency=1.0）。
+    """
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node('map_snapshot_self_body_test', context=context)
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(node)
+    prefix = f'/test_map_snapshot_self_body_{os.getpid()}'
+    flight = node.create_publisher(Odometry, f'{prefix}/flight', 10)
+    ground = node.create_publisher(Odometry, f'{prefix}/ground', 20)
+    footprints = node.create_publisher(ObstacleFootprintArray, f'{prefix}/footprints', 10)
+    latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    snapshots = []
+    node.create_subscription(GroundMapSnapshot, f'{prefix}/map/ground_snapshot',
+                             snapshots.append, latched)
+
+    def wait_until(predicate, timeout=4.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not predicate():
+            executor.spin_once(timeout_sec=0.02)
+        assert predicate(), log.read_text()
+
+    def observe(points):
+        stamp = node.get_clock().now().to_msg()
+        odom = Odometry()
+        odom.header.stamp = stamp
+        odom.header.frame_id = 'world'
+        odom.pose.pose.position.x = odom.pose.pose.position.y = 0.25
+        odom.pose.pose.orientation.w = 1.0
+        ground.publish(odom)
+        odom.pose.pose.position.z = 6.0
+        flight.publish(odom)
+        frame = ObstacleFootprintArray(header=odom.header, points=[],
+                                       self_occlusion_points=list(points))
+        for _ in range(4):
+            executor.spin_once(timeout_sec=0.01)
+        footprints.publish(frame)
+        return stamp
+
+    map_file = tmp_path / 'map.yaml'
+    map_file.write_text('resolution: 0.5\nsize_x: 4.0\nsize_y: 4.0\n'
+                        'origin_x: -2.0\norigin_y: -2.0\n')
+    binary = Path(get_package_prefix('agc_perception')) / 'lib/agc_perception/map_adapter'
+    log = tmp_path / 'map_adapter.log'
+    with log.open('w') as output:
+        proc = subprocess.Popen(
+            [str(binary), '--ros-args', '-r', f'/agc/map/valid:={prefix}/valid',
+             '-p', f'map_file:={map_file}', '-p', f'map_topic:={prefix}/map',
+             '-p', f'odom_topic:={prefix}/flight', '-p', f'self_filter_odom_topic:={prefix}/ground',
+             '-p', f'footprint_topic:={prefix}/footprints', '-p', 'carve_enabled:=false'],
+            stdout=output, stderr=subprocess.STDOUT)
+        try:
+            wait_until(lambda: all(p.get_subscription_count() for p in (flight, ground, footprints)))
+            # 车心 (0.25,0.25)：粗格 (4,4) 的四个子格全在车体内；下面两点落在 (5,4) 外侧，出车体。
+            outside = [Point(x=0.875, y=y, z=0.15) for y in (0.125, 0.375)]
+            before = len(snapshots)
+            observe(outside)
+            wait_until(lambda: any(list(s.coarse_indices) == [4 * 8 + 4] and
+                                   list(s.self_masks) == [15] for s in snapshots[before:]))
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            executor.shutdown()
+            node.destroy_node()
+            context.shutdown()

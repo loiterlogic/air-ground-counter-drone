@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""`sparse_map` 布局核验（ADR-0049）：**本车可通行**的机械判据。
+"""`sparse_map` 布局核验（ADR-0037）：**本车可通行**的机械判据。
 
 ## 为什么需要这一层
 
 `sparse_map` 的存在理由是「作为 `dense_map` 的**正例对照**」。若它自己也过不去，
 那这个对照就毫无意义 —— 而"看着挺空"不等于"车能过"。
 
-`dense_map` 的教训（ADR-0047 / ADR-0048）：单测全绿、地图看起来有缝，实测却因为
+`dense_map` 的教训（ADR-0045 / ADR-0048）：单测全绿、地图看起来有缝，实测却因为
 `99` 环吃掉缝隙 + 0.5 m max-pool 量化而**几何不可通行**。所以本核验器用**真实几何**
 做 5 项独立判据，不依赖规划器自证。
 
@@ -44,7 +44,7 @@ PLAN_RES = 0.5
 EVID_RES = 0.25
 EXTENT = 100.0
 ORIGIN = -50.0
-# ADR-0041 风险分档参数（与 perception.yaml 同值）
+# ADR-0035 风险分档参数（与 perception.yaml 同值）
 ROBOT_RADIUS_M = 0.6
 INFLATION_RADIUS_M = 1.0
 RISK_COST_SCALING = 3.0
@@ -100,7 +100,7 @@ def min_center_distance(obstacles):
 
 
 def build_planning_layer(map_name):
-    """真实几何 -> 证据层 0.25 m -> 规划层 0.5 m（max-pool）+ ADR-0041 风险分档。"""
+    """真实几何 -> 证据层 0.25 m -> 规划层 0.5 m（max-pool）+ ADR-0035 风险分档。"""
     obstacles = load_obstacles(map_name)
     n_ev = int(EXTENT / EVID_RES)
     ev = [[0] * n_ev for _ in range(n_ev)]
@@ -348,7 +348,7 @@ def main():
         '最窄 %.2f m >= 车需 %.2f m' % (w, need))
 
     n_pass = sum(1 for c in checks if c['pass'])
-    print('sparse_map 布局核验（ADR-0049）')
+    print('sparse_map 布局核验（ADR-0037）')
     print('=' * 74)
     for c in checks:
         print('  [%s] %-28s %s' % ('PASS' if c['pass'] else 'FAIL', c['name'], c['detail']))

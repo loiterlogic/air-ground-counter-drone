@@ -40,12 +40,16 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
-#include "agc_task/mission_fco_fixed_budget.hpp"
-#include "agc_task/mission_fco_json.hpp"
+#include "agc_task/mission_cco_fixed_budget.hpp"
+#include "agc_task/mission_cco_json.hpp"
 
 namespace fs = std::filesystem;
 
-static bool parseSafetyFields(const std::string & json, std::string * state, std::string * reason)
+// `enforced` = 本拍输出是否**真的**被执行层改写（安全层执行开关关闭时为 false）。
+// 必须解析：`state` 是判定（"若启用会怎样"），拿它直接当"干预"会让观察臂的干预计数爆表。
+static bool parseSafetyFields(
+  const std::string & json, std::string * state, std::string * reason,
+  bool * enforced)
 {
   const std::string state_key = "\"state\":\"";
   const auto state_pos = json.find(state_key);
@@ -64,6 +68,13 @@ static bool parseSafetyFields(const std::string & json, std::string * state, std
     if (reason_end != std::string::npos) {
       *reason = json.substr(reason_begin, reason_end - reason_begin);
     }
+  }
+  // 缺字段按 true 处理：旧版安全层不写该字段时语义即"照常执行"。
+  *enforced = true;
+  const std::string enf_key = "\"enforced\":";
+  const auto enf_pos = json.find(enf_key);
+  if (enf_pos != std::string::npos) {
+    *enforced = json.compare(enf_pos + enf_key.size(), 4, "true") == 0;
   }
   return true;
 }
@@ -204,17 +215,17 @@ bool campaignNameOk(const std::string & name, std::string * why)
     const auto target_topic = declare_parameter<std::string>("target_topic", "/agc/targets");
     envelope_topic_ = declare_parameter<std::string>("envelope_topic", "/agc/task/envelope_in");
     visibility_max_age_s_ = declare_parameter<double>("visibility_max_age_s", 0.5);
-    // （ADR-0022，DV 口径修正）：可见 / 火控机会率改按**固定观测时长**计（自首个 active 拍起
+    // （ADR-0022，DV 口径修正）：可见 / 捕获机会率改按**固定观测时长**计（自首个 active 拍起
     // `obs_window_s` 秒），**不**随"早成功"在终态处截断——否则该 DV 在早成功臂上**饱和**且受
     // "成功需可见"的**选择效应**影响（两臂都 ≈0.98，对"指向"自变量不敏感）。
     obs_window_s_ = declare_parameter<double>("obs_window_s", 60.0);
-    // ADR-0021：新固定预算任务 FCO 记录器（独立字段，不改旧 visibility_metrics）。
+    // ADR-0021：新固定预算任务 CCO 记录器（独立字段，不改旧 visibility_metrics）。
     // T 沿用 60 s 尺度；预算与旧固定窗相互独立，可分别配置。
-    mission_fco_cfg_.budget_s = declare_parameter<double>("mission_fco_budget_s", 60.0);
-    mission_fco_cfg_.visibility_max_age_s = visibility_max_age_s_;
-    mission_fco_cfg_.envelope_max_age_s = attr_max_gap_s_;
-    mission_fco_cfg_.max_gap_s = declare_parameter<double>("mission_fco_max_gap_s", 1.0);
-    mission_fco_.configure(mission_fco_cfg_);
+    mission_cco_cfg_.budget_s = declare_parameter<double>("mission_cco_budget_s", 60.0);
+    mission_cco_cfg_.visibility_max_age_s = visibility_max_age_s_;
+    mission_cco_cfg_.envelope_max_age_s = attr_max_gap_s_;
+    mission_cco_cfg_.max_gap_s = declare_parameter<double>("mission_cco_max_gap_s", 1.0);
+    mission_cco_.configure(mission_cco_cfg_);
     const auto state_topic =
       declare_parameter<std::string>("state_topic", "/agc/task/state");
     const auto odom_topic =
@@ -310,7 +321,7 @@ bool campaignNameOk(const std::string & name, std::string * why)
     cmd_raw_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
       cmd_raw_topic_, 50,
       [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {onRaw(*m);});
-    // ：目标观测新鲜度 + 可交战包络（可见性 / 有效火控机会；纯诊断）
+    // ：目标观测新鲜度 + 可捕获包络（可见性 / 有效捕获机会；纯诊断）
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
       target_topic, 20,
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {onTargets(*m);});
@@ -368,13 +379,29 @@ bool campaignNameOk(const std::string & name, std::string * why)
         // 解析只认 `"state":"X"` 这一段；解析失败即保持上一个已知值并记诊断计数，
         // **不得**把"解析不出"当成"未触发"（那会把介入静默记成 0）。
         std::string st, reason;
-        if (parseSafetyFields(m->data, &st, &reason)) {
+        bool enforced = true;
+        if (parseSafetyFields(m->data, &st, &reason, &enforced)) {
+          // 执行开关以安全层自己发的状态为准（`enforced` 逐拍如实反映），不取 launch 标签。
+          safety_enforce_observed_ = enforced;
+          safety_enforce_known_ = true;
           safety_state_ = st;
           ++safety_state_counts_[st];
           ++safety_reason_counts_[reason];
           have_safety_state_ = true;
           safety_rx_s_ = now().seconds();
-          cm_action_ = (st == safety_slow_state) ? 2 : (st.rfind("STOP_", 0) == 0 ? 1 : 0);
+          // **判定 ≠ 干预**：执行开关关闭时 state 只是"若启用会怎样"，输出是透传的。
+          // 干预档只认 enforced 的判定；反事实（会停但没停）单独计数，供评估对照。
+          const int judged = (st == safety_slow_state) ? 2 : (st.rfind("STOP_", 0) == 0 ? 1 : 0);
+          if (enforced) {
+            cm_action_ = judged;
+          } else {
+            cm_action_ = 0;
+            ++safety_observe_ticks_;
+            if (judged != 0) {
+              ++safety_counterfactual_ticks_;
+              ++safety_counterfactual_state_counts_[st];
+            }
+          }
           have_cm_state_ = true;
           const bool driving = (st == safety_slow_state || st == "PASS");
           if (have_prev_safety_ && prev_driving_ && !driving) {writeStopSnapshot(st, reason);}
@@ -397,7 +424,7 @@ bool campaignNameOk(const std::string & name, std::string * why)
       [this](std_msgs::msg::Int32::SharedPtr m) {
         have_episode_ = true;
         episode_id_ = m->data;
-        mission_fco_.onEpisode(m->data, now().seconds());
+        mission_cco_.onEpisode(m->data, now().seconds());
         writeText(run_dir_ / "config" / "episode_id.txt", std::to_string(episode_id_) + "\n");
         RCLCPP_INFO(get_logger(), "episode_id = %d", episode_id_);
       });
@@ -497,7 +524,7 @@ bool RunLogger::isActiveState(uint8_t s)
 bool RunLogger::isTerminalState(uint8_t s)
   {
     return s == agc_msgs::msg::AgcTaskState::TRACKING_SUCCESS ||
-           s == agc_msgs::msg::AgcTaskState::INTERCEPT_CONFIRMED ||
+           s == agc_msgs::msg::AgcTaskState::CAPTURE_CONFIRMED ||
            s == agc_msgs::msg::AgcTaskState::MISSION_FAILED ||
            s == agc_msgs::msg::AgcTaskState::ABORTED ||
            s == agc_msgs::msg::AgcTaskState::INFRA_FAILURE;
@@ -671,9 +698,9 @@ void RunLogger::evaluateVisibility(double t_now)
     }
     if (visible && env_ok && envelope_in_) {
       ++w.vis_ticks_opportunity;
-      // （T4）：首次 FCO 相对时刻（= 可见 ∧ 包络内；**首次开火时刻不得替代**）。
-      if (w.first_fire_control_opportunity_s < 0.0) {
-        w.first_fire_control_opportunity_s = t_now - w.enter_s;
+      // （T4）：首次 CCO 相对时刻（= 可见 ∧ 包络内；**首次释放时刻不得替代**）。
+      if (w.first_capture_opportunity_s < 0.0) {
+        w.first_capture_opportunity_s = t_now - w.enter_s;
       }
     }
     if (!visible) {
@@ -749,6 +776,11 @@ void RunLogger::evaluateAttribution(double t_now)
     }
     const bool intervened =
       (std::fabs(dv) > attr_delta_epsilon_) || (std::fabs(dw) > attr_delta_epsilon_);
+    // **执行开关关闭时 delta 不是干预证据**：安全层不过滤后，effective 与 raw 之间只剩
+    // ①两话题的采样时差（实测可达 48 ms，指令在变时必然产生差值）与 ②下游中继的限幅。
+    // 把这两样记成"安全层介入"会让观察臂的干预计数凭空出现（实测 151 拍）。
+    // 该臂的 `intervened_ticks` 恒 0，真实观测量是安全层状态里的 `counterfactual_ticks`。
+    if (safety_enforce_known_ && !safety_enforce_observed_) {return;}
     if (!intervened) {return;}
     ++attr_intervened_ticks_;
     if (scan_tick_fresh) {
@@ -807,7 +839,7 @@ void RunLogger::onState(const agc_msgs::msg::AgcTaskState & m)
     }
     // ADR-0021：新固定预算记录器只观察状态转换；t0/终态均保留源 stamp 与接收时刻。
     const double state_stamp_s = rclcpp::Time(m.header.stamp).seconds();
-    mission_fco_.onState(
+    mission_cco_.onState(
       s == agc_msgs::msg::AgcTaskState::GROUND_APPROACH, isTerminalState(s),
       m.state_name, m.reason_code, state_stamp_s, state_stamp_s > 0.0, now().seconds());
   }
@@ -956,7 +988,11 @@ void RunLogger::evaluateTick()
     // 触发判定读 `safety_state_`：`SLOW` 与 `STOP_*` 都算"介入"。
     const bool eff_fresh = have_eff_ && (t_now - eff_rx_s_) <= action_max_age_s_;
     const bool safety_fresh = have_cm_state_ && (t_now - safety_rx_s_) <= action_max_age_s_;
-    const bool action_known = !shield_layer_enabled_ || (safety_fresh && eff_fresh);
+    // 执行开关关闭时**没有**真实的干预输出（effective ≡ raw），干预档不适用——
+    // 判据取自安全层观测值（`safety_enforce_observed_`），不再只看 launch 标签：
+    // 标签与真实行为脱节时（历史上 `shield_layer_enabled` 恒 true）会把观察臂误当执行臂。
+    const bool enforce_on = !safety_enforce_known_ || safety_enforce_observed_;
+    const bool action_known = !enforce_on || (safety_fresh && eff_fresh);
     const bool tick_valid = scan_fresh && action_known;
 
     // 触发事件计数（上升沿 triggered && !prev_triggered_）；进入触发期时重置「本触发期是否有真实接触」。
@@ -1023,20 +1059,20 @@ void RunLogger::evaluateTick()
     evaluateAttribution(t_now);
     // === ：可见性口径（按 episode active 窗口） ===
     evaluateVisibility(t_now);
-    // === ADR-0021：固定预算任务 FCO（独立积分器；predicate 与旧口径同源） ===
-    mission_fco_.onTick({
+    // === ADR-0021：固定预算任务 CCO（独立积分器；predicate 与旧口径同源） ===
+    mission_cco_.onTick({
       t_now, target_have_, target_present_, target_last_stamp_s_,
       have_envelope_, envelope_in_, envelope_rx_s_});
   }
 
-void RunLogger::writeMissionFcoLedger() const
+void RunLogger::writeMissionCcoLedger() const
   {
-    std::ofstream out(run_dir_ / "metrics" / "mission_fco_intervals.json");
-    out << agc_task::missionFcoLedgerJson(
-      mission_fco_, mission_fco_cfg_, mission_fco_.configValid());
+    std::ofstream out(run_dir_ / "metrics" / "mission_cco_intervals.json");
+    out << agc_task::missionCcoLedgerJson(
+      mission_cco_, mission_cco_cfg_, mission_cco_.configValid());
     RCLCPP_INFO(get_logger(),
-      "mission_fco ledger written: %s",
-      (run_dir_ / "metrics" / "mission_fco_intervals.json").c_str());
+      "mission_cco ledger written: %s",
+      (run_dir_ / "metrics" / "mission_cco_intervals.json").c_str());
   }
 
 std::string RunLogger::makeRunId() const

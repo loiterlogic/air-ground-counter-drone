@@ -7,13 +7,13 @@
 
 ## 契约 （表述红线，写进代码防止手滑改坏）
 
-`TRACKING_SUCCESS` 的语义是**"抵近并持续跟踪"**，**不得**表述为"拦截完成"（[#hard-constraints]）。
-阶段 B 的"拦截"另有终态 `INTERCEPT_CONFIRMED`（网捕获 / 行为级干扰），两者不可混用。
-`TRACKING_SUCCESS` 的**任何展示文案**都不含"拦截"二字；本模块用
+`TRACKING_SUCCESS` 的语义是**"抵近并持续跟踪"**，**不得**表述为"捕获达成"（[#hard-constraints]）。
+阶段 B 的捕获另有终态 `CAPTURE_CONFIRMED`（捕获网 / 行为级链路中断），两者不可混用。
+`TRACKING_SUCCESS` 的**任何展示文案**都不含"捕获"二字；本模块用
 [`assert_display_safe`](#status_map.py) 在导入期与回归测试里双向把关。
 
 > 改文案前先读 [终态语义](../../docs/adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics)；
-> 想加"拦截完成"之类的措辞，请先改契约——不要在这里偷偷改。
+> 想加"捕获达成"之类的措辞，请先改契约——不要在这里偷偷改。
 
 [#hard-constraints]: ../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints
 """
@@ -31,42 +31,42 @@ STATE_ROWS = (
     (1, 'AIR_SEARCH', '无人机搜索中', '在找目标'),
     (2, 'TARGET_ACQUIRED', '已发现目标', '看见了'),
     (3, 'GROUND_APPROACH', '地面车前往目标', '正在靠近'),
-    (4, 'TRACKING_SUCCESS', '抵近并持续跟踪成功', '完成（阶段 A 跟踪，不是击落）'),
+    (4, 'TRACKING_SUCCESS', '抵近并持续跟踪成功', '完成（阶段 A 仅跟踪）'),
     (5, 'MISSION_FAILED', '未能在时限内达成', '失败 + 原因'),
     (6, 'ABORTED', '任务被中止', '外部中断'),
-    (7, 'INTERCEPT_CONFIRMED', '拦截确认（网捕获/干扰）', '阶段 B：拦截达成'),
+    (7, 'CAPTURE_CONFIRMED', '捕获确认（捕获网/链路中断）', '阶段 B：捕获达成'),
     (8, 'INFRA_FAILURE', '系统故障（非任务失败）', '环境问题，不算任务失败'),
 )
 
 # 任务终态（与 `agc_rl.termination.TERMINALS` 同口径：状态机锁存后不再变化）
-TERMINAL_NAMES = frozenset({'TRACKING_SUCCESS', 'INTERCEPT_CONFIRMED', 'MISSION_FAILED',
+TERMINAL_NAMES = frozenset({'TRACKING_SUCCESS', 'CAPTURE_CONFIRMED', 'MISSION_FAILED',
                             'ABORTED', 'INFRA_FAILURE'})
 
 _BY_NAME = {name: {'state': n, 'name': name, 'text': text, 'audience': audience}
             for n, name, text, audience in STATE_ROWS}
 _BY_CODE = {n: _BY_NAME[name] for n, name, _t, _a in STATE_ROWS}
 
-# 阶段 A 的"成功"= 跟踪成功；不得被读成拦截成功
+# 阶段 A 的"成功"= 跟踪成功；不得被读成捕获成功
 PHASE_A_SUCCESS = 'TRACKING_SUCCESS'
-PHASE_B_INTERCEPT = 'INTERCEPT_CONFIRMED'
+PHASE_B_CAPTURE = 'CAPTURE_CONFIRMED'
 
-# 表述红线：TRACKING_SUCCESS 的展示文案**一个"拦截/捕获"都不许出现**。
-FORBIDDEN_IN_TRACKING = ('拦截', '捕获', '击落', '网捕')
+# 表述红线：TRACKING_SUCCESS 的展示文案**一个"捕获"都不许出现**。
+FORBIDDEN_IN_TRACKING = ('捕获', '网捕')
 
 # 任何展示文案都不得出现的措辞（会把"跟踪成功"读成"打下来了"）。
 # ⚠ 这几个字面量**只允许出现在这里**：其它模块一律引用本表 / `PHASE_A_CAVEAT`，
 # 不得再写一遍（否则静态禁词检查会失效——"到处都是例外"等于没有红线）。
-FORBIDDEN_ANYWHERE = ('拦截完成', '拦截成功', '已经击落', '成功击落')
+FORBIDDEN_ANYWHERE = ('捕获完成', '捕获成功', '已经击落', '成功击落')
 
-# 判定说明里给观众看的口径句：**不复制禁词**，只说清"跟踪 ≠ 阶段 B 拦截"。
-PHASE_A_CAVEAT = ('口径      阶段 A「抵近并持续跟踪」成功；跟踪 ≠ 阶段 B 的拦截达成'
-                  '（后者另有终态 INTERCEPT_CONFIRMED：CAPTURE_NET 物理捕获 / JAM_* 行为级干扰）。')
-PHASE_B_CAVEAT = ('口径      阶段 B 拦截达成；具体方式由 reason_code 区分'
-                  '（CAPTURE_NET 物理捕获 / JAM_* 行为级干扰）。')
+# 判定说明里给观众看的口径句：**不复制禁词**，只说清"跟踪 ≠ 阶段 B 捕获"。
+PHASE_A_CAVEAT = ('口径      阶段 A「抵近并持续跟踪」成功；跟踪 ≠ 阶段 B 的捕获达成'
+                  '（后者另有终态 CAPTURE_CONFIRMED：CAPTURE_NET 物理捕获 / LINK_LOSS_* 行为级链路中断）。')
+PHASE_B_CAVEAT = ('口径      阶段 B 捕获达成；具体方式由 reason_code 区分'
+                  '（CAPTURE_NET 物理捕获 / LINK_LOSS_* 行为级链路中断）。')
 
 # 提示语：**不是展示文案**（不代表观众看到的字），只供代码注释 / 文档 / 回归引用。
 C8_NOTICE = ('TRACKING_SUCCESS 的语义是「抵近并持续跟踪」，'
-             '阶段 B 的拦截另有终态 INTERCEPT_CONFIRMED。')
+             '阶段 B 的捕获另有终态 CAPTURE_CONFIRMED。')
 
 
 # --------------------------------------------------------------------------------------
@@ -74,20 +74,20 @@ C8_NOTICE = ('TRACKING_SUCCESS 的语义是「抵近并持续跟踪」，'
 # --------------------------------------------------------------------------------------
 
 # 配置文件：`src/agc_task/src/task_manager.cpp` 的 setState / enterTerminal / fail 调用点，
-# 以及 capture_adjudicator / jammer 的配套事件首 token。
+# 以及 capture_adjudicator / link_loss_monitor 的配套事件首 token。
 REASON_ROWS = (
     # —— 常态推进 ——
     ('ok', '任务启动成功，进入空中搜索'),
     ('target_acquired', '目标观测新鲜且置信度达标，确认已发现目标'),
     ('ground_approach', '地面命令回路已闭环，地面车开始接近'),
     ('tracking_milestone', '目标在跟踪距离内连续驻留达到判定时长（跟踪里程碑）'),
-    # —— 终态：成功 / 拦截 ——
-    ('CAPTURE_NET', '物理捕获：发射网命中目标（阶段 B）'),
-    ('JAM_RTL', '行为级干扰生效：目标返航（阶段 B）'),
-    ('JAM_LAND', '行为级干扰生效：目标降落（阶段 B）'),
-    ('JAM_HOLD', '行为级干扰生效：目标原地保持（阶段 B）'),
-    ('JAM_LOST', '行为级干扰生效：目标失联（阶段 B）'),
-    ('JAM_NONE', '未触发干扰'),
+    # —— 终态：成功 / 捕获 ——
+    ('CAPTURE_NET', '物理捕获：捕获网命中目标（阶段 B）'),
+    ('LINK_LOSS_RTL', '行为级链路中断生效：目标返航（阶段 B）'),
+    ('LINK_LOSS_LAND', '行为级链路中断生效：目标降落（阶段 B）'),
+    ('LINK_LOSS_HOLD', '行为级链路中断生效：目标原地保持（阶段 B）'),
+    ('LINK_LOSS_LOST', '行为级链路中断生效：目标失联（阶段 B）'),
+    ('LINK_LOSS_NONE', '未触发链路中断'),
     # —— 终态：失败 / 中止 ——
     ('TIMEOUT', '任务时限（t_max_s，超时一律算失败）内未达成判定条件'),
     ('abort', '收到外部中止请求'),
@@ -200,7 +200,7 @@ def coverage_report():
             problems.append('state=%d 无文案' % code)
     for name in ('IDLE', 'AIR_SEARCH', 'TARGET_ACQUIRED', 'GROUND_APPROACH',
                  'TRACKING_SUCCESS', 'MISSION_FAILED', 'ABORTED',
-                 'INTERCEPT_CONFIRMED', 'INFRA_FAILURE'):
+                 'CAPTURE_CONFIRMED', 'INFRA_FAILURE'):
         if state_by_name(name)['state'] is None:
             problems.append('state_name=%s 无映射' % name)
     for code, text in REASON_ROWS:

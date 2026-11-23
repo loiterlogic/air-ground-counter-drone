@@ -119,7 +119,7 @@ LINE_ANCHOR_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
 # 为什么需要：`docs_link_check` 原先只扫 `.md`。2026-11-06 那次「契约文档拆到 ADR」
 # 的批量改写，用正则把路径**连同它前面的名词**一起替换掉了，留下
 # `setpoint 世界系为 <一段 ADR 路径>）` 这类读不通的注释，
-# 以及指向不存在文件的 `0021-mission-fco-fixed-budget.md`。
+# 以及指向不存在文件的 `0021-mission-cco-fixed-budget.md`。
 # 链接检查没扫代码，所以这批损坏一路绿灯进了主干。
 #
 # 判据（全部机械可判）：

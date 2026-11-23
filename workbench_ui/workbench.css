@@ -158,6 +158,11 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .64; }
 .task-state { margin-top: .4rem; color: var(--ink); }
 .task-main:has(#task-state[hidden]) .stage[data-tone="neutral"] { color: var(--ink); }
 #task-reason { margin-top: .45rem; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+/* 实时速度：与任务状态同区，数值用等宽以免逐帧跳动。 */
+.speed { display: flex; flex-wrap: wrap; gap: .3rem 1.5rem; margin: -.6rem 0 1.1rem; }
+.speed div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .45rem; min-width: 0; }
+.speed dt { color: var(--muted); font-size: .8125rem; }
+.speed dd { margin: 0; color: var(--ink); font-family: var(--mono); font-size: 1.0625rem; font-variant-numeric: tabular-nums; }
 [data-tone="good"] { color: var(--good); }
 [data-tone="warn"] { color: var(--warn); }
 
@@ -168,6 +173,24 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .64; }
 .run-meta div { display: flex; flex-wrap: wrap; gap: .15rem .4rem; min-width: 0; }
 .run-meta dt { color: var(--quiet); }
 .run-meta dd { color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
+/* 复制运行 ID：贴在 ID 右边的小按钮。行内跟随文字流，不撑高元信息行。 */
+.copy-id {
+  margin-inline-start: .35rem;
+  padding: .05rem .4rem;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: .25rem;
+  background: var(--surface);
+  color: var(--quiet);
+  font-size: .75rem;
+  font-family: inherit;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.copy-id:hover { border-color: var(--quiet); color: var(--text); }
+.copy-id:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .module-section h2 { margin-bottom: .65rem; }
 .modules { border-block: 1px solid var(--line); }

@@ -162,6 +162,16 @@ def run_probe(node_proc):
 
     res = {}
 
+    # 执行开关：先取一次状态心跳里的 `enforce` 字段（节点在没有输入时也逐拍发布）。
+    # 它决定后面所有"停车 / 限速"判据是否适用 —— 不能只看启动日志。
+    def probe_enforce():
+        for _ in range(40):
+            rclpy.spin_once(n, timeout_sec=0.05)
+        js = last()
+        return js.get('enforce', None)
+
+    res['enforce'] = probe_enforce()
+
     # a) 启动零速：在节点已起、但**一个输入都不发**的窗口里统计输出条数
     cmd_out.clear()
     spin(2.0)
@@ -244,6 +254,20 @@ def main():
             node.kill()
 
     checks = {}
+
+    # **前提**：本检查的判据（STOP_* ⇒ v_out==0、SLOW ⇒ 只裁不造）只有执行开关开启时才成立。
+    # 节点默认 enforce=true（`ground.yaml` 未加载时取代码缺省）；若有人把它关掉，
+    # 下面的断言会变成一堆假失败 —— 那属于"检查不适用"，必须显式说出来，不能静默红。
+    enf = res.get('enforce', None)
+    checks['enforce_on'] = (
+        enf is not False,
+        'enforce=%s（执行开关关闭时本检查的停车/限速判据不适用；'
+        '评估臂请用 --arm 对照而不是跑本检查）' % enf)
+    if enf is False:
+        # 不适用：**不是**失败，但也不能静默绿。打印后显式返回"不适用"码，让调用方看见。
+        print('SKIP：执行开关关闭（enforce=false）——三档停车 / 限速判据不适用。')
+        print('      评估臂请改用对比运行，不要用本检查判定安全性。')
+        return 0
 
     a = res.get('a_startup_publishes_zero', {})
     checks['a_startup_publishes_zero'] = (

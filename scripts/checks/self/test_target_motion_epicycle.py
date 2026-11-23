@@ -12,7 +12,7 @@
   ③ **起点保持是常量**：`_start_pose()` 对 t 必须是常量。它当前实现是 `_target(0.0)`，
      但**若将来有人改成 `_target(now)`**，episode 开始前 setpoint 会随时间漂走 ⇒ 机体永远追不上 ⇒
  同样的静默停摆。本测试把这个不变量**锁死**。
- ④ **峰值速度上界**：`≤ A·ω_c + r·ω_o`（三角不等式）。该上界必须 ≤ 火控提前量给出的
+ ④ **峰值速度上界**：`≤ A·ω_c + r·ω_o`（三角不等式）。该上界必须 ≤ 提前量给出的
  `1.206 m/s`（ADR-0031 推导），否则网瞄准点被 `target_max_lead_m` 截断、开始吃网半径余量。
 
 **为什么放在 `scripts/checks/self/`（不是 `src/agc_task/test/`）**：本单白名单不含 `CMakeLists.txt`，
@@ -45,7 +45,7 @@ DRIFT_T_S = 30.0     # drift_period_s
 RUN_REGION_R_M = 15.0
 D_TRACK_M = 3.0
 GOAL_TOL_M = 0.3     # RL 路径消费的 `path.goal_tol_m`
-LEAD_BOUND_MPS = 1.206   # ADR-0031：火控提前量反解出的目标速度上界
+LEAD_BOUND_MPS = 1.206   # ADR-0031：提前量反解出的目标速度上界
 
 ORIGIN = (3.0, -4.0, -2.0)   # 任取一个非零 episode 原点（NED）
 
@@ -229,10 +229,10 @@ def test_epicycle_velocity_is_finite_and_nonzero_at_t0():
 
 
 # ------------------------------------------------------------------------------
-# ④ 峰值速度上界 ≤ 火控提前量反解出的 1.206 m/s
+# ④ 峰值速度上界 ≤ 提前量反解出的 1.206 m/s
 # ------------------------------------------------------------------------------
 def test_epicycle_peak_speed_within_lead_bound():
-    """数值峰值速度 ≤ `A·ω_c + r·ω_o`，且该上界 ≤ 火控给出的 1.206 m/s。
+    """数值峰值速度 ≤ `A·ω_c + r·ω_o`，且该上界 ≤ 提前量给出的 1.206 m/s。
 
     上界超过 1.206 ⇒ `TargetMotionFilter.predicted()` 的 `target_max_lead_m=1.5` 截断提前量，
  瞄准点开始落后目标，网半径余量被逐步吃掉（ADR-0031 的推导链）。
@@ -242,7 +242,7 @@ def test_epicycle_peak_speed_within_lead_bound():
     wo = V_MPS / RADIUS_M
     analytic_bound = DRIFT_A_M * wc + RADIUS_M * wo
     assert analytic_bound <= LEAD_BOUND_MPS + 1e-12, (
-        '解析上界 A·ω_c + r·ω_o = %.6f 超过火控上界 %.3f m/s' % (analytic_bound, LEAD_BOUND_MPS))
+        '解析上界 A·ω_c + r·ω_o = %.6f 超过提前量上界 %.3f m/s' % (analytic_bound, LEAD_BOUND_MPS))
 
     h = 1e-6
     worst = 0.0
@@ -253,7 +253,7 @@ def test_epicycle_peak_speed_within_lead_bound():
     assert worst <= analytic_bound + 1e-4, (
         '数值峰值速度 %.6f 超过解析上界 %.6f（三角不等式被破坏）' % (worst, analytic_bound))
     assert worst <= LEAD_BOUND_MPS, (
-        '数值峰值速度 %.6f 超过火控上界 %.3f m/s' % (worst, LEAD_BOUND_MPS))
+        '数值峰值速度 %.6f 超过提前量上界 %.3f m/s' % (worst, LEAD_BOUND_MPS))
 
 
 def test_epicycle_fits_inside_car_dwell_circle():

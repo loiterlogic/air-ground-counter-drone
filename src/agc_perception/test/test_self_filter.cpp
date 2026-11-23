@@ -86,7 +86,10 @@ TEST(SelfFilter, MarksOnlyObservedFineCellsWhollyInsideBody)
   std::vector<int8_t> cells(16, 0);
   const auto candidates = markObservedSelfOcclusion(
     cells, geometry, {0, 4, 100}, 0.5, 0.0, 0.0, 0.5037, 0.28545);
-  ASSERT_EQ(candidates.size(), 1U);
+  // 粗格 0 是**车心所在格**（车心 0.5,0.0 落在 x∈[0,0.5), y∈[0,0.5)）：
+  // 修订后它无条件进入候选（格内车体外子格为未知也放行，ADR-0063）。
+  // 粗格 1（x∈[0.5,1.0)）不是车心格，其子格 100 在车体外 → 仍被拒。
+  ASSERT_EQ(candidates.size(), 2U) << "车心格必须进候选，另一格因车体外占据被拒";
   EXPECT_EQ(candidates.at(0), 3U);
   EXPECT_EQ(cells[0], -1);
   EXPECT_EQ(cells[1], -1);
@@ -114,10 +117,15 @@ TEST(SelfFilter, BodyPresenceMarksWithoutObservation)
   }
   EXPECT_TRUE(marked);
 
-  // 周边全未知：车体外子格无自由观测 → 不许标记（保守方向不变）。
+  // 周边全未知：**车心格**仍可标记（车就在那格上），其余格不许。
+  // 修订点：早先连车心格一起拒，于是车心旁永远留一格 -1，起步门每拍等证据
+  // 直到窗满（实测 94 次 start_evidence_missing，任务超时）。
   std::vector<int8_t> unknown_all(16, -1);
-  EXPECT_TRUE(markObservedSelfOcclusion(
-    unknown_all, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false).empty());
+  const auto center_only = markObservedSelfOcclusion(
+    unknown_all, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false);
+  ASSERT_EQ(center_only.size(), 1U) << "只有车心格可标，其余格全未知仍拒";
+  // 车心 (0.5,0.0) 落在细格 (2,0) → 粗格索引 1（coarse_width=2，factor=2）。
+  EXPECT_EQ(center_only.begin()->first, 1U) << "车心格是粗格 1";
 
   // 周边有真实占据：同样不许标记。
   std::vector<int8_t> occupied_all(16, 100);
@@ -128,16 +136,47 @@ TEST(SelfFilter, BodyPresenceMarksWithoutObservation)
 TEST(SelfFilter, MixedCoarseCellKeepsUnknownOrObstacle)
 {
   const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
-  std::vector<int8_t> cells(16, 0);
-  cells[1] = 100;
-  auto candidates = markObservedSelfOcclusion(
-    cells, geometry, {0, 1}, 0.5, 0.0, 0.0, kHL, kHW);
-  EXPECT_TRUE(candidates.empty());
-  EXPECT_EQ(cells[1], 100);
-  cells[1] = 0;
-  cells[4] = -1;
-  candidates = markObservedSelfOcclusion(cells, geometry, {0}, 0.5, 0.0, 0.0, kHL, kHW);
-  EXPECT_TRUE(candidates.empty());
+  // 每段用**独立**数组：`markObservedSelfOcclusion` 会就地改写 `cells`（把车体覆盖的
+  // 细格写成 -1），复用同一份会让后一段看到前一段的副作用。
+  //
+  // 车心 (0.5,0.0) → 细格 (2,0) → 粗格 1（factor=2、coarse_width=2）；
+  // 粗格 0 的细格是 0/1/4/5，粗格 1 的细格是 2/3/6/7。
+
+  // ① 邻格（粗格 0）有真实占据 → 该格被拒；车心格（粗格 1）不含占据，照常可标。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[1] = 100;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {0, 1}, 0.5, 0.0, 0.0, kHL, kHW);
+    EXPECT_EQ(c.count(0U), 0U) << "含真实占据的粗格不得标";
+    EXPECT_EQ(c.count(1U), 1U) << "车心格不含占据，应可标";
+    EXPECT_EQ(cells[1], 100) << "真实占据绝不被改写";
+  }
+
+  // ② 车心格里也有真实占据 → 同样不得标（压到障碍就是真碰撞，不能靠"车心在这格"抹掉）。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[2] = 100;
+    EXPECT_EQ(markObservedSelfOcclusion(
+      cells, geometry, {2}, 0.5, 0.0, 0.0, kHL, kHW).count(1U), 0U)
+      << "车心格内的真实占据必须否决";
+  }
+
+  // ③ 邻格（粗格 0）车体外有未知 → 仍拒（原口径不变）。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[4] = -1;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {0}, 0.5, 0.0, 0.0, kHL, kHW);
+    EXPECT_EQ(c.count(0U), 0U) << "非车心格的未知照旧否决";
+  }
+
+  // ④ 同一未知落在**车心格**（粗格 1）→ 放行（ADR-0063 修订）。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[2] = -1;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {2}, 0.5, 0.0, 0.0, kHL, kHW);
+    EXPECT_EQ(c.count(1U), 1U) << "车心格内的未知不该否决自车标记";
+    EXPECT_EQ(cells[2], -1) << "车体外的未知细格保留原值，只做豁免不改写";
+  }
 }
 
 }  // namespace

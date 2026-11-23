@@ -103,7 +103,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_obstacle_instances test/test_obstacle_instances.cpp)
   target_include_directories(test_obstacle_instances PRIVATE include)
 
-  # 逐点位置协方差 + 观测视角（ADR-0042；L2：纯 header，不启 ROS / 不启仿真）
+  # 逐点位置协方差 + 观测视角（ADR-0035；L2：纯 header，不启 ROS / 不启仿真）
   ament_add_gtest(test_point_uncertainty test/test_point_uncertainty.cpp)
   target_include_directories(test_point_uncertainty PRIVATE include)
 endif()

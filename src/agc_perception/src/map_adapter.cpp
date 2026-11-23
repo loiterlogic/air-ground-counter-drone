@@ -87,7 +87,7 @@ public:
     hash_pub_ = create_publisher<std_msgs::msg::String>("/agc/map/version_hash", latched);
     seq_pub_ = create_publisher<std_msgs::msg::UInt64>(update_seq_topic_, latched);
     valid_pub_ = create_publisher<std_msgs::msg::Bool>("/agc/map/valid", latched);
-    // 证据层地图（ADR-0042）：与 `/agc/map`（规划层）**并行**发布。
+    // 证据层地图（ADR-0035）：与 `/agc/map`（规划层）**并行**发布。
     //
     // **为什么必须发出来**：改造前证据层（0.25 m）只存在于节点内部，外部能看到的
     // 只有 0.5 m 的派生结果 —— 于是 temp.md 要的"0.1 m 评价地图"无从做起，
@@ -99,7 +99,7 @@ public:
     // 换句话说：`/agc/map` 回答"能不能走"，`/agc/map/evidence` 回答"看到多少"。
     evidence_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
       evidence_topic_, latched);
-    // 逐格元数据（ADR-0042）：把 `OccupancyGrid.data` 一个 int8 装不下的
+    // 逐格元数据（ADR-0035）：把 `OccupancyGrid.data` 一个 int8 装不下的
     // 五个量（占据比例 / 置信度 / 最近观测 / 来源实例 / 完整可见）分开表达。
     // 这是 temp.md 方向一与方向四 A+B 的落地。
     cell_meta_pub_ = create_publisher<agc_msgs::msg::PerceptionCellMeta>(
@@ -123,14 +123,14 @@ public:
     // 规划层安全膨胀（**米**，不是格）。与 `agc_ground/config/costmap.yaml` 的
     // `robot_radius: 0.6` / `inflation_radius: 1.0` 同值 —— 两个消费者对"车多大、
     // 让多远"必须同口径，否则规划与安全层的净空不一致。
-    // ---- 障碍实例层（ADR-0041，temp.md 方向三）----
+    // ---- 障碍实例层（ADR-0035，temp.md 方向三）----
     // 实例层与逐点累积**取并集**：逐点累积能跨帧合并被画幅切碎的大建筑，
     // 实例层能稳定 1–3 格宽的小障碍。两者各补对方拿不到的那一半。
     instances_enabled_ = declare_parameter<bool>("instances_enabled", true);
     instance_confirm_hits_ = declare_parameter<int>("instance_confirm_hits", 2);
     instance_expire_misses_ = declare_parameter<int>("instance_expire_misses", 3);
     instance_associate_gate_m_ = declare_parameter<double>("instance_associate_gate_m", 1.5);
-    // 轨迹历史上限（ADR-0042）：0 = 不记录（退回"只存当前几何"的旧行为）。
+    // 轨迹历史上限（ADR-0035）：0 = 不记录（退回"只存当前几何"的旧行为）。
     instance_track_points_ = declare_parameter<int>("instance_track_points", 50);
     // 实例参数**必须真正生效**（ bug）：改造前这三个参数只被
     // `declare_parameter` 读了、从未传给 `InstanceTracker` —— 于是 `InstanceTracker`
@@ -145,10 +145,10 @@ public:
       ip.max_track_points = static_cast<size_t>(std::max(0, instance_track_points_));
       instances_.setParams(ip);
     }
-    // ---- 规划风险图（ADR-0041，temp.md 方向四 C）----
+    // ---- 规划风险图（ADR-0035，temp.md 方向四 C）----
     // `/agc/map` 输出风险分档而不是裸占据：几何占据 + 米制膨胀共同决定通行性。
     // 关掉它（false）就退回 ADR-0035 的裸占据输出 —— 仅用于对照，主链默认开启。
-    // 逐点不确定度门控（ADR-0042）：σ 超过 ratio×格宽的点不进 hit 证据。
+    // 逐点不确定度门控（ADR-0035）：σ 超过 ratio×格宽的点不进 hit 证据。
     // 0 = 关闭（退回"所有点一视同仁"的旧口径，仅用于对照）。
     sigma_reject_ratio_ = declare_parameter<double>("sigma_reject_ratio", 0.5);
     risk_enabled_ = declare_parameter<bool>("risk_enabled", true);
@@ -205,19 +205,19 @@ public:
     // 35% 的误覆盖格在相机当前画幅之外 —— 那是飞过去后留下的陈旧残留。
     // 取 3 s：3 s 内相机至少移动 6 m、画幅挪动 6 m，正常应该扫到。
     stale_after_s_ = declare_parameter<double>("stale_after_s", 3.0);
-    // ---- occupied 的生命周期（，ADR-0039）----
+    // ---- occupied 的生命周期（，ADR-0035）----
     // 已确认占据的格超过该时长没有被**正向 hit** 就按 p_decay 削弱，降到退出门限
     // 以下即退出 occupied；一路削到 unknown_floor_p 为止（**unknown，不是 free**）。
     // 0 = 关闭（旧口径：occupied 只能被射线 carve 擦掉）。
     occupied_expire_s_ = declare_parameter<double>("occupied_expire_s", 3.0);
     // 纯时间流逝削弱的下限（概率）：低于它只能由**真实射线穿过**给出 free。
     unknown_floor_p_ = declare_parameter<double>("unknown_floor_p", 0.22);
-    // ---- 小障碍的空间/时间支持门槛（，ADR-0039）----
+    // ---- 小障碍的空间/时间支持门槛（，ADR-0035）----
     // 单帧内一个格至少要有这么多独立足迹点，才允许进 hit 证据（1 = 关闭）。
     min_hit_points_per_cell_ = declare_parameter<int>("min_hit_points_per_cell", 3);
     // 单格内足迹点 z 极差上限（m）：超过即判"混了两种表面"，整格不进 hit 证据。0 = 关闭。
     max_hit_z_spread_m_ = declare_parameter<double>("max_hit_z_spread_m", 1.5);
-    // 深度一致性（中位数 + MAD）：稳健判"同格是不是同一个平面"（ADR-0039 补正）
+    // 深度一致性（中位数 + MAD）：稳健判"同格是不是同一个平面"（ADR-0035 补正）
     depth_mad_k_ = declare_parameter<double>("depth_mad_k", 3.0);
     depth_consistency_floor_m_ = declare_parameter<double>("depth_consistency_floor_m", 0.30);
     // 进入 occupied 需要累计的**跨帧** hit 次数（1 = 只靠概率门限）。
@@ -290,6 +290,14 @@ public:
           have_self_ = m->header.frame_id == world_frame_ && self_stamp_.nanoseconds() > 0 &&
             std::isfinite(self_x_) && std::isfinite(self_y_) && std::isfinite(self_yaw_) &&
             std::fabs(q_norm - 1.0) <= 1e-2;
+          // 帧时刻样本（ADR-0063）：自车点归属必须用与点同一时刻的车位姿。
+          if (have_self_) {
+            self_odom_buf_.push_back(
+              SelfPoseSample{self_stamp_.seconds(), self_x_, self_y_, self_yaw_});
+            while (self_odom_buf_.size() > static_cast<size_t>(std::max(2, odom_buffer_n_))) {
+              self_odom_buf_.pop_front();
+            }
+          }
         });
     }
     sub_cam_info_ = create_subscription<sensor_msgs::msg::CameraInfo>(
@@ -398,6 +406,7 @@ private:
   void onFootprints(const agc_msgs::msg::ObstacleFootprintArray & msg)
   {
     self_observed_cells_.clear();
+    self_rejected_ = 0;
     self_observation_stamp_ = rclcpp::Time(msg.header.stamp);
     have_source_ = true;
     last_source_s_ = now().seconds();
@@ -466,7 +475,33 @@ private:
       return;
     }
 
-    // ---- 单帧**错位不确定度**：超过半格时本帧点不足以单独确认栅格（ADR-0039 补正）----
+    // ---- 自车点归属基准：**本帧时刻**的车位姿（ADR-0063）----
+    // 1.5 m/s 下新旧位姿差 100 ms = 0.15 m，足以让"这一格是不是车体"翻转。
+    bool have_car_pose = false;
+    double car_x = self_x_, car_y = self_y_, car_yaw = self_yaw_;
+    if (have_self_ && !self_odom_buf_.empty()) {
+      double best_dt = std::numeric_limits<double>::infinity();
+      for (const auto & sample : self_odom_buf_) {
+        const double dt = std::fabs(sample.stamp_s - t_fp);
+        if (dt < best_dt) {
+          best_dt = dt;
+          car_x = sample.x;
+          car_y = sample.y;
+          car_yaw = sample.yaw;
+        }
+      }
+      have_car_pose = best_dt <= odom_tol_s_;
+    }
+    if (!have_car_pose && have_self_) {
+      // 帧时刻无配对样本：退回最新车位姿，且只在其仍新鲜时使用。
+      const double self_age = (now() - self_stamp_).seconds();
+      have_car_pose = self_age >= 0.0 && self_age <= self_filter_odom_max_age_s_;
+      car_x = self_x_;
+      car_y = self_y_;
+      car_yaw = self_yaw_;
+    }
+
+    // ---- 单帧**错位不确定度**：超过半格时本帧点不足以单独确认栅格（ADR-0035 补正）----
     //
     // 标签与深度的配对容差只回答"允许配对"，不回答"错位是否无害"：0.15 s × 2 m/s
     // = 0.30 m，而栅格 0.5 m、`dense_map` 的小障碍只有 1–3 格宽。
@@ -528,8 +563,8 @@ private:
     long hit_dup = 0;          // 落在已见过的格上的重复点数
     long hit_rejected = 0;     // 被可信半径拒掉的点数
     long hit_weak = 0;         // 被空间支持门槛拒掉的**格**数
-    long sigma_rejected_cells = 0;   // 其中被逐点 σ 门控拒掉的（ADR-0042）
-    // **（ADR-0039）：先攒本帧的空间支持，再判是否进 hit 证据。**
+    long sigma_rejected_cells = 0;   // 其中被逐点 σ 门控拒掉的（ADR-0035）
+    // **（ADR-0035）：先攒本帧的空间支持，再判是否进 hit 证据。**
     //
     // 旧实现"点落格即 hit"，于是 dense_map 的小障碍（0.6–1.2 m，0.5 m 格下只有
     // 1–3 格宽）只要有一个错误投影点落进某格，跨两帧就成了 occupied。而大建筑
@@ -551,7 +586,7 @@ private:
     // 第二段只遍历 `candidate_cells_`（本帧碰过的格索引），不再扫一遍全部点 ——
     // dense_map 单帧 15 万个点，重复做 `hypot` 是纯浪费。
     candidate_cells_.clear();
-    // 逐点协方差（ADR-0042）：发布端给的是与 `points` 同下标的 2×2 上三角。
+    // 逐点协方差（ADR-0035）：发布端给的是与 `points` 同下标的 2×2 上三角。
     // 三个数组**必须等长**才算可信；任一缺失就整体当"无该信息"（不做部分采信 ——
     // 混着读会让某些点拿到别人的协方差，而且错得很安静）。
     const size_t n_pts_msg = msg.points.size();
@@ -573,6 +608,16 @@ private:
       if (ix < 0 || iy < 0 || ix >= width || iy >= height) {return;}
       const size_t idx = static_cast<size_t>(iy) * width + ix;
       if (self && self_filter_enabled_) {
+        // ADR-0063：自车点只用于车体格标记。车顶像素在斜视下水线落点会偏到车体外
+        // （车高×水平距/相机高），那不是"车在这儿"；登记它会让该格当帧被 carve 跳过，
+        // 冻成一格假 unknown，把安全层锁死在 E-STOP。
+        if (!have_car_pose || !agc_perception::insideSelfFootprint(
+            p.x, p.y, car_x, car_y, car_yaw,
+            self_filter_half_length_m_, self_filter_half_width_m_))
+        {
+          ++self_rejected_;
+          return;
+        }
         if (!obstacle_mask_[idx] && msg.header.frame_id == world_frame_) {
           self_observed_cells_.push_back(idx);
         }
@@ -604,7 +649,7 @@ private:
     }
     // 第二段：对**本帧被碰过的格**判一次空间支持（每格每帧只判一次）。
     for (size_t idx : candidate_cells_) {
-      // **错位不确定度超过半格 ⇒ 本帧整帧不给正证据**（ADR-0039 补正）。
+      // **错位不确定度超过半格 ⇒ 本帧整帧不给正证据**（ADR-0035 补正）。
       // 错位是帧内**相关**误差（整帧一起平移），帧内点数再多也抵不掉 ——
       // 只有跨帧才能抵消，所以这里退让、把确认让给后续地图帧。
       if (frame_uncertain) {
@@ -613,14 +658,14 @@ private:
       }
       const int n_pts = accum_.framePoints(idx);
       const double z_spread = accum_.frameZSpread(idx);
-      // **深度一致性**（ADR-0039 补正，temp.md 点名的"深度中位数/MAD"）：
+      // **深度一致性**（ADR-0035 补正，temp.md 点名的"深度中位数/MAD"）：
       // 极差只能抓"混了两种表面"，抓不到"整片偏移但局部连续"。这里再判一次
       // 稳健一致性（中位数 + MAD），少数离群点不再让整格被拒。
       if (!accum_.frameDepthConsistent(idx)) {
         ++hit_weak;
         continue;
       }
-      // 逐点不确定度门控（ADR-0042）：与上面的帧级错位门控**分开计数**。
+      // 逐点不确定度门控（ADR-0035）：与上面的帧级错位门控**分开计数**。
       // 两者根因不同（一个是整帧系统位移、一个是逐点随机误差），混成一个数
       // 就无法判断"该收紧哪一个"。这里先判、先计数，再交给 `observeHitWithSupport`
       // 判剩余门槛（那里也有一份同样判据，供不经此处的调用方使用）。
@@ -638,7 +683,7 @@ private:
       }
       hit_cells_.push_back(idx);
     }
-    // ---- 实例级累积（ADR-0041，temp.md 方向三）----
+    // ---- 实例级累积（ADR-0035，temp.md 方向三）----
     //
     // **为什么还要实例层**：逐点累积能跨帧合并（画幅切碎的大建筑天然长回去），
     // 但小障碍（0.5 m 格下 1–3 格宽）的边界点会在相邻格之间跳 —— 逐点累积拿不到
@@ -660,7 +705,7 @@ private:
 
     // ---- 负证据（用户裁定 -）：按角度分箱 + 射到画幅边界 ----
     //
-    // **可见性掩码每帧必须清空**（ADR-0042）：它是**本帧**的"看得见"集合，
+    // **可见性掩码每帧必须清空**（ADR-0035）：它是**本帧**的"看得见"集合，
     // 不是累积集合。忘了清会让"曾经看过"永远为真，`fully_visible` 退化成常量 1，
     // 而这个字段的全部价值就在于区分"这帧看到了"与"以前看过"。
     if (!visible_mask_.empty()) {
@@ -745,7 +790,7 @@ private:
     refreshGroundSnapshot();
   }
 
-  // ---- 实例级累积（ADR-0041）----
+  // ---- 实例级累积（ADR-0035）----
   //
   // 把本帧足迹点按 `point_instance_id` 分组 → 每组拟合一个实例观测 →
   // 交给 `InstanceTracker` 做跨帧跟踪与生命周期。
@@ -755,7 +800,7 @@ private:
   // 等于凭空造实例，比不处理更糟。
   void updateInstances(const agc_msgs::msg::ObstacleFootprintArray & msg)
   {
-    // 本拍时刻注入（ADR-0042）：`InstanceTracker` 是纯逻辑类、不持时钟，
+    // 本拍时刻注入（ADR-0035）：`InstanceTracker` 是纯逻辑类、不持时钟，
     // 轨迹历史的时间戳由调用方给。用**消息时间戳**而不是 `now` ——
     // 历史跨度必须是"观测间隔"，不是"处理间隔"（两者在丢帧时差很多）。
     instances_.setClock(rclcpp::Time(msg.header.stamp).seconds());
@@ -933,7 +978,7 @@ private:
     instance_cells_.clear();
     const int w = perception_geo_.fine_width;
     const int h = perception_geo_.fine_height;
-    // 格 → 实例 id（ADR-0042，temp.md 方向一"来源实例"）。
+    // 格 → 实例 id（ADR-0035，temp.md 方向一"来源实例"）。
     // **与 `instance_cells_` 同一次遍历填**：分两次遍历会让两者在边界格上分叉，
     // 而那种分叉的症状是"某格标着实例 17、但 17 的栅格化里没有它"，极难归因。
     if (instance_cell_owner_.size() != static_cast<size_t>(w) * h) {
@@ -1195,7 +1240,7 @@ private:
       const bool weak = have_fp && agc_perception::isFootprintEdgeAt(fp, ex, ey);
       const double shadow_cells = shadow_end / std::max(fres, 1e-6);
       carve_cells_ += accum_.carveRay(cx, cy, ix, iy, weak, shadow_cells, &obstacle_mask_);
-      // ---- 可见性掩码（ADR-0042）：沿本帧射线标记"看得见的地面"----
+      // ---- 可见性掩码（ADR-0035）：沿本帧射线标记"看得见的地面"----
       //
       // **为什么在这里标而不是另算一遍**：射线已经在遍历这条线上的格了，
       // 再算一遍等于把同一份几何算两次，且两次的阴影判据可能分叉。
@@ -1212,7 +1257,7 @@ private:
     last_shadow_skipped_ = shadow_skipped;
   }
 
-  // 沿一条射线把 [起点, 终点) 标为"完整可见"（ADR-0042）。
+  // 沿一条射线把 [起点, 终点) 标为"完整可见"（ADR-0035）。
   //
   // **口径**：终点之前（不含终点本身，那是障碍）且不在遮挡阴影内的格，
   // 是本帧**确实看到了地面**的格。阴影内的格看得见"障碍后面"吗？看不见 ——
@@ -1310,7 +1355,7 @@ private:
     lp.occluder_min_confidence = occluder_min_confidence_;
     lp.unknown_floor_p = unknown_floor_p_;
     lp.occupied_expire_frames = expire_frames();
-    // 逐点不确定度门控（ADR-0042）：按证据层格宽换算，不写死米数。
+    // 逐点不确定度门控（ADR-0035）：按证据层格宽换算，不写死米数。
     lp.cell_size_m = perception_resolution_;
     lp.sigma_reject_ratio = sigma_reject_ratio_;
     accum_.reset(gw, gh, lp);
@@ -1380,7 +1425,7 @@ private:
     ground_snapshot_.self_masks.clear();
     std::vector<int8_t> data;
     if (!accum_.empty() && perception_geo_.valid()) {
-      // **地图帧推进**（ADR-0039 补正）：`min_hits_for_occupied` 的计数单位是地图帧，
+      // **地图帧推进**（ADR-0035 补正）：`min_hits_for_occupied` 的计数单位是地图帧，
       // 不是感知帧。这里（`rebuild` = 发布拍）与 `occupied_now_` 是同一个时钟，
       // 确认门槛的语义因此与对外 `/agc/map` 一致（2 Hz 下的"K 帧"真的是 K 次发布）。
       accum_.beginMapFrame(++map_frame_idx_);
@@ -1403,7 +1448,7 @@ private:
         v = static_cast<int8_t>(((v + step / 2) / step) * step);
         v = static_cast<int8_t>(std::min(99, std::max(1, static_cast<int>(v))));
       }
-      // ---- 实例层并入证据层（ADR-0041）：并集，不是替换 ----
+      // ---- 实例层并入证据层（ADR-0035）：并集，不是替换 ----
       //
       // 逐点累积能跨帧合并（画幅切碎的大建筑天然长回去），但拿不到"这些点属于
       // 同一个障碍"；实例层补的正是后者。取并集让两边各补对方缺的那一半。
@@ -1419,7 +1464,7 @@ private:
       updateSelfOcclusion(fine);
       // **派生规划层**（ADR-0035）：max-pool + 保守四态合并，尺寸回到 0.5 m。
       data = agc_perception::planningSnapshot(perception_geo_, fine);
-      // ---- 规划风险图（ADR-0041，temp.md 方向四 C）----
+      // ---- 规划风险图（ADR-0035，temp.md 方向四 C）----
       //
       // `/agc/map` 不再输出"裸占据"，而是**风险分档**：几何占据 + 米制安全膨胀
       // 共同决定这一格是否该禁止通行。理由（temp.md 原话）：`100 = occupied`
@@ -1516,7 +1561,7 @@ private:
       " rays[hit=%ld edge=%ld shadow_skip=%ld] cam_h=%.2f fp=%.1fx%.1f"
       " | 同步 dt_odom=%.3fs 缺位姿帧=%ld 可信半径=%.1fm"
       " | 拒点=%ld 弱支持格=%ld 跳过hit帧=%ld 画幅异常帧=%ld 证据帧=%ld"
-      " | 协方差帧=%ld σ拒格=%ld",
+      " | 自车越界点=%ld 协方差帧=%ld σ拒格=%ld",
       grid_.width, grid_.height, grid_.resolution, grid_.occupied,
       static_cast<unsigned long long>(update_seq_), grid_.hash.c_str(),
       obstacle_source_.c_str(),
@@ -1526,7 +1571,7 @@ private:
       last_fp_half_x_, last_fp_half_y_, last_odom_dt_s_, odom_missing_frames_,
       last_trusted_r_, hit_rejected_, hit_weak_cells_, hit_skipped_frames_,
       implausible_fp_frames_, evidence_frames_,
-      frames_with_cov_, sigma_rejected_cells_);
+      self_rejected_, frames_with_cov_, sigma_rejected_cells_);
     last_logged_occupied_ = occ_now;
     return true;
   }
@@ -1605,7 +1650,7 @@ private:
     publishValid(geometry_ok_ && knowledge_current());   // valid = 几何 && 知识时效（ADR-0007）
   }
 
-  // 证据层地图（ADR-0042）：几何重建的权威表达，分辨率 = `perception_resolution`。
+  // 证据层地图（ADR-0035）：几何重建的权威表达，分辨率 = `perception_resolution`。
   //
   // **为什么不带风险分档 / 实例并集 / max-pool**：那些都属于"规划消费格式"。
   // 混进来的话，评价器量到的就不再是"感知重建得多准"，而是"安全膨胀得多保守"——
@@ -1626,7 +1671,7 @@ private:
     evidence_pub_->publish(msg);
   }
 
-  // 逐格元数据发布（ADR-0042；temp.md 方向一 + 方向四 A/B）。
+  // 逐格元数据发布（ADR-0035；temp.md 方向一 + 方向四 A/B）。
   //
   // **它回答的是 `OccupancyGrid.data` 回答不了的问题**：
   //   * A 几何占据图：这一格**被占了多少**（0..1），不是"算不算占据"；
@@ -1813,10 +1858,10 @@ private:
   long last_logged_occupied_{-1};   // 上一次日志时的 occupied（算 up/down）
   // 观测空窗衰减
   double stale_after_s_{3.0};
-  // occupied 生命周期（ADR-0039）：超过该时长没有正向 hit ⇒ 削弱并退出 occupied
+  // occupied 生命周期（ADR-0035）：超过该时长没有正向 hit ⇒ 削弱并退出 occupied
   double occupied_expire_s_{3.0};
   double unknown_floor_p_{0.22};
-  // 空间/时间支持门槛（ADR-0039）
+  // 空间/时间支持门槛（ADR-0035）
   int min_hit_points_per_cell_{3};
   double max_hit_z_spread_m_{1.5};
   double depth_mad_k_{3.0};
@@ -1833,6 +1878,16 @@ private:
   std::vector<char> obstacle_mask_;
 
   // 自车遮挡与风险图用同一发布快照绑定（ADR-0063）。
+  // 自车位姿的帧时刻样本（ADR-0063）：与相机 `odom_buf_` 同一纪律。
+  struct SelfPoseSample
+  {
+    double stamp_s{0.0};
+    double x{0.0};
+    double y{0.0};
+    double yaw{0.0};
+  };
+  std::deque<SelfPoseSample> self_odom_buf_;
+  long self_rejected_{0};
   bool self_filter_enabled_{true};
   std::string self_filter_odom_topic_;
   double self_filter_half_length_m_{0.5037};
@@ -1878,7 +1933,7 @@ private:
   double inflation_radius_m_{1.0};
   // 证据层几何（累积层尺寸从它算，**不用** grid_.width/height —— 见 ensureAccum）
   agc_perception::MultiResGeometry perception_geo_;
-  // ---- 障碍实例层（ADR-0041）----
+  // ---- 障碍实例层（ADR-0035）----
   bool instances_enabled_{true};
   int instance_confirm_hits_{2};
   int instance_expire_misses_{3};
@@ -1892,12 +1947,12 @@ private:
   std::vector<std::vector<double>> instance_group_zs_;
   // 已确认实例栅格化后的证据层格索引（复用缓冲）
   std::vector<size_t> instance_cells_;
-  // ---- 规划风险图（ADR-0041）----
+  // ---- 规划风险图（ADR-0035）----
   bool risk_enabled_{true};
   std::vector<uint8_t> risk_occupied_mask_;
   std::vector<float> risk_distances_;
   double risk_cost_scaling_{3.0};
-  // 逐点不确定度门控比例（ADR-0042）：σ > ratio×格宽 的点不进 hit 证据。0 = 关闭。
+  // 逐点不确定度门控比例（ADR-0035）：σ > ratio×格宽 的点不进 hit 证据。0 = 关闭。
   double sigma_reject_ratio_{0.5};
   long frames_with_cov_{0};       // 带逐点协方差的帧数（诊断）
   long sigma_rejected_cells_{0};  // 被 σ 门控拒掉的格数（诊断）
@@ -1913,12 +1968,12 @@ private:
   // 地图拍依序填充并发布消息，保留数组容量复用。
   nav_msgs::msg::OccupancyGrid evidence_msg_;
   agc_msgs::msg::PerceptionCellMeta cell_meta_msg_;
-  // 本帧"完整可见"掩码（ADR-0042）：证据层尺寸，1 = 看得见。
+  // 本帧"完整可见"掩码（ADR-0035）：证据层尺寸，1 = 看得见。
   // 每帧开头清空，由 `carveNegativeEvidence` 沿射线填。
   std::vector<char> visible_mask_;
   // 格 → 所属实例 id（-1 = 无归属）。证据层尺寸。
   std::vector<int> instance_cell_owner_;
-  // 格 → 所属实例的**置信度**（ADR-0042）。
+  // 格 → 所属实例的**置信度**（ADR-0035）。
   //
   // **为什么需要它**：实例层直接往 `fine` 写 100，绕过了 `LogOddsGrid::observeHit`，
   // 于是那些格的 `hit_count_` 恒为 0 ⇒ `confidenceAt` 报 0。

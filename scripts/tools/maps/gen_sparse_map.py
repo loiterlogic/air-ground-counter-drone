@@ -5,9 +5,9 @@
 怎么排出来的"，**不是**第二来源：核验器（`scripts/checks/check_sparse_map_layout.py`）读 yaml，
 不读本脚本。默认**拒绝覆盖**已存在的 yaml（`--force` 才写）。
 
-## 这张图为什么存在（ADR-0049）
+## 这张图为什么存在（ADR-0037）
 
-`dense_map`（间距 2.645 m）在 [ADR-0041](../../../docs/adr/0041-geometry-metadata-instances-and-risk-map.md#top)
+`dense_map`（间距 2.645 m）在 [ADR-0035](../../../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)
 的风险分档下对本车**几何上不可通行**：实测圆盘连通阈值 R ≤ 0.70 m，而本车
 footprint 外接半径（含 margin）是 1.069 m、半对角 0.933 m。它的正确定位是
 **高密度感知压力图 + 几何不可行负例** —— 用来证明规划器能**正确拒绝**无解地图。
@@ -24,7 +24,7 @@ D_center >= 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin
 | 项 | 值 | 依据 |
 |---|---|---|
 | `r_vehicle` | 0.933 m | `hypot(0.5037, 0.28545) + 0.3536`（半对角 + 半格量化） |
-| `r_inflation` | 0.6 m | ADR-0041 的 `99` 环半径（`robot_radius`） |
+| `r_inflation` | 0.6 m | ADR-0035 的 `99` 环半径（`robot_radius`） |
 | `δ_grid` | 0.5 m | 规划层格宽（max-pool 量化） |
 | `δ_margin` | 0.2 m | 额外安全裕量 |
 
@@ -161,8 +161,8 @@ def render(obstacles, h_max, h_max_id, tries):
     lines.append('# 核验器 `scripts/checks/check_sparse_map_layout.py` 只读本文件。')
     lines.append('# 人工改过之后不要再跑生成器（会覆盖）。')
     lines.append('#')
-    lines.append('# ---- 用途（ADR-0049）----')
-    lines.append('# `dense_map` 在 ADR-0041 风险分档下对本车**几何不可通行**（圆盘连通阈值')
+    lines.append('# ---- 用途（ADR-0037）----')
+    lines.append('# `dense_map` 在 ADR-0035 风险分档下对本车**几何不可通行**（圆盘连通阈值')
     lines.append('# R ≤ 0.70 m，本车需 0.933 m）。它的正确定位是**高密度感知压力图 +')
     lines.append('# 几何不可行负例**。本图是它的正例对照：障碍足够稀疏，保证本车在 0.5 m')
     lines.append('# 规划层上**任意航向**都能找到连通通道。')
@@ -170,7 +170,7 @@ def render(obstacles, h_max, h_max_id, tries):
     lines.append('# ---- 最小中心距的推导（不是拍的）----')
     lines.append('#   D_center >= 2*r_vehicle + 2*r_inflation + delta_grid + delta_margin')
     lines.append('#     r_vehicle   = hypot(0.5037, 0.28545) + 0.3536 = 0.933 m（半对角 + 半格量化）')
-    lines.append('#     r_inflation = 0.6 m（ADR-0041 的 99 环半径）')
+    lines.append('#     r_inflation = 0.6 m（ADR-0035 的 99 环半径）')
     lines.append('#     delta_grid  = 0.5 m（规划层格宽）')
     lines.append('#     delta_margin= 0.2 m（额外裕量）')
     lines.append('#   => D_center >= 3.765 m。取 **%.1f m** 留 0.235 m 吸收「任意航向」的离散误差。' % MIN_GAP)

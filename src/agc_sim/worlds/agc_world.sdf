@@ -15,7 +15,7 @@
       （max_step_size=0.004、real_time_update_rate=250），改则须重新标定 /clock。
     * 地面车 agc_car 与目标 intruder_uav **不在本 world 内**：由 world_bringup.launch.py
       经 ros_gz_sim create 按 config/*.yaml 参数 spawn（参数单一来源）。
-    * 静态障碍 pole_1 / pole_2 的形态（0.3×0.3×3）沿用旧树；pose 于 **打补丁**重排入 80×80 作业区（ADR-0019）。
+    * 静态障碍 pole_1 / pole_2 的形态（0.3×0.3×3）沿用旧树；pose 于 **打补丁**重排入 80×80 作业区（ADR-0038）。
       几何值现**只**存于 `config/world_geometry.yaml`（ADR-0007）。
     * **打补丁**：补 PX4 必需系统插件 + `spherical_coordinates`；作业区放大到 80×80（车/目标 spawn 分离 ~30 m）。
 -->
@@ -542,7 +542,7 @@
          → ApplyLinkWrench → NavSat → Sensors。
          原因：默认 server.config 只含前三个；若仅额外声明 Sensors 而其余靠默认，
          插件加载顺序会错位（Sensors 先于 Physics/SceneBroadcaster），导致 server 在加载阶段挂死。
-         Contact / Imu / AirPressure / ApplyLinkWrench / NavSat 为 PX4 SITL 挂入本 world 所需（，ADR-0019）。 -->
+         Contact / Imu / AirPressure / ApplyLinkWrench / NavSat 为 PX4 SITL 挂入本 world 所需（，ADR-0038）。 -->
     <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
     <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
     <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>

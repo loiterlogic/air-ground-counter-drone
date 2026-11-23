@@ -139,10 +139,13 @@ def test_start_waits_for_usable_paired_evidence(tmp_path, case):
                 assert 100.0 < statuses[-1]['start_snapshot_wait_ms'] < 3500.0
             else:
                 publish_map(0.01, pair=False)
-                spin_for(3.6, drive=publish_input, done=lambda: bool(statuses))
+                # 证据缺口有自己的等待窗（`start_evidence_wait_s = 0.6`）与失败码
+                # `start_evidence_missing`，不再是吃满整段规划预算的 `search_timeout`。
+                spin_for(2.0, drive=publish_input, done=lambda: bool(statuses))
                 assert not paths
-                assert statuses[-1]['failure'] == 'search_timeout', log.read_text()
-                assert 2700.0 < statuses[-1]['plan_wall_ms'] <= 3600.0
+                assert statuses[-1]['failure'] == 'start_evidence_missing', log.read_text()
+                assert 400.0 < statuses[-1]['plan_wall_ms'] <= 1500.0
+                assert statuses[-1]['retryable_failure']
         finally:
             proc.terminate()
             proc.wait(timeout=5)

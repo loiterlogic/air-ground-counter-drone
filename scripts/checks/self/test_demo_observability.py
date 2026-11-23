@@ -3,12 +3,12 @@
 守护演示可观测性七条要求里**可在离线判定**的部分：
 
  1. 状态枚举 → 人话映射**单一实现**，9 个枚举 + reason_code 全覆盖；
- 2. 表述红线：`TRACKING_SUCCESS` 的任何展示文案都不含"拦截完成"；
+ 2. 表述红线：`TRACKING_SUCCESS` 的任何展示文案都不含"捕获完成"；
  3. 面板：2 Hz 节拍、含状态 / 说明 / 目标距离 / 已用时，headless 不受影响；
  4. 时间线：状态跳变才记一行，关键节点够 5 个或**如实记账**；
  5. 终态解释：指标只来自 `summary.json`，阈值只来自 `params_applied.yaml`，缺就说不缺就编；
  6. 展示层**未新增话题 / 未改 ABI / 未新增命令者**；
- 7. `TRACKING_SUCCESS` 不被显示成拦截（与 2 同源，但单独有"文案表被打回"的对照）。
+ 7. `TRACKING_SUCCESS` 不被显示成捕获（与 2 同源，但单独有"文案表被打回"的对照）。
 
 运行：
   python3 -m pytest scripts/checks/self/test_demo_observability.py -q     # 纯离线，无需 source ROS
@@ -99,7 +99,7 @@ def test_status_map_is_the_only_state_mapping():
         text = _read(name)
         if name == 'status_map.py':
             continue
-        for phrase in ('拦截完成', '抵近并持续跟踪成功', '地面车前往目标'):
+        for phrase in ('捕获完成', '抵近并持续跟踪成功', '地面车前往目标'):
             assert phrase not in text, (
                 '%s 里硬编码了状态文案 %r —— 文案必须只存在于 status_map.py' % (name, phrase))
 
@@ -118,7 +118,7 @@ def test_reason_codes_are_translated():
     # 走变量传进来的 reason（`fail(res, reason, evid)`）来自 门禁，见下方显式清单
     found |= set(re.findall(r'reason = "([a-zA-Z0-9_]+)";', code))
     found |= {'TIMEOUT', 'abort', 'tracking_milestone', 'target_acquired', 'ground_approach'}
-    for code_name in ('CAPTURE_NET', 'JAM_RTL', 'JAM_LAND', 'JAM_HOLD', 'JAM_LOST'):
+    for code_name in ('CAPTURE_NET', 'LINK_LOSS_RTL', 'LINK_LOSS_LAND', 'LINK_LOSS_HOLD', 'LINK_LOSS_LOST'):
         found.add(code_name)
     missing = [c for c in sorted(found) if '未收录' in status_map.reason_text(c)]
     assert not missing, '这些 reason_code 没有人话文案：%s' % missing
@@ -149,9 +149,9 @@ def test_c8_tracking_success_has_no_intercept_wording():
     for bad in status_map.FORBIDDEN_IN_TRACKING:
         assert bad not in tracking['text'], (
             '终态语义违规：TRACKING_SUCCESS 文案含 %r（实际 %r）' % (bad, tracking['text']))
-    # 语义必须是"跟踪"，且与阶段 B 的拦截**分开**
+    # 语义必须是"跟踪"，且与阶段 B 的捕获**分开**
     assert '跟踪' in tracking['text']
-    assert status_map.state_by_name('INTERCEPT_CONFIRMED')['text'] != tracking['text']
+    assert status_map.state_by_name('CAPTURE_CONFIRMED')['text'] != tracking['text']
 
 
 def test_c8_all_display_texts_are_clean():
@@ -163,12 +163,12 @@ def test_c8_all_display_texts_are_clean():
 def test_c8_guard_actually_fires():
     """**区分度**：守卫必须真的能拒绝坏文案，而不是恒 True 的摆设。"""
     with pytest.raises(AssertionError):
-        status_map.assert_display_safe(['跟踪成功（拦截完成）'])
+        status_map.assert_display_safe(['跟踪成功（捕获成功）'])
     with pytest.raises(AssertionError):
         # 单独构造一条非法 TRACKING_SUCCESS 文案也要被拦
         status_map.assert_display_safe([])
         bad = dict(status_map._BY_NAME)
-        bad['TRACKING_SUCCESS'] = dict(bad['TRACKING_SUCCESS'], text='拦截 成功')
+        bad['TRACKING_SUCCESS'] = dict(bad['TRACKING_SUCCESS'], text='捕获 成功')
         old = status_map._BY_NAME
         try:
             status_map._BY_NAME = bad
@@ -192,13 +192,13 @@ def test_c8_wording_table_matches_plan_document():
         assert text in doc, '文档与代码文案不一致：%r 不在文档里' % text
 
 
-def test_no_intercept_completion_anywhere_in_demo_layer():
-    """展示层代码里**不得**出现"拦截完成"（终态语义的唯一例外是守卫自己的禁词表）。"""
+def test_no_capture_completion_anywhere_in_demo_layer():
+    """展示层代码里**不得**出现"捕获完成"（终态语义的唯一例外是守卫自己的禁词表）。"""
     for name in P13_MODULES:
         if name == 'status_map.py':
             continue
         code = _code_only(_read(name))
-        assert '拦截完成' not in code, '%s 出现终态语义禁词"拦截完成"' % name
+        assert '捕获完成' not in code, '%s 出现终态语义禁词"捕获完成"' % name
 
 
 # --------------------------------------------------------------------------------------
@@ -380,8 +380,8 @@ def test_verdict_states_c8_wording():
     out = verdict.explain(SUMMARY, THRESHOLDS)
     text = '\n'.join(out['lines'])
     assert '抵近并持续跟踪' in text
-    assert '拦截完成' not in text
-    assert 'INTERCEPT_CONFIRMED' in text            # 把阶段 B 的存在讲清，避免混用
+    assert '捕获完成' not in text
+    assert 'CAPTURE_CONFIRMED' in text            # 把阶段 B 的存在讲清，避免混用
 
 
 def test_verdict_metrics_come_from_summary():
@@ -469,7 +469,7 @@ def test_no_new_topics_in_presentation_layer():
     subs = set(re.findall(r'create_subscription\([^,]+,\s*\'([^\']+)\'', start_text))
     assert subs == {'/agc/task/state', '/clock', '/agc/gt/agc_car', '/agc/gt/intruder_uav',
                     '/agc/ground/cmd_vel', '/agc/ground/odom_valid', '/agc/air/odom',
-                    '/agc/sim/validation_epoch'}, subs
+                    '/agc/ground/odom', '/agc/sim/validation_epoch'}, subs
 
 
 def test_presentation_modules_never_publish():
@@ -492,14 +492,24 @@ def test_msg_abi_untouched():
 
 
 def test_display_layer_reads_only_documented_state_fields():
-    """面板只读 `AgcTaskState` 的既有字段（读新字段就是改契约的前兆）。"""
-    text = _read('start.py')
-    used = set(re.findall(r'\bm\.(\w+)', text))
+    """面板只读 `AgcTaskState` 的既有字段（读新字段就是改契约的前兆）。
+
+    **范围限定在 `_on_state`**：`AgcTaskState` 只在这一个回调里被消费。早先按整份
+    `start.py` 扫 `m.<field>`，把 `Odometry` / `TwistStamped` 的字段（`twist`）也算了
+    进来——那是另一条消息的契约，混在一起会让这条断言既挡住合法改动、又说不清是
+    哪条消息越界。
+    """
+    tree = ast.parse(_read('start.py'))
+    on_state = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == '_on_state')
+    used = {node.attr for node in ast.walk(on_state)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'm'}
     allowed = {'state', 'state_name', 'reason_code', 'target_xy_distance_m',
                'target_obs_age_s', 'air_controller', 'ground_controller',
                'tracking_milestone_met', 'header', 'data'}
-    unknown = {u for u in used if u not in allowed and not u.startswith('clock')}
-    assert not unknown, '面板读了未在契约里登记的字段：%s' % sorted(unknown)
+    unknown = {u for u in used if u not in allowed}
+    assert not unknown, '面板读了 `AgcTaskState` 未登记的字段：%s' % sorted(unknown)
 
 
 # --------------------------------------------------------------------------------------

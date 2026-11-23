@@ -1,6 +1,6 @@
 // ground_odom_adapter —— 地面 odom 归一（加固 ； 源时刻分离 + 复位 epoch 速度历史）。
 // ADR-0020 的 #namespace：机体系固定 car/base_link（禁止裸 base_link）。
-// 见 ADR-0017、ADR-0020。
+// 见 ADR-0016、ADR-0020。
 
 #include <algorithm>
 #include <cmath>

@@ -1,4 +1,4 @@
-// capture_adjudicator —— 发射式网 / 行为级干扰的终态裁决。
+// capture_adjudicator —— 捕获网 / 行为级链路中断的终态裁决。
 // 见 ADR-0011。
 
 #include <algorithm>
@@ -16,14 +16,14 @@
 #include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/string.hpp>
 
-#include "agc_task/dynamic_fire_control.hpp"
+#include "agc_task/capture_solver.hpp"
 
 using AgcTaskState = agc_msgs::msg::AgcTaskState;
 using agc_task::CaptureAdjudicator;
 using agc_task::CaptureDecision;
 using agc_task::CaptureStatus;
-using agc_task::DynamicFireControlAdjudicator;
-using agc_task::FireParams;
+using agc_task::CaptureSolverAdjudicator;
+using agc_task::CaptureParams;
 using agc_task::Pose2;
 
 class CaptureAdjudicatorNode : public rclcpp::Node
@@ -32,7 +32,7 @@ public:
   CaptureAdjudicatorNode()
   : Node("capture_adjudicator")
   {
-    FireParams p;
+    CaptureParams p;
     p.v0 = declare_parameter<double>("net_v0_mps", p.v0);
     const double angle_deg = declare_parameter<double>("net_angle_deg", 75.0);
     p.angle_rad = angle_deg * M_PI / 180.0;
@@ -41,9 +41,9 @@ public:
     p.drag = declare_parameter<double>("net_drag", p.drag);
     p.launcher_h = declare_parameter<double>("launcher_height_m", p.launcher_h);
     p.t_exp_s = declare_parameter<double>("net_t_exp_s", p.t_exp_s);
-    p.cooldown_s = declare_parameter<double>("fire_cooldown_s", p.cooldown_s);
+    p.cooldown_s = declare_parameter<double>("capture_cooldown_s", p.cooldown_s);
     p.flight_timeout_s = declare_parameter<double>("net_flight_timeout_s", p.flight_timeout_s);
-    // ADR-0011：瞄准余量（m）——预演弹道最近距离须 ≤ 网半径 − 本值才允许开火。
+    // ADR-0011：瞄准余量（m）——预演弹道最近距离须 ≤ 网半径 − 本值才允许释放。
     p.aim_margin = declare_parameter<double>("net_aim_margin_m", p.aim_margin);
     // ADR-0011（B2）：目标运动估计参数（单一注入；节点不得覆写）
     p.target_filter.fit_window_s =
@@ -68,10 +68,10 @@ public:
     p.applicable_max = (vy0_param * vy0_param) / (2.0 * p.g);
     applicableMin_ = p.applicable_min;
     applicableMax_ = p.applicable_max;
-    jam_model_id_ = declare_parameter<std::string>("jam_model_id", "behavioral_range_gate");
-    jam_min_ = declare_parameter<double>("jam_envelope_min_alt_m", 0.0);
-    jam_max_ = declare_parameter<double>("jam_envelope_max_alt_m", 2.0);
-    jam_max_range_ = declare_parameter<double>("jam_envelope_max_range_m", 1.0);
+    link_loss_model_id_ = declare_parameter<std::string>("link_loss_model_id", "behavioral_range_gate");
+    link_loss_min_ = declare_parameter<double>("link_loss_envelope_min_alt_m", 0.0);
+    link_loss_max_ = declare_parameter<double>("link_loss_envelope_max_alt_m", 2.0);
+    link_loss_max_range_ = declare_parameter<double>("link_loss_envelope_max_range_m", 1.0);
 
     car_max_age_s_ = declare_parameter<double>("car_max_age_s", 0.5);
     target_max_age_s_ = declare_parameter<double>("target_max_age_s", 0.5);
@@ -79,16 +79,16 @@ public:
     required_target_id_ = declare_parameter<std::string>("required_target_id", "");
 
     rate_hz_ = declare_parameter<double>("rate_hz", 20.0);
-    // ：射击授权（任务决策，非自动）——缺省 false（保持跟踪类场景结局不变）。
-    interception_authorized_ = declare_parameter<bool>("interception_authorized", false);
+    // ：释放授权（任务决策，非自动）——缺省 false（保持跟踪类场景结局不变）。
+    capture_authorized_ = declare_parameter<bool>("capture_authorized", false);
     const auto odom_topic = declare_parameter<std::string>("ground_odom_topic", "/agc/ground/odom");
     const auto target_topic = declare_parameter<std::string>("target_topic", "/agc/targets");
     const auto hit_topic = declare_parameter<std::string>("hit_topic", "/agc/task/capture_hit");
     const auto env_topic = declare_parameter<std::string>("envelope_topic", "/agc/task/envelope_in");
     const auto evidence_topic =
       declare_parameter<std::string>("capture_evidence_topic", "/agc/task/capture_evidence");
-    const auto jam_env_topic =
-      declare_parameter<std::string>("jam_envelope_topic", "/agc/task/envelope_jam");
+    const auto link_loss_env_topic =
+      declare_parameter<std::string>("link_loss_envelope_topic", "/agc/task/envelope_link_loss");
     const auto task_state_topic =
       declare_parameter<std::string>("task_state_topic", "/agc/task/state");
     // ADR-0016：episode 身份**配置文件** = `task_manager` 发布的 `/agc/task/episode`（而非物理复位 epoch）。
@@ -98,18 +98,18 @@ public:
       declare_parameter<std::string>("episode_topic", "/agc/task/episode");
     const auto event_topic =
       declare_parameter<std::string>("capture_event_topic", "/agc/task/capture_event");
-    const auto fire_ctl_topic =
-      declare_parameter<std::string>("fire_control_topic", "/agc/task/fire_control");
+    const auto capture_event_out_topic =
+      declare_parameter<std::string>("capture_solver_topic", "/agc/task/capture_solver");
 
-    adjudicator_ = std::make_unique<DynamicFireControlAdjudicator>(p);
+    adjudicator_ = std::make_unique<CaptureSolverAdjudicator>(p);
     hit_pub_ = create_publisher<std_msgs::msg::String>(
       hit_topic, rclcpp::QoS(1).transient_local());
     event_pub_ = create_publisher<std_msgs::msg::String>(
       event_topic, rclcpp::QoS(1).transient_local());
     env_pub_ = create_publisher<std_msgs::msg::Bool>(env_topic, 10);
     evidence_pub_ = create_publisher<std_msgs::msg::String>(evidence_topic, 10);
-    jam_env_pub_ = create_publisher<std_msgs::msg::Bool>(jam_env_topic, 10);
-    fire_ctl_pub_ = create_publisher<std_msgs::msg::String>(fire_ctl_topic, 10);
+    link_loss_env_pub_ = create_publisher<std_msgs::msg::Bool>(link_loss_env_topic, 10);
+    capture_evt_pub_ = create_publisher<std_msgs::msg::String>(capture_event_out_topic, 10);
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic, 10, [this](nav_msgs::msg::Odometry::SharedPtr m) {
@@ -121,7 +121,7 @@ public:
       target_topic, 10, [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
         // 空数组 = **本拍无新观测**（门控 / 丢包），不是目标消失（ADR-0009）。
         // 与 standoff_follower / trajectory_tracker / task_manager 同款修正：
-        // 保持上一有效航迹，由年龄（target_max_age_s）判定失效——火控自身另有新鲜度门。
+        // 保持上一有效航迹，由年龄（target_max_age_s）判定失效——解算自身另有新鲜度门。
         if (m->tracks.empty()) {
           ++diag_empty_;
           return;
@@ -157,12 +157,12 @@ public:
       std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3)),
       [this]() {tick();});
     RCLCPP_INFO(get_logger(),
-      "capture_adjudicator（最小动态火控）就绪：model_id=%s v0=%.2f θ=%.1f° d=%.2f drag=%.2f "
+      "capture_adjudicator（最小动态捕获）就绪：model_id=%s v0=%.2f θ=%.1f° d=%.2f drag=%.2f "
       "适用高度=[%.3f, %.3f] m t_exp=%.2f s cooldown=%.2f s flight_timeout=%.2f s；"
-      "独立干扰包络模型=%s 高度=[%.3f, %.3f] m 水平≤%.3f m",
+      "独立链路中断包络模型=%s 高度=[%.3f, %.3f] m 水平≤%.3f m",
       model_id_.c_str(), p.v0, angle_deg, p.diameter, p.drag,
       p.applicable_min, p.applicable_max, p.t_exp_s, p.cooldown_s, p.flight_timeout_s,
-      jam_model_id_.c_str(), jam_min_, jam_max_, jam_max_range_);
+      link_loss_model_id_.c_str(), link_loss_min_, link_loss_max_, link_loss_max_range_);
   }
 
 private:
@@ -175,7 +175,7 @@ private:
       target_.valid && (t - target_rx_).seconds() <= target_max_age_s_ &&
       target_conf_ >= confidence_min_;
 
-    // ADR-0011：新鲜度 / 置信度编码为位姿有效性，**不**提前 return —— 在飞网每拍都要推进。
+    // ADR-0011：新鲜度 / 置信度编码为位姿有效性，**不**提前 return —— 在飞捕获网每拍都要推进。
     Pose2 car = car_;
     car.valid = car_fresh;
     Pose2 target = target_;
@@ -184,13 +184,13 @@ private:
     const bool window_open = (task_state_ == AgcTaskState::GROUND_APPROACH);
     const bool identity_ok =
       required_target_id_.empty() || (target_id_ == required_target_id_);
-    const bool allow_fire =
-      car_fresh && target_fresh && window_open && identity_ok && interception_authorized_ &&
+    const bool allow_capture =
+      car_fresh && target_fresh && window_open && identity_ok && capture_authorized_ &&
       have_epoch_;
 
-    const CaptureDecision d = adjudicator_->step(car, target, t_s, allow_fire);
+    const CaptureDecision d = adjudicator_->step(car, target, t_s, allow_capture);
 
-    // 输入失效时不发布 envelope（保持既有 FCO 口径）；在飞推进 / 终局仍由下方 switch 处理。
+    // 输入失效时不发布 envelope（保持既有 CCO 口径）；在飞推进 / 终局仍由下方 switch 处理。
     if (car_fresh && target_fresh) {
       std_msgs::msg::Bool eb;
       eb.data = d.engaged;
@@ -199,19 +199,19 @@ private:
       const double hj = target.z - car.z;
       const double jdist = std::hypot(target.x - car.x, target.y - car.y);
       std_msgs::msg::Bool jb;
-      jb.data = (hj >= jam_min_ && hj <= jam_max_ && jdist <= jam_max_range_);
-      jam_env_pub_->publish(jb);
+      jb.data = (hj >= link_loss_min_ && hj <= link_loss_max_ && jdist <= link_loss_max_range_);
+      link_loss_env_pub_->publish(jb);
     }
 
     switch (d.status) {
-      case CaptureStatus::kShotFired:
-        publishFireControl("SHOT_FIRED", d);
-        publishEvidence(evidenceString("SHOT_FIRED", d.shot_id, d));
+      case CaptureStatus::kCaptureReleased:
+        publishCaptureEvent("CAPTURE_FIRED", d);
+        publishEvidence(evidenceString("CAPTURE_FIRED", d.shot_id, d));
         RCLCPP_INFO(get_logger(),
-          "SHOT_FIRED shot=%s t=%.3f h=%.3f dist=%.3f pred=(%.2f,%.2f,%.2f) "
+          "CAPTURE_FIRED shot=%s t=%.3f h=%.3f dist=%.3f pred=(%.2f,%.2f,%.2f) "
           "vel=(%.2f,%.2f,%.2f) est=(%.2f,%.2f,%.2f) t_est=%.3f target_id=%s conf=%.3f age=%.3f "
           "ntracks=%zu front_is_maxconf=%d maxconf_target_id=%s model_id=%s epoch=%d",
-          d.shot_id.c_str(), d.t_fire, d.h, d.dist, d.predicted.x, d.predicted.y, d.predicted.z,
+          d.shot_id.c_str(), d.t_release, d.h, d.dist, d.predicted.x, d.predicted.y, d.predicted.z,
           d.target_vel.x, d.target_vel.y, d.target_vel.z,
           d.est.x, d.est.y, d.est.z, d.t_est,
           target_id_.c_str(), static_cast<double>(target_conf_), targetAgeS(t),
@@ -219,8 +219,8 @@ private:
           model_id_.c_str(), current_epoch_);
         break;
       case CaptureStatus::kHit:
-        publishFireControl("SHOT_HIT", d);
-        if (allow_fire && !fired_) {
+        publishCaptureEvent("CAPTURE_HIT", d);
+        if (allow_capture && !fired_) {
           fired_ = true;
           std_msgs::msg::String hit;
           hit.data = "CAPTURE_NET";    // 契约 #terminal-semantics：值恰为 CAPTURE_NET
@@ -229,23 +229,23 @@ private:
         }
         publishEvidence(evidenceString("CAPTURE_HIT", "CAPTURE_NET", d));
         RCLCPP_WARN(get_logger(),
-          "CAPTURE（发射式网动态命中）：shot=%s model_id=%s h=%.3f dist=%.3f flight=%.3f s "
+          "CAPTURE（捕获网动态命中）：shot=%s model_id=%s h=%.3f dist=%.3f flight=%.3f s "
           "miss_dist=%.3f m epoch=%d",
           d.shot_id.c_str(), model_id_.c_str(), d.h, d.dist, d.flight_s, d.miss_dist, current_epoch_);
         break;
       case CaptureStatus::kMiss:
-        publishFireControl("SHOT_MISS", d);
-        publishEvidence(evidenceString("SHOT_MISS", d.shot_id, d));
+        publishCaptureEvent("CAPTURE_MISS", d);
+        publishEvidence(evidenceString("CAPTURE_MISS", d.shot_id, d));
         RCLCPP_WARN(get_logger(),
-          "SHOT_MISS shot=%s model_id=%s h=%.3f dist=%.3f flight=%.3f s miss_dist=%.3f m epoch=%d",
+          "CAPTURE_MISS shot=%s model_id=%s h=%.3f dist=%.3f flight=%.3f s miss_dist=%.3f m epoch=%d",
           d.shot_id.c_str(), model_id_.c_str(), d.h, d.dist, d.flight_s, d.miss_dist, current_epoch_);
         break;
       case CaptureStatus::kAborted:
         // ADR-0011：显式中止（episode_reset / clock_regression）——不发布 capture_hit、不写 CAPTURE_NET。
-        publishFireControl("SHOT_ABORTED", d);
-        publishEvidence(evidenceString("SHOT_ABORTED", d.shot_id, d));
+        publishCaptureEvent("CAPTURE_ABORTED", d);
+        publishEvidence(evidenceString("CAPTURE_ABORTED", d.shot_id, d));
         RCLCPP_WARN(get_logger(),
-          "SHOT_ABORTED shot=%s reason=%s t=%.3f flight=%.3f s miss_dist=%.3f m model_id=%s epoch=%d",
+          "CAPTURE_ABORTED shot=%s reason=%s t=%.3f flight=%.3f s miss_dist=%.3f m model_id=%s epoch=%d",
           d.shot_id.c_str(), d.reason.c_str(), d.t_event, d.flight_s, d.miss_dist,
           model_id_.c_str(), current_epoch_);
         break;
@@ -253,7 +253,7 @@ private:
         break;
     }
 
-    // 门标注只在两路输入均有效的拍产生（与既有 FCO 口径一致）。
+    // 门标注只在两路输入均有效的拍产生（与既有 CCO 口径一致）。
     if (car_fresh && target_fresh) {
       const std::string label = skipLabel(d.status);
       if (!label.empty() && label != last_skip_label_) {
@@ -265,16 +265,16 @@ private:
     }
   }
 
-  // episode 身份变化 = 新 episode → 复位火控（清冷却 / 在飞）与一次性命中标志。
-  // ADR-0011：复位前若仍有在飞网，先发一条 SHOT_ABORTED reason=episode_reset（唯一结局）。
+  // episode 身份变化 = 新 episode → 复位解算（清冷却 / 在飞）与一次性命中标志。
+  // ADR-0011：复位前若仍有在飞捕获网，先发一条 CAPTURE_ABORTED reason=episode_reset（唯一结局）。
   void onEpisodeId(int e)
   {
     if (!have_epoch_ || e != current_epoch_) {
       if (adjudicator_->inFlight()) {
         const auto t = now();
         const CaptureDecision ab = adjudicator_->abortInFlight("episode_reset", t.seconds());
-        publishFireControl("SHOT_ABORTED", ab);
-        publishEvidence(evidenceString("SHOT_ABORTED", ab.shot_id, ab));
+        publishCaptureEvent("CAPTURE_ABORTED", ab);
+        publishEvidence(evidenceString("CAPTURE_ABORTED", ab.shot_id, ab));
       }
       current_epoch_ = e;
       have_epoch_ = true;
@@ -296,10 +296,10 @@ private:
     event_pub_->publish(m);
   }
 
-  void publishFireControl(const std::string & kind, const CaptureDecision & d)
+  void publishCaptureEvent(const std::string & kind, const CaptureDecision & d)
   {
     std::string text = kind + " shot=" + d.shot_id +
-                       " t_fire=" + fmt(d.t_fire) +
+                       " t_release=" + fmt(d.t_release) +
                        " flight_s=" + fmt(d.flight_s) +
                        " miss_dist_m=" + fmt(d.miss_dist) +
                        " h=" + fmt(d.h) + " dist=" + fmt(d.dist);
@@ -309,7 +309,7 @@ private:
     }
     std_msgs::msg::String m;
     m.data = text;
-    fire_ctl_pub_->publish(m);
+    capture_evt_pub_->publish(m);
   }
 
   std::string evidenceString(
@@ -360,12 +360,12 @@ private:
 
   double rate_hz_{20.0};
   bool fired_{false};
-  bool interception_authorized_{false};
+  bool capture_authorized_{false};
   std::string last_skip_label_;
   std::string model_id_{"net_ballistic_frame_v2"};
-  std::string jam_model_id_{"behavioral_range_gate"};
+  std::string link_loss_model_id_{"behavioral_range_gate"};
   double applicableMin_{0.0}, applicableMax_{2.009};
-  double jam_min_{0.0}, jam_max_{2.0}, jam_max_range_{1.0};
+  double link_loss_min_{0.0}, link_loss_max_{2.0}, link_loss_max_range_{1.0};
   double car_max_age_s_{0.5}, target_max_age_s_{0.5}, confidence_min_{0.5};
   // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
   unsigned long long diag_empty_{0};
@@ -388,8 +388,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr event_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr env_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr evidence_pub_;
-  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr jam_env_pub_;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fire_ctl_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr link_loss_env_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr capture_evt_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
   rclcpp::Subscription<AgcTaskState>::SharedPtr task_state_sub_;

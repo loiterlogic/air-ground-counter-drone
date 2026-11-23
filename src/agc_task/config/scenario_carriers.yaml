@@ -71,7 +71,7 @@ axes:
       carrier: "task_manager + capture_adjudicator"
     jam:
       supported: true
-      carrier: "task_manager + jammer"
+      carrier: "task_manager + link_loss_monitor"
     unreachable:
       supported: true
       carrier: "task_manager"

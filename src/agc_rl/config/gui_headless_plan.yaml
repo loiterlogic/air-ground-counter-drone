@@ -8,7 +8,7 @@ w8_gui_headless_plan:
   campaign: w8-parity
   reference:
     w7c_plan: "src/agc_rl/config/multi_worker_admission.yaml"
-    adr_0095: "docs/adr/0024-multi-worker-isolation.md#top"
+    adr_0095: "docs/adr/0020-package-boundaries-and-runtime-topology.md#top"
     adr_0057: "docs/adr/0018-acceptance-and-coverage-matrix.md#top"
 
   pilot:
@@ -51,13 +51,13 @@ w8_gui_headless_plan:
 
   metrics:
     co_primary:
-      - active_fco
+      - active_cco
       - active_visibility
       - timeout_rate
       - capture_success_rate
     secondary:
-      - first_fco_occurrence_rate
-      - first_fco_rel_s
+      - first_cco_occurrence_rate
+      - first_cco_rel_s
       - capture_t_s
       - min_clearance_m
       - intervention_ticks_ratio
@@ -65,15 +65,15 @@ w8_gui_headless_plan:
       - rtf
       - wall_elapsed_s
     definitions:
-      active_fco: "episode_window_metrics.ticks_fire_control_opportunity / episode_window_metrics.vis_ticks_total"
+      active_cco: "episode_window_metrics.ticks_capture_opportunity / episode_window_metrics.vis_ticks_total"
       active_visibility: "episode_window_metrics.vis_ticks_visible / episode_window_metrics.vis_ticks_total"
-      env_occ_given_visible: "episode_window_metrics.ticks_fire_control_opportunity / episode_window_metrics.vis_ticks_visible"
+      env_occ_given_visible: "episode_window_metrics.ticks_capture_opportunity / episode_window_metrics.vis_ticks_visible"
       active_window: "episode_windows[0].enter_s / leave_s / leave_s - enter_s"
-      first_fco_rel_s: "episode_window_metrics.first_fire_control_opportunity_s（相对窗口 enter_s）"
+      first_cco_rel_s: "episode_window_metrics.first_capture_opportunity_s（相对窗口 enter_s）"
       first_envelope_rel_s: "episode_window_metrics.first_envelope_in_s"
       capture_t_s: "日志 CAPTURE 事件的绝对仿真时刻；未发生为 null"
       timeout_rate: "MISSION_FAILED + reason TIMEOUT / mission attempts（契约 #hc-4：超时算失败）"
-      capture_success_rate: "INTERCEPT_CONFIRMED / mission attempts"
+      capture_success_rate: "CAPTURE_CONFIRMED / mission attempts"
       min_clearance_m: "arms.json.command_attribution.clearance_min_m（即 summary command_attribution.clearance_min_m）"
       intervention_ticks_ratio: "episode_window_metrics.intervention_ticks_ratio（active 窗口）"
       intervention_segments: "summary.command_attribution.intervention_segments"
@@ -81,11 +81,11 @@ w8_gui_headless_plan:
       wall_elapsed_s: "arms.json.wall_elapsed_s"
     legacy_descriptive:
       - "arms.json.visibility_rate（window_fixed_v1，含终态后停泊）"
-      - "arms.json.fire_control_opportunity_rate（window_fixed_v1）"
+      - "arms.json.capture_opportunity_rate（window_fixed_v1）"
 
   non_occurrence:
-    first_fco:
-      rule: "未发生 -> first_fco_rel_s=null、first_fco_occurred=false；另报 first_fco_occurrence_rate；不插补。"
+    first_cco:
+      rule: "未发生 -> first_cco_rel_s=null、first_cco_occurred=false；另报 first_cco_occurrence_rate；不插补。"
       itt_sensitivity: "把未发生 attempt 赋为 active 窗口时长（上界）；仅作敏感性，不作主判定。"
     capture:
       rule: "未发生 -> capture_t_s=null、capture_occurred=false；另报 capture_success_rate；不插补。"
@@ -101,7 +101,7 @@ w8_gui_headless_plan:
     timeout: "MISSION_FAILED(TIMEOUT) 计入 mission_attempts，按失败计（契约 #hc-4）"
 
   hard_invariants:
-    - "每发 SHOT_FIRED 恰有一个 SHOT_HIT / SHOT_MISS / SHOT_ABORTED；unresolved / duplicated 为空"
+    - "每发 CAPTURE_FIRED 恰有一个 CAPTURE_HIT / CAPTURE_MISS / CAPTURE_ABORTED；unresolved / duplicated 为空"
     - "事件身份：capture_event ep = task episode id；shot_id epoch 前缀一致；0 条 ep != episode_epoch_ 拒收"
     - "infra 与 mission 分列；infra 不得伪造成任务终态"
     - "跑后无本项目 / ROS / PX4 / gz 残留"
@@ -127,11 +127,11 @@ w8_gui_headless_plan:
     co_primary_all_required: true
     secondary_material_difference: "按 v2 预声明；不得静默忽略。"
     delta_anchors:
-      active_fco: 0.02
+      active_cco: 0.02
       active_visibility: 0.02
       timeout_rate: 0.05
       capture_success_rate: 0.05
-      first_fco_rel_s: 2.0
+      first_cco_rel_s: 2.0
       capture_t_s: 2.0
       min_clearance_m: 0.20
       intervention_ticks_ratio: 0.05

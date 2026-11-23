@@ -72,11 +72,11 @@ scenes:
     label: 捕获终态回归
     kind: validation
     axes: {target_motion: static, obstacle: none, outcome: capture}
-    expected_terminal: INTERCEPT_CONFIRMED
+    expected_terminal: CAPTURE_CONFIRMED
     expected_reason: CAPTURE_NET
     world_map: empty_field
     params:
       scenario_reset: {target_x: 4.5, target_y: 3.0}
       task_manager: {goal_follow_target: false, goal_x: 5.5, goal_y: 3.0,
                      tracking_milestone_is_terminal: false}
-      capture_adjudicator: {interception_authorized: true}
+      capture_adjudicator: {capture_authorized: true}

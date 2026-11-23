@@ -1,6 +1,6 @@
 // takeoff_controller —— 起飞 / 悬停 / Offboard 接管 + 控制权交接。
 // 契约 [唯一执行口]（空中控制权）：起飞阶段归本节点；`/agc/air/release_control` 后交轨迹跟踪器。
-// 见 ADR-0005、ADR-0019。
+// 见 ADR-0005、ADR-0038。
 
 #include <chrono>
 #include <memory>

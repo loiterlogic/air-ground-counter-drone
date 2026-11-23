@@ -137,7 +137,9 @@ void SafetyShield::configure_parameters(
 {
   agc_control::NodeParamReader p(std::move(params), ns);
 
-  enabled_ = p.getBool("enabled", true);
+  // 执行开关（键名沿用 `safety.enabled`）：读入的是"是否执行"，不是"是否判定"——
+  // 判定永远跑（诊断是评估臂的全部价值）。见 ADR-0045「执行开关」。
+  enforce_ = p.getBool("enabled", true);
   target_min_dist_ = p.getDouble("target_min_dist", 8.0);
   obstacle_margin_m_ = p.getDouble("obstacle_margin", 2.5);
   target_margin_m_ = p.getDouble("target_margin", 1.5);
@@ -253,7 +255,8 @@ SafetyResult SafetyShield::apply(
   SafetyResult out;
   out.ref = desired;
   out.reason = "clear";
-  if (!enabled_) {return out;}
+  // ⚠ 判定**永远执行**：执行开关关闭时只丢弃修正结果（见本函数末尾的统一收口），
+  // 不得在此提前返回——提前返回会连圆盘集 / 不可行 / 归因一起丢掉（旧行为，评估臂用不了）。
 
   // 联合约束集（XY 圆盘）：静态障碍约束 **与** 目标间距约束 **同时** 生效。
   // ⚠ 二维静态限定模型（**限实验用途**）：仅含 XY 静态圆盘；**不含**车 / 动态障碍状态
@@ -266,7 +269,8 @@ SafetyResult SafetyShield::apply(
   out.rings_target = rings.target;
   out.gate_height_m = rings.gate_height_m;
   const std::vector<Disk> disks = toDisks(rings);
-  if (disks.empty()) {return out;}
+  // 无生效约束：判定结论是"clear"，仍要过收口（`enforced` 必须如实反映开关）。
+  if (disks.empty()) {return finalize(std::move(out), desired);}
 
   const double cx = current_pos.x();
   const double cy = current_pos.y();
@@ -304,9 +308,8 @@ SafetyResult SafetyShield::apply(
         }
       }
     }
-    return out;
+    return finalize(std::move(out), desired);
   }
-
   // ③ **显式不可行**：无可行参考 → simple hold / escape（**不**返回可能不可达参考）
   out.modified = true;
   out.infeasible = true;
@@ -341,6 +344,18 @@ SafetyResult SafetyShield::apply(
   // 显式不可行路径：速度 / 加速度前馈清零（安全 hold / 逃逸，不给 LQR 追逐不可达参考）
   out.ref.vel = agc_control::Vector3::Zero();
   out.ref.acc = agc_control::Vector3::Zero();
+  return finalize(std::move(out), desired);
+}
+
+// 统一收口（`apply` 的**每个**返回点都经此）：执行开关关闭时丢弃修正、保留判定。
+// 保留的是 `infeasible` / `reason` / `action` / `rings_*`——那是评估臂要的"碰撞风险"信息；
+// 丢弃的是 `ref`（还原 desired，含 vel / acc 前馈）与 `modified`（本拍没有真动手）。
+SafetyResult SafetyShield::finalize(SafetyResult out, const agc_control::Reference & desired) const
+{
+  out.enforced = enforce_;
+  if (enforce_) {return out;}
+  out.ref = desired;
+  out.modified = false;
   return out;
 }
 

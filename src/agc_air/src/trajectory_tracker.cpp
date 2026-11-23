@@ -145,9 +145,15 @@ protected:
 
     shield_.configure_parameters(get_node_parameters_interface(), "safety");
     RCLCPP_INFO(get_logger(),
-      "安全层：enabled=%d 障碍余量=%.2f 目标余量=%.2f target_min_dist=%.1f 静态障碍 %zu 个",
+      "安全层：enforce=%d（0=只判定不执行）障碍余量=%.2f 目标余量=%.2f "
+      "target_min_dist=%.1f 静态障碍 %zu 个",
       static_cast<int>(shield_.enabled()), shield_.obstacleMargin(), shield_.targetMargin(),
       shield_.targetMinDist(), shield_.obstacles().size());
+    if (!shield_.enabled()) {
+      RCLCPP_WARN(get_logger(),
+        "执行开关关闭（safety.enabled=false）：只判定不执行——圆盘集 / 不可行 / 归因照常发布，"
+        "参考不被改写。仅供算法评估，不可部署。");
+    }
 
     // 加载插件（同一实现供 air / ground 共用；不复制）
     trajectory_ = traj_loader_.createSharedInstance(traj_plugin_);
@@ -207,8 +213,8 @@ protected:
         const auto & tr = m->tracks.front();
         const auto & p = tr.pose.pose.position;
         target_pos_ = agc_air::Vector3(p.x, p.y, p.z);
-        target_confidence_ = tr.confidence;                 // 目标门并检 confidence（ADR-0017）
-        target_stamp_ = sourceStamp(tr.header.stamp);      // 以源时间计目标年龄（ADR-0017）
+        target_confidence_ = tr.confidence;                 // 目标门并检 confidence（ADR-0016）
+        target_stamp_ = sourceStamp(tr.header.stamp);      // 以源时间计目标年龄（ADR-0016）
         have_target_ = true;
       });
 
@@ -362,7 +368,7 @@ private:
     agc_control::State state;
     state.pos = agc_air::Vector3(odom.pose.pose.position.x, odom.pose.pose.position.y,
         odom.pose.pose.position.z);   // 世界 ENU（px4_adapter 已含 EKF 原点平移）
-    state.vel = worldVelFromOdom(odom);   // 机体系 FLU → 世界 ENU（ADR-0008）
+    state.vel = worldVelFromOdom(odom);   // 机体系 FLU → 世界 ENU（ADR-0007）
 
     // ① 显式唯一授权：仅由 active_controller 指定（交权路线：takeoff 先
     // releaseSetpointPublishers 让出唯一发布者，**再** publishActive("trajectory_tracker")）。
@@ -386,7 +392,7 @@ private:
       trajectory_->reset(state);
       controller_->reset();
       t0_ = now();   // 新一集起点（接管 = 新许可生效点，ADR-0010）。
-      // 高度基准（ADR-0008，唯一世界高度语义 = 世界 ENU z）：状态已是世界 ENU（px4_adapter 含 EKF
+      // 高度基准（ADR-0007，唯一世界高度语义 = 世界 ENU z）：状态已是世界 ENU（px4_adapter 含 EKF
       // 原点平移），此处 z_offset 是**层高基准**选择（轨迹 h=2.5 m 相对接管时刻机体高度）——
       // **非**世界原点代偿；对外 base_ref 与该 effective **同一基准**（发布带同一 z_offset_）。
       z_offset_ = state.pos.z() - trajectory_->sample(0.0).pos.z();
@@ -410,7 +416,7 @@ private:
     const agc_control::Reference base_ref = trajectory_->sample(t);
 
     // ⑦ 始终发布基础参考（对外话题，——**非** setpoint（不构成命令者）。
-    // （ADR-0008）：对外 `base_ref` 与生效 `effective` 须**同一世界高度基准**——发布前对**副本**
+    // （ADR-0007）：对外 `base_ref` 与生效 `effective` 须**同一世界高度基准**——发布前对**副本**
     // 加 `z_offset_`（层高基准），使公开 base_ref 的 z 与 effective 一致（**不**静默不同）；
     // **不**改动下游使用的 `base_ref`（下游 / effective 仍按世界 ENU 轨迹原高 + 同一 z_offset）。
     if (ref_pub_ && ref_pub_->is_activated()) {
@@ -430,7 +436,7 @@ private:
       }
       publishClaim(permit);
       publishTrackStatus(permit, "no_permit", false, false, false, false, false, false, "", "",
-        0, 0, 0, 0.0);
+        0, 0, 0, 0.0, false);
       return;   // **本拍不发 OCM / setpoint**（不继续争夺）
     }
 
@@ -438,7 +444,7 @@ private:
     const bool ref_fresh = trackingRefFresh();
     const bool tgt_fresh = targetFresh();
 
-    // ADR-0017：首次采用有效参考即建立跟踪，失效时保持最后有效参考。
+    // ADR-0016：首次采用有效参考即建立跟踪，失效时保持最后有效参考。
     agc_control::Reference effective;
     const char * source = "base";
     if (ref_fresh && tgt_fresh) {
@@ -584,7 +590,7 @@ private:
     publishTrackStatus(permit, source, ref_fresh, tgt_fresh, offset_applied, offset_clamped,
       shield_active, shield_infeasible, shield_res.reason, shield_res.action,
       shield_res.rings_obstacles, shield_res.rings_gated_off, shield_res.rings_target,
-      shield_res.gate_height_m);
+      shield_res.gate_height_m, shield_res.enforced);
   }
 
   /// ：冲突裁决——判据为**显式竞争者 claim**（不同 uid 且 by==own_name），**非**发布者计数：
@@ -600,7 +606,7 @@ private:
     if (competing_) {
       if (!conflict_ && (t - competing_first_).seconds() > conflict_persist_s_) {
         conflict_ = true;
-        frozen_ = true;   // 复用 hold 内部状态 = 已定义安全状态（ADR-0017）
+        frozen_ = true;   // 复用 hold 内部状态 = 已定义安全状态（ADR-0016）
         RCLCPP_WARN(get_logger(),
           "竞争者 claim（uid=%s）持续 > %.2fs → control_conflict（relinquish，ADR-0010）",
           competitor_uid_.c_str(), conflict_persist_s_);
@@ -681,7 +687,7 @@ private:
     conflict_ = false;
     competing_ = false;
     competitor_uid_.clear();
-    frozen_ = false;   // 复用 hold 内部状态（ADR-0017）
+    frozen_ = false;   // 复用 hold 内部状态（ADR-0016）
     have_control_ = false;
     conflict_since_ = now();
     claim_epoch_ = 0;
@@ -709,7 +715,7 @@ private:
   /// 追加**控制许可 / 冲突 / 写者记账**（`permit` / `conflict` / `writers` / `sp_hz` / `uid` /
   /// `competitor_uid`）——既有字段**保持不变**（兼容 / 检查）。
   /// 追加**高度基准**诊断（`z_offset` / `height_datum`）：显式标注对外 base_ref 与 effective 的
-  /// 同一世界高度基准（唯一世界高度语义 = 世界 ENU z），使差异**可辨**（见 ADR-0008）。
+  /// 同一世界高度基准（唯一世界高度语义 = 世界 ENU z），使差异**可辨**（见 ADR-0007）。
   /// ADR-0010「垂直门控」：追加 `shield_rings_obstacles` / `shield_rings_gated_off` /
   /// `shield_rings_target` / `shield_gate_height_m`——**归因可观测**：任何一次介入都能分辨
   /// 「障碍盘」还是「目标间距盘」，以及本拍有多少障碍圆盘被垂直门控移除。
@@ -718,7 +724,7 @@ private:
     bool offset_applied, bool offset_clamped, bool shield_active,
     bool shield_infeasible, const std::string & shield_reason,
     const std::string & shield_action, std::int32_t rings_obstacles, std::int32_t rings_gated_off,
-    std::int32_t rings_target, double gate_height_m)
+    std::int32_t rings_target, double gate_height_m, bool shield_enforced)
   {
     if (!track_status_pub_ || !track_status_pub_->is_activated()) {return;}
     std_msgs::msg::String msg;
@@ -731,7 +737,8 @@ private:
       "\"sp_hz\": %.1f, \"uid\": \"%s\", \"competitor_uid\": \"%s\", "
       "\"z_offset\": %.4f, \"height_datum\": \"%s\", \"empty_pubs\": %llu, "
       "\"shield_rings_obstacles\": %d, \"shield_rings_gated_off\": %d, "
-      "\"shield_rings_target\": %d, \"shield_gate_height_m\": %.3f}",
+      "\"shield_rings_target\": %d, \"shield_gate_height_m\": %.3f, "
+      "\"shield_enforced\": %s}",
       acquired_ ? "true" : "false", frozen_ ? "true" : "false", source,
       ref_fresh ? "true" : "false", tgt_fresh ? "true" : "false",
       offset_applied ? "true" : "false", offset_clamped ? "true" : "false",
@@ -743,7 +750,7 @@ private:
       z_offset_, "world_enu",
       static_cast<unsigned long long>(diag_empty_),
       static_cast<int>(rings_obstacles), static_cast<int>(rings_gated_off),
-      static_cast<int>(rings_target), gate_height_m);
+      static_cast<int>(rings_target), gate_height_m, shield_enforced ? "true" : "false");
     msg.data = buf;
     track_status_pub_->publish(msg);
   }
@@ -762,13 +769,13 @@ private:
       const auto & odom = offboard_->odom();
       state.pos = agc_air::Vector3(
         odom.pose.pose.position.x, odom.pose.pose.position.y, odom.pose.pose.position.z);
-      state.vel = worldVelFromOdom(odom);   // 机体系 FLU → 世界 ENU（ADR-0008）
+      state.vel = worldVelFromOdom(odom);   // 机体系 FLU → 世界 ENU（ADR-0007）
       z_offset_ = state.pos.z() - trajectory_->sample(0.0).pos.z();
     }
     trajectory_->reset(state);
     if (controller_) {controller_->reset();}
     t0_ = now();  // 相位自 t=0 起算（契约 #hc-5）
-    acquired_ = false;   // 相位复位即新一集起点，清"已获模式" / 冻结 / 最后有效参考（ADR-0017）。
+    acquired_ = false;   // 相位复位即新一集起点，清"已获模式" / 冻结 / 最后有效参考（ADR-0016）。
     frozen_ = false;
     last_good_ref_ = agc_control::Reference();
     res->success = true;
@@ -790,7 +797,7 @@ private:
   double tracking_ref_timeout_s_{0.5};
   double target_max_age_s_{0.5};       // 目标源时间窗（超龄即失效）
   double confidence_min_{0.5};         // 目标 confidence 门槛（低于即失效）
-  double rl_offset_timeout_s_{0.5};    // RL offset 寿命 / 生效窗口（ADR-0017）
+  double rl_offset_timeout_s_{0.5};    // RL offset 寿命 / 生效窗口（ADR-0016）
   double rl_offset_max_m_{2.0};        // RL offset 能力限幅（幅值上限，m）
   double conflict_persist_s_{1.0};
   double conflict_clear_s_{2.0};       // 竞争者 claim 消失清冲突阈值（s；ADR-0010）
@@ -838,12 +845,12 @@ private:
   bool track_aim_logged_{false};
   bool track_search_logged_{false};
   rclcpp::Time target_stamp_{0, 0, RCL_ROS_TIME};
-  double target_confidence_{0.0};    // 目标门 confidence（ADR-0017）
+  double target_confidence_{0.0};    // 目标门 confidence（ADR-0016）
   bool have_target_{false};
   // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
   unsigned long long diag_empty_{0};
   agc_air::Vector3 rl_offset_{agc_air::Vector3::Zero()};
-  rclcpp::Time rl_offset_stamp_{0, 0, RCL_ROS_TIME};   // RL offset 源时间（ADR-0017）
+  rclcpp::Time rl_offset_stamp_{0, 0, RCL_ROS_TIME};   // RL offset 源时间（ADR-0016）
   bool have_rl_offset_{false};
   std::string commanded_controller_;
 

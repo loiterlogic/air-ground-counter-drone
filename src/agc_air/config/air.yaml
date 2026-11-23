@@ -1,4 +1,4 @@
-# 空中链路节点参数（ADR-0008 / ADR-0010）。运行期高度等由 composition 按地图派生注入；
+# 空中链路节点参数（ADR-0007 / ADR-0010）。运行期高度等由 composition 按地图派生注入；
 # 节点不得覆写。高度分层与按地图定高见 docs/conventions/飞行高度分层与按地图定高.md。
 px4_adapter:
   ros__parameters:
@@ -60,7 +60,7 @@ trajectory_tracker:
     active_controller_topic: "/agc/air/active_controller"
     conflict_topic: "/agc/air/control_conflict"
     rl_offset_topic: "/agc/air/rl_offset"
-    tracking_status_topic: "/agc/air/tracking_status"   # 配套诊断（非 ABI / 非命令者；ADR-0017）
+    tracking_status_topic: "/agc/air/tracking_status"   # 配套诊断（非 ABI / 非命令者；ADR-0016）
     origin_pose: "0,0,0.2,0,0,0"
     traj:
       speed: 2.0
@@ -75,6 +75,10 @@ trajectory_tracker:
       acc_max: 4.0
     # 二维静态圆盘屏障：不含车 / 动态障碍状态，不建模三维外形（ADR-0010）。
     safety:
+      # 执行开关（键名沿用 `enabled`）：true = 正常链路中断（修正参考 / hold / 逃逸 / 清零前馈）；
+      # false = 只判定不执行——圆盘集 / 可行 / 不可行 / 归因**照常算出并发布**
+      # （`shield_reason` / `shield_action` / `shield_infeasible` / `shield_rings_*`），
+      # 但参考**不被改写**。用途：评估规划算法性能。**仅供评估，不可部署。**
       enabled: true
       obstacle_margin: 2.5
       target_margin: 1.5

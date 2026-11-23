@@ -23,7 +23,7 @@ H0（2026-11-02）高度语义：`cruise_alt_m` 是**唯一**巡航高度输入�
     ARM，已解锁且非 OFFBOARD(`14`) 则请求 `SET_NAV_STATE=OFFBOARD`（按 `arm_retry_s` 重试）。
  **预热时间不进入轨迹参数 t**。
  * **episode epoch**：订阅 `<epoch_topic>`（`std_msgs/Int32`，depth1 + RELIABLE + TRANSIENT_LOCAL）。
- **epoch 值变化 = 新 episode**：重锚 `origins_`（下条 odom）、清 `t0_`、清干扰态、解终止、置 `episode_armed_`。
+ **epoch 值变化 = 新 episode**：重锚 `origins_`（下条 odom）、清 `t0_`、清链路中断态、解终止、置 `episode_armed_`。
   * **起点协议**：预热 → 进入起始位姿（`_target(0)`）→ 确认稳定（`dist(pos, start) <= start_tol_m`
  且 `speed <= start_vel_eps_mps` 持续 `start_dwell_s`）→ 记 `t0_`（episode t=0）。
  **未进入 episode（`t0_ is None`）setpoint 恒定 = 起始位姿（悬停保持，不推进）**。
@@ -34,11 +34,11 @@ H0（2026-11-02）高度语义：`cruise_alt_m` 是**唯一**巡航高度输入�
  **起点协议与"切线速度非零"不冲突**（ADR-0031）：`t0_ is None` 期间发的是 `_start_pose`（常量），
  机体收敛到该点后 `speed → 0`，故 `speed <= start_vel_eps_mps` 仍能满足；
  轨迹的切线速度只在 `t0_` 记录**之后**才被真正执行。
- * **CLEAR 重基准**：干扰解除时把暂停时长加回 `t0_`，使参考从干扰发生时刻**连续**续上（不跳变）。
+ * **CLEAR 重基准**：链路中断解除时把暂停时长加回 `t0_`，使参考从链路中断发生时刻**连续**续上（不跳变）。
 
-（ADR-0015）：干扰授权收敛到**单一裁决者** `jammer`。本节点**只消费**其产出的**已校验授权事件**
-（`/agc/task/jam_state`，`std_msgs/String`）；**不直订**任何原始干扰命令话题（原直订路径已移除）。
-`jammed_`（→ 停发 Offboard 流）**仅由该已校验事件驱动**。（ADR-0015）：停发 Offboard 流触发
+（ADR-0015）：链路中断授权收敛到**单一裁决者** `link_loss_monitor`。本节点**只消费**其产出的**已校验授权事件**
+（`/agc/task/link_loss_state`，`std_msgs/String`）；**不直订**任何原始链路中断命令话题（原直订路径已移除）。
+`link_lost_`（→ 停发 Offboard 流）**仅由该已校验事件驱动**。（ADR-0015）：停发 Offboard 流触发
 PX4 的 **offboard-loss** 行为（由运行时锁定的 `COM_OF_LOSS_T` / `COM_OBL_RC_ACT` 决定），**非**
 data-link-loss（`NAV_DLL_ACT`）；二者为不同机制，本节点不主张「数据链被切断」。
 """
@@ -204,13 +204,13 @@ class IntruderDriver(Node):
         self.pub_cmd_ = self.create_publisher(VehicleCommand, f'{p}/in/vehicle_command', _qos())
         self.sub_odom_ = self.create_subscription(VehicleOdometry, f'{p}/out/vehicle_odometry', self._on_odom, _qos())
         self.sub_st_ = self.create_subscription(VehicleStatus, f'{p}/out/vehicle_status', self._on_status, _qos())
-        # 只消费 jammer 的**已校验授权事件**（非原始命令）→ 停止 Offboard 流
+        # 只消费 link_loss_monitor 的**已校验授权事件**（非原始命令）→ 停止 Offboard 流
         # （停发 Offboard 流 → 触发 PX4 offboard-loss 行为，非 data-link-loss）
-        self.jam_state_topic_ = self.declare_parameter(
-            'jam_state_topic', '/agc/task/jam_state').value
-        self.sub_jam_state_ = self.create_subscription(
-            String, self.jam_state_topic_, self._on_jam_state, 10)
-        # episode epoch（新 episode 起点 / 时间 / 干扰态复位）
+        self.link_loss_state_topic_ = self.declare_parameter(
+            'link_loss_state_topic', '/agc/task/link_loss_state').value
+        self.sub_link_loss_state_ = self.create_subscription(
+            String, self.link_loss_state_topic_, self._on_link_loss_state, 10)
+        # episode epoch（新 episode 起点 / 时间 / 链路中断态复位）
         if self.validation_entities_:
             self.validation_epoch_pub_ = self.create_publisher(
                 String, '/agc/sim/validation_epoch', _epoch_qos())
@@ -235,9 +235,9 @@ class IntruderDriver(Node):
         self.nav_state_ = 0
         self.offboard_at_ = None
         self.last_arm_ = None
-        # 干扰
-        self.jammed_ = False
-        self.jam_on_us_ = None
+        # 链路中断
+        self.link_lost_ = False
+        self.link_loss_on_us_ = None
         self.dt_ = 1.0 / self.rate_hz_
         # ---- 起步闸门：等**三个机器**都就绪再开始按轨迹飞（ADR-0014）----
         # 病灶：目标机原先只要自身起始位姿稳定就记 `t0_` 开始飞，而己方机此时还在起飞、
@@ -304,7 +304,7 @@ class IntruderDriver(Node):
  4. 都没有 → 拒绝启动（不静默取缺省值：缺省值会让"没配置"看起来像"配置了 2.0"）。
 
  返回值必须是**有限正数**；NaN / ±Inf / ≤0 一律拒绝——高度 0 意味着目标贴地，
- 在本任务的"空中目标"语义下不是合法巡航高度，且会让感知/火控判据静默失真。
+ 在本任务的"空中目标"语义下不是合法巡航高度，且会让感知/捕获判据静默失真。
         """
         c, a = self.cruise_alt_m_, self.alt_m_alias_
         c_set, a_set = not math.isnan(c), not math.isnan(a)
@@ -346,7 +346,7 @@ class IntruderDriver(Node):
         self.armed_ = (m.arming_state == 2)  # ARMING_STATE_ARMED
 
     def _on_epoch(self, m: Int32):
-        """新 episode：epoch 值变化即重开回合（起点 / 时间 / 干扰态复位）。"""
+        """新 episode：epoch 值变化即重开回合（起点 / 时间 / 链路中断态复位）。"""
         val = int(m.data)
         if self.last_epoch_ is None or val != self.last_epoch_:
             self.last_epoch_ = val
@@ -355,8 +355,8 @@ class IntruderDriver(Node):
             self.episode_armed_ = True
             self.stable_since_ = None
             self.terminated_ = False
-            self.jammed_ = False
-            self.jam_on_us_ = None
+            self.link_lost_ = False
+            self.link_loss_on_us_ = None
             # 新 episode 重开闸门（上一 episode 的 GROUND_APPROACH 不得沿用）
             self.gate_open_ = False
             self.gate_t0_us_ = None
@@ -383,26 +383,26 @@ class IntruderDriver(Node):
         """
         self.task_state_ = int(m.state)
 
-    def _on_jam_state(self, m: String):
-        """消费 jammer 的**已校验授权事件**（`JAM_*` = 授权，`JAM_NONE`/空 = 释放）。"""
+    def _on_link_loss_state(self, m: String):
+        """消费 link_loss_monitor 的**已校验授权事件**（`LINK_LOSS_*` = 授权，`LINK_LOSS_NONE`/空 = 释放）。"""
         key = m.data.strip().upper()
-        jammed = key not in ('', 'JAM_NONE')
+        link_lost = key not in ('', 'LINK_LOSS_NONE')
         now = self._now_us()
-        if jammed and not self.jammed_:
-            self.jam_on_us_ = now
+        if link_lost and not self.link_lost_:
+            self.link_loss_on_us_ = now
             self.get_logger().warn(
                 f'jam event {key}: STOP offboard stream '
                 f'(→ PX4 offboard-loss, per COM_OF_LOSS_T/COM_OBL_RC_ACT; NOT data-link-loss NAV_DLL_ACT)')
-        elif not jammed and self.jammed_:
-            # CLEAR 重基准：把暂停时长加回 t0_，恢复后参考从干扰发生时刻连续续上（不跳变）
-            if self.jam_on_us_ is not None and self.t0_ is not None:
-                pause = now - self.jam_on_us_
+        elif not link_lost and self.link_lost_:
+            # CLEAR 重基准：把暂停时长加回 t0_，恢复后参考从链路中断发生时刻连续续上（不跳变）
+            if self.link_loss_on_us_ is not None and self.t0_ is not None:
+                pause = now - self.link_loss_on_us_
                 self.t0_ += pause
                 self.get_logger().warn(f'jam CLEAR (rebaseline pause={pause * 1e-6:.3f}s)')
             else:
                 self.get_logger().warn(f'jam off ({key}): resume')
-            self.jam_on_us_ = None
-        self.jammed_ = jammed
+            self.link_loss_on_us_ = None
+        self.link_lost_ = link_lost
 
     # ---- control ----
     def _send_cmd(self, command, p1=0.0, p2=0.0, p3=0.0, p4=0.0, p5=0.0, p6=0.0, p7=0.0):
@@ -460,7 +460,7 @@ class IntruderDriver(Node):
   * **有界**：`max|p−o| ≤ √((Σ|aᵢ|)² + (Σ|bᵢ|)²) = 2.10 m`（逐轴 L1 上界，三角不等式）。
   * **限速**：`|dp/dt| ≤ Σ rᵢωᵢ = 1.078 m/s`，`|a| ≤ Σ rᵢωᵢ² = 0.737`，`|j| ≤ Σ rᵢωᵢ³ = 0.628`。
   * **与 seed 无关的安全包络**：幅频固定、seed 只平移相位 ⇒ 上述上界对任意 seed 成立。
-  * **高度固定**：z 与其余运动相同（不加 z 抖动，避免吃掉网弹道余量）。
+  * **高度固定**：z 与其余运动相同（不加 z 抖动，避免吃掉捕获网弹道余量）。
 
  既有三支（static / linear / maneuver）**逐字未改**——历史基线不得回归（A2）。
         """
@@ -625,8 +625,8 @@ class IntruderDriver(Node):
                         f'**未 ARM / 未起飞**。检查 `{self.ns_}` 的 uXRCE 会话与 '
                         f'`/fmu/out/vehicle_odometry` 是否有数据（本节点不会自行恢复）')
             return
-        if self.jammed_:
-            return  # 干扰授权生效：停发 Offboard → PX4 offboard-loss（非数据链失联；ADR-0010）
+        if self.link_lost_:
+            return  # 链路中断授权生效：停发 Offboard → PX4 offboard-loss（非数据链失联；ADR-0010）
         ts = self._now_us()
         tw = (ts - self.warmup_t0_) * 1e-6     # 预热时间（**独立于** episode）
 

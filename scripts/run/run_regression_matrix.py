@@ -22,7 +22,7 @@
 
 * `visibility_rate == 0.0`：整个 episode **从未**认可见目标；
 * `terminal_state == MISSION_FAILED` 且 `reason_code == TIMEOUT`；
-* 存在 `mission_fco` 记录时，其 `fco_exposure_s == 0`（没有任何火控机会被"看见"）。
+* 存在 `mission_cco` 记录时，其 `cco_exposure_s == 0`（没有任何捕获机会被"看见"）。
 
 只有这些同时成立，"看不见 → 不成功"才算被证明；否则报 `WEAK`（证据不足），
 **不**算通过。宁可报弱证据，也不把环境失败当成负例通过。
@@ -123,11 +123,11 @@ def _assert_negative(rec, summary):
         problems.append('visibility_rate 缺失（视场证据不可得）')
     elif abs(float(rate)) > 1e-9:
         problems.append('visibility_rate=%r ≠ 0 → 看见了目标却仍失败，负例不成立' % rate)
-    block = summary.get('mission_fco_fixed_budget_v1') or {}
+    block = summary.get('mission_cco_fixed_budget_v1') or {}
     for m in (block.get('missions') or []):
-        fco = m.get('fco_exposure_s')
-        if fco is not None and float(fco) > 1e-6:
-            problems.append('mission fco_exposure_s=%r > 0 → 存在"看见"的证据' % fco)
+        cco = m.get('cco_exposure_s')
+        if cco is not None and float(cco) > 1e-6:
+            problems.append('mission cco_exposure_s=%r > 0 → 存在"看见"的证据' % cco)
     return problems
 
 

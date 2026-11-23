@@ -1,4 +1,4 @@
-// test_mission_fco_fixed_budget.cpp —— ADR-0021 固定预算任务 FCO 的确定性手算测试。
+// test_mission_cco_fixed_budget.cpp —— ADR-0021 固定预算任务 CCO 的确定性手算测试。
 //
 // 每个案例先写手算期望，再断言积分、覆盖账、null/识别界与有效性，不只断言字段存在。
 
@@ -7,7 +7,7 @@
 
 #include <gtest/gtest.h>
 
-#include "agc_task/mission_fco_fixed_budget.hpp"
+#include "agc_task/mission_cco_fixed_budget.hpp"
 
 namespace
 {
@@ -15,12 +15,12 @@ namespace
 class Fixture
 {
 public:
-  agc_task::MissionFcoFixedBudget recorder;
+  agc_task::MissionCcoFixedBudget recorder;
 
   void init(double budget = 60.0, double vis_age = 0.5, double env_age = 1.0,
     double max_gap = 1.0, int episode = 7, bool episode_available = true)
   {
-    agc_task::MissionFcoConfig cfg;
+    agc_task::MissionCcoConfig cfg;
     cfg.budget_s = budget;
     cfg.visibility_max_age_s = vis_age;
     cfg.envelope_max_age_s = env_age;
@@ -49,32 +49,32 @@ public:
     recorder.onTick({t, true, visible, stamp, true, envelope, t});
   }
 
-  const agc_task::MissionFcoRecord & rec(size_t i = 0) const
+  const agc_task::MissionCcoRecord & rec(size_t i = 0) const
   {
     return recorder.records().at(i);
   }
 };
 
-void expectCoverage(const agc_task::MissionFcoRecord & r)
+void expectCoverage(const agc_task::MissionCcoRecord & r)
 {
   EXPECT_NEAR(r.known_preterminal_s + r.missing_preterminal_s + r.post_terminal_budget_s,
     r.budget_s, 1e-6);
   EXPECT_NEAR(r.coverage_residual_s, 0.0, 1e-6);
 }
 
-void expectLedgerCoverage(const agc_task::MissionFcoRecord & r)
+void expectLedgerCoverage(const agc_task::MissionCcoRecord & r)
 {
   double known = 0.0;
   double missing = 0.0;
   double post = 0.0;
-  double fco = 0.0;
+  double cco = 0.0;
   double cursor = r.t0_s;
   for (const auto & iv : r.intervals) {
     EXPECT_NEAR(iv.start_s, cursor, 1e-9);
     ASSERT_GE(iv.end_s, iv.start_s);
     if (iv.kind == "known") {
       known += iv.end_s - iv.start_s;
-      if (iv.fco) {fco += iv.end_s - iv.start_s;}
+      if (iv.cco) {cco += iv.end_s - iv.start_s;}
     } else if (iv.kind == "missing") {
       missing += iv.end_s - iv.start_s;
     } else if (iv.kind == "post_terminal") {
@@ -88,12 +88,12 @@ void expectLedgerCoverage(const agc_task::MissionFcoRecord & r)
   EXPECT_NEAR(known, r.known_preterminal_s, 1e-6);
   EXPECT_NEAR(missing, r.missing_preterminal_s, 1e-6);
   EXPECT_NEAR(post, r.post_terminal_budget_s, 1e-6);
-  EXPECT_NEAR(fco, r.fco_exposure_s, 1e-6);
+  EXPECT_NEAR(cco, r.cco_exposure_s, 1e-6);
 }
 
 }  // namespace
 
-TEST(MissionFcoFixedBudget, EarlySuccessPostTerminalParking)
+TEST(MissionCcoFixedBudget, EarlySuccessPostTerminalParking)
 {
   Fixture f;
   f.init();
@@ -101,19 +101,19 @@ TEST(MissionFcoFixedBudget, EarlySuccessPostTerminalParking)
   f.ground(0.0);
   f.tick(0.0);
   for (int i = 1; i <= 100; ++i) {f.tick(i * 0.1);}
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 10.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 10.0);
 
   const auto & r = f.rec();
   EXPECT_TRUE(r.t0_verified);
   EXPECT_NEAR(r.t0_s, 0.0, 1e-9);
   EXPECT_NEAR(r.known_preterminal_s, 10.0, 1e-6);
-  EXPECT_NEAR(r.fco_exposure_s, 10.0, 1e-6);
+  EXPECT_NEAR(r.cco_exposure_s, 10.0, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 50.0, 1e-6);
   EXPECT_NEAR(r.missing_preterminal_s, 0.0, 1e-9);
   EXPECT_TRUE(r.terminal_within_budget);
   EXPECT_TRUE(r.point_valid);
   EXPECT_TRUE(r.bounds_valid);
-  EXPECT_NEAR(r.mission_fco_fraction, 1.0 / 6.0, 1e-6);
+  EXPECT_NEAR(r.mission_cco_fraction, 1.0 / 6.0, 1e-6);
   EXPECT_NEAR(r.identification_lower, 1.0 / 6.0, 1e-6);
   EXPECT_NEAR(r.identification_upper, 1.0 / 6.0, 1e-6);
   expectCoverage(r);
@@ -121,11 +121,11 @@ TEST(MissionFcoFixedBudget, EarlySuccessPostTerminalParking)
   ASSERT_EQ(f.recorder.records().size(), 1u);
   ASSERT_EQ(r.intervals.size(), 2u);
   EXPECT_EQ(r.intervals[0].kind, "known");
-  EXPECT_TRUE(r.intervals[0].fco);
+  EXPECT_TRUE(r.intervals[0].cco);
   EXPECT_EQ(r.intervals[1].kind, "post_terminal");
 }
 
-TEST(MissionFcoFixedBudget, TerminalAfterBudgetKeepsFixedWindow)
+TEST(MissionCcoFixedBudget, TerminalAfterBudgetKeepsFixedWindow)
 {
   Fixture f;
   f.init();
@@ -141,15 +141,15 @@ TEST(MissionFcoFixedBudget, TerminalAfterBudgetKeepsFixedWindow)
   EXPECT_FALSE(r.terminal_unknown_at_budget);
   EXPECT_EQ(r.terminal_state, "MISSION_FAILED");
   EXPECT_NEAR(r.known_preterminal_s, 60.0, 1e-6);
-  EXPECT_NEAR(r.fco_exposure_s, 60.0, 1e-6);
+  EXPECT_NEAR(r.cco_exposure_s, 60.0, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 0.0, 1e-9);
   EXPECT_TRUE(r.point_valid);
-  EXPECT_NEAR(r.mission_fco_fraction, 1.0, 1e-6);
+  EXPECT_NEAR(r.mission_cco_fraction, 1.0, 1e-6);
   expectCoverage(r);
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, TimeoutWithoutTerminalClosesAtBudget)
+TEST(MissionCcoFixedBudget, TimeoutWithoutTerminalClosesAtBudget)
 {
   Fixture f;
   f.init();
@@ -162,14 +162,14 @@ TEST(MissionFcoFixedBudget, TimeoutWithoutTerminalClosesAtBudget)
   EXPECT_FALSE(r.terminal_seen);
   EXPECT_TRUE(r.terminal_unknown_at_budget);
   EXPECT_NEAR(r.known_preterminal_s, 60.0, 1e-6);
-  EXPECT_NEAR(r.fco_exposure_s, 60.0, 1e-6);
+  EXPECT_NEAR(r.cco_exposure_s, 60.0, 1e-6);
   EXPECT_TRUE(r.point_valid);
-  EXPECT_NEAR(r.mission_fco_fraction, 1.0, 1e-6);
+  EXPECT_NEAR(r.mission_cco_fraction, 1.0, 1e-6);
   expectCoverage(r);
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, TerminalExactlyAtBudget)
+TEST(MissionCcoFixedBudget, TerminalExactlyAtBudget)
 {
   Fixture f;
   f.init();
@@ -183,12 +183,12 @@ TEST(MissionFcoFixedBudget, TerminalExactlyAtBudget)
   EXPECT_NEAR(r.known_preterminal_s, 60.0, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 0.0, 1e-9);
   EXPECT_TRUE(r.point_valid);
-  EXPECT_NEAR(r.mission_fco_fraction, 1.0, 1e-6);
+  EXPECT_NEAR(r.mission_cco_fraction, 1.0, 1e-6);
   expectCoverage(r);
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, TargetFreshnessExpiryTruncatesFco)
+TEST(MissionCcoFixedBudget, TargetFreshnessExpiryTruncatesCco)
 {
   Fixture f;
   f.init(60.0, 0.5, 1.0, 1.0);
@@ -197,19 +197,19 @@ TEST(MissionFcoFixedBudget, TargetFreshnessExpiryTruncatesFco)
   // 目标源时刻固定在 0；可见到 0.5 s 为止；包络每拍刷新。
   f.tick(0.1, true, true, 0.0);
   for (int i = 2; i <= 20; ++i) {f.tick(i * 0.1, true, true, 0.0);}
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 2.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 2.0);
 
   const auto & r = f.rec();
   EXPECT_NEAR(r.known_preterminal_s, 2.0, 1e-6);
-  EXPECT_NEAR(r.fco_exposure_s, 0.5, 1e-6);
+  EXPECT_NEAR(r.cco_exposure_s, 0.5, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 58.0, 1e-6);
   EXPECT_TRUE(r.point_valid);
-  EXPECT_NEAR(r.mission_fco_fraction, 0.5 / 60.0, 1e-6);
+  EXPECT_NEAR(r.mission_cco_fraction, 0.5 / 60.0, 1e-6);
   expectCoverage(r);
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, LoggerGapProducesMissingAndBounds)
+TEST(MissionCcoFixedBudget, LoggerGapProducesMissingAndBounds)
 {
   Fixture f;
   f.init();
@@ -217,23 +217,23 @@ TEST(MissionFcoFixedBudget, LoggerGapProducesMissingAndBounds)
   f.ground(0.0);
   for (int i = 0; i <= 20; ++i) {f.tick(i * 0.1);}
   f.tick(10.0);
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 10.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 10.0);
 
   const auto & r = f.rec();
   EXPECT_NEAR(r.known_preterminal_s, 2.0, 1e-6);
   EXPECT_NEAR(r.missing_preterminal_s, 8.0, 1e-6);
-  EXPECT_NEAR(r.fco_exposure_s, 2.0, 1e-6);
+  EXPECT_NEAR(r.cco_exposure_s, 2.0, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 50.0, 1e-6);
   EXPECT_FALSE(r.point_valid);
   EXPECT_TRUE(r.bounds_valid);
   EXPECT_NEAR(r.identification_lower, 2.0 / 60.0, 1e-6);
   EXPECT_NEAR(r.identification_upper, 10.0 / 60.0, 1e-6);
-  EXPECT_TRUE(std::isnan(r.mission_fco_fraction));
+  EXPECT_TRUE(std::isnan(r.mission_cco_fraction));
   expectCoverage(r);
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, FinalizeBeforeBudgetMarksMissing)
+TEST(MissionCcoFixedBudget, FinalizeBeforeBudgetMarksMissing)
 {
   Fixture f;
   f.init();
@@ -255,12 +255,12 @@ TEST(MissionFcoFixedBudget, FinalizeBeforeBudgetMarksMissing)
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, MissingT0IsNotComputableAndRepeatedTerminalIgnored)
+TEST(MissionCcoFixedBudget, MissingT0IsNotComputableAndRepeatedTerminalIgnored)
 {
   Fixture f;
   f.init();
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 5.0);
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 6.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 5.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 6.0);
 
   ASSERT_EQ(f.recorder.records().size(), 1u);
   const auto & r = f.rec();
@@ -268,11 +268,11 @@ TEST(MissionFcoFixedBudget, MissingT0IsNotComputableAndRepeatedTerminalIgnored)
   EXPECT_TRUE(r.terminal_seen);
   EXPECT_FALSE(r.point_valid);
   EXPECT_FALSE(r.bounds_valid);
-  EXPECT_TRUE(std::isnan(r.mission_fco_fraction));
+  EXPECT_TRUE(std::isnan(r.mission_cco_fraction));
   ASSERT_FALSE(r.unknown_reasons.empty());
 }
 
-TEST(MissionFcoFixedBudget, EpisodeResetDoesNotMixMissions)
+TEST(MissionCcoFixedBudget, EpisodeResetDoesNotMixMissions)
 {
   Fixture f;
   f.init(60.0, 0.5, 1.0, 1.0, 1);
@@ -284,7 +284,7 @@ TEST(MissionFcoFixedBudget, EpisodeResetDoesNotMixMissions)
   f.ground(6.0);
   f.tick(6.0);
   for (int i = 1; i <= 40; ++i) {f.tick(6.0 + i * 0.1);}
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 10.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 10.0);
 
   ASSERT_EQ(f.recorder.records().size(), 2u);
   const auto & first = f.rec(0);
@@ -300,15 +300,15 @@ TEST(MissionFcoFixedBudget, EpisodeResetDoesNotMixMissions)
   EXPECT_TRUE(second.t0_verified);
   EXPECT_NEAR(second.t0_s, 6.0, 1e-9);
   EXPECT_NEAR(second.known_preterminal_s, 4.0, 1e-6);
-  EXPECT_NEAR(second.fco_exposure_s, 4.0, 1e-6);
+  EXPECT_NEAR(second.cco_exposure_s, 4.0, 1e-6);
   EXPECT_NEAR(second.post_terminal_budget_s, 56.0, 1e-6);
   EXPECT_TRUE(second.point_valid);
-  EXPECT_NEAR(second.mission_fco_fraction, 4.0 / 60.0, 1e-6);
+  EXPECT_NEAR(second.mission_cco_fraction, 4.0 / 60.0, 1e-6);
   expectCoverage(second);
   expectLedgerCoverage(second);
 }
 
-TEST(MissionFcoFixedBudget, ClockRegressionInvalidatesButKeepsLedger)
+TEST(MissionCcoFixedBudget, ClockRegressionInvalidatesButKeepsLedger)
 {
   Fixture f;
   f.init();
@@ -317,7 +317,7 @@ TEST(MissionFcoFixedBudget, ClockRegressionInvalidatesButKeepsLedger)
   for (int i = 0; i <= 20; ++i) {f.tick(i * 0.1);}
   f.tick(1.5);   // 时钟回退
   f.tick(3.0);
-  f.terminal("INTERCEPT_CONFIRMED", "CAPTURE_NET", 3.0);
+  f.terminal("CAPTURE_CONFIRMED", "CAPTURE_NET", 3.0);
 
   const auto & r = f.rec();
   EXPECT_TRUE(r.clock_regression);
@@ -326,10 +326,10 @@ TEST(MissionFcoFixedBudget, ClockRegressionInvalidatesButKeepsLedger)
   EXPECT_NEAR(r.known_preterminal_s, 3.0, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 57.0, 1e-6);
   expectCoverage(r);
-  EXPECT_TRUE(std::isnan(r.mission_fco_fraction));
+  EXPECT_TRUE(std::isnan(r.mission_cco_fraction));
 }
 
-TEST(MissionFcoFixedBudget, ReceiptTimeBasisWhenSourceStampMissing)
+TEST(MissionCcoFixedBudget, ReceiptTimeBasisWhenSourceStampMissing)
 {
   Fixture f;
   f.init();
@@ -347,12 +347,12 @@ TEST(MissionFcoFixedBudget, ReceiptTimeBasisWhenSourceStampMissing)
   EXPECT_NEAR(r.known_preterminal_s, 4.0, 1e-6);
   EXPECT_NEAR(r.post_terminal_budget_s, 56.0, 1e-6);
   EXPECT_TRUE(r.point_valid);
-  EXPECT_NEAR(r.mission_fco_fraction, 4.0 / 60.0, 1e-6);
+  EXPECT_NEAR(r.mission_cco_fraction, 4.0 / 60.0, 1e-6);
   expectCoverage(r);
   expectLedgerCoverage(r);
 }
 
-TEST(MissionFcoFixedBudget, ConfigRejectsNonPositiveBudget)
+TEST(MissionCcoFixedBudget, ConfigRejectsNonPositiveBudget)
 {
   Fixture f;
   f.init(0.0);

@@ -15,7 +15,7 @@ namespace agc_task
 
 // 任务状态常量（与 `agc_msgs/msg/AgcTaskState.msg` 的 `uint8` 常量**逐值一致**）。
 // 为什么不直接 include 消息头：本类刻意**不依赖 ROS**——依赖消息包会让它无法在
-// 纯 gtest 里编译（既有 `test_dynamic_fire_control` 等也不链接 agc_msgs）。
+// 纯 gtest 里编译（既有 `test_capture_solver` 等也不链接 agc_msgs）。
 // 值的一致性由 `test_task_fsm.cpp` 的 `StateConstantsMatchMsg` 断言守护。
 namespace task_state
 {
@@ -26,7 +26,7 @@ constexpr uint8_t GROUND_APPROACH = 3;
 constexpr uint8_t TRACKING_SUCCESS = 4;
 constexpr uint8_t MISSION_FAILED = 5;
 constexpr uint8_t ABORTED = 6;
-constexpr uint8_t INTERCEPT_CONFIRMED = 7;
+constexpr uint8_t CAPTURE_CONFIRMED = 7;
 constexpr uint8_t INFRA_FAILURE = 8;
 }  // namespace task_state
 
@@ -67,9 +67,9 @@ struct TaskFsmInputs
 
   // 本 episode 的结算事件（capture 与 jam 各自独立，先到者胜）
   std::string capture_reason;
-  std::string jam_reason;
+  std::string link_loss_reason;
   double capture_rx_s{0.0};
-  double jam_rx_s{0.0};
+  double link_loss_rx_s{0.0};
 };
 
 // 本拍的判定结果。多个动作可在同一拍同时发生（如"中断旧 dwell + 起新 dwell"），
@@ -130,7 +130,7 @@ public:
 
   static bool is_terminal(uint8_t s)
   {
-    return s == task_state::TRACKING_SUCCESS || s == task_state::INTERCEPT_CONFIRMED ||
+    return s == task_state::TRACKING_SUCCESS || s == task_state::CAPTURE_CONFIRMED ||
            s == task_state::MISSION_FAILED || s == task_state::ABORTED ||
            s == task_state::INFRA_FAILURE;
   }
@@ -141,7 +141,7 @@ public:
     TaskFsmDecision out;
     if (!is_active(state_)) {return out;}
 
-    // 超时一律算失败（ADR-0017 的 #budget）
+    // 超时一律算失败（ADR-0016 的 #budget）
     if (in.now_s - in.start_s > in.t_max_s) {
       return enter_terminal(task_state::MISSION_FAILED, "TIMEOUT");
     }
@@ -200,18 +200,18 @@ private:
   {
     TaskFsmDecision out;
 
-    // 1) 捕获 / 干扰命中 → INTERCEPT_CONFIRMED。
-    //    jam 只认**已确认事件**（jam_confirm）；授权 / 发送不结算。
+    // 1) 捕获 / 链路中断命中 → CAPTURE_CONFIRMED。
+    //    jam 只认**已确认事件**（link_loss_confirm）；授权 / 发送不结算。
     // 先命中者胜按**事件到达时刻**定序（不固定 capture 优先）。
     const bool have_cap = !in.capture_reason.empty();
-    const bool have_jam = !in.jam_reason.empty() && in.jam_reason != "JAM_NONE";
-    if (have_cap && have_jam) {
+    const bool have_link_loss = !in.link_loss_reason.empty() && in.link_loss_reason != "LINK_LOSS_NONE";
+    if (have_cap && have_link_loss) {
       return enter_terminal(
-        task_state::INTERCEPT_CONFIRMED,
-        (in.capture_rx_s <= in.jam_rx_s) ? in.capture_reason : in.jam_reason);
+        task_state::CAPTURE_CONFIRMED,
+        (in.capture_rx_s <= in.link_loss_rx_s) ? in.capture_reason : in.link_loss_reason);
     }
-    if (have_cap) {return enter_terminal(task_state::INTERCEPT_CONFIRMED, in.capture_reason);}
-    if (have_jam) {return enter_terminal(task_state::INTERCEPT_CONFIRMED, in.jam_reason);}
+    if (have_cap) {return enter_terminal(task_state::CAPTURE_CONFIRMED, in.capture_reason);}
+    if (have_link_loss) {return enter_terminal(task_state::CAPTURE_CONFIRMED, in.link_loss_reason);}
 
     // 2) dwell 逐拍连续性：任一条件不满足即中断清零，**不**把失联段累计进 dwell。
     const bool car_valid = car_ok(in);

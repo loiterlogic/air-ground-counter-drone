@@ -1,4 +1,4 @@
-"""R2 node-level test for the production run_logger FCO recorder.。
+"""R2 node-level test for the production run_logger CCO recorder.。
 Drives the real `run_logger` executable over synthetic /clock + state + target +。
 """
 
@@ -51,15 +51,15 @@ def _wait_for_dir(path, timeout=8.0):
 def _run_logger(tmp_path):
     assert LOGGER.is_file(), 'run_logger executable missing; build agc_task first'
     root = Path(os.environ.get('AGC_TEST_EXPERIMENTS_ROOT', str(tmp_path)))
-    run_id = 'node-fco-%d' % os.getpid()
-    run_dir = root / 'node-fco-budget' / run_id
+    run_id = 'node-cco-%d' % os.getpid()
+    run_dir = root / 'node-cco-budget' / run_id
     if run_dir.exists():
         pytest.skip('run dir already exists: %s' % run_dir)
 
     args = [
         str(LOGGER), '--ros-args', '-p', 'use_sim_time:=true',
         '-p', 'experiments_root:=%s' % root,
-        '-p', 'campaign:=node-fco-budget',
+        '-p', 'campaign:=node-cco-budget',
         '-p', 'scenario:=synthetic',
         '-p', 'seed:=7',
         '-p', 'run_id_override:=%s' % run_id,
@@ -79,8 +79,8 @@ def _run_logger(tmp_path):
         '-p', 'planner_status_topic:=/agc_test/planner_status',
         '-p', 'ground_path_topic:=/agc_test/path',
         '-p', 'lateral_sample_cap:=8',
-        '-p', 'mission_fco_budget_s:=60.0',
-        '-p', 'mission_fco_max_gap_s:=1.0',
+        '-p', 'mission_cco_budget_s:=60.0',
+        '-p', 'mission_cco_max_gap_s:=1.0',
     ]
     env = dict(os.environ)
     # 子进程与发布侧必须用**同一**发现范围 / 传输，否则两端互相看不见。
@@ -269,10 +269,10 @@ def _publish_case():
         if 0.95 <= t <= 1.05:
             state(t, AgcTaskState.GROUND_APPROACH, 'GROUND_APPROACH', 'ground_approach')
         if 5.0 <= t <= 5.1:
-            state(t, AgcTaskState.INTERCEPT_CONFIRMED, 'INTERCEPT_CONFIRMED', 'CAPTURE_NET')
+            state(t, AgcTaskState.CAPTURE_CONFIRMED, 'CAPTURE_CONFIRMED', 'CAPTURE_NET')
         if 5.5 <= t <= 5.55:
             # 状态定时器会重复发布终态；记录器必须只认一次。
-            state(t, AgcTaskState.INTERCEPT_CONFIRMED, 'INTERCEPT_CONFIRMED', 'CAPTURE_NET')
+            state(t, AgcTaskState.CAPTURE_CONFIRMED, 'CAPTURE_CONFIRMED', 'CAPTURE_NET')
 
         if t >= 0.5 and t <= 5.0:
             target(t)
@@ -326,26 +326,26 @@ def test_run_logger_fixed_budget(tmp_path):
     assert proc.returncode == 0, log
 
     summary = json.loads((run_dir / 'metrics' / 'summary.json').read_text())
-    block = summary['mission_fco_fixed_budget_v1']
-    assert block['definition_version'] == 'mission_fco_fixed_budget_v1'
+    block = summary['mission_cco_fixed_budget_v1']
+    assert block['definition_version'] == 'mission_cco_fixed_budget_v1'
     assert block['mission_count'] == 1
     mission = block['missions'][0]
     assert mission['t0_verified'] is True
     assert mission['episode_id'] == 7
     assert abs(mission['t0_s'] - 1.0) < 0.1
     assert mission['terminal_seen'] is True
-    assert mission['terminal_state'] == 'INTERCEPT_CONFIRMED'
+    assert mission['terminal_state'] == 'CAPTURE_CONFIRMED'
     assert mission['terminal_within_budget'] is True
     assert abs(mission['terminal_s'] - 5.0) < 0.1
     assert abs(mission['known_preterminal_s'] - 4.0) < 0.15
-    assert abs(mission['fco_exposure_s'] - 4.0) < 0.15
+    assert abs(mission['cco_exposure_s'] - 4.0) < 0.15
     assert abs(mission['post_terminal_budget_s'] - 56.0) < 0.15
     assert mission['point_valid'] is True
-    assert abs(mission['mission_fco_fraction'] - 4.0 / 60.0) < 0.003
+    assert abs(mission['mission_cco_fraction'] - 4.0 / 60.0) < 0.003
     assert abs(mission['coverage_residual_s']) < 1e-6
 
-    ledger = json.loads((run_dir / 'metrics' / 'mission_fco_intervals.json').read_text())
-    assert ledger['definition_version'] == 'mission_fco_fixed_budget_v1'
+    ledger = json.loads((run_dir / 'metrics' / 'mission_cco_intervals.json').read_text())
+    assert ledger['definition_version'] == 'mission_cco_fixed_budget_v1'
     rec = ledger['missions'][0]
     intervals = rec['intervals']
     assert intervals[0]['start_s'] == pytest.approx(mission['t0_s'], abs=1e-9)
@@ -353,11 +353,11 @@ def test_run_logger_fixed_budget(tmp_path):
     known = sum(i['end_s'] - i['start_s'] for i in intervals if i['kind'] == 'known')
     missing = sum(i['end_s'] - i['start_s'] for i in intervals if i['kind'] == 'missing')
     post = sum(i['end_s'] - i['start_s'] for i in intervals if i['kind'] == 'post_terminal')
-    fco = sum(i['end_s'] - i['start_s'] for i in intervals if i['kind'] == 'known' and i['fco'])
+    cco = sum(i['end_s'] - i['start_s'] for i in intervals if i['kind'] == 'known' and i['cco'])
     assert known == pytest.approx(4.0, abs=0.15)
     assert missing == pytest.approx(0.0, abs=1e-6)
     assert post == pytest.approx(56.0, abs=0.15)
-    assert fco == pytest.approx(4.0, abs=0.15)
+    assert cco == pytest.approx(4.0, abs=0.15)
     assert known + missing + post == pytest.approx(60.0, abs=1e-6)
 
     # 旧口径字段保留且未改语义。
@@ -377,7 +377,7 @@ def test_run_logger_fixed_budget(tmp_path):
     assert safety['reason_ticks']['clear'] > 0
     assert safety['reason_ticks']['swept unknown'] > 0
 
-    # 地面运动里程与规划失败计数：ADR-0058 的整链结论依赖这两项，必须在产物里有源。
+    # 地面运动里程与规划失败计数：ADR-0063 的整链结论依赖这两项，必须在产物里有源。
     motion = summary['ground_motion_metrics']
     assert motion['definition_version'] == 'travel_odom_xy_v1'
     # odom 从 t=0 起每 0.05 s 一拍、x = 0.5·t，累计路程 ≈ 0.5 × 5.95 s ≈ 2.97 m（首拍无增量）。

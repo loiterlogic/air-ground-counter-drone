@@ -64,14 +64,14 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`gen_dense_map.py`](tools/gen_dense_map.py) | 高密度地图 `dense_map` 作者工具，默认拒绝覆盖 | ADR-0037 |
 | [`gui_renderer_evidence.py`](tools/gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe），**无 `__main__`** | ADR-0021 |
 | [`lock_px4_failsafe_params.sh`](tools/lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定 | ADR-0015 |
-| [`planner_replay_grid.py`](tools/planner_replay_grid.py) | 生产地图几何 → `planner_replay` 输入栅格（按 ADR-0041 分档；离线回放取证） | ADR-0048、ADR-0041 |
+| [`planner_replay_grid.py`](tools/planner_replay_grid.py) | 生产地图几何 → `planner_replay` 输入栅格（按 ADR-0035 分档；离线回放取证） | ADR-0048、ADR-0035 |
 | [`planning_metrics_report.py`](tools/planning_metrics_report.py) | 汇总固定路点规划评测 JSON | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) |
 | [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | 实验产物规范 |
 | [`target_driver.py`](tools/target_driver.py) | 目标驱动（直线 / 圆周）运行时驱动 | ADR-0031 |
 | [`third_party_asset_check.py`](tools/third_party_asset_check.py) | 第三方资产 provenance / 许可 / 哈希核对 | ADR-0005 |
 | [`toolchain_pin_check.py`](tools/toolchain_pin_check.py) | 工具链 pin 清单核对（只读、退出码语义） | ADR-0005 |
 | [`toolchain_root_check.py`](tools/toolchain_root_check.py) | 工具链根注入 / preflight 校验 | ADR-0005 |
-| [`maps/gen_sparse_map.py`](tools/maps/gen_sparse_map.py) | 可通行正例地图 `sparse_map` 作者工具，一次性生成几何 yaml | ADR-0049 |
+| [`maps/gen_sparse_map.py`](tools/maps/gen_sparse_map.py) | 可通行正例地图 `sparse_map` 作者工具，一次性生成几何 yaml | ADR-0037 |
 
 ### `tracking/` — 跟踪取证
 
@@ -88,7 +88,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`check_adr_self_containment.py`](checks/check_adr_self_containment.py) | ADR 自足：Status 单行、必备小节、无合并史与临时物引用 | ADR-0050 |
 | [`check_build_type_consistency.py`](checks/check_build_type_consistency.py) | 核对已构建 CMake 包的构建类型 | 冒烟 `buildtype` 组 |
 | [`check_config_orphans.py`](checks/check_config_orphans.py) | `src/*/config` 下每个 YAML 都被引用 | ADR-0037 |
-| [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0028 |
+| [`check_dds_contract.py`](checks/check_dds_contract.py) | DDS 契约：9 消息 ABI 字段序、发现范围不得写死 LOCALHOST | ADR-0020 |
 | [`check_dense_map_layout.py`](checks/check_dense_map_layout.py) | 高密度地图几何/出生净空/激光可见 | ADR-0037 |
 | [`check_doc_counts.py`](checks/check_doc_counts.py) | 文档里的 6 类计数与本文件、ADR、分类实况一致 | ADR-0002 |
 | [`check_docs_current_state.py`](checks/check_docs_current_state.py) | ADR / conventions 只写当前态；superseded 篇压缩为一句指针 | ADR-0002 |
@@ -98,11 +98,11 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`check_entry_syntax.py`](checks/check_entry_syntax.py) | 入口文件可解析（shell `bash -n` + Python 编译） | ADR-0052 |
 | [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名、README（问题/结论带数字/保留理由/ADR）、索引一致；`--static` 跳过本地 run | 实验产物规范 |
 | [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
-| [`check_lifecycle_bond_stop.py`](checks/check_lifecycle_bond_stop.py) | 生命周期 bond 失联停机与再配置（L4，需 ROS 图、不需仿真） | [ADR-0019](../docs/adr/0019-lifecycle-and-startup-robustness.md#top) |
+| [`check_lifecycle_bond_stop.py`](checks/check_lifecycle_bond_stop.py) | 生命周期 bond 失联停机与再配置（L4，需 ROS 图、不需仿真） | [ADR-0038](../docs/adr/0038-startup-readiness-gates.md#top) |
 | [`check_safety_calibration.py`](checks/check_safety_calibration.py) | 地面安全层三档标定台架（分阶段，需仿真） | ADR-0045 |
 | [`check_safety_layer_live.py`](checks/check_safety_layer_live.py) | 安全层节点级三档 + `STOP_EMERGENCY` | ADR-0045 |
 | [`check_safety_tiers_escape.py`](checks/check_safety_tiers_escape.py) | 三档整链逃逸判据 | ADR-0045 |
-| [`check_sparse_map_layout.py`](checks/check_sparse_map_layout.py) | 可通行正例地图 7 项机械判据 | ADR-0049 |
+| [`check_sparse_map_layout.py`](checks/check_sparse_map_layout.py) | 可通行正例地图 7 项机械判据 | ADR-0037 |
 | [`docs/docs_link_check.py`](checks/docs/docs_link_check.py) | 活跃 markdown 本地链接与锚点可解析；代码注释无裸 ADR 路径 | ADR-0002 |
 | [`docs/docs_tooling_check.py`](checks/docs/docs_tooling_check.py) | 上面两个文档工具自身的口径（断链/锚点/索引幂等/漂移检测） | ADR-0002 |
 | [`self/test_*.py`](checks/self/) | 脚本自身的离线单测（不启仿真、不读 ROS 产物），含本索引的自动核对 | ADR-0052 |
