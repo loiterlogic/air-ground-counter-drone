@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 地面全局路径规划：Hybrid A* on SE(2) 的四阶段链、双阻挡集与双判据重规划
 
-> **结论**：全局规划按方法命名、不占主方案位；栅格语义按风险分档而非全禁；四阶段链顺序固定，兜底到目标但直连段必须满足最终复核。
+> **结论**：全局规划按方法命名、不占主方案位；栅格语义按风险分档而非全禁；四阶段链顺序固定，兜底到目标但直连段必须满足最终复核。重规划双判据的自由格阈值同时用作**搜索预算压缩**的触发：地图快速铺开时压缩搜索，避免「搜索完就过期」。
 
 ## Status
 
@@ -33,7 +33,7 @@ accepted（2026-11-14）
 
 原占位规划器**退役**（替换而非并存）：不得在它旁边再起第二个主规划器，也不得增加 `planner_mode` / `planner_backend` / `path_source` 运行时开关。防复活闸门见退役台账。
 
-### (b) 栅格语义：按 ADR-0041 风险分档，**不**复用 `classifyCell`
+### (b) 栅格语义：按 ADR-0035 风险分档，**不**复用 `classifyCell`
 
 | 值 | 档 | footprint | 走廊 | 进 `g` 代价 |
 |---|---|---|---|---|
@@ -160,7 +160,9 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 
 **阻挡签名把内切档也算进去**（不同于路径契约里只计 lethal 的签名）：内切档由真实障碍派生，是「小障碍出现」的实质证据；0.5 m 格里的小障碍可能只落在该档。
 
-复用旧路径前缀的**连续锚点**重规划是独立决策，见 [ADR-0053](0053-ground-replan-anchor-continuity.md#top)。
+**同一阈值还用于压缩搜索分配**（[ADR-0057](0057-ground-replan-budget-and-lifetime.md#top) (a) 例外二）：已知自由格单帧增量 ≥ `map_growth_free_delta_cells = 200` 说明地图仍在快速铺开，此时搜索分配压到 `map_growth_search_budget_s = 1.0 s`。理由不是省时间，而是**搜索结果会过期**：1–2 s 的搜索跨 2–4 代地图，搜索时通过的路径到提交复核已被新帧判 `footprint collision`。短预算产出的路径能立刻提交，下一拍按本节的「地图变」判据自然刷新。
+
+复用旧路径前缀的**连续锚点**重规划见 [ADR-0057](0057-ground-replan-budget-and-lifetime.md#top)(c)。
 
 ### (i) 平滑是**路径构造的一部分**，不是优化的可选项
 
@@ -206,13 +208,17 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 
 工厂**无参**是关键：有参数就是「按名字选实现」，就是路线分支。
 
-### (m) 执行器单线程，快照由拓扑保证
+### (m) 执行器与输入快照：多线程执行，快照按轮持有
 
-`rclcpp::spin`：回调与定时器天然串行，规划期间地图回调不会执行，因此「快照」由
-「不跨 tick 持有指针」承载，**不需要**深拷贝 4 万格。墙钟预算硬约束
-（`search_time_budget_s = 3.0`），超时即 `SEARCH_TIMEOUT`。
-
-**若将来改多线程执行器，必须在这里补真拷贝。**
+规划节点跑 `MultiThreadedExecutor`（4 线程），输入订阅与规划定时器分属两个
+`MutuallyExclusive` 回调组：规划期间地图/Odometry 回调**照常执行**，不能靠
+「回调串行」保证快照。于是每轮在节拍入口于 `std::mutex` 内复制
+`map_` / `ground_snapshot_`（含时戳与自由格增量），该拍全部栅格与证据访问只读这份快照：
+`GridView.cells` 指向的缓冲由这次请求的引用保活，**不**深拷贝 4 万格，靠引用计数。
+语义一句话：**一次 `plan()` 看到的必须是一张不可变的图**；否则 2 Hz 换代会在 1 s 的
+搜索后把旧缓冲换掉，表现为「搜索通过 → 复核 `footprint collision`」。
+墙钟预算硬约束（`search_time_budget_s = 3.0`），超时即 `SEARCH_TIMEOUT`。
+提交门容差与证据时效见 [ADR-0057](0057-ground-replan-budget-and-lifetime.md#top)(g)。
 
 ### (n) 时间参数化只做诊断，不进消息 ABI
 
@@ -318,7 +324,7 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 - **用 `/agc/map/version_hash`** —— 被否：它把未知格计入，`dense_map` 上 unknown 占 74%，
   伪触发重规划风险高（ADR-0013 当年实测 23.7 次/回合）。
 - **pluginlib 加载** —— 被否：单实现时是未使用的选择机制，构成事实上的路线分支。
-- **多线程执行器 + 真快照** —— 暂不采用：当前 tick 频率下单线程预算已够，并发正确性更贵。
+- **单线程执行器 + 「不跨 tick 持有指针」** —— 已放弃：输入回调与规划定时器必须分组，否则 2 Hz 地图帧会把搜索中的栅格换掉；现用「每轮持有消息引用」，见 (m)。
 - **NLopt 做优化（Fast-Planner 的做法）** —— 被否：本机无 nlopt，引入新外部依赖需独立决策；
   二维问题 `2N` 个变量，梯度按局部项增量做中心差分（单轮 `O(N)` 次 `O(1)` 求值），
   手写 Armijo 线搜索 + 信任域足够。
@@ -326,7 +332,7 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
   梯度可解析、无需节点向量、固定首尾天然成立。
 - **规划失败时发布退化 2 点同点路径** —— 被否：消费侧会当「已到位」处理，语义上变成「宣布到达」。
 - **规划失败时发布空 `poses` 路径** —— 被否：新 `stamp` 会掩盖「本条路径已失效」。
-- **兜底用纯直线（同占位器行为）** —— 被否：`dense_map` 已知区内也穿障，ADR-0047 已登记 19/19 失败。
+- **兜底用纯直线（同占位器行为）** —— 被否：`dense_map` 已知区内也穿障（[ADR-0045](0045-ground-safety-layer-self-owned.md#directional) 已登记 19/19 失败）。
 - **兜底直连只挡 `lethal`（允许穿未知）** —— 被否：实测产出路径必然被最终复核拒绝，
   217 点全部作废。
 
@@ -337,7 +343,7 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 - 第一条**可单测、可回放、可取证的**地面全局规划链落地：93 项 gtest 覆盖 25 类判据
   （含时间参数化边界、旋转跨阶段生命周期、搜索预算、优化器守卫与分层回归）。
 - 真实地图回放跑**生产二进制**（`planner_replay`）：输入由
-  `scripts/tools/planner_replay_grid.py` 按 ADR-0041 分档从场景几何合成。
+  `scripts/tools/planner_replay_grid.py` 按 ADR-0035 分档从场景几何合成。
 
   | 地图 | 结果 | outcome | 点数（搜索/最终） | 长度 | 扩展节点 | 耗时 | 最小净空 | 最大曲率 |
   |---|---|---|---|---|---|---|---|---|
@@ -375,11 +381,11 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 | # | 未决项 | 归宿 |
 |---|---|---|
 | 1 | **安全层状态语义重构**：停车档应只由「当前 / 预测扫掠体与真实障碍相交」触发，内切档只作风险代价；通道过窄用专门状态；走廊净空改用真实障碍距离场与局部连通通道 | 独立任务（用户已给方案并裁定拆分） |
-| 2 | 密图场景期望终态何时改为成功 | 依赖 #1；[ADR-0047](0047-directional-safety-tier-semantics.md#top) 未决 #2 |
+| 2 | 密图场景期望终态何时改为成功 | 依赖 #1；[ADR-0045](0045-ground-safety-layer-self-owned.md#directional) 未决 #2 |
 | 3 | 基元离散集、`primitive_dt`、走廊阈值、优化权重、动力学上限的**标定** | 回放与真实动力学取证后回填；标定前不得写成永久契约 |
 | 4 | 是否支持倒车 | 后续独立决策 |
 | 5 | 速度剖面是否进入 Path 消息 | 后续独立决策（立项时即列为明确不做） |
-| 6 | 密图的档位语义或间距是否调整（使本车可通行） | 新决策；会动[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) |
+| 6 | 密图的档位语义或间距是否调整（使本车可通行） | 新决策；会动[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) |
 | 7 | 多算法共存时如何选择 | 需用户明确允许 + 四项准入（路线分支治理 2.2） |
 
 ## 代码位置
@@ -397,11 +403,11 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 ## 参考
 
 - 路径契约：[ADR-0013](0013-ground-planning-path-contract.md#top)（话题 / 质量门 / 绑定语义）
-- 地图语义：[ADR-0041](0041-geometry-metadata-instances-and-risk-map.md#top)（风险分档）、
+- 地图语义：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（风险分档）、
   [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)（未知空间策略）、
   [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers)（0.25 / 0.5 m 分层）
 - 安全层：[ADR-0045](0045-ground-safety-layer-self-owned.md#top)（输入契约）、
-  [ADR-0047](0047-directional-safety-tier-semantics.md#top)（方向化定档）、
+  [ADR-0045](0045-ground-safety-layer-self-owned.md#directional)（方向化定档）、
   [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)（三档顺序不变量）
 - 地图布局：[ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)（`dense_map` 间距 2.645 m）
 - 规范：[路线分支治理](../conventions/路线分支治理.md#rule)、

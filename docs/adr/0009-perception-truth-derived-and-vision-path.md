@@ -93,7 +93,7 @@ accepted（2026-11-02）
 
 - **净空（布局约束）**：外伸**仅**作为出生净空推导的登记项，约束场景随机化不得使其侵入他实体初始包络。
 - **安全层（2D 视野）**：载荷位于扫描面之上 → **不**进安全层视野（显式声明）。
-- **物理碰撞**：载荷无 collision → 捕获 / 干扰之外的物理接触验证登记 `unsupported`。
+- **物理碰撞**：载荷无 collision → 捕获 / 链路中断之外的物理接触验证登记 `unsupported`。
 - **重标定义务**：载荷物理启用（加 collision）后，[hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) / [hc-6](0020-package-boundaries-and-runtime-topology.md#hc-6) 与本外伸 / 碰撞口径**必须重新标定**，不得借旧标定维持。
 
 ### (e) 车体能力标定以真值 / 接触证据为准
@@ -168,5 +168,5 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、[#params](0020-package-boundaries-and-runtime-topology.md#params)、[#messages](0020-package-boundaries-and-runtime-topology.md#messages)
-- 相关决策：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)、[ADR-0011](0011-interception-and-fire-control.md#top)、[ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)、[ADR-0003](0003-open-source-reference-absorption.md#top)
+- 相关决策：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)、[ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)、[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)、[ADR-0003](0003-open-source-reference-absorption.md#top)
 - 机载相机侧的地图表示（与本篇的车体激光口径不冲突）：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)

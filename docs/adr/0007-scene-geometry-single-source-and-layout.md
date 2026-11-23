@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 场景几何单一真源、布局范式与物理驱动
 
-> **结论**：各地图 YAML 是几何与飞行高度的真源，各域从中派生并校验。`yard` 与 `empty_field` 用于日常使用，`sparse_map`、`dense_map` 用于功能验证。
+> **结论**：各地图 YAML 是几何与飞行高度的真源，各域从中派生并校验。`yard` 与 `empty_field` 用于日常使用，`sparse_map`、`dense_map` 用于功能验证。空中高度只认世界 ENU z，参考与生效同基准、差异可辨。
 
 ## Status
 
@@ -60,7 +60,7 @@ accepted（2026-11-02）
 ### (f) 作业区与地表
 
 - `empty_field` 的作业区和视觉、碰撞地面均为 200 × 200 m，原点为 (−100, −100)，规划栅格为 400 × 400 @ 0.5 m。地图声明 `obstacles: []` 与 `ground_style: untextured`，只生成无贴图的 `ground_plane`。这张图让目标运动、感知和基础运行可以在同一空旷条件下检查。
-- `yard`、`sparse_map` 与 `dense_map` 的作业区为 100 × 100 m，原点为 (−50, −50)，规划栅格为 200 × 200 @ 0.5 m。`yard` 采用场站式功能分区、道路留白和分段周界。`yard` 障碍投影并集覆盖率目标为 5%–12%。两张验证图的各自几何判据见 [ADR-0049](0049-sparse-map-and-dense-map-negative-control.md#top)。
+- `yard`、`sparse_map` 与 `dense_map` 的作业区为 100 × 100 m，原点为 (−50, −50)，规划栅格为 200 × 200 @ 0.5 m。`yard` 采用场站式功能分区、道路留白和分段周界。`yard` 障碍投影并集覆盖率目标为 5%–12%。两张验证图的各自几何判据见 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)。
 
 ### (g) 材质与视觉保真（`finish`）
 几何真源新增**可选**字段 `finish` ∈ {`concrete`,`steel`,`paint`,`glass`,`rust`,`asphalt`,`rubber`}
@@ -82,11 +82,11 @@ flight_altitude:
 ```
 
 派生注入：`apply_flight_altitude_params`（`intruder_driver.cruise_alt_m` + 同值别名 `alt_m`、
-`task_manager.air_hover_climb_m = own_takeoff_m − 0.2`、网弹道条件派生、`jam_envelope_max_alt_m` =
+`task_manager.air_hover_climb_m = own_takeoff_m − 0.2`、捕获网弹道条件派生、`link_loss_envelope_max_alt_m` =
 目标高度 + 0.5，**只升不降**）与 `apply_flight_altitude_air`（`standoff_follower.height`、
 `takeoff_controller.takeoff_altitude_m`），时序在 `compose_params` 之后、`apply_spawn_layout` /
 `assertions` 之前。`air.yaml` / `base.yaml` 同名键保留作 standalone / 单测兜底并注明「运行期由
-地图派生覆盖」。网弹道**条件派生**：`target_cruise_m ≤ (v0·sinθ)²/(2g)` 时使用默认值，否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
+地图派生覆盖」。捕获网弹道**条件派生**：`target_cruise_m ≤ (v0·sinθ)²/(2g)` 时使用默认值，否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
 时刻 + 0.3 s」重标定（`yard`：`v0=15.81 / θ=85° / timeout=3.51 s`，apex 12.643 m）。
 capture 场景的任务目标和目标机之间需要所选预设配置的水平偏移。
 四条启动断言并入 `assertions`、误配即拒绝运行：`flight_altitude_derived_matches_source`、
@@ -124,6 +124,27 @@ capture 场景的任务目标和目标机之间需要所选预设配置的水平
 **已知边界（如实登记）**：核查口径 (g)（`_obb_clearance − footprint_radius`）对 yard 两侧 30–34 m 分段围墙极为保守（footprint 取实体水平外接圆 ≈ 半长 15 m），故该口径下最小裕度 3.19 m；**真实几何净空**（点到图元表面距离）同点位为 car 8.85 / target 10.36 / own 8.34 m，仍 > 0。
 
 > 地图内容表示（框层 / 栅格 / 相机）由 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) 定义；本篇只保留场景几何真源、布局范式与物理驱动。
+
+<a id="air-height-datum"></a>
+### (j) 空中高度基准：唯一世界 ENU z
+
+- **唯一高度语义 = 世界 ENU z**：`world` frame（Gazebo `agc_world`，ENU，+z 向上）；world GT / PX4 估计 / base / effective / setpoint 五条曲线统一回到该基准表达。PX4 `TrajectorySetpoint` 内部为局部 NED：`z_world = -z_ned + origin_z`；速度 / 加速度为**自由矢量**、仅符号翻转（台架 `origin_pose=0` 时 `z_world = -z_ned`）。
+- `z_offset_` = **层高基准**（接管时刻机体高度 − 轨迹 `h`），**非**世界原点代偿（世界原点平移由适配器 EKF 原点处理）；发布参考话题**前**对参考的**副本**加 `z_offset_` → 对外 `base_ref` 与生效 `effective` 同基准，下游使用的原参考不改。`tracking_status` JSON 追加显式字段（偏移数值 + 高度基准标识）、既有字段不变 → 差异**可辨**，不靠文字约定；实测基准差 P95 < 1e-7 m。
+- **反例 / 被否**：用 PX4 估计（`/agc/air/odom`）当「世界真值」（估计偏置混入、三指标混用）；新增专用 effective 诊断话题（setpoint 反变换已可忠实重建）；把 `z_offset` 做成固定参数（它是**每次接管实测**的层高基准，由 `tracking_status` 报告实测值）；用「恒速 / 轨迹形状」口径约束本基准（参考形状由任务与感知决定，见 [ADR-0031](0031-target-motion-and-speed-regime.md#top) 与[飞行高度分层](../conventions/飞行高度分层与按地图定高.md#top)）。验收须把参考 / 机体估计 / 世界真值**分列**，不混算同一误差。
+- **代价**：`base_ref` 消费者若假定旧的零偏移，须按 `height_datum` 字段读；估计偏置只作为估计指标单独统计。
+- **代码**：`src/agc_air/src/px4_adapter.cpp`、`src/agc_air/src/trajectory_tracker.cpp`（`z_offset_` / `height_datum`）；`src/agc_air/config/air.yaml`（`origin_pose` / `c1.height_datum_tol_m`）；核查 `scripts/tracking/track_err_probe.py`、`scripts/checks/check_scene_geometry.py`。
+
+### (k) 出生净空与复位事务：可标定量 + 逐候选校验
+
+- **语义拆两条**：①「出生净空」是场景设计约束（任意两实体出生后互不侵入各自初始安全包络）；②「复位重试预算」是失败最多重试 **3 次**、且**不占 episode 预算**——与净空数值无关。
+- **净空下限是可标定量，不写死 `2.4 m`**：以**地面安全包络**为最紧约束（安全档距离 + 车体半长 + 载荷外伸 + 最小裕度）⇒ 暂定约 **6 m**（参数 `spawn_clearance_min_m`）。实际布局远大于该下限，它只约束**场景随机化**、不约束常态布局；数值待实测回填，文档只引推导出的现行下限，不引常数。
+- **按实体对类型取口径**：静态障碍对（车/目标 ↔ 立柱）用**几何不重叠**（两实体外伸之和）；车↔目标用**地面安全包络**（[硬约束 hc-7](0020-package-boundaries-and-runtime-topology.md#hc-7) 标定值）；己方 UAV 对用几何外伸。四对各有覆盖键，覆盖值为负时按外伸之和推导（默认几何口径）。
+- **`validateCandidate` 逐候选按序检查**（含随机搜索每轮），任一不满足即拒并给出可定位 `reason`：① 边界（中心落在作业区内缩自身几何外伸）② 车↔目标 ≥ 净空下限 ③ 己方 UAV 对（仅当在场）④ 静态障碍逐项（原因带障碍名）。全部候选非法 → 返回 false，保留最后一次原因。
+- **`own_uav_present` 是显式运行模式**：只有为 true 才校验己方 UAV 对，**不得由实体缺席推定**；真实空中链路入口置 true，轻量栈默认 false。
+- **配置自洽**：障碍名与坐标三数组按索引对应，长度不一致即配置错误 → 专门原因 + **拒全部候选**（不静默截断）。
+- **应答**：失败 `reset rejected: <reason>`（可含 `:<障碍名>`），成功 `reset ok`；不新增/修改冻结消息或服务 ABI（沿用 `std_srvs/Trigger`）。车位置写入用本篇的地表支承高度，读回时限内用连续两帧真值确认车速低于 `quiescence_eps` 再发布成功。
+- **布局意图与三处易错点**：车/目标各贴作业坪短边内侧约 5 m、己方机在车一侧，三张地图**同坐标**；核查用 footprint 是水平外接圆（对分段长围墙保守），需更大裕度应改围墙口径，**不要**把出生点挪回中央。目标世界放置高度取到「延迟 attach 前的自由落体不可见」，它**不是**出生高度/巡航高度、也不与巡航高度叠加。默认场景任务目标 = 目标出生位 + 偏移，避免改布局忘改目标。
+- **被否**：沿用固定 `2.4 m`（语义糅合、新标度无依据）；等比放大或拍更大常数；只查车↔目标的单一标量代理（己方机/障碍/边界/随机复核全缺）；全部实体对生硬套 6 m（对刚性立柱与 UAV-UAV 过紧，会破坏默认场景与登记表）。
 
 ## 不做什么（边界）
 - **不**让各域运行时直读物理世界几何（会静默引入真值优势、破坏感知通道建模口径）。
@@ -170,6 +191,8 @@ capture 场景的任务目标和目标机之间需要所选预设配置的水平
 ## 参考
 - [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（地面控制栈：RL 主控 / Nav2 安全层）
 - [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（感知真值派生与视觉路径）
-- [ADR-0011](0011-interception-and-fire-control.md#top)（网弹道与交战包络）
-- [ADR-0012](0012-spawn-clearance-and-reset-transaction.md#top)（出生净空：用派生几何）
+- [ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)（捕获网弹道与捕获包络）
+- [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（出生净空：用派生几何）
 - [实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）
+- 并入：《空中高度基准：唯一世界 ENU z 与参考 / 生效同基准》
+- 并入：《出生净空与场景复位事务》

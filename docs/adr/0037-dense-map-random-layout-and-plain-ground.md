@@ -1,7 +1,7 @@
 <a id="top"></a>
-# `dense_map`：压力图定位、随机布局、间距与出生位派生
+# `dense_map` 与 `sparse_map`：压力图定位、随机布局、间距与几何正负例
 
-> **结论**：`dense_map` 用于压力测试和几何负例。布局为固定种子的随机撒点，最小间距 `2.645 m`、实体数 `486`、撒点区 `70×70 m`。出生位是地图属性，环带判据用门控口径。
+> **结论**：`dense_map` 用于压力测试和几何负例。布局为固定种子的随机撒点，最小间距 `2.645 m`、实体数 `486`、撒点区 `70×70 m`。出生位是地图属性，环带判据用门控口径。`dense_map` 只承担高密度感知压力与几何**不可行负例**（不修它去「变得可通行」），可通行正例是 `sparse_map`（`sparse_survey` 场景键），两图用同一套 7 项核验器构成正负对照。
 
 ## Status
 
@@ -11,9 +11,9 @@ accepted（2026-11-10）
 
 ### (a) 定位：压力图与几何负例
 
-`src/agc_sim/config/maps/dense_map.yaml` 在 `world_map.MAP_GEOMETRY_FILES` 登记。用途是压测密排小件下的感知和安全行为，以及验证几何负例。高密度实验场景见 [ADR-0049](0049-sparse-map-and-dense-map-negative-control.md#scenarios)。演示主地图是 `yard`。
+`src/agc_sim/config/maps/dense_map.yaml` 在 `world_map.MAP_GEOMETRY_FILES` 登记。用途是压测密排小件下的感知和安全行为，以及验证几何负例。高密度实验场景见 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#scenarios)。演示主地图是 `yard`。
 
-`dense_scene` 使用 `world_map: dense_map`，`expected_terminal` 为 `MISSION_FAILED` / `TIMEOUT`。该图允许几何负例出现无法通行的结果，验收边界见 [ADR-0049](0049-sparse-map-and-dense-map-negative-control.md#top)。
+`dense_scene` 使用 `world_map: dense_map`，`expected_terminal` 为 `MISSION_FAILED` / `TIMEOUT`。该图允许几何负例出现无法通行的结果，验收边界见 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)。
 
 ### (b) 布局：固定种子的随机撒点
 
@@ -64,6 +64,17 @@ accepted（2026-11-10）
 
 > 操作规则正文：[地图设计技能](../../.agents/skills/map-design/SKILL.md)、[实验产物规范](../conventions/实验产物规范.md#top)。
 
+<a id="scenarios"></a>
+### (z) `sparse_map` 正例、`sparse_survey` 场景与几何负例
+
+- **`dense_map` 定位收窄为高密度感知压力图 + 几何不可行负例**：486 个小障碍、面积覆盖 7.2%，压测感知的漏检/误覆盖/稳定性；同时证明规划器在几何不可行的图上**正确拒绝**而不是硬凑穿障路径。圆盘连通性核验（0.5 m 规划层、4 连通）：半径 ≤ 0.70 m 能从车位到目标、≥ 0.80 m **不能**；本车保守圆盘半径约 0.93 m，扣掉 `99` 环后最小缝 **0.246 m**（`0.5 m` 规划层分辨不了 < 1.5 m 的缝，与其自洽）。
+- **`sparse_map` 是可通行正例**：`src/agc_sim/config/maps/sparse_map.yaml`，由 `scripts/tools/maps/gen_sparse_map.py` 一次性生成（固定种子 `20261114`，产物 yaml 即真源）；与 `dense_map` 同 100 × 100 m 作业区、同构件尺寸与高度档，只有数量与间距不同。
+- **最小中心距按公式推导**：`D ≥ 2·r_vehicle + 2·r_inflation + δ_grid + δ_margin`，`r_vehicle = 0.933`（半对角 + 半格量化）、`r_inflation = 0.6`（`99` 环）、`δ_grid = 0.5`、`δ_margin = 0.2` ⇒ **≥ 3.765 m**，取 **4.0 m** 吸收任意航向的离散误差（外接圆 1.069 m 与半对角 0.933 m 差 0.136 m）。实测落点 150 个实体、最小中心距 **4.516 m**。
+- **用核验器而不靠公式拍定**：`scripts/checks/check_sparse_map_layout.py` 7 项机械判据（最小中心距、`dense_map` 更紧、真实 footprint 膨胀后可放置、任意航向 12/16、起点→目标 4 连通 BFS、**同一判据下 `dense_map` 不可达**、最窄通道 ≥ 车需）。「同判据下一通一不通」才构成正负对照，而不是一松一紧。
+- **场景键与出生位**：`sparse_survey` 是高密度实验场景键（`world_map: sparse_map`）；`sparse_scene`（车 `(-34,-6)`）与 `dense_scene`（车 `(-40,-6)`）目标均为 `(0,0)`，两者 `expected_terminal` 当前都是 `MISSION_FAILED / TIMEOUT`。
+- **不可复现如实登记**：`sparse_scene` 曾到达 `TRACKING_SUCCESS`（推进 34.2 → 2.9 m、`collision_count = 0`、规划成功 53 次），但同配置多次 run 出现 `TRACKING_SUCCESS` / `MISSION_FAILED` / `IDLE` 三种结果，差异定位到**起步 footprint 是否落在碰撞格**、成因未定。单次成功不作回归判据，也不据此宣称 `dense_map` 能过或感知能力提升。
+- **不做什么**：不改 `dense_map` 间距/band 让它「可通行」（它是负例）；不加 `dense_map_mode` / `planner_mode` 运行时开关；不放宽核验器判据（如「任意航向」12/16 → 6/16）；不把 `sparse_map` 通过读成 `dense_map` 也能过；不在 `sparse_map` 上宣称感知能力（只有 150 个障碍）。**被否**：把 `dense_map` 间距调到 4.0 m（推翻本篇 2.645 m、失去高密度感知用途）；把 `99` 环缩到 0.3 m（改变安全语义、推翻 [ADR-0045](0045-ground-safety-layer-self-owned.md#directional)）；只接受「规划器只在 `yard` 取证」；放宽顶层脚本上限或把生成器归档。
+
 ## 不做什么
 
 - `dense_map` 的压力测试与 `yard` 的日常使用分开。
@@ -90,7 +101,11 @@ accepted（2026-11-10）
 
 ## 参考
 
+- 地图真源：`src/agc_sim/config/maps/sparse_map.yaml`、`dense_map.yaml`；生成器 `scripts/tools/maps/gen_sparse_map.py`；核验器 `scripts/checks/check_sparse_map_layout.py`
 - 几何单一真源与高度派生：[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)
 - 感知地图表示与未知空间策略：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
-- 方向化安全档语义：[ADR-0047](0047-directional-safety-tier-semantics.md#top)
+- 方向化安全档语义：[ADR-0045](0045-ground-safety-layer-self-owned.md#directional)
 - 全局路径规划：[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)
+- 并入：《高密度障碍图与出生位按地图派生》
+- 并入：《`dense_map` 间距第二轮加宽》
+- 并入：《高密度实验场景 `sparse_survey` 与 `dense_map` 几何负例》

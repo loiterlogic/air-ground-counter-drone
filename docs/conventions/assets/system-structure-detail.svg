@@ -31,11 +31,11 @@
   <text x="54" y="562" font-size="12" fill="#3d4b59">Gazebo Harmonic（gz-sim 8）  ←  agc_sim（起进程：起 gz server（ros_gz_sim）；链接 gz_* vendor 库）</text>
   <text x="54" y="579" font-size="12" fill="#3d4b59">Gazebo Harmonic（gz-sim 8）  ←  agc_perception（依赖：gz_transport_vendor / gz_msgs_vendor 直读真值）</text>
   <text x="54" y="596" font-size="12" fill="#3d4b59">PX4 SITL v1.15.4  ←  agc_air（依赖：uXRCE-DDS 链路（toolchain/ 外部依赖，pin v1.15.4））</text>
-  <text x="54" y="613" font-size="12" fill="#3d4b59">PX4 SITL v1.15.4  ←  agc_task（依赖：intruder_driver / jammer 发 px4_msgs/VehicleCommand）</text>
+  <text x="54" y="613" font-size="12" fill="#3d4b59">PX4 SITL v1.15.4  ←  agc_task（依赖：intruder_driver / link_loss_monitor 发 px4_msgs/VehicleCommand）</text>
   <text x="54" y="630" font-size="12" fill="#3d4b59">uXRCE-DDS Agent（MicroXRCEAgent）  ←  agc_air（起进程：起 MicroXRCEAgent（udp4 / agent_port））</text>
   <text x="54" y="647" font-size="12" fill="#3d4b59">uXRCE-DDS Agent（MicroXRCEAgent）  ←  agc_task（起进程：起 2 个 Agent（own + intruder 端口，w6.launch））</text>
   <text x="54" y="664" font-size="12" fill="#3d4b59">px4_msgs（内联第三方，不改造）  ←  agc_air（依赖：编译期 depend，pin a1045ec / release/1.15，不改造）</text>
-  <text x="54" y="681" font-size="12" fill="#3d4b59">px4_msgs（内联第三方，不改造）  ←  agc_task（依赖：exec_depend：jammer / intruder_driver 导入）</text>
+  <text x="54" y="681" font-size="12" fill="#3d4b59">px4_msgs（内联第三方，不改造）  ←  agc_task（依赖：exec_depend：link_loss_monitor / intruder_driver 导入）</text>
   <text x="54" y="698" font-size="12" fill="#3d4b59">Nav2 组件  ←  agc_ground（依赖：链接 nav2_core / nav2_costmap_2d / nav2_util）</text>
   <text x="54" y="715" font-size="12" fill="#3d4b59">Nav2 组件  ←  agc_ground（起进程：起 lifecycle_manager / navfn（安全层已自研，ADR-0045））</text>
   <text x="54" y="732" font-size="12" fill="#3d4b59">Nav2 组件  ←  agc_air（起进程：起 lifecycle_manager（空中节点 configure→activate））</text>

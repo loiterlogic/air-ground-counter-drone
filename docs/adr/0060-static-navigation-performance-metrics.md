@@ -35,7 +35,7 @@ proposed（2026-11-19）
 - `temporal_stability` 保留实例 ID 与聚类来源，可用样本随原评估单独记录。`planning_usability` 使用规划层风险图，记录漏危险、误阻塞与净空，不与证据层精度混算。`runtime` 分层记录消息头流速和接收端单调墙钟流速。只在相邻时间戳严格递增时报告 `n / Σ间隔` 和帧间隔 p95/p99。两种时钟各自计算，缺测时为 `null`。构图和发布分别从 `map_adapter` 的 DEBUG 计时取得，计时区间不含传输时延。按 `distance_field_rebuilt`、`occupied_added` 和 `occupied_removed` 拆分距离场开销，按 `risk_initialized` 标记冷启动，`changed` 只表示规划图内容变化。
 - `--map-timing-log` 接收单次运行的 DEBUG 日志，输出到 `performance_v1.runtime.map_adapter_timing`。以日志文件为计时窗口，保留各状态的样本数与 `rebuild_ms`、`publish_ms` 的 p50/p95/p99/max。栅格指标仍使用 NPZ 帧窗口。旧日志缺少距离场标记时归 `legacy_unclassified`。
 - 运行剖析单列回调墙钟、同一回调线程的 CPU 和同窗进程 CPU。整窗进程 CPU 除以拍数仅作归一化总量。线程或回调对账的剩余量保留未分项状态。消息头到接收回调的延迟需注明打戳位置，打戳后的构建计入该延迟。
-- 报告与 ADR-0042、ADR-0043 现行回归判据并行。收集可复现数据后才讨论新门限。NPZ 离线回放支持规划层和证据层，逐格实例 ID 仍由在线元数据提供。
+- 报告与 [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#stability-p50) (n) 现行回归判据并行。收集可复现数据后才讨论新门限。NPZ 离线回放支持规划层和证据层，逐格实例 ID 仍由在线元数据提供。
 
 <a id="planning"></a>
 ### 通用规划报告 `planning_metrics_v1`
@@ -88,5 +88,5 @@ proposed（2026-11-19）
 
 ## 参考
 
-- [ADR-0042](0042-point-uncertainty-arbitrary-resolution-and-reachability.md#top)、[ADR-0043](0043-instance-drift-percentile-and-stability-criteria.md#top)、[ADR-0045](0045-ground-safety-layer-self-owned.md#top)、[ADR-0057](0057-ground-replan-budget-and-lifetime.md#top)。
+- [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)、[ADR-0022](0022-research-propositions-and-decision-rule.md#stability-p50) (n)、[ADR-0045](0045-ground-safety-layer-self-owned.md#top)、[ADR-0057](0057-ground-replan-budget-and-lifetime.md#top)。
 - [OMPL Benchmark](https://ompl.kavrakilab.org/benchmark.html)、[OctoMap](https://www.arminhornung.de/Research/pub/hornung13auro.pdf)。

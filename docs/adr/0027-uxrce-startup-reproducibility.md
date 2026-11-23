@@ -135,7 +135,7 @@ Box-Muller 流，**不用** libc 的进程全局 `rand`：变量未设 = 确定�
 
 **未决（如实登记）**：观测链仍间歇（`standoff_follower` 目标过期冻结），疑为机体固连前视偏航丢目标；该现象
 属研究问题，见 [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)。PX4 四元数字段序 `[w,x,y,z]`
-见 [ADR-0019](0019-lifecycle-and-startup-robustness.md#top)，本篇不重复。
+见 [ADR-0038](0038-startup-readiness-gates.md#lifecycle-rebuild)，本篇不重复。
 
 ### (j) 保存与提交边界
 主仓保存**小补丁**、`toolchain/README.md` 保存**唯一 pin 清单**、外部 PX4 工作树继续忽略。补丁必须
@@ -173,7 +173,7 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   每回合多一个 SIH 进程（约 6.5 s）并短暂产生 `/px4_3/fmu/out/*` 话题。
 - **验证**：种子协议的离线单测覆盖同 seed 重启一致、异 seed 区分、实例 0/1/3 私有、`seed=0` 映射
   `0x6D2B79F5`、unset=1、非法值拒绝、uint32 边界接受；pin 校验覆盖补丁 sha256 与子模块状态。
-- **未决**：① 多 worker（[ADR-0024](0024-multi-worker-isolation.md#top)）下 warmup / 错峰是否仍成立（每 worker 独立 agent / netns 后应成立，需
+- **未决**：① 多 worker（[ADR-0020](0020-package-boundaries-and-runtime-topology.md#multi-worker)）下 warmup / 错峰是否仍成立（每 worker 独立 agent / netns 后应成立，需
   验证）；② 若必须恢复 12/25 启动时序，须另立 ADR 并给出新的 1 s 预算方案；③ **清场与并行 worker
   冲突**——`sweep_stale_processes` 按本项目特征 SIGKILL、**不区分进程属于哪个 worker**，同机并行时
   后启动者会杀掉先启动者的进程，故在隔离手段（独立 `ROS_DOMAIN_ID` 前缀 + 进程标记 + 或每 worker
@@ -195,4 +195,4 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
 - [ADR-0018](0018-acceptance-and-coverage-matrix.md#top)（验收判定与三层闸门）
 - [ADR-0021](0021-gui-headless-equivalence.md#top)（测量门与 P3 待办）
 - [ADR-0022](0022-research-propositions-and-decision-rule.md#top)（出口闭合）
-- [ADR-0024](0024-multi-worker-isolation.md#top)（多 worker 隔离与扩容准入）
+- [ADR-0020](0020-package-boundaries-and-runtime-topology.md#multi-worker)（多 worker 隔离与扩容准入）
