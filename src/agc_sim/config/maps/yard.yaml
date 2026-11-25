@@ -26,20 +26,20 @@
 # 依据：本机 **sdformat 1.11** `material.sdf` 中 `<pbr><metal>` 的 `<metalness>` / `<roughness>`
 # 是**标量**字段（默认 0.5），无需任何贴图 → 不违反"不引入外部资产"（world_geometry.yaml 纪律）。
 # 合法值（非法值**拒绝运行**，见 `world_map.FINISHES`）：concrete / steel / paint / glass /
-# rust / asphalt / rubber / **roofpanel**（R6 新增）。**缺省不写 = 旧行为**（无 `<pbr>` 块，
+# rust / asphalt / rubber / **roofpanel**（新增）。**缺省不写 = 旧行为**（无 `<pbr>` 块，
 # 保证 minimal / open_field 与历史证据不漂移）。逐 part 可覆盖实体级 `finish`。
 # | finish | metalness | roughness | 语义 |
 # |---|---|---|---|
 # | concrete | 0.00 | 0.90 | 混凝土（墙 / 勒脚 / 檐口 / 基础 / 围墙） |
-# | steel | **0.35** | **0.42** | 结构钢 / 罐体 / 管廊 / 灯杆 / 法兰（R6 由 0.75/0.35 下调） |
+# | steel | **0.35** | **0.42** | 结构钢 / 罐体 / 管廊 / 灯杆 / 法兰（由 0.75/0.35 下调） |
 # | paint | 0.15 | 0.45 | 涂装金属（集装箱 / 卷帘门 / 配电箱 / 标牌 / 岗亭） |
 # | glass | 0.05 | 0.08 | 玻璃（窗带 / 门厅 / 天窗），diffuse 压暗到 0.72 出深色玻璃感 |
 # | rust | 0.10 | 0.95 | 锈蚀件（预留） |
 # | asphalt | 0.00 | 0.95 | 沥青（场地道路，在 `agc_world.sdf`） |
 # | rubber | 0.00 | 0.80 | 橡胶 / 塑料（锥桶、灌木球等） |
-# | **roofpanel** | 0.06 | 0.40 | **金属屋面板**（R6 新增；低金属度 → 无环境贴图时仍读作浅色板） |
+# | **roofpanel** | 0.06 | 0.40 | **金属屋面板**（新增；低金属度 → 无环境贴图时仍读作浅色板） |
 #
-# ---- 明度带（R6，2026-10-30 用户裁定「建筑与地面区分度低」）----
+# ---- 明度带（用户裁定「建筑与地面区分度低」）----
 # 判据（断言 (q)）：**屋面 albedo L − 基层地面 albedo L ≥ 0.30**。
 # | 层 | 目标 L | 实值 |
 # |---|---|---|
@@ -49,7 +49,7 @@
 # | 屋面 | 0.78–0.86+ | **0.877**（roofpanel） |
 # | 檐口 / 女儿墙 | 0.55–0.62 | 0.553 |
 #
-# **R6 实测的关键教训（不写下来会重踩）**：`metalness` 才是渲染亮度的杠杆。无环境贴图时
+# **实测的关键教训（不写下来会重踩）**：`metalness` 才是渲染亮度的杠杆。无环境贴图时
 # 高金属度几乎不给漫反射分量——原 `steel`(0.75) 屋面在 118 m 俯视渲染里只有 **83/255**，
 # 而旁边 `concrete`(0.00) 檐口是 **161/255**。也就是说：**给金属件提亮 albedo 是无效的**。
 #
@@ -87,7 +87,7 @@
 # 周界：围墙 wall_n / wall_s / wall_w / wall_e（30–34 m 分段长墙 + 压顶，段间即门洞）
 #
 # ---- 实测边界（`python3 scripts/checks/check_scene_geometry.py` 断言 (o)(p) + 本图离线核验，2026-10-29）----
-# ⚠ 下列是 **2026-10-29 的几何快照（36 实体）**，此后 yard 增到 42 实体（R6 加参照物等），
+# ⚠ 下列是 **2026-10-29 的几何快照（36 实体）**，此后 yard 增到 42 实体（加参照物等），
 # 数值已漂移 —— **不要当现值引用**。现值一律跑核查读 JSON：
 #   `python3 scripts/checks/check_scene_geometry.py --out /tmp/geom.json`
 # * 实体 **36** 个；图元 **186** 个；形状 **3** 类（box / cylinder / sphere）；小型件 **19** 个；
@@ -143,7 +143,7 @@ work_area:
 # 五键语义（与 `docs/conventions/飞行高度分层与按地图定高.md` 的 L2a/L2b/L2c 对应）：
 # own_track_m——己方机跟踪高度（L2b → standoff_follower.height）
 # own_takeoff_m——己方机起飞高度（L2c → takeoff_controller.takeoff_altitude_m）
-# target_cruise_m——目标机巡航高度（L2a → intruder_driver.cruise_alt_m 的**默认值**）
+# target_cruise_m——目标机巡航高度（L2a → target_driver.cruise_alt_m 的**默认值**）
 # own_clearance_min_m——垂直净空下限 c_clear（K3）
 # derived——本图几何的派生量（只读；由 `height_survey` 同口径算出，供断言比对）
 flight_altitude:

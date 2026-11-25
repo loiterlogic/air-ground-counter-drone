@@ -31,7 +31,7 @@
 
     scene_spawn_gate --world agc_world --timeout-s 120 \\
       --entity agc_car --pose "-4,-3,0.01,0,0,0" --sdf "<sdf…>" \\
-      --entity intruder_uav --pose "6.5,2.5,0.12,0,0,0" --sdf "<sdf…>"
+      --entity target_uav --pose "6.5,2.5,0.12,0,0,0" --sdf "<sdf…>"
 """
 
 import argparse

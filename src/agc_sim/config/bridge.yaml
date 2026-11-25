@@ -170,8 +170,8 @@
   direction: ROS_TO_GZ
 
 # 目标无人机速度命令桥**已退役**（见 ADR-0025）：
-# `intruder_uav` 改由**第二 PX4 SITL 实例**经 uXRCE / `px4_msgs` 驱动
-# （`agc_task/intruder_driver`），不复用 gz VelocityControl 通道。
+# `target_uav` 改由**第二 PX4 SITL 实例**经 uXRCE / `px4_msgs` 驱动
+# （`agc_task/target_driver`），不复用 gz VelocityControl 通道。
 
 # 注：场景复位服务 /world/agc_world/set_pose 的桥**不在本 YAML 内**。
 # 本机 ros_gz_bridge(1.0.24) 的 YAML 服务条目（service_name/gz_req_type_name/

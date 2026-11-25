@@ -1,7 +1,7 @@
 # agc_sim（仿真世界与模型）
 
 单一世界 + 车/目标模型 + `ros_gz` 桥。分两段交付：**基础段**（供最小闭环）与**完整段**（传感器链路，待补）。
-> **打补丁（平台换装，[ADR-0010](../../docs/adr/0010-safety-thresholds-and-failsafe.md#top)）**：地面车由 TB3 级小车换装为 **Velodyne 语义差速 UGV**，基座取 Gazebo Fuel 官方模型 **Clearpath Robotics Husky A200**（来源 / 许可见 [第三方资产与许可](../../docs/conventions/第三方资产与许可.md)；保形换装：仅换视觉 mesh + 碰撞/惯量并 1:1 移植尺度，驱动内核仍为 gz-sim `DiffDrive`）。不变量保持：`car/base_link`、`car/lidar_link`（`/agc/car_lidar`）、`car/capture_net`、`car/link_loss_monitor`、桥入/出、`config/car.yaml` 唯一参数源。
+> **打补丁（平台换装，[ADR-0010](../../docs/adr/0010-safety-thresholds-and-failsafe.md#top)）**：地面车由 TB3 级小车换装为 **Velodyne 语义差速 UGV**，基座取 Gazebo Fuel 官方模型 **Clearpath Robotics Husky A200**（来源 / 许可见 [第三方资产与许可](../../docs/conventions/第三方资产与许可.md)；保形换装：仅换视觉 mesh + 碰撞/惯量并 1:1 移植尺度，驱动内核仍为 gz-sim `DiffDrive`）。不变量保持：`car/base_link`、`car/lidar_link`（`/agc/car_lidar`）、`car/link_loss_monitor`、桥入/出、`config/car.yaml` 唯一参数源。
 
 ## 目录
 
@@ -10,7 +10,7 @@ agc_sim/
 ├── worlds/agc_world.sdf # 单一世界（地面/光照/静态障碍内联）
 ├── models/agc_car/agc_car.sdf.xacro # 地面平台（Husky 级 4 轮差速 UGV + DiffDrive；换装）
 ├── models/agc_car/meshes/*.stl # Fuel 官方网格（来源 / 许可见 docs/conventions/第三方资产与许可.md）
-├── models/intruder_uav/intruder_uav.sdf.xacro # 目标被动模型（失重、无插件）
+├── models/target_uav/target_uav.sdf.xacro # 目标被动模型（失重、无插件）
 ├── config/{car,target}.yaml # 模型与 spawn 参数（唯一来源）
 ├── config/bridge.yaml # ros_gz_bridge 声明式配置
 └── launch/world_bringup.launch.py # 世界 + 桥 + spawn 车/目标
@@ -72,10 +72,10 @@ SceneBroadcaster → Sensors`），与 Nav2 官方 `tb3_sandbox` 写法一致。
 
 **实测**：`/agc/sim/car_points`（`sensor_msgs/PointCloud2`）@ **~10 Hz**，GUI 与无头均正常；最小闭环不受影响。
 
-## 捕获相关模型（捕获段）
+## 目标与载荷模型
 
-- **可控目标**（`intruder_uav`）：模型改**双模 xacro**（`controlled` 参）—— 前置 P 起由**第二 PX4 SITL 实例** attach 并驱动（`agc_task/intruder_driver` 经 uXRCE / `px4_msgs`）；桥 `/agc/sim/target_cmd_vel`（gz `VelocityControl` 通道）**已退役**（历史规格 [w6-task-eval spec](../../docs/adr/0011-capture-protocol-and-net-ballistics.md#top) 前置 P；ADR-0001）。
-- **地面捕获载荷**（`agc_car`，R10）：`car/capture_net`（直径 2 m 圆面，法线 `+x`，供物理捕获"穿越判据"）与 `car/link_loss_monitor`（行为级链路中断发射器）。二者均为**轻量、无 collision** 附件，参数（`capture_net_radius` / `payload_mass`）落 `config/car.yaml` 并由 launch 单一设置；**捕获裁决与链路中断行为属**（ADR-0011）。
+- **可控目标**（`target_uav`）：模型改**双模 xacro**（`controlled` 参）—— 前置 P 起由**第二 PX4 SITL 实例** attach 并驱动（`agc_task/target_driver` 经 uXRCE / `px4_msgs`）；桥 `/agc/sim/target_cmd_vel`（gz `VelocityControl` 通道）**已退役**（ADR-0001 前置 P）。
+- **链路中断载荷**（`agc_car`）：`car/link_loss_monitor`（行为级链路中断节点）。参数 `payload_mass` 落 `config/car.yaml` 并由 launch 单一设置；链路中断行为见 [ADR-0015](../../docs/adr/0015-link-loss-authorization-and-confirmation.md#top)。
 
 ## 物理与驱动
 
@@ -92,5 +92,5 @@ SceneBroadcaster → Sensors`），与 Nav2 官方 `tb3_sandbox` 写法一致。
 为供空中链路挂入本世界，`agc_sim` 做最小补丁（[ADR-0007](../../docs/adr/0007-scene-geometry-single-source-and-layout.md#top)）：
 
 - `agc_world.sdf` 补 PX4 必需系统插件（`Contact`/`Imu`/`AirPressure`/`ApplyLinkWrench`/`NavSat`）+ `spherical_coordinates`，插件顺序对齐 PX4 官方 `Tools/simulation/gz/worlds/default.sdf`。
-- 作业区放大到 **80×80 m**：`agc_car` / `intruder_uav` spawn 分离 **~30 m**（`car.yaml` / `target.yaml`）；`pole_1`(0,-6) / `pole_2`(6,6) 重排入作业区（供自避障验证）。
+- 作业区放大到 **80×80 m**：`agc_car` / `target_uav` spawn 分离 **~30 m**（`car.yaml` / `target.yaml`）；`pole_1`(0,-6) / `pole_2`(6,6) 重排入作业区（供自避障验证）。
 - 地面仍为 200×200，未改；物理步长 / 更新率不变。

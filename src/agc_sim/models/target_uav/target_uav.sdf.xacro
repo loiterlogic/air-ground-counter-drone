@@ -1,12 +1,12 @@
 <?xml version="1.0"?>
 <!--
-  intruder_uav —— 入侵目标模型（双模，由 xacro 参数 `controlled` 切换）
+  target_uav —— 入侵目标模型（双模，由 xacro 参数 `controlled` 切换）
 
-  模式（前置 P 引入，见 [ADR-0015](../../../docs/adr/0015-interception-scope-physical-capture-and-behavioral-jamming.md) 修订）：
+  模式（前置 P 引入，见 [ADR-0015](../../../docs/adr/0015-link-loss-authorization-and-confirmation.md) 修订）：
     * controlled=false（默认）：**被动/失重**刚体（box + GZ VelocityControl），供最小闭环兼容使用。
     * controlled=true：**PX4 可控**机型 —— 以 PX4 官方 `x500` 机型 merge 到本模型（模型名保留
-      `intruder_uav`），由**第二个 PX4 SITL 实例**经 `PX4_GZ_MODEL_NAME=intruder_uav` attach 控制
-      （GZ 话题 `/intruder_uav/command/motor_speed` 等由 PX4 相对模型名寻址）。
+      `target_uav`），由**第二个 PX4 SITL 实例**经 `PX4_GZ_MODEL_NAME=target_uav` attach 控制
+      （GZ 话题 `/target_uav/command/motor_speed` 等由 PX4 相对模型名寻址）。
   参数经 xacro 注入（默认值来自 agc_sim/config/target.yaml）。
   [只读旧树边界] 本模型从零撰写，mesh/外观取 PX4 官方资源，不从归档旧树复制。
 -->
@@ -18,7 +18,7 @@
   <xacro:arg name="body_height" default="0.10"/>
   <xacro:arg name="body_mass" default="1.0"/>
 
-  <model name="intruder_uav">
+  <model name="target_uav">
     <xacro:unless value="$(arg controlled)">
       <!-- ===== 被动版（最小闭环兼容）：失重刚体 + 外部速度指令驱动 ===== -->
       <static>false</static>
@@ -50,7 +50,7 @@
       </link>
 
       <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
-        <topic>/model/intruder_uav/cmd_vel</topic>
+        <topic>/model/target_uav/cmd_vel</topic>
       </plugin>
     </xacro:unless>
 
@@ -72,7 +72,7 @@
              * 在 include 之后**再写一个同名 `<link name="base_link">`** 会硬失败
                `Error Code 2: Msg: link with name[base_link] already exists.`（合并不按名字并 link）；
              * 因此**唯一**可行的纯视觉注入点是"新增独立 link + fixed joint"。
-           这正是本仓 `agc_car` 已有的装饰写法（`car/capture_net`、`car/jammer`：
+           这正是本仓 `agc_car` 已有的装饰写法（`car/highlight`：
            自带 inertial、无 collision、fixed joint 挂到 `car/base_link`），不是新范式。
 
            **物理影响为零**（被回归逐项锁死）：
@@ -81,7 +81,7 @@
              * 高亮 link **无 `<collision>`** → 不参与任何接触/测距/物理求解；
              * 质量 1e-6 kg（不是 0：dartsim 对零质量 body 行为未定义）挂 fixed joint，
                x500 总质量 2.0 + 4×0.016 的量级不受影响；
-             * 不改任何 plugin / 话题 / pose / 关节，PX4 attach 的模型名仍是 `intruder_uav`。
+             * 不改任何 plugin / 话题 / pose / 关节，PX4 attach 的模型名仍是 `target_uav`。
 
            **视觉参数**（与 RViz `viz_markers` 的目标球同口径，GUI 两种呈现一致）：
              直径 1.2 m 半透明橙色球 + 自发光，不遮挡机架本身、也不受场景光照明暗影响。 -->
