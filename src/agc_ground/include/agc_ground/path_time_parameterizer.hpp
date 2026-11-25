@@ -263,8 +263,9 @@ inline TimeParamResult parameterizeTime(
   // 容差取 `resample_spacing / (1/kappa_max)` 的 25%（= 一个重采样步内的理论
   // 转角误差量级），再下限 5%：`κ <= kappa_max * (1 + max(0.05, 0.25*ds*κ_max))`。
   // 这个容差只吸收**采样离散**，不吸收真实超限 —— 真实的急转（如 2.0 /m）仍会被抓。
-  const double kappa_tol_frac = std::max(0.05, 0.25 * p.resample_spacing_m * p.kappa_max);
-  const double kappa_limit = p.kappa_max * (1.0 + kappa_tol_frac);
+  // 容差由 `PlannerParams::curvature_tolerance_frac` 显式给出（原隐式公式
+  // `max(0.05, 0.25·ds·κ_max)` 退役为标定依据，见 ADR-0048 的曲率容差一节）。
+  const double kappa_limit = p.kappa_max * (1.0 + p.curvature_tolerance_frac);
   if (max_k > kappa_limit + tol) {
     res.reason = "curvature " + fmt(max_k) + " > kappa_max " + fmt(p.kappa_max) +
       " (tolerance " + fmt(kappa_limit) + ")";

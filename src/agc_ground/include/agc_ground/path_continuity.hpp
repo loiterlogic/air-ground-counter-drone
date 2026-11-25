@@ -227,8 +227,12 @@ struct AnchorDecision
   double ahead_m{0.0};       // 实际使用的提前量
   double s_anchor{0.0};
   double remaining_m{0.0};   // 锚点之后的旧路径剩余弧长
+  bool clamped{false};       // 提前量被旧路径余量夹紧（仍满足最小提前量）
   Pose2D anchor;             // 锚点位姿（航向 = 旧路径切线）
 };
+
+// 夹紧后的最小提前量：小于它等于「车还压在交接点上」，宁可从当前位姿重算。
+constexpr double kAnchorMinAheadM = 0.5;
 
 inline AnchorDecision selectAnchor(
   const std::vector<Pose2D> & path, const ArcLengthTable & arcs,
@@ -245,9 +249,15 @@ inline AnchorDecision selectAnchor(
     d.reject = "ahead_zero";
     return d;
   }
-  d.s_anchor = proj.s + ahead_m;
+  // 提前量优先，但**不得越过**「旧路径剩余 - 最小余量」。夹紧后仍要够车走到
+  // 交接点（否则等于在车身后交接），不足才如实拒绝。
+  const double want = proj.s + ahead_m;
+  const double s_limit = arcs.length - std::max(min_remaining_m, 0.0);
+  d.s_anchor = std::min(want, s_limit);
+  d.clamped = d.s_anchor < want - 1e-9;
+  d.ahead_m = d.s_anchor - proj.s;
   d.remaining_m = arcs.length - d.s_anchor;
-  if (d.s_anchor > arcs.length - std::max(min_remaining_m, 0.0) + 1e-9) {
+  if (!(d.ahead_m > std::max(kAnchorMinAheadM, 1e-3))) {
     d.reject = "remaining";
     return d;
   }
@@ -300,6 +310,67 @@ inline std::vector<Pose2D> extractByArcLength(
   std::vector<Pose2D> out = resampleByArcLength(raw, step_m);
   if (out.size() < 2) {return {};}
   return out;
+}
+
+// ---------------------------------------------------------------------------------
+// 提交期对齐：车在等待复核期间沿路径前进了 ds，把路径**截断**到当前位置。
+// ---------------------------------------------------------------------------------
+
+struct PathRealign
+{
+  bool ok{false};
+  std::string reject;
+  double advance_m{0.0};        // 等待期间沿路径前进的弧长
+  std::vector<Pose2D> poses;    // 截断后的路径（首点在路径上，航向 = 切线）
+};
+
+// **只替换首点是不够的**：首点跳到新车位、第二点仍是搜索时的点，首段方向与长度
+// 突变 —— 实测曲率 4.2 /m 被复核判死、整次规划作废。正确做法是按弧长截断：
+// [0, s_now) 是车已经走过的段，丢弃；首点取路径上的投影点（几何不变，曲率不变）。
+inline PathRealign alignPathToPose(
+  const std::vector<Pose2D> & path, const ArcLengthTable & arcs,
+  const Pose2D & car, const ProjectionOptions & opt, double step_m)
+{
+  PathRealign r;
+  if (path.size() < 2 || arcs.s.size() != path.size() || !(arcs.length > 1e-6)) {
+    r.reject = "empty";
+    return r;
+  }
+  const PathProjection pr = projectOntoPath(path, arcs, car, opt);
+  if (!pr.valid) {
+    r.reject = pr.reject_reason.empty() ? "projection" : pr.reject_reason;
+    return r;
+  }
+  r.advance_m = pr.s;
+  if (pr.remaining_m < std::max(step_m, 1e-3)) {
+    r.reject = "remaining";
+    return r;
+  }
+  // **只切、不重采样**：截断后的折线是原折线的子集，几何、点距、曲率全部不变。
+  // 重采样会让首段从「切点残余的短段」变成整段、方向随之改变 —— 实车前 0.5 m
+  // 有内切格时首点探针直接压进去（`footprint collision`），归因错位成路径不可行。
+  r.poses.clear();
+  Pose2D q0 = pr.pose_on_path;
+  r.poses.push_back(q0);
+  for (size_t i = 0; i < path.size(); ++i) {
+    if (arcs.s[i] <= pr.s + 1e-9) {continue;}
+    if (std::hypot(path[i].x - r.poses.back().x, path[i].y - r.poses.back().y) < 1e-9) {
+      continue;
+    }
+    r.poses.push_back(path[i]);
+  }
+  // 末点必须仍是原路径末端（终点身份不变）。
+  if (std::hypot(r.poses.back().x - path.back().x, r.poses.back().y - path.back().y) > 1e-9) {
+    r.poses.push_back(path.back());
+  }
+  r.poses = removeDuplicates(r.poses);
+  if (r.poses.size() < 2) {
+    r.poses.clear();
+    r.reject = "too_short";
+    return r;
+  }
+  r.ok = true;
+  return r;
 }
 
 // ---------------------------------------------------------------------------------

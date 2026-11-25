@@ -43,6 +43,9 @@ struct SearchOutput
 {
   PlanFailure failure{PlanFailure::kNone};
   PlanFailure strict_search_failure{PlanFailure::kNone};
+  // 目标格当时仍是 `unknown`（未观测）。引擎据此允许把路径截断到已观测区发布，
+  // 而不是整条作废（ADR-0048 未知目标一节）。
+  bool goal_was_unknown{false};
   PlanOutcome outcome{PlanOutcome::kFailure};
   std::vector<Pose2D> poses;      // 起点→终点；兜底时末端 == goal
   int expanded_nodes{0};
@@ -501,9 +504,13 @@ public:
     // 目标：允许「已知自由」或「有代价」（`1–98`）—— 目标落在膨胀带里是常见的
     // （车要贴到距目标 d_track 的位置）。未知与阻挡则明确失败。
     const CellBand goal_band = cellBandAt(g, gx, gy);
-    if (goal_band == CellBand::kUnknown || goal_band == CellBand::kInscribed ||
-      goal_band == CellBand::kLethal)
-    {
+    // **目标未知 ≠ 不可规划**（ADR-0048 的「未知目标的部分路径」）：与 Fast-Planner
+    // 的「先行发布已生成部分、后续平滑接上」同旨。已知目标位置时，先沿**已观测区**
+    // 朝目标推进，把可达的最远点作为末端发布；未观测段等感知铺开后再由重规划接上。
+    // 阻挡（内切/占据）仍明确失败 —— 那不是"还没看到"，是"看到了过不去"。
+    const bool goal_unknown = (goal_band == CellBand::kUnknown);
+    out.goal_was_unknown = goal_unknown;
+    if (goal_band == CellBand::kInscribed || goal_band == CellBand::kLethal) {
       out.failure = PlanFailure::kGoalNotFree;
       out.detail = std::string("goal cell band=") + toString(goal_band);
       return out;
@@ -527,7 +534,8 @@ public:
       }
     }
 
-    // goal 是否落在可通行档（`kFree` / `kCost`）。未知与阻挡区不可能是有效目标。
+    // goal 是否落在可通行档（`kFree` / `kCost`）。未知目标走"部分路径"分支：
+    // 它不作为到达判据，只作为**方向**。
     const bool goal_passable =
       (goal_band == CellBand::kFree || goal_band == CellBand::kCost);
 
@@ -540,8 +548,16 @@ public:
       out.detail = "start footprint collides";
       return out;
     }
-    if (footprintCollides(
-        g, in.goal, p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
+    // 判据必须用**收尾实际采用的位姿** `goal_pose`，不是入参 `in.goal`。
+    //
+    // 病灶（实测）：`in.goal.yaw` 由节点填 0（`/agc/ground/goal` 的 orientation 恒 `w=1.0`，
+    // 解出来就是正东——那是"未填"，不是"要求朝东"）。而本函数后面把收尾方向改成
+    // "从起点指向目标"。用 yaw=0 去判 0.5×0.29 m 的矩形 footprint，等于要求目标点周围
+    // 的**正东方位**也必须空——与真正的收尾姿态无关。后果是与 `projectGoalToPassable`
+    // 的判定**不一致**：投影已按 `atan2(原goal−候选)` 确认可通行，交给搜索却被
+    // `goal_collision` 打回（实测一轮 7 次，`expanded=0` 白烧）。
+    if (goal_passable && footprintCollides(
+        g, goal_pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
     {
       out.failure = PlanFailure::kGoalCollision;
       out.detail = "goal footprint collides";
@@ -589,6 +605,9 @@ public:
     // 那里 goal 永远不可通行，严格搜索必然失败，但仍应把车推到尽可能近的位置。
     int best_approach_index = -1;
     double best_approach_dist = std::numeric_limits<double>::infinity();
+    // 未知目标的提前收束：最佳接近连续这么多次扩展没有改善 ⇒ 已到已观测区前沿，
+    // 再扩只会把预算耗在不可能到达的目标上。
+    int stall_since_expanded = 0;
 
     while (!open.empty()) {
       // 墙钟预算
@@ -602,6 +621,14 @@ public:
       if (out.expanded_nodes >= p.max_expanded_nodes) {
         out.failure = PlanFailure::kSearchExhausted;
         out.detail = "expanded node limit reached";
+        break;
+      }
+      // 未知目标：到前沿就收束，把预算留给"尽快发布可达部分"。
+      if (goal_unknown && best_approach_index >= 0 &&
+        out.expanded_nodes - stall_since_expanded > p.unknown_goal_stall_expansions)
+      {
+        out.failure = PlanFailure::kGoalNotFree;
+        out.detail = "goal not yet observed; stopped at explored frontier";
         break;
       }
 
@@ -696,8 +723,8 @@ public:
       }
 
       // ---- 兜底候选更新 ----
-      // 只在 goal 本身可通行时才记候选：goal 在未知/阻挡区时直连必然被最终复核拒绝，
-      // 记了也没用（且会让诊断误报「有兜底」）。
+      // 直连兜底只在 goal 可通行时记：未知/阻挡区的 goal 直连必然被最终复核拒绝。
+      // **未知目标**走下面的"最大接近"，它的末端不进未知区（见 D 段）。
       if (out.expanded_nodes >= p.frontier_min_expansions &&
         d_goal < frontier_dist && goal_passable)
       {
@@ -710,11 +737,22 @@ public:
 
       // ---- 最大接近候选：任何可通行节点都算，不要求 goal 可达 ----
       // 只用**已扩展**节点（它们已经过 footprint 检查），并跳过起点本身。
+      // **未知目标**时该节点必须是"前向可停"的：它到目标之间不能再有未知，
+      // 否则发布的路径末端仍压在未观测区上（安全层 `STOP_COLLISION` 会拦）。
       if (out.expanded_nodes >= p.frontier_min_expansions &&
         d_goal < best_approach_dist && ci != 0)
       {
-        best_approach_index = ci;
-        best_approach_dist = d_goal;
+        // 未知目标：末端不能贴死在未知前沿上，否则发布侧 `commit_unknown_scan_m`
+        // 会以 "unknown within braking horizon" 拒掉整条路径（实测 1.50005 m）。
+        const bool forward_stoppable = !goal_unknown ||
+          corridorClearance(
+          g, cur.state.pose, p.footprint_half_length, p.footprint_half_width,
+          p.footprint_margin, p.commit_unknown_scan_m, 1.0, true) < 0.0;
+        if (forward_stoppable) {
+          best_approach_index = ci;
+          best_approach_dist = d_goal;
+          stall_since_expanded = out.expanded_nodes;
+        }
       }
 
       // ---- 普通扩展 ----
@@ -853,7 +891,9 @@ public:
             out.failure = PlanFailure::kNone;
             out.clearance_min = path_clearance_min;
             out.seam_count = seam.seam_count;
-            out.detail = "best approach (goal unreachable, returned nearest reachable node)";
+            out.detail = goal_unknown ?
+              "partial path (goal not yet observed; ends at explored frontier)" :
+              "best approach (goal unreachable, returned nearest reachable node)";
             return out;
           }
           out.detail = "seam discontinuity in best approach: " + seam.detail;

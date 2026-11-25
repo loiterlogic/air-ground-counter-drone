@@ -253,6 +253,8 @@ public:
     frame_zmax_.assign(n, 0.0);
     // 本帧该格的最大主方向 1σ（ADR-0035）：-1 = 本帧无该信息。
     frame_sigma_max_.assign(n, -1.0);
+    // 实例层按**地图帧**去重（见 `observeInstanceHit`）：与 `map_hit_frame_` 同钟。
+    instance_map_frame_.assign(n, -1);
     occupied_now_.assign(n, 0);
     // 每帧去重槽位（**证据单位 = 每格每帧一次**）：-1 = 本帧尚未记账。
     hit_frame_.assign(n, -1);
@@ -337,6 +339,51 @@ public:
     }
     observeHit(idx);
     return true;
+  }
+
+  // ---- 实例层观测：**走证据层，不直写 100**（ADR-0035 (z) 补正）----
+  //
+  // **为什么不能直写**：`fine[idx] = 100` 绕过了 `occupied_now_` 迟滞与 log-odds，
+  // 于是"实例还活着"直接等于"这格占据"。而实例的生死是**一帧内整批**判定的
+  // （`InstanceTracker::miss` 连续 miss 到阈值即 `alive=false`、`refreshConfirmed`
+  // 随即撤销 `confirmed`），一次判定翻转就让整批格同时出现或同时消失 ——
+  // 实测 `up=426 down=0` 紧接 `up=0 down=287`，`corr(up, 实例新增)=0.994`。
+  // 这不是概率门限附近的抖动，是**一个布尔量的整批翻转**。
+  //
+  // **现在的语义**：实例只贡献"一次观测"，与足迹点同权进入 log-odds ——
+  // 进 occupied 要过 `occupied_threshold` 与 `min_hits_for_occupied`；
+  // 退出要过 `occupied_exit_threshold`、`occupied_expire_frames` 与射线 carve。
+  // 实例死掉不再等于"格立刻消失"，而是"不再有新的 hit"，让既有的证据生命周期
+  // 去决定它何时退出 —— 那是本类已经论证过的唯一退出口径。
+  //
+  // 力度取 `hit_inc_`（与一次真实 hit 相同）：实例是"跨帧一致的几何模型"，
+  // 它对某一格的置信度主张不该强于真正看见它的那一帧。
+  // 按**地图帧**去重：实例是 2 Hz 发布拍才栅格化的，用感知帧号去重会让
+  // 同一地图帧内多次调用重复累积（与 `min_hits_for_occupied` 同一纪律）。
+  void observeInstanceHit(size_t idx)
+  {
+    if (!inRange(idx)) {return;}
+    if (instance_map_frame_[idx] == current_map_frame_) {return;}   // 本拍已记过
+    instance_map_frame_[idx] = current_map_frame_;
+    logodds_[idx] = std::min(hi_, logodds_[idx] + hit_inc_);
+    ++hit_count_[idx];
+    last_seen_frame_[idx] = current_frame_;
+    last_hit_frame_[idx] = current_frame_;
+    // **必须计入 `map_frame_hits_`**：那是 `min_hits_for_occupied` 的判据，
+    // 不计入会让实例格永远凑不到确认次数 ⇒ 实例层静默失效（不报错、不报警，
+    // 只是地图上再看不到小障碍）。本函数已按地图帧去重，所以这里加一
+    // 就是"该格在本拍多了一次观测"，与足迹点的那次同权。
+    if (map_hit_frame_[idx] != current_map_frame_) {
+      map_hit_frame_[idx] = current_map_frame_;
+      ++map_frame_hits_[idx];
+    }
+    markEvidence(idx);
+  }
+
+  // 某格最近一次被实例层写过的地图帧号；-1 = 从未（诊断用）。
+  long instanceMapFrameAt(size_t idx) const
+  {
+    return inRange(idx) ? instance_map_frame_[idx] : -1;
   }
 
   // 本帧该格的独立点数（诊断 / 调用方判定用；未记账时为 0）。
@@ -963,6 +1010,8 @@ private:
   // 与 `hit_count_`（感知帧）分开——迟滞状态按发布拍推进，门槛必须挂同一个时钟。
   std::vector<long> map_hit_frame_;
   std::vector<int> map_frame_hits_;
+  // 实例层写入的**地图帧**去重槽位（`observeInstanceHit`；-1 = 本拍未写过）
+  std::vector<long> instance_map_frame_;
   // 本帧该格的独立点数与 z 展布（空间支持门槛，ADR-0035）。用帧号惰性重置，
   // 不必每帧清零整张缓冲（见 addFramePoint 注释）。
   std::vector<int> point_frame_;

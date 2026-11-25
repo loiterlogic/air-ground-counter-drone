@@ -50,9 +50,9 @@ public:
   : Node("gt_adapter")
   {
     world_frame_ = declare_parameter<std::string>("world_frame", "world");
-    target_model_ = declare_parameter<std::string>("target_model", "intruder_uav");
-    target_id_ = declare_parameter<std::string>("target_id", "intruder_uav");
-    gt_topic_ = declare_parameter<std::string>("gt_topic", "/agc/gt/intruder_uav");
+    target_model_ = declare_parameter<std::string>("target_model", "target_uav");
+    target_id_ = declare_parameter<std::string>("target_id", "target_uav");
+    gt_topic_ = declare_parameter<std::string>("gt_topic", "/agc/gt/target_uav");
     target_topic_ = declare_parameter<std::string>("target_topic", "/agc/targets");
     target_source_ = declare_parameter<std::string>("target_source", kSource);
     rate_hz_ = declare_parameter<double>("rate_hz", 10.0);

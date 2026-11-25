@@ -649,6 +649,54 @@ TEST(PlannerScenario, FullyBlockedGoalFailsExplicitly)
     << "unexpected failure: " << planner::toString(r.failure);
 }
 
+// 目标**尚未观测到**（目标格 = unknown）：不得直接判失败，而要沿已观测区朝目标
+// 推进，把可达的最远点作为末端发布（ADR-0048 的「未知目标的部分路径」）。
+TEST(PlannerScenario, UnknownGoalPublishesPartialPathIntoExploredArea)
+{
+  Grid grid;
+  // 前半幅已知自由（x < 8 m），后半幅全部未观测。
+  for (int ix = 0; ix < kDim; ++ix) {
+    const double wx = kOrigin + (static_cast<double>(ix) + 0.5) * kRes;
+    if (wx < 8.0) {continue;}
+    for (int iy = 0; iy < kDim; ++iy) {
+      grid.setCell(ix, iy, -1);
+    }
+  }
+  auto snap = makeSnapshot(grid, 0.0, 0.0, 15.0, 0.0);
+  snap.params.search_time_budget_s = 3.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+
+  ASSERT_TRUE(r.success) << "failure=" << planner::toString(r.failure) << " " << r.detail;
+  EXPECT_EQ(r.outcome, PlanOutcome::kBestApproach);
+  ASSERT_GE(r.poses.size(), 2u);
+  // 末端必须仍在**已观测**区（x < 8 m）且朝目标推进。
+  EXPECT_LT(r.poses.back().x, 8.0);
+  EXPECT_GT(r.poses.back().x, 3.0);
+  for (const Pose2D & q : r.poses) {
+    EXPECT_NE(classifyPlanningCell(cellValueAtWorld(snap.grid, q.x, q.y)), CellBand::kUnknown)
+      << "路径点压进未观测区 (" << q.x << "," << q.y << ")";
+  }
+}
+
+// 目标落在**真实障碍**里（不是未观测）：仍然明确失败，不得伪装成"部分路径"。
+TEST(PlannerScenario, BlockedGoalStillFailsExplicitly)
+{
+  Grid grid;
+  grid.fill(0);
+  for (int ix = 40; ix < kDim; ++ix) {
+    for (int iy = 0; iy < kDim; ++iy) {
+      grid.setCell(ix, iy, 100);
+    }
+  }
+  auto snap = makeSnapshot(grid, 0.0, 0.0, 17.0, 0.0);
+  snap.params.search_time_budget_s = 2.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  EXPECT_FALSE(r.success);
+  EXPECT_FALSE(r.poses.size() > 1);
+}
+
 // ---------------------------------------------------------------------------------
 // 9. 距离场、离障代价和平滑代价
 // ---------------------------------------------------------------------------------
@@ -1482,6 +1530,48 @@ TEST(PlannerSignature, FreeCellCountTracksExploration)
   EXPECT_FALSE(signatureChanged(s0, s1, 200));
   // 阈值 1 时触发
   EXPECT_TRUE(signatureChanged(s0, s1, 1));
+}
+
+// 判据的核心：**只看"已知自由处新出现阻挡"这一个方向**。
+//
+// 依据是 `20261124-custom-0-175308-3816` 的实测：感知每帧重算分割，阻挡集
+// 对称差每帧中位 60 格（Jaccard 中位 0.57），而"本帧阻挡 ∩ 上帧已知自由"
+// 中位 0 格、65 帧里 44 帧为 0。旧口径（阻挡集哈希不等）因此每帧都触发重规划。
+TEST(PlannerSignature, BlockedSetChurnAloneDoesNotTriggerReplan)
+{
+  // 上帧：10 格阻挡；本帧：这 10 格变回自由、另 10 格变阻挡 —— 纯翻动，无真增障。
+  Grid prev;
+  for (int i = 0; i < 10; ++i) {prev.setCell(5 + i, 5, 100);}
+  Grid cur;
+  for (int i = 0; i < 10; ++i) {
+    cur.setCell(5 + i, 5, 0);        // 让它们先回到自由（本帧确实清空）
+    cur.setCell(5 + i, 9, 100);      // 在**上帧已是自由**的位置出现新阻挡
+  }
+  // 但这里 cur 的新阻挡确实落在上帧自由处 → 必须触发（安全方向）。
+  EXPECT_TRUE(signatureChanged(
+      computeMapSignature(prev.view()), computeMapSignature(cur.view()), 100000));
+
+  // 反过来：本帧的阻挡格在上帧**不是自由**（是未知），那不是"路径以为空的地方
+  // 冒出障碍"，不该据此重规划。
+  Grid unknown_prev;
+  for (int i = 0; i < 10; ++i) {unknown_prev.setCell(5 + i, 9, -1);}
+  Grid same_cur;
+  for (int i = 0; i < 10; ++i) {same_cur.setCell(5 + i, 9, 100);}
+  EXPECT_FALSE(signatureChanged(
+      computeMapSignature(unknown_prev.view()), computeMapSignature(same_cur.view()),
+      100000));
+}
+
+TEST(PlannerSignature, BlockedAppearingOnFreeTriggersImmediately)
+{
+  Grid a;
+  MapSignature s0 = computeMapSignature(a.view());
+  Grid b;
+  b.setCell(7, 7, 100);               // 一格：上帧已知自由、本帧 lethal
+  // 死区取默认 0：**一格**就要重规划，不等自由格阈值。
+  EXPECT_TRUE(signatureChanged(s0, computeMapSignature(b.view()), 100000));
+  // 死区放大到 1 格以上就不触发（那是标定方向，不是默认）。
+  EXPECT_FALSE(signatureChanged(s0, computeMapSignature(b.view()), 100000, 1));
 }
 
 TEST(PlannerSignature, SignatureChangeDetectsBlockedSetAndGeometry)
@@ -2334,6 +2424,26 @@ TEST(PlannerLayered, RecoversWhenDefaultSmoothingInvalidatesADetour)
   ASSERT_FALSE(result.poses.empty());
   EXPECT_NEAR(result.poses.back().x, snap.goal.x, 1e-6);
   EXPECT_NEAR(result.poses.back().y, snap.goal.y, 1e-6);
+}
+
+TEST(PlannerLayered, RejectedSmoothingFallbacksKeepEachReason)
+{
+  // 回退链全失败时 detail 必须报出**每个**候选的结论（默认平滑 / 半宽窗 / 未平滑 /
+  // 原始折线）。没有这一列，「曲率超限」无法区分平滑残差与几何真超限。
+  // 构造：一条未知窄墙横在 start→goal 之间。搜索按乐观近似穿过未知，复核的
+  // footprint 阻挡集含 unknown ⇒ 四个候选全部在 ① 被否决。
+  Grid grid;
+  for (double y = -3.0; y <= 0.0; y += 0.5) {grid.setWorld(0.0, y, -1);}
+  auto snap = makeSnapshot(grid, -2.0, -2.0, 2.0, -2.0);
+  snap.params.optimization_enabled = false;
+  snap.params.search_time_budget_s = 10.0;
+  const PathResult r = createPlanner()->plan(snap);
+  ASSERT_FALSE(r.success) << "未知墙未被复核否决，用例失去意义：" << r.detail;
+  EXPECT_NE(r.detail.find("search path failed validation"), std::string::npos) << r.detail;
+  EXPECT_NE(r.detail.find("reduced smoothing window:"), std::string::npos) << r.detail;
+  EXPECT_NE(r.detail.find("validated unsmoothed search path:"), std::string::npos)
+    << r.detail;
+  EXPECT_NE(r.detail.find("raw search polyline:"), std::string::npos) << r.detail;
 }
 
 TEST(PlannerLayered, OptimizationLayerImprovesGeometryWithoutBreakingIt)

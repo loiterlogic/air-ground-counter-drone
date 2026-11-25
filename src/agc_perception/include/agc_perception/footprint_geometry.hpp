@@ -328,10 +328,17 @@ inline bool insideSelfFootprint(
 
 // `require_observation=false`：车体已占据细格自身就是证据（ADR-0063 修订）。
 // 摄像机没看车时（例如车停在阴影带里），车体之外的细格**仍须**自由观测才允许标记。
+//
+// `margin_m` 是车体外的**量化与定位误差带**（与规划器 `footprint_margin` 同源）：
+// 带内未知格视为车自身的分辨率歧义，不要求自由观测；带内**已知障碍一律否决**。
+// 为什么必须有这一圈：0.5 m 粗格 + 0.25 m 细格下，车体边缘那一格「车占一部分、
+// 环境未知一部分」，不豁免就永远清不掉，起步门每拍 `start_collision`（实测
+// `20261125-custom-0-172227-5781`：81 次等待、0 次搜索、车 0 m）。
 inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
   std::vector<int8_t> & fine, const MultiResGeometry & geometry,
   const std::vector<size_t> & observed, double cx, double cy, double yaw,
-  double half_length_m, double half_width_m, bool require_observation = true)
+  double half_length_m, double half_width_m, bool require_observation = true,
+  double margin_m = 0.0)
 {
   const auto width = geometry.fine_width;
   const auto height = geometry.fine_height;
@@ -356,6 +363,15 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
       return std::fabs(dx * c + dy * s) + projected_half <= half_length_m &&
              std::fabs(-dx * s + dy * c) + projected_half <= half_width_m;
     };
+  // 误差带：车体矩形向外扩 `margin_m`。带内未知格归属自车（分辨率歧义），
+  // 带内**已知障碍照样否决**。`margin_m = 0` 时与 `inside` 等价。
+  const double band_margin = std::max(0.0, margin_m);
+  const auto inside_band = [&](int x, int y) {
+      const double dx = geometry.fine_origin_x + (x + 0.5) * resolution - cx;
+      const double dy = geometry.fine_origin_y + (y + 0.5) * resolution - cy;
+      return std::fabs(dx * c + dy * s) + projected_half <= half_length_m + band_margin &&
+             std::fabs(-dx * s + dy * c) + projected_half <= half_width_m + band_margin;
+    };
   std::vector<size_t> observed_self;
   std::vector<uint32_t> observed_coarse;
   for (const auto idx : observed) {
@@ -367,8 +383,9 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
     observed_coarse.push_back(static_cast<uint32_t>(y / factor) * coarse_width + x / factor);
   }
   if (!require_observation && observed_self.empty()) {
-    // 没有相机自车观测时，候选来源改为**车体覆盖的细格**：车已占据的格即证据。
-    const double reach = half_length_m + half_width_m + resolution;
+    // 没有相机自车观测时，候选来源改为**车体 + 误差带覆盖的细格**：车已占据的格即证据。
+    // 误差带同样参与：否则车体边缘那批未知格仍无候选来源，起步门依旧清不掉。
+    const double reach = half_length_m + half_width_m + band_margin + resolution;
     const int x0 = std::max(0, static_cast<int>(std::floor(
       (cx - reach - geometry.fine_origin_x) / resolution)));
     const int x1 = std::min(width - 1, static_cast<int>(std::ceil(
@@ -379,7 +396,7 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
       (cy + reach - geometry.fine_origin_y) / resolution)));
     for (int y = y0; y <= y1; ++y) {
       for (int x = x0; x <= x1; ++x) {
-        if (!inside(x, y)) {continue;}
+        if (!inside_band(x, y)) {continue;}
         const auto idx = static_cast<size_t>(y) * width + x;
         if (fine[idx] > 0) {continue;}
         observed_self.push_back(idx);
@@ -426,10 +443,9 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
     const int base_x = static_cast<int>(coarse % coarse_width) * factor;
     const int base_y = static_cast<int>(coarse / coarse_width) * factor;
     // 车心所在粗格：**不要求**车体外的子格是自由观测——车就在这一格上，格内车体外的
-    // 部分只要不是**已知障碍**就不该否决自车标记。环境未知保留原值，由地图决定。
-    // 真实占据（`> 0`）在车心格里**照样拒绝**：车压到障碍上就是真碰撞，不能靠
-    // 「车心在这格」把障碍抹掉。
-    // 其余粗格仍按原口径（车体外的子格必须自由）严格判，避免把「车蹭到的邻格」整格清空。
+    // 部分只要不是**已知障碍**就不该否决自车标记（ADR-0063 修订）。
+    // 误差带内的粗格：`margin_m > 0` 时带内未知格同样归属自车（量化与定位歧义）。
+    // 已知障碍（`> 0`）在**任何**情况下都否决整格：车压到障碍上就是真碰撞。
     const int center_cx = static_cast<int>(std::floor((cx - geometry.fine_origin_x) / resolution));
     const int center_cy = static_cast<int>(std::floor((cy - geometry.fine_origin_y) / resolution));
     const bool center_cell = base_x <= center_cx && center_cx < base_x + factor &&
@@ -440,20 +456,34 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
       const int x = base_x + k % factor;
       const int y = base_y + k / factor;
       const auto idx = static_cast<size_t>(y) * width + x;
+      if (fine[idx] > 0) {
+        // 真实占据：车心格、邻格、误差带内**都不许**抹掉。
+        markable = false;
+        break;
+      }
       if (inside(x, y)) {
-        // 自车观测格本身可能是 unknown（正是要改写成自车标记的那批格）。
-        // 不要求观测时，inside 且无外部正证据即可（车在那儿 = 该格自由）。
+        // 车体覆盖：有相机自车观测时，格内的未知必须是本次观测到的自车格
+        // （原口径不变）；不要求观测时车在那儿即证据。
         if (fine[idx] != 0 && !is_observed_self(idx) && require_observation) {
           markable = false;
           break;
         }
         mask |= uint64_t{1} << k;
-      } else if (fine[idx] > 0) {
-        // 真实占据：车心格与邻格**都不许**抹掉。
-        markable = false;
-        break;
-      } else if (fine[idx] != 0 && !center_cell) {
-        // 未知：邻格拒绝（车体外必须自由观测），车心格放行。
+      } else if (center_cell) {
+        // 车心格内车体外的未知：**无条件**归属自车（车心在这格上，这是分辨率歧义）。
+        // 不要求当帧观测到——这正是 ADR-0063 决策 2 的车心格豁免。
+        if (fine[idx] != 0) {mask |= uint64_t{1} << k;}
+      } else if (inside_band(x, y)) {
+        // 误差带内（非车心格）：未知归属自车，但要求本次观测到自车或该格已自由。
+        if (fine[idx] != 0) {
+          if (!is_observed_self(idx) && require_observation) {
+            markable = false;
+            break;
+          }
+          mask |= uint64_t{1} << k;
+        }
+      } else if (fine[idx] != 0) {
+        // 带外的未知照旧否决整格（车体外必须自由观测）。
         markable = false;
         break;
       }

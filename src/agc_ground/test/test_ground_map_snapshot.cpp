@@ -40,6 +40,7 @@ struct SnapshotFixture : testing::Test
     snapshot.observation_stamp = body.stamp;
     snapshot.half_length_m = body.half_length;
     snapshot.half_width_m = body.half_width;
+    snapshot.margin_m = 0.0;
     snapshot.fine_factor = 2;
     snapshot.coarse_indices = {kStart};
     snapshot.self_masks = {0xF};
@@ -194,6 +195,41 @@ TEST_F(SnapshotFixture, DepartedCenterCellStaysUnknown)
   EXPECT_EQ(view.cells(raw, &snapshot, departed, kNow), raw.data.data());
 }
 
+TEST_F(SnapshotFixture, MarginBandClearsUnknownRingAroundBody)
+{
+  // ADR-0063 决策 2：车体外的 `margin` 误差带内未知格归属自车，带外仍保留未知。
+  // 病灶 `20261125-custom-0-172227-5781`：起步门按「车体 + footprint_margin」判
+  // footprint，证据侧只覆盖车体，环上未知永远清不掉 → 81 次 start_evidence_missing、
+  // 0 次搜索、路程 0 m。
+  //
+  // 车心 (0.25,0.25)、半长 0.5037：右侧粗格（kStart+1，x∈[0.5,1.0)）的子格
+  // (0.875,0.125) 在车体外 0.37 m —— 正好落在 0.3536 的误差带内。
+  const int ring = kStart + 1;
+  auto ring_raw = raw;
+  ring_raw.data[ring] = -1;
+  auto ring_snapshot = snapshot;
+  ring_snapshot.map = ring_raw;
+  ring_snapshot.coarse_indices = {ring};
+  ring_snapshot.self_masks = {0xF};
+
+  // margin=0：车体不覆盖该格 → 保留未知（旧行为）。
+  ring_snapshot.margin_m = 0.0;
+  EXPECT_EQ(view.cells(ring_raw, &ring_snapshot, body, kNow), ring_raw.data.data())
+    << "无误差带时车体外未知必须保留";
+
+  // margin=0.3536：带内未知被自车证据清空。
+  ring_snapshot.margin_m = 0.3536;
+  const int8_t * cells = view.cells(ring_raw, &ring_snapshot, body, kNow);
+  ASSERT_NE(cells, ring_raw.data.data()) << "带内未知必须被自车证据清空";
+  EXPECT_EQ(cells[ring], 0);
+
+  // 消费者只认「两边都声称覆盖」的部分：生产端 margin 大于消费者侧 body 时，
+  // 取生产端快照里的 margin；生产端为 0 则不通融。
+  auto big_band = ring_snapshot;
+  big_band.margin_m = 0.0;
+  EXPECT_EQ(view.cells(ring_raw, &big_band, body, kNow), ring_raw.data.data());
+}
+
 TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
 {
   // sparse_map 仿真 124.0 s 风险图的局部窗口，含车心自车位图和对应走廊风险格。
@@ -239,6 +275,7 @@ TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
   snapshot.observation_stamp = body.stamp;
   snapshot.half_length_m = body.half_length;
   snapshot.half_width_m = body.half_width;
+  snapshot.margin_m = 0.0;
   snapshot.fine_factor = 2;
   const auto center_index = 10 * raw.info.width + 10;
   snapshot.coarse_indices = {center_index};
