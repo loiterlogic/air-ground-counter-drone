@@ -34,8 +34,8 @@ accepted（2026-11-02）
 ### (c) 模式等价：预声明设计、判定规则与执行闸门
 
 - **pilot 预声明**：`src/agc_rl/config/gui_headless_plan.yaml`（version 1，`frozen_before_runs`，sha256 `3afa82c4…a292`）；P1 `s15_static_none_fov_capture` / `p1_coop` / seed 5、P2 `s08_static_none_nominal_capture` / `p2_rl_high` / seed 0，每场景每模式 5 次；固定 `backend=full`、普通单 worker、`--infra-retries 0`、`--obs-horizon-s 60`、`--timeout 240`、`--ready-timeout-s 180`、`--start-timeout-s 60`；**唯一差异**是 `--mode gui|headless`（gz `-r` vs `-s -r`，ROS 节点图相同），起始模式跨场景相反交替。每次 attempt 新 `run_id`，全部尝试保留（含 mission failure / timeout / infra），不重跑替代、不自动重试。pilot 只估 within-mode 散布与成本，**不是**等价判定。
-- **结果口径**：逐 attempt 报终态 / `outcome_class`、active CCO、active 可见率、`env_occ|visible`、active 窗口、首次 CCO、首次包络进入、捕获时间、首发 / 释放数、最小净空、干预段数 / 拍比例 / 时长、RTF、墙钟、硬不变量。超时按契约算 mission 失败并留在分母；infra 单列；率类分母 = mission attempts；未发生事件记 `null` + `occurred=false` + occurrence rate，不插补。
-- **判定**：`Δ = GUI − headless`；等价 iff 95% 双侧 CI **完全落入** `[−δ, +δ]`（等价检验，报两个单侧 p）。**禁止**以「差异检验不显著」「CI 覆盖 0」「pilot Δ 小」代替等价。δ 候选锚点：CCO / 可见率 0.02、率类 0.05、时间 2 s、净空 0.20 m、干预比例 0.05。样本量 `n_per_mode = ceil((z_0.975 + z_0.80)^2 (σ_GUI^2 + σ_headless^2) / (δ − |Δ_pilot|)^2)`，多 co-primary 取最大 n；`|Δ_pilot| ≥ δ` 判为在该 δ 下不可行；成本上限每场景每模式 ≤40 attempts 且每场景正式墙钟 ≤6 h。正式等价设计须在 pilot 后冻结，**不得**在正式结果后回填 / 放宽 δ 或 n。
+- **结果口径**：逐 attempt 报终态 / `outcome_class`、active 可见率、active 窗口、首次可见时刻、最小净空、干预段数 / 拍比例 / 时长、RTF、墙钟、硬不变量。超时按契约算 mission 失败并留在分母；infra 单列；率类分母 = mission attempts；未发生事件记 `null` + `occurred=false` + occurrence rate，不插补。
+- **判定**：`Δ = GUI − headless`；等价 iff 95% 双侧 CI **完全落入** `[−δ, +δ]`（等价检验，报两个单侧 p）。**禁止**以「差异检验不显著」「CI 覆盖 0」「pilot Δ 小」代替等价。δ 候选锚点：可见率 0.02、率类 0.05、时间 2 s、净空 0.20 m、干预比例 0.05。样本量 `n_per_mode = ceil((z_0.975 + z_0.80)^2 (σ_GUI^2 + σ_headless^2) / (δ − |Δ_pilot|)^2)`，多 co-primary 取最大 n；`|Δ_pilot| ≥ δ` 判为在该 δ 下不可行；成本上限每场景每模式 ≤40 attempts 且每场景正式墙钟 ≤6 h。正式等价设计须在 pilot 后冻结，**不得**在正式结果后回填 / 放宽 δ 或 n。
 - **闸门**：**go** = 每场景 / 模式至少 3 个有效 mission attempts、`|Δ_pilot| < δ`、n ≤ 成本上限。**pass** = 全部 co-primary 的 CI 落入 ±δ、secondary 无未解释 material difference、infra 率不高于预声明上限、硬不变量无缺陷 ⇒ 授权 headless 用于规模统计，产物标 `backend` / `mode`，GUI 定性 / 关键场景验收仍保留。**fail / 不可行** = **不**授权，定位模式差异（RTF / 渲染 / 调度 / 启动时序）或改用 GUI 完成验证并记录成本，**不静默切换**。
 - **infra 单列**：`cmd_vel_loopback_missing`（ground lifecycle 未 activate、无 shot）是独立 infra 项，**不归因于** GUI / headless 或隔离栈。
 
@@ -60,46 +60,47 @@ accepted（2026-11-02）
 | `> 0.27` | 超出参考范围 |
 | 样本不足 / 缺测 | 不判定 |
 
-实测：首批 5 个有效 attempt 的 active CCO 极差 **0.0768**，active window 长度极差 **99.8 s**；独立重做批次 5/5 捕获、infra=0，active CCO 极差 **0.0710**、窗口长度极差 **33.5 s** ⇒ 两批均为 `execution_level_variability_observed`，方向一致。5/5 捕获也说明窗口散布不只来自成功 / 超时类别切换。n=5 是描述性诊断，**不是**等价检验或因果识别，结果不外推到其它场景 / seed / 模式。
+实测：首批 5 个有效 attempt 的 active 可见率极差 **0.0768**，active window 长度极差 **99.8 s**；独立重做批次 infra=0，可见率极差 **0.0710**、窗口长度极差 **33.5 s** ⇒ 两批均为 `execution_level_variability_observed`，方向一致。n=5 是描述性诊断，**不是**等价检验或因果识别，结果不外推到其它场景 / seed / 模式。
 
 **结论**：`δ=0.02` 的等价目标在这套测量规格下停止推进，gate 记为 **`not_evaluable_as_specified`**——**不得**记为平台 fail 或跳过。仅凭窗口差异不能归因为调度，也不能证明某一等价界限在数学上不可达。下一规格候选为同 seed 复现率、或与终态无关的固定窗口 / 更长观测，具体由 (g)(i) 裁定。
 
 <a id="measurement-amendment"></a>
 ### (f) co-primary 集合的现行口径
 
-co-primary = **固定预算任务 CCO、完整任务捕获成功率、超时率**；active CCO / 可见率降为 secondary（见 (i)）。新规格须先实现新记录器，再预声明新设计、界限、n 与成本；headless 规模统计**不授权**。
+co-primary = **固定预算任务机会占比、任务成功率、超时率**；active 可见率降为 secondary（见 (i)）。新规格须先实现新记录器，再预声明新设计、界限、n 与成本；headless 规模统计**不授权**。
 
 <a id="metric"></a>
-### (g) 固定预算任务 CCO 的度量口径（`mission_cco_fixed_budget_v1`）
+### (g) 固定预算任务机会的度量口径（**记录器待建**）
 
-- `t0` = 首个 `GROUND_APPROACH` 状态转换的仿真时刻；缺少可验证转换则不可计算，**不用**首个 logger timer 拍代替。
-- 固定评估预算 **T=60 仿真秒**，区间 `[t0, t0+T)`；这是**任务机会预算**，沿用既有 60 s 尺度，**并非**声称所有任务能存活 60 s。
-- `τ` = 该任务首个已确认 mission 终态时刻；`I_CCO(t)` 沿用「新鲜目标可见且新鲜包络内」的布尔谓词及参数，须记录各源时间戳与实际新鲜度阈值。
-- `cco_exposure_s = ∫[t0,t0+T) 1(t<τ) I_CCO(t) dt`；`mission_cco_fraction = cco_exposure_s / T`。单回合取值 `[0,1]`，跨回合等权，**禁止**把所有回合拍数合并成总比例。到达 T 仍未终态时**只关闭测量积分**，任务照常继续至场景原有预算，不把 T 当超时，也不更改捕获 / 失败裁决。
+> 现行实现中**没有**该记录器。下列口径是该指标**建成后**的规格，正式等价设计须先实现记录器再预声明，不得以规格代替实现。
 
-语义边界：终态后的剩余预算是「任务已结束、无新的任务机会」，按定义贡献 0（这与「传感器缺测填零」不同）；已确认早终态无需为测量继续物理仿真到 T，但须记录终态证据与 `post_terminal_budget_s`；终态前的真实机会**不因任务最终失败被抹零**；`ABORTED` / infra 不静默当作正常早终态，须单列原因与可计算性。该指标是「任务结束前累计可用机会占预算的比例」，不是持续跟踪能力或捕获效率——早捕获会缩短积累机会的时间、可能使该值更低；必须联合完整任务成功率与超时率解释，**不能单独用 CCO 高低判断系统优劣**，也不与科研原 DV 混读。
+- `t0` = 首个 `GROUND_APPROACH` 状态转换的仿真时刻；缺少可验证转换则不可计算。
+- 固定评估预算 **T=60 仿真秒**，区间 `[t0, t0+T)`；这是**任务机会预算**，**并非**声称所有任务能存活 60 s。
+- `τ` = 该任务首个已确认 mission 终态时刻；`I_OPP(t)` = 新鲜目标可见。
+- `opp_exposure_s = ∫[t0,t0+T) 1(t<τ) I_OPP(t) dt`；`mission_opportunity_fraction = opp_exposure_s / T`。单回合取值 `[0,1]`，跨回合等权，**禁止**把所有回合拍数合并成总比例。到达 T 仍未终态时**只关闭测量积分**，任务照常继续至场景原有预算。
 
-<a id="missing"></a>
+语义边界：终态后的剩余预算贡献 0；早终态须记录终态证据与 `post_terminal_budget_s`；`ABORTED` / infra 不静默当作正常早终态，须单列原因与可计算性。该指标是「任务结束前累计可见机会占预算的比例」，不是持续跟踪能力——必须联合完整任务成功率与超时率解释，**不能单独用它判断系统优劣**。
+
 ### (h) 时间权重、缺测与记录要求
 
-积分必须按**仿真时间**加权，不能把 `ticks_capture_opportunity / window_s` 当 CCO/s（那是受 timer 频率影响的「采样拍/秒」）；`CCO_seconds / active_window_s` 仍有终态相关分母，也不采用。
+积分必须按**仿真时间**加权，不能把逐拍到数 / `window_s` 当秒数（那是受 timer 频率影响的「采样拍/秒」）。
 
-实现须记录 `t0`、τ、T、逐区间起止仿真时间、各源时间戳、CCO 谓词及其已知性；区间跨新鲜度到期时刻、终态或 T 时必须截断，**不得跨长间隙无限前向保持**。源过期而监听链仍正常是可观测的「不可用」，按既有谓词计 0；logger 掉线、时钟回退、源流 / 终态证据无法核验则属**测量缺失**。
+实现须记录 `t0`、τ、T、逐区间起止仿真时间、各源时间戳与谓词已知性；区间跨新鲜度到期时刻、终态或 T 时必须截断，**不得跨长间隙无限前向保持**。源过期而监听链仍正常是可观测的「不可用」，按既有谓词计 0；logger 掉线、时钟回退、源流 / 终态证据无法核验则属**测量缺失**。
 
-记录 `known_preterminal_s`、`missing_preterminal_s`、`post_terminal_budget_s`，三者须覆盖固定 T，时序或覆盖不一致则拒绝计算。存在未知区间时点估计为 `null`，同时给出 `[known_cco_s/T, (known_cco_s+missing_preterminal_s)/T]` 识别界，**不能删除缺测回合再宣称等价**；缺测纳入等价门的完整性审查，识别界如何用于保守推断或触发不判定须预先声明，**禁止事后决定**。新增指标须用带版本的独立字段，保留 `visibility_metrics` / `episode_window_metrics` 原语义。发布前用「早成功、晚成功、超时、终态后停泊、非均匀采样、长间隙 / 缺测、时间回退」做确定性验证，再做 GUI 关键验证。
+记录 `known_preterminal_s`、`missing_preterminal_s`、`post_terminal_budget_s`，三者须覆盖固定 T，时序或覆盖不一致则拒绝计算。存在未知区间时点估计为 `null` 并给出识别界，**不能删除缺测回合再宣称等价**；**禁止事后决定**。新增指标须用带版本的独立字段，保留 `visibility_metrics` / `episode_window_metrics` 原语义。
 
-<a id="endpoints"></a>
+
 ### (i) 等价门的指标集合
 
 | 地位 | 指标 | 分母 / 角色 |
 |---|---|---|
-| co-primary | `mission_cco_fraction` | 固定 60 仿真秒；定义见 (g) |
-| co-primary | 捕获成功率 | 完整任务的全部 mission attempts，含失败；不按捕获者筛选 |
+| co-primary | `mission_opportunity_fraction`（**未实现**） | 固定 60 仿真秒；定义见 (g)。记录器未建，正式等价前须先实现 |
+| co-primary | 任务成功率 | 完整任务的全部 mission attempts，含失败；不按结果筛选 |
 | co-primary | 超时率 | 同一组全部 mission attempts；超时按既有契约裁决 |
-| secondary | active CCO、active 可见率、`env_occ_given_visible`、首次 CCO / 捕获条件时间 | 过程解释；不单独宣布等价 |
+| secondary | active 可见率、首次可见时刻 | 过程解释；不单独宣布等价 |
 | 安全 / 完整性门 | 净空、干预、`shield_infeasible_rate`、`reset_failure_rate`、infra / 缺测率 | 沿用原定义；界限须预先声明 |
 
-率类分母是任务数：其**值**依赖终态，其**分母**不依赖成功 / 超时类别。co-primary 之间可以相关，「全部通过」不要求彼此统计独立；只有捕获 / 超时两类结果时两率互补，应识别冗余而非当作独立证据。active 可见率降为 secondary 是测量目的裁定，**不能**解释成由某个已观察方差证明任何预算下都不可能等价。
+率类分母是任务数：其**值**依赖终态，其**分母**不依赖成功 / 超时类别。co-primary 之间可以相关，「全部通过」不要求彼此统计独立；只有成功 / 超时两类结果时两率互补，应识别冗余而非当作独立证据。active 可见率降为 secondary 是测量目的裁定，**不能**解释成由某个已观察方差证明任何预算下都不可能等价。
 
 <a id="next"></a>
 ### (j) 现行出口状态（deferred）
@@ -113,7 +114,7 @@ gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；�
 
 **冻结范围**：9 消息 / 服务、命名空间、坐标系（`agc_world` ENU）、终态语义、唯一执行口、安全层、[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)。
 
-**可比行为事实**：① `/agc/` 命名空间、`agc_world` 唯一基准、`drone/base_link` / `car/base_link`（禁止裸 `base_link`）；② 单一任务状态机，`TRACKING_SUCCESS` = 「抵近并持续跟踪」，不得表述为「捕获达成」；③ 超时一律算失败，只有显式完成才算成功；④ 每 episode 轨迹相位复位到 t=0、`/use_sim_time=true`；⑤ 评估报告含 `shield_infeasible_rate` / `reset_failure_rate`；⑥ 尝试记账 `attempted = valid_task + infra_failure + aborted`、`valid_task = tracking_success + mission_failure`，固定样例不代表总体成功率。
+**可比行为事实**：① `/agc/` 命名空间、`agc_world` 唯一基准、`drone/base_link` / `car/base_link`（禁止裸 `base_link`）；② 单一任务状态机，`TRACKING_SUCCESS` = 「抵近并持续跟踪」；③ 超时一律算失败，只有显式完成才算成功；④ 每 episode 轨迹相位复位到 t=0、`/use_sim_time=true`；⑤ 评估报告含 `shield_infeasible_rate` / `reset_failure_rate`；⑥ 尝试记账 `attempted = valid_task + infra_failure + aborted`、`valid_task = tracking_success + mission_failure`，固定样例不代表总体成功率。
 
 `gui_render_backend=auto` 是**部署默认、非冻结条件**——冻结的是**选择逻辑**与「实际 renderer 必须逐 run 记录」这一证据要求。
 

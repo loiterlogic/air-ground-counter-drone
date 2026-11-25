@@ -65,7 +65,7 @@ accepted（2026-11-02）
 | `nominal` | 0.3 | 0.2 | 0.1 | 0.0 | 主口径（**必须**达 `TRACKING_SUCCESS`） |
 | `stress` | 1.0 | 0.3 | 0.3 | 0.1 | 只用于**失效恢复**验证，**不要求**成功 |
 
-**`stress` 档为什么允许失败**：抵近判据要求连续 `t_dwell` 满足 `|target − car| ≤ d_track`。σ=1.0 m 时单拍满足概率约 0.69，连续多拍的概率降到 1e-5 量级 ⇒ **结构性不可达**。这不是「系统不鲁棒」，是**任务尺度与不确定性尺度不匹配**。被否的两个替代：把 σ 调小（只是把「不可达」换成「极难」，没解决尺度不匹配）；放宽 `d_track` / `t_dwell`（**改契约口径**，且「放宽判据让测试通过」是自欺）。要提高 σ 上限须先解决判据带宽与噪声尺度的匹配（例如改成带不确定性的概率判据），那是**新决策**。
+**`stress` 档为什么允许失败**：抵近判据要求累计 `t_dwell` 满足 `|target − car| ≤ d_track`。σ=1.0 m 时单拍满足概率约 0.69，累计多拍攒满 3 s 的概率依然极低 ⇒ **结构性不可达**。这不是「系统不鲁棒」，是**任务尺度与不确定性尺度不匹配**。被否的两个替代：把 σ 调小（只是把「不可达」换成「极难」，没解决尺度不匹配）；放宽 `d_track` / `t_dwell`（**改契约口径**，且「放宽判据让测试通过」是自欺）。要提高 σ 上限须先解决判据带宽与噪声尺度的匹配（例如改成带不确定性的概率判据），那是**新决策**。dwell 的计时口径（累计而非逐拍连续，见 [ADR-0016](0016-episode-window-and-sample-validity.md#top) (g)）不改变上述结论：两者只在"门槛附近的拍数能否攒满"上不同，不改变噪声尺度与判据带宽的失配。
 
 **`latency_s` 必须小于目标新鲜门限**，否则零余量；同理成簇丢失的时长也必须小于该余量，否则每次 burst 必然打断跟踪。
 
@@ -93,7 +93,7 @@ accepted（2026-11-02）
 
 - **净空（布局约束）**：外伸**仅**作为出生净空推导的登记项，约束场景随机化不得使其侵入他实体初始包络。
 - **安全层（2D 视野）**：载荷位于扫描面之上 → **不**进安全层视野（显式声明）。
-- **物理碰撞**：载荷无 collision → 捕获 / 链路中断之外的物理接触验证登记 `unsupported`。
+- **物理碰撞**：载荷无 collision → 除链路中断之外的物理接触验证登记 `unsupported`。
 - **重标定义务**：载荷物理启用（加 collision）后，[hc-2](0020-package-boundaries-and-runtime-topology.md#hc-2) / [hc-6](0020-package-boundaries-and-runtime-topology.md#hc-6) 与本外伸 / 碰撞口径**必须重新标定**，不得借旧标定维持。
 
 ### (e) 车体能力标定以真值 / 接触证据为准
@@ -142,7 +142,7 @@ accepted（2026-11-02）
 - **纯视觉替代真值派生 / 视觉仅展示不接决策** —— 被否：前者一次性作废既有证据与可对照基线，后者不满足需求。
 - **把视觉定位路径保留为可选分支** —— 被否：保留意味着每次改感知都要维护两条路、测试覆盖两份、产物带路径标识；项目已明确不做识别，永远用不到的收益抵不过维护成本。
 - **不加声明、只在报告文字里提模型限制** —— 被否：限制不落真源，下游仍会外推。
-- **把载荷降到扫描面 / 加 collision 换取口径物理一致** —— 本批不取：会重新遮挡激光前向视野、改变捕获几何且需重标；改为显式声明各自适用域。
+- **把载荷降到扫描面 / 加 collision 换取口径物理一致** —— 本批不取：会重新遮挡激光前向视野且需重标；改为显式声明各自适用域。
 - **仅凭旧标定断言制动能力 / 实跑困难时伪造数值** —— 被否：前者未从换装后模型验证，后者违「不伪造」红线。
 - **保持离散化近似 + 未收敛时只记警告并沿用末次解** —— 被否：仍静默使用不可靠增益。
 - **地图 / 种子非法仅记错误继续运行** —— 被否：会静默漏障碍 / 静默退回种子。
@@ -168,5 +168,5 @@ accepted（2026-11-02）
 ## 参考
 
 - 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port)、[#params](0020-package-boundaries-and-runtime-topology.md#params)、[#messages](0020-package-boundaries-and-runtime-topology.md#messages)
-- 相关决策：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)、[ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)、[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)、[ADR-0003](0003-open-source-reference-absorption.md#top)
+- 相关决策：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)、[ADR-0015](0015-link-loss-authorization-and-confirmation.md#top)、[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)、[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0020](0020-package-boundaries-and-runtime-topology.md#top)、[ADR-0003](0003-open-source-reference-absorption.md#top)
 - 机载相机侧的地图表示（与本篇的车体激光口径不冲突）：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)

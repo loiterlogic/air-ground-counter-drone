@@ -50,7 +50,7 @@ PX4 而不设变量时用其文档化兜底。上述范围澄清**不**要求改
 
 升到 `seed_protocol_v1_attested` 须同时保存：主仓 HEAD + tracked diff + 相关 untracked 内容 / 哈希、配置与
 安装后实际执行文件指纹、PX4 上游 HEAD / 子模块 / 完整 dirty 清单、补丁、源码及二进制哈希，且运行 manifest
-与 own / intruder 的 GPS seed 日志一致。历史结论**保留原件、原 gate 与原 verdict**，只加版本归属、不回写历史
+与 own / target 的 GPS seed 日志一致。历史结论**保留原件、原 gate 与原 verdict**，只加版本归属、不回写历史
 manifest。**种子噪声流可追溯 ≠ 整链确定性**：seed 内调度 / 执行重复仍是实验设计的一部分，不能删除重复后
 称为完全复现。
 
@@ -78,18 +78,18 @@ preflight 同时报残留，两条信息互相打架。实现约束：
 **人工 ops 前置**。段数随 run 数大致线性增长（单 run 约余 100 段，累积数百段曾致 SHM 端口初始化失败）。
 
 ### (d) PX4 错峰（已降级为可选下限）
-两个 uXRCE participant 不得**并发创建**。现行手段是就绪门（[ADR-0038](0038-startup-readiness-gates.md#top)）：己方 PX4 等 `/agc/sim/entities_ready`，入侵者 PX4 等己方 `/agc/air/odom` 新鲜。launch 参数 `own_px4_delay_s` / `intruder_px4_delay_s` 默认 **0**，设非零只为极端负载回退。
+两个 uXRCE participant 不得**并发创建**。现行手段是就绪门（[ADR-0038](0038-startup-readiness-gates.md#top)）：己方 PX4 等 `/agc/sim/entities_ready`，目标机 PX4 等己方 `/agc/air/odom` 新鲜。launch 参数 `own_px4_delay_s` / `target_px4_delay_s` 默认 **0**，设非零只为极端负载回退。
 
 > **现行手段是就绪门，不是固定错峰**（[ADR-0038](0038-startup-readiness-gates.md#top)）：约束不变（两个 uXRCE
 > 参与者不得并发创建），但「等前者真的开始发数据」比「错开 10 秒」准确——己方 PX4 等 `/agc/sim/entities_ready`，
-> 入侵者 PX4 等己方 `/agc/air/odom` 新鲜。两个延时参数默认值改为 **0**，降级为可选下限；`air_lifecycle_prewarm`
+> 目标机 PX4 等己方 `/agc/air/odom` 新鲜。两个延时参数默认值改为 **0**，降级为可选下限；`air_lifecycle_prewarm`
 > 同样降级为可选优化，不再是 `lifecycle_manager` 的启动前提。
 
 ### (e) 可选 sacrificial SIH warmup（默认关闭）
 `main.launch.py` 保留一个**不参与任务**的 SIH PX4 warmup（`-i 3`、`PX4_SIMULATOR=sihsim`、
 `PX4_SIM_MODEL=none`、绑 `agent0_port`；t=5 s / `timeout 6.5`），但默认 `px4_warmup=false`。
-A/B：warmup 组 own 640.7–752.1 ms / intruder 757.4–772.5 ms；no-warmup 组 own 694.0–703.5 ms /
-intruder 742.1–750.4 ms ⇒ **25/35 错峰后 warmup 没有额外收益**，故不设为默认，保留给极端负载 / 回退。
+A/B：warmup 组 own 640.7–752.1 ms / target 757.4–772.5 ms；no-warmup 组 own 694.0–703.5 ms /
+target 742.1–750.4 ms ⇒ **25/35 错峰后 warmup 没有额外收益**，故不设为默认，保留给极端负载 / 回退。
 warmup 自身允许 `create entities failed`，不计入 infra / mission。
 
 ### (f) 空中就绪门（必须）
@@ -111,7 +111,7 @@ sleep。
 
 ### (h) 种子协议（full-chain）
 `seed` 是**实验主种子**。`composition.py` 以 `agc-px4-sim-seed-v1` 为每个 PX4 进程派生一个
-uint32 seed：实例 0 = own、实例 1 = intruder、实例 3 = 可选 warmup；派生值经 `AGC_PX4_SIM_SEED` 传入
+uint32 seed：实例 0 = own、实例 1 = target、实例 3 = 可选 warmup；派生值经 `AGC_PX4_SIM_SEED` 传入
 并记入 run manifest 的 `effective_params.seed_protocol`。`sensor_gps_sim` 改用模块私有 xorshift32 +
 Box-Muller 流，**不用** libc 的进程全局 `rand`：变量未设 = 确定性 standalone 种子，值非法则**拒绝模块
 启动**；GPS 噪声模型与其配置幅度不变。同一主种子经显式 `perception_bringup` launch 参数传给
@@ -161,13 +161,13 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   的是**间歇**尖峰而非持续污染。
 - **只调 `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`** —— 不采纳为默认（见边界）。
 - **只错峰 12/25、不加 warmup** —— 不足：12 s 时 own 仍是首个 participant，实测 1.28–3.09 s。
-- **warmup + 25/25 同时启动** —— 被否：实测 own+intruder 双双超时。
+- **warmup + 25/25 同时启动** —— 被否：实测 own+target 双双超时。
 - **清场扫整条命令行子串** —— 被否：会误杀仅提及这些字符串的 shell。
 
 ## Consequences
-- **正面**：整链在连续冷启动下可复现地进入 1 s 内（own 694–704 ms、intruder 737–751 ms，`create entities
+- **正面**：整链在连续冷启动下可复现地进入 1 s 内（own 694–704 ms、target 737–751 ms，`create entities
   failed` 0、infra 0）；间歇 infra 由「整轮作废 / 人工重跑」降级为自动恢复且逐次可审计；无需改 PX4 pin。
-- **代价 / 限制**：启动墙钟增加约 13 s（own 12→25）/ 10 s（intruder 25→35），单 episode 约 110–130 s，
+- **代价 / 限制**：启动墙钟增加约 13 s（own 12→25）/ 10 s（target 25→35），单 episode 约 110–130 s，
   `w7b_arms_runner --timeout` 默认提高到 240 s；单 episode 最坏墙钟 ×(K+1)（K=3），报出的成功率含
   「重试后成功」⇒ **infra 率与重试分布必须随报告一并报出**；本篇**不**消除根因。若显式开启 warmup，
   每回合多一个 SIH 进程（约 6.5 s）并短暂产生 `/px4_3/fmu/out/*` 话题。
@@ -179,12 +179,12 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   后启动者会杀掉先启动者的进程，故在隔离手段（独立 `ROS_DOMAIN_ID` 前缀 + 进程标记 + 或每 worker
   独占容器 / 网络命名空间）落地前**只允许单 worker 串行**；④ 残留孤儿的来源尚未定性（已确证「有孤儿
   → 时延恶化 → infra」与「清场 → 恢复」，但未能区分外部终止与其它异常退出路径），当前由运行前清场
-  兜底；⑤ 运行生效核验（manifest `seed_protocol`、own/intruder GPS seed 日志）须在环境恢复后补验，
+  兜底；⑤ 运行生效核验（manifest `seed_protocol`、own/target GPS seed 日志）须在环境恢复后补验，
   在此之前种子协议仍是 `seed_protocol_candidate_unvalidated`。
 ## 代码位置
 
 - 清场：`scripts/tools/episode_runner.py` 的 `sweep_stale_processes`；`run_demo.sh stop` → `scripts/demo/common.py` 的 `reap_orphan_processes`
-- 错峰 / warmup / 就绪门：`src/agc_task/launch/main.launch.py`（`own_px4_delay_s` / `intruder_px4_delay_s` / `px4_warmup`）
+- 错峰 / warmup / 就绪门：`src/agc_task/launch/main.launch.py`（`own_px4_delay_s` / `target_px4_delay_s` / `px4_warmup`）
 - 种子协议：`src/agc_task/launch/composition.py`（`agc-px4-sim-seed-v1`）
 - 时间源：`src/agc_task/config/px4_failsafe_lock.yaml`、`scripts/tools/lock_px4_failsafe_params.sh`、`src/agc_air/src/px4_adapter.cpp`（`Px4TimeMapper`）
 - 补丁 pin：`toolchain/README.md`、`scripts/tools/toolchain_pin_check.py`

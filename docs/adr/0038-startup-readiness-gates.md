@@ -15,7 +15,7 @@ accepted（2026-11-10）
 |---|---|---|
 | `world_bringup.launch.py` | `TimerAction(15.0)` 创建车/目标 | 世界 2 s 就绪则白等 13 s；20 s 才就绪则 spawn **失败且无人重试** |
 | `main.launch.py` | 己方 PX4 固定 25 s | 与"世界/实体/Agent 是否就绪"无关 |
-| `main.launch.py` | 入侵者 PX4 固定 35 s | 与"目标模型是否存在、能否 attach"无关 |
+| `main.launch.py` | 目标机 PX4 固定 35 s | 与"目标模型是否存在、能否 attach"无关 |
 | `air_bringup.launch.py` | 另一套 12 s | 同一 PX4、同一世界，**两个入口两套语义** |
 | `scenario_reset.cpp` | 第 4 s 一次性初始复位 | 实体 15 s 才创建 → 复位必然失败 → 定时器已 cancel → **永不重试**，任务层对着"从未复位过"的场景启动 |
 
@@ -23,7 +23,7 @@ accepted（2026-11-10）
 写在 `ExecuteProcess(agent)` 之前，表达的只是"先注册这两个动作"，不是"世界就绪后才起 agent"。
 就绪若靠三串秒数、预热脚本退出与各节点自行等待，就无法回答「凭什么算就绪」。
 
-更根本的是：**这些秒数在语义上互相污染**。`own_px4_delay_s=25` 同时承担了三件事——等 gz 世界起来、等 uXRCE 发现图稳定、与入侵者错峰；改小任一项都会破坏另外两项，于是没人敢动，而机器一换（更慢 / 更快 / 更多 DDS 段）行为就变。
+更根本的是：**这些秒数在语义上互相污染**。`own_px4_delay_s=25` 同时承担了三件事——等 gz 世界起来、等 uXRCE 发现图稳定、与目标机错峰；改小任一项都会破坏另外两项，于是没人敢动，而机器一换（更慢 / 更快 / 更多 DDS 段）行为就变。
 
 ## 决策
 
@@ -52,7 +52,7 @@ accepted（2026-11-10）
 create 服务被发现
   → 世界时钟推进（≥2 帧且严格增大）
   → 创建 agc_car        → 校验 scene/info 出现
-  → 创建 intruder_uav   → 校验 scene/info 出现
+  → 创建 target_uav   → 校验 scene/info 出现
   → 发布 /agc/sim/entities_ready = true（latched）
   → 退出码 0
 ```
@@ -72,7 +72,7 @@ create 服务被发现
 /agc/sim/entities_ready（实体已确认存在）
   → 启动己方 PX4
   → 等 /agc/air/odom 新鲜（= 己方参与者已建立、EKF 在发数据）
-  → 启动入侵者 PX4（attach 已存在的 intruder_uav）
+  → 启动目标机 PX4（attach 已存在的 target_uav）
 ```
 
 [ADR-0027](0027-uxrce-startup-reproducibility.md#top) 用错峰规避的**真实约束**不变（两个参与者并发创建会让 agent 侧创建落入长尾，PX4 侧 1 s 硬预算超时），只是表达方式从「错开 10 秒」变成「等前者真的开始发数据」。这条因果链保证的是**先后**，而不是「大概错开了」。
@@ -109,7 +109,7 @@ air_lifecycle_gate  等 /agc/air/odom 新鲜
 
 ROS 2 的兼容规则是「订阅者不得比发布者**更强**」。`create_subscription` 照样成功、不报错、不告警。探针只需回答「有没有消息」，故取**最弱**组合 BEST_EFFORT + VOLATILE，同时兼容 PX4 与普通节点两类发布者。
 
-`own_px4_delay_s` / `intruder_px4_delay_s` 保留为**可选下限**（默认 **0**），仅供极端负载下人工加保险。
+`own_px4_delay_s` / `target_px4_delay_s` 保留为**可选下限**（默认 **0**），仅供极端负载下人工加保险。
 
 <a id="reset"></a>
 ### (d) 初始复位绑定实体就绪，失败**有界重试**并显式上报
@@ -121,6 +121,8 @@ ROS 2 的兼容规则是「订阅者不得比发布者**更强**」。`create_su
 * 超过 `startup_reset_max_attempts` 或 `startup_reset_timeout_s` → 发布 `false` + `RCLCPP_ERROR`
   （"场景未就绪，任务层不得假装正常启动"）；
 * 重试窗口内的失败是**正常**状态（实体 / GT 尚未就绪），按 3 s 节流打印，不刷屏。
+
+启动门使用上述独立上限，[ADR-0020](0020-package-boundaries-and-runtime-topology.md#hc-7) 的重试上限约束 episode 复位。`scenario_reset` 在 `/agc/scenario/startup_reset_attempts` 发布累计尝试次数，`run_logger` 将其与就绪门结果写入 `startup_reset`。其中 `retries` 为首次之后的尝试次数，`failed` 在门完成后才有值。摘要顶层 `reset_retries`、`reset_failed`、`reset_failure_rate` 记录 episode 复位，未收到对应证据时为 `null`。
 
 `task_manager` 的 `/agc/task/start` 事务**先等** `/agc/scenario/ready`：
 未就绪（无状态 / false）一律如实拒绝，理由 `scenario_not_ready`。
@@ -152,6 +154,24 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 * **仿真任务阶段**（状态新鲜度 / 任务预算）：一律**仿真时间**（`use_sim_time=true`）。
 * 同一定时器**不得**同时承担这两类职责。`scenario_reset` 的重试节流用 `RCLCPP_INFO_THROTTLE`
   配节点时钟（仿真时间），而重试的**墙钟上界**用 `steady_clock` —— 两者分工明确。
+
+<a id="map-valid"></a>
+### (g-1) 感知知识时效也是就绪判据（`/agc/map/valid`）
+
+地面在场时，跑批器与 `run_demo` 的就绪门在既有五项（start 服务 / 车与目标真值新鲜 /
+命令回环新鲜 / `odom_valid` / 整链另加 `/agc/air/odom`）之外，**必须**再等
+`/agc/map/valid == true`。
+
+- **它等的是事实，不是秒数**：`/agc/map/valid` 由 `map_adapter` 在
+  `publishValid(geometry_ok_ && knowledge_current())` 逐拍判定，首帧有效地图到达前恒为 false。
+  订阅端必须同为 `TRANSIENT_LOCAL`（发布端是 latched），否则收不到首帧。
+- **不等它的后果是可测的**：首帧之前启动，安全层会逐拍落 `MAP_INVALID`、规划器逐拍以
+  `map_valid_false` 拒绝规划。实测一轮 10.248 s / 222 拍全部落在这段窗口内
+  （`input_freshness_v1.map_valid.flips = 1`、`last_flip_s = 10.248`——只翻了**一次**），
+  即它是**启动时序**而不是运行期失效，不该以任务失效的形态进入任务窗口。
+- **不改变的**：`map_valid=false` 时安全层照旧零速（ADR-0045 五项必需输入任一缺失即零速），
+  本门只是把"感知还没就绪"从任务拍里挪回启动阶段；仿真时间语义不受影响（仍按 (g) 用墙钟判启动）。
+- **记账**：跑批器把六项就绪结果逐项落 `ready_checks`，避免"地图迟迟不有效"只能从日志反推。
 
 <a id="visible"></a>
 ### (h) 启动状态可观测
@@ -193,7 +213,7 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 - **不**改契约硬约束、坐标系、终态语义、冻结消息 ABI（新状态用 `std_msgs/Bool`）。
 - **不**改 PX4 工具链、failsafe 锁定、目标模型与轨迹、安全阈值。
 - **不**把节点内已有门禁（`task_manager` 五门、dwell 判据）改成 sleep —— 那些是**判据**，不是等待。
-- **不**删除 `own_px4_delay_s` / `intruder_px4_delay_s` / `px4_warmup`：它们是 A/B 与极端负载回退口，
+- **不**删除 `own_px4_delay_s` / `target_px4_delay_s` / `px4_warmup`：它们是 A/B 与极端负载回退口，
   只是不再是正确性前提（默认值改为 0 / false）。
 - **不**在 `launch` 里自造"等话题"动作：`launch_ros` 无内置能力，且强行在 launch 内阻塞会卡住
   整个 launch 事件循环（其它动作全部停摆）。就绪判定一律在**独立子进程**里做。
@@ -206,7 +226,7 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 - 己方 PX4 在图稳定后**立即**放行，且**不再**出现 `create entities failed: participant: 255`——旧 25 s 所保护的事实被显式判据接管。
 - 慢机器上不再静默失败：spawn / 复位失败会**大声报**并给出未就绪项，而不是让任务层对着空气跑。
 - 两个入口行为一致，"同一 PX4 在 `air_bringup` 里 12 s、在 `main` 里 25 s"的矛盾消失。
-- 每段等待都有名字（`px4_own_gate` / `px4_intruder_gate` / `air_lifecycle_gate` / `scene_spawn_gate`），
+- 每段等待都有名字（`px4_own_gate` / `px4_target_gate` / `air_lifecycle_gate` / `scene_spawn_gate`），
   日志里能直接看出卡在哪一段。
 - 启动失败与任务失败可区分：启动期是"没就绪"，任务期才是"没做到"。
 

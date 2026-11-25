@@ -52,7 +52,7 @@
   <rect x="118" y="154" width="652" height="86" rx="7" fill="#f3f7fb" stroke="#9db4cd" stroke-width="1.4"/>
   <text x="130" y="175" font-size="15" fill="#1f2933" font-weight="bold">agc_task</text>
   <text x="130" y="192" font-size="12" fill="#64758a">任务与评估 · ament_cmake</text>
-  <text x="130" y="209" font-size="12" fill="#3d4b59">状态机 · 指标 · 场景复位 · 捕获裁决</text>
+  <text x="130" y="209" font-size="12" fill="#3d4b59">状态机 · 指标 · 场景复位 · 链路中断包络</text>
   <text x="130" y="226" font-size="12" fill="#7d4f86">④ PX4 / Agent / px4_msgs / Nav2</text>
   <rect x="118" y="274" width="313" height="86" rx="7" fill="#f3f7fb" stroke="#9db4cd" stroke-width="1.4"/>
   <text x="130" y="295" font-size="15" fill="#1f2933" font-weight="bold">agc_sim</text>

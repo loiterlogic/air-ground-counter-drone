@@ -1,4 +1,4 @@
-# AGC · 空地协同反无人机仿真
+# AGC · 空地协同无人机跟踪仿真
 
 > **一句话**：同一世界、同一时钟下，**无人机**与**地面车**协同完成"发现 → 跟踪 → 抵近"任务——
 > 空中持续跟踪目标并保持安全间距，地面车自主规划接近，抵达跟踪距离后持续驻留判定成功。
@@ -31,7 +31,7 @@
 | 任务 | 确定性状态机、终态裁决、指标落盘 | `agc_task` |
 
 **默认配置**为 `yard` 上的静止目标与三实体协同。`TRACKING_SUCCESS` 表示抵近并持续跟踪（阶段 A）。
-阶段 B 的捕获（`CAPTURE_CONFIRMED`）另有终态与判据，见
+链路中断确认（`CAPTURE_CONFIRMED`）另有终态与判据，见
 [终态语义](docs/adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics)。
 
 ## 快速开始
@@ -76,7 +76,7 @@ Gazebo GUI 可开关，两种模式均启动 RViz。工作台显示当前算法�
 | `无人机搜索中` | 在找目标 |
 | `已发现目标` | 看见了 |
 | `地面车前往目标` | 正在靠近 |
-| `抵近并持续跟踪成功` | **完成**（阶段 A 跟踪，不是捕获达成） |
+| `抵近并持续跟踪成功` | **完成**（任务达成） |
 | `未能在时限内达成` | 失败，附原因码 |
 | `系统故障（非任务失败）` | 环境问题，不算任务失败 |
 
@@ -128,7 +128,7 @@ Gazebo（世界 + 车 + 目标 + 相机）
    ⇅ ros_gz 桥（话题 / set_pose 服务）
 agc_perception（odom / gt / map 适配）
    ⇅ agc_msgs（9 条消息：唯一公共接口）
-agc_task（task_manager 状态机 · run_logger 指标 · 场景复位 · 捕获裁决）
+agc_task（task_manager 状态机 · run_logger 指标 · 场景复位 · 链路中断包络）
    ⇅
 agc_air（PX4 uXRCE-DDS · LQR 跟踪） agc_ground（RL 主控 · Hybrid A* 规划 · 自研 ground_safety_filter）
    ⇊ ⇊
@@ -145,7 +145,7 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 | [`src/agc_air`](src/agc_air) | 空中链路：PX4 uXRCE-DDS、起飞 / 悬停 / 轨迹跟踪 |
 | [`src/agc_perception`](src/agc_perception) | 感知：odom / gt（含 bypass）/ map 适配节点 |
 | [`src/agc_ground`](src/agc_ground) | 地面导航与安全层：RL 主控、**自研** `ground_safety_filter`（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)） |
-| [`src/agc_task`](src/agc_task) | 任务与评估：`task_manager`、`run_logger`、场景、捕获裁决 |
+| [`src/agc_task`](src/agc_task) | 任务与评估：`task_manager`、`run_logger`、场景、链路中断包络 |
 | [`src/agc_rl`](src/agc_rl) | RL 接口（obs / action）+ 策略加载与推理节点 |
 | [`run_demo.sh`](run_demo.sh) | 一键入口：`doctor` / 演示 / `stop` / `status` / `test` / `compare` |
 | [`scripts/`](scripts/README.md#top-tools) | 长期工程工具（批量实验、证据归档、索引核对） |
@@ -182,12 +182,9 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 
 这些是**当前版本的能力边界**，不是缺陷清单—— 知道边界才能正确解读结果：
 
-1. **捕获裁决：脚本弹道预演，非真实网物理**：现行口径是「**预演弹道能命中才释放**」——
-   `capture_adjudicator` 用 `net_v0_mps` / `net_angle_deg` / `net_g` 预测网到达时刻的目标位置并判可达
-   （[ADR-0011](docs/adr/0011-capture-protocol-and-net-ballistics.md#top) (g)(h)）。
-   历史「入包络即命中」的**闭式占位口径已作废**（引用旧 `CAPTURE_NET` 数据时须标注口径）。
-   仍属**脚本化**弹道与命中判定，**不建模**网的柔性变形、风阻与真实气动 ⇒
-   `CAPTURE_CONFIRMED` 可演示，但**不代表**真实捕获网的物理可行性。
+1. **无物理载荷判定**：仓库不含任何发射、弹道或命中判定的实现；`CAPTURE_CONFIRMED` 只表示
+   链路中断已被真实 `nav_state` 持续达标确认（[ADR-0015](docs/adr/0015-link-loss-authorization-and-confirmation.md#top)）。
+   该枚举名属历史遗留，语义仅为链路中断确认。
 2. **感知为真值派生**：目标位姿来自仿真真值，**不是**从像素识别出来的
    （[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）。
    结论对"感知算法本身"不成立，只对**下游决策与控制**成立。
@@ -213,7 +210,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
      > 历史口径的“半径 17 m”是 4:3 画幅的**水平半宽**，不是保证半径；现行按正方形、各向同性表述。
      > **遮挡会让实际可见区小于该圆**：yard 有 10.55 m 高的 `admin_block`，
      > 它身后的地面在 UAV 高度不足时看不到（阴影远边 `H·d/(H−h_b)`）。
-     > 自主定高的 **K5** 判据就是为此设的（见飞行高度规范；K4 已被捕获包络占用）。
+     > 自主定高的 **K5** 判据就是为此设的（见飞行高度规范）。
    - **最小可测尺寸约 0.24 m 见方**：地面 GSD = `H/f = 5.30 cm/px`，
      物理门限 `min_obstacle_side_m=0.24` 在 14 m 高度换算成 **20 px**。
      **横截面小于它的细杆不进地图**——

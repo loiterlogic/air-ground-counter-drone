@@ -23,9 +23,9 @@ accepted（2026-11-02）
 
 ### (c) 地面平台保形换装（不改驱动内核）
 
-地面平台改为**差速轮式 UGV（Husky 级尺度）**，模型取自 Gazebo Fuel 官方模型，**保形换装**：只替换**视觉 mesh + 碰撞体**，并按新尺度回填质量 / 惯量 / 几何；**保留** `DiffDrive` 真实物理内核（不改阿克曼、不动执行口语义）。保留的不变量：`car/base_link`、`car/lidar_link` 及话题 `/agc/car_lidar`、`car/capture_net`（2 m 网面）+ `car/link_loss_monitor`、GZ `DiffDrive`、桥入 `/model/agc_car/cmd_vel`、桥出 `/agc/sim/ground_odom_raw`、`src/agc_sim/config/car.yaml` 为**唯一**参数源。
+地面平台改为**差速轮式 UGV（Husky 级尺度）**，模型取自 Gazebo Fuel 官方模型，**保形换装**：只替换**视觉 mesh + 碰撞体**，并按新尺度回填质量 / 惯量 / 几何；**保留** `DiffDrive` 真实物理内核（不改阿克曼、不动执行口语义）。保留的不变量：`car/base_link`、`car/lidar_link` 及话题 `/agc/car_lidar`、`car/link_loss_monitor`、GZ `DiffDrive`、桥入 `/model/agc_car/cmd_vel`、桥出 `/agc/sim/ground_odom_raw`、`src/agc_sim/config/car.yaml` 为**唯一**参数源。
 
-配套模型修正：2 m 捕获网面原竖在车头正前方、遮挡 `gpu_lidar`（正前方恒返回 0.50 m，安全层"看不见"障碍）→ 网面抬至 `x 0.55 / z 1.60`（网面下沿 base z 0.60 > 雷达 z 0.48），既解开遮挡又贴合目标机 ~2 m 高度。
+配套模型修正：2 m 装饰网面原竖在车头正前方、遮挡 `gpu_lidar`（正前方恒返回 0.50 m，安全层"看不见"障碍）→ 网面抬至 `x 0.55 / z 1.60`（网面下沿 base z 0.60 > 雷达 z 0.48）。
 
 ### (e) 末端失效停车：意图 / 执行分离 + 死区看门狗
 
@@ -53,6 +53,8 @@ accepted（2026-11-02）
 - `proxy_v1` 与 `gz_contact_v1` **均不与其它安全集指标直接对照**（口径 / 分母不同），写入 `metrics_comparability`。
 
 验收三段：负对照（阈值外提前停车 → `collision_count == 0`）、正例（出生位几何重叠 → 真实接触 → `collision_count >= 1` 且 `other` 含障碍名）、以及口径核查。
+
+**通道存活必须可判定**（`scripts/checks/check_contact_channel_live.py`）：世界 + 车 + 桥起来后把车 teleport 进 `yard` 的 `hut_s`，须收到一条含 `hut_s` 的 `Contacts`。理由：`contact_msgs_received == 0` 有两种成因——**真没碰撞**与**通道没起来**——产物里长得一样，不先证明通道活着，`collision_count == null` 就只能当缺测读，不能当零碰撞读。地面接触不能当正控（`ground_plane` 被排除）；复位高度未与地面齐平的年代，每次 run 都有一次「沉入场坪」接触，那是建模伪影，不是碰撞。
 
 ### (g) 空中安全屏障：联合复检 + 扫掠复检 + 显式不可行
 
@@ -104,7 +106,7 @@ accepted（2026-11-02）
   不一致。`obstacle_z_top` **整体缺省 = 顶高未知 ⇒ 门控不生效**（保守退化为无限高圆柱）；**逐项**坏值（0 / 负 / NaN / ±Inf）一律拒绝—— 缺省**不取 0**，否则所有障碍会在正常巡航
   高度下静默失效。
 - **门控只作用于静态障碍盘**：目标间距盘（`target_min_dist + target_margin`）**始终生效**，
-  否则抬高即可无限接近目标，K1 视场与捕获几何随之失效。
+  否则抬高即可无限接近目标，K1 视场几何随之失效。
 - **归因可观测**：`shield_reason` 的 `adjusted` 拆为 `adjusted_obstacle` / `adjusted_target`
   （语义不变，只消除"目标盘导致"与"避障导致"的歧义—— 两者调参方向相反）；
   `/agc/air/tracking_status` 追加 `shield_rings_obstacles` / `shield_rings_gated_off` /
@@ -133,7 +135,7 @@ accepted（2026-11-02）
 - **保持字面绝对值、新值只落 config** —— 被否：契约真源与实现长期不一致（真源说谎）。
 - **换成阿克曼整车 / 整包引入 ROS2 仿真包 / 自建 mesh** —— 均被否：形态不符、违包边界、收益低。
 - **在 `/model/agc_car/cmd_vel` 上自回环守门** —— 被否：插件会把自己的零 / 上次值当心跳，掩盖真实失源。
-- **ROS 侧守门 / 信号处理** —— 不足：验收用 `SIGKILL` 不可捕获，节点自身也可能是故障源。
+- **ROS 侧守门 / 信号处理** —— 不足：验收用 `SIGKILL` 无法拦截，节点自身也可能是故障源。
 - **直接改 `shield_infeasible_rate` 为真实接触口径** —— 被否：破坏指标可比性。
 - **仅用几何（`scan ≤ contact`）当接触真值** —— 被否：几何不产生物理接触，提前停车也会命中（正是「提前停车被误计为接触」的病灶）。
 - **顺序单遍投影 / 仅检端点 / 无解仍返回投影结果** —— 三条全被否：分别是「单遍投影」「仅检端点」「无解仍返回」的病灶。
