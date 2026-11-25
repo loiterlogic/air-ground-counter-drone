@@ -3,7 +3,7 @@ std_msgs/Header header                 # 观测时刻（传感器时间）；fra
 		int32 sec
 		uint32 nanosec
 	string frame_id
-string target_id                       # 阶段 A 为 intruder_uav
+string target_id                       # 阶段 A 为 target_uav
 string sensor_id                       # 观测通道，如 air_eo_front / air_ir_top
 geometry_msgs/PoseWithCovariance pose  # world 系；协方差对角=各轴 sigma^2
 	Pose pose

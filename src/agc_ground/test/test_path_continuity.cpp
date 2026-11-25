@@ -161,10 +161,18 @@ TEST(PathContinuity, AnchorInterpolationAndRemainingGate)
   EXPECT_NEAR(ok.anchor.x, path.front().x + (pr.s + 1.5) * std::cos(pr.pose_on_path.yaw), 1e-6);
   EXPECT_NEAR(ok.anchor.yaw, pr.pose_on_path.yaw, 1e-9);
 
-  // 剩余路径太短 → 不硬凑提前量。
+  // 提前量远超剩余 → **夹紧**到「末端 - 最小余量」，仍接受（不整次丢弃锚定）。
   const AnchorDecision too_far = selectAnchor(path, arcs, pr, 100.0, 1.0);
-  EXPECT_FALSE(too_far.ok);
-  EXPECT_EQ(too_far.reject, "remaining");
+  ASSERT_TRUE(too_far.ok) << too_far.reject;
+  EXPECT_TRUE(too_far.clamped);
+  EXPECT_NEAR(too_far.s_anchor, arcs.length - 1.0, 1e-9);
+
+  // 车已经贴近末端、夹紧后连最小提前量都不够 → 如实拒绝。
+  const PathProjection at_end = projectOntoPath(path, arcs, P(0.2, 2.9, std::atan2(3.0, -5.0)), opt);
+  ASSERT_TRUE(at_end.valid);
+  const AnchorDecision blocked = selectAnchor(path, arcs, at_end, 1.0, 1.0);
+  EXPECT_FALSE(blocked.ok);
+  EXPECT_EQ(blocked.reject, "remaining");
 }
 
 // 4. 未执行的原地旋转是硬屏障：锚点不得跨过它。
@@ -306,6 +314,55 @@ TEST(PathContinuity, Deterministic)
   ASSERT_TRUE(a.valid && b.valid);
   EXPECT_DOUBLE_EQ(a.s, b.s);
   EXPECT_DOUBLE_EQ(a.lateral_error_m, b.lateral_error_m);
+}
+
+
+// 提前量越过旧路径余量时**夹紧**到「末端 - 最小余量」，而不是整次拒绝（A1）。
+TEST(PathContinuity, AnchorClampsAheadToRemaining)
+{
+  const std::vector<Pose2D> path = straightPath(0.0, 0.0, 10.0, 0.0, 0.25);
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+  ProjectionOptions opt;
+  const PathProjection pr = projectOntoPath(path, arcs, P(6.0, 0.0, 0.0), opt);
+  ASSERT_TRUE(pr.valid);
+
+  const AnchorDecision d = selectAnchor(path, arcs, pr, 4.0, 0.5);
+  ASSERT_TRUE(d.ok) << d.reject;
+  EXPECT_TRUE(d.clamped);
+  EXPECT_NEAR(d.s_anchor, arcs.length - 0.5, 1e-9);
+  EXPECT_NEAR(d.ahead_m, d.s_anchor - pr.s, 1e-9);
+}
+
+// 提交期对齐：车在等待复核期间前进了 ds，路径按弧长**截断**，几何不变。
+TEST(PathContinuity, CommitRealignTruncatesInsteadOfMovingFirstPoint)
+{
+  const std::vector<Pose2D> path = straightPath(0.0, 0.0, 10.0, 0.0, 0.25);
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+  ProjectionOptions opt;
+
+  const auto r = alignPathToPose(path, arcs, P(3.0, 0.0, 0.0), opt, 0.25);
+  ASSERT_TRUE(r.ok) << r.reject;
+  EXPECT_NEAR(r.advance_m, 3.0, 0.05);
+  EXPECT_GT(r.poses.size(), 2u);
+  EXPECT_NEAR(r.poses.front().x, 3.0, 0.05);     // 首点 = 投影点，就在车处
+  EXPECT_NEAR(r.poses.back().x, path.back().x, 1e-6);
+  // **只切不重采样**：点距保持原折线步长（不是被重采样成 0.25 m 均匀段）。
+  // 首段长度等于「切点残余 + 一个原始步长」的实测值，且远小于 0.25 m。
+  EXPECT_GT(r.poses[1].x - r.poses[0].x, 0.0);
+  EXPECT_LT(r.poses[1].x - r.poses[0].x, 0.25 + 1e-6);
+  // 子集性质：除首点外每个点都能在原路径上找到同点。
+  size_t j = 0;
+  for (size_t i = 1; i < r.poses.size(); ++i) {
+    while (j < path.size() && std::hypot(path[j].x - r.poses[i].x, path[j].y - r.poses[i].y) > 1e-9) {
+      ++j;
+    }
+    ASSERT_LT(j, path.size()) << "点 " << i << " 不在原路径上（说明被重采样了）";
+  }
+
+  // 横向偏离超过容差 → 拒绝（不得悄悄把路径挪到车脚下）。
+  const auto off = alignPathToPose(path, arcs, P(3.0, 1.0, 0.0), opt, 0.25);
+  EXPECT_FALSE(off.ok);
+  EXPECT_EQ(off.reject, "lateral");
 }
 
 }  // namespace

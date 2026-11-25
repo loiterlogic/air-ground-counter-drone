@@ -78,6 +78,7 @@ public:
     const SearchOutput so = search.search(si);
     res.expanded_nodes = so.expanded_nodes;
     res.search_outcome = so.outcome;
+    const bool goal_was_unknown = so.goal_was_unknown;
     res.strict_search_failure = so.strict_search_failure == PlanFailure::kNone ?
       so.failure : so.strict_search_failure;
     if (so.failure != PlanFailure::kNone) {
@@ -121,25 +122,63 @@ public:
     auto raw_val = validatePath(snap, search_path);
     const double budget = p.search_time_budget_s + p.optimization_time_budget_s;
     std::string smoothing_fallback;
+    // 回退链全失败时必须留下**每个候选**的结论，否则「曲率超限」无法区分是平滑残差还是
+    // 几何真超限（原始折线的失败原因会被默认候选的 detail 覆盖掉）。
+    std::string fallback_reject;
     if (!raw_val.ok) {
       const int smaller_window = smooth_hw / 2;
+      // 最后再试**搜索回溯的原始折线**：基元曲率 <= kappa_max，若连它也超限，
+      // 那超限只会来自平滑/重采样本身（折角）——降窗与取消平滑都试过之后，
+      // 原始折线是唯一还没被判过的几何。
+      std::vector<std::pair<std::string, std::vector<Pose2D>>> alternatives;
       for (const int half_window : {smaller_window, 0}) {
-        if (elapsed(t0) >= budget) {break;}
-        auto alternative = half_window > 0 ? smooth_and_resample(half_window) : sampled;
-        auto alternative_val = validatePath(snap, alternative);
-        if (alternative_val.ok) {
-          search_path = std::move(alternative);
-          raw_val = std::move(alternative_val);
-          smoothing_fallback = half_window > 0 ? "reduced smoothing window" :
-            "validated unsmoothed search path";
+        alternatives.emplace_back(
+          half_window > 0 ? "reduced smoothing window" : "validated unsmoothed search path",
+          half_window > 0 ? smooth_and_resample(half_window) : sampled);
+      }
+      alternatives.emplace_back("raw search polyline", so.poses);
+      for (auto & cand : alternatives) {
+        if (elapsed(t0) >= budget) {
+          fallback_reject += (fallback_reject.empty() ? "" : "; ") + cand.first +
+            ": skipped (budget)";
           break;
         }
-        if (half_window == 0) {break;}
+        auto alternative_val = validatePath(snap, cand.second);
+        if (alternative_val.ok) {
+          search_path = std::move(cand.second);
+          raw_val = std::move(alternative_val);
+          smoothing_fallback = cand.first;
+          break;
+        }
+        fallback_reject += (fallback_reject.empty() ? "" : "; ") + cand.first + ": " +
+          alternative_val.detail;
+      }
+    }
+    // **未知目标的部分路径**（ADR-0048 未知目标一节）：目标还没被观测到时，
+    // 复核会在「制动视界内有未知」处失败。这条路径的已观测前缀仍是合法可执行的，
+    // 截断到越界点之前发布 —— 与 Fast-Planner「先发布已生成部分、后续平滑接上」同旨。
+    // 只对**目标未观测**且**全部失败原因就是该未知**的路径生效；其余失败照旧。
+    bool partial_truncated = false;
+    if (!raw_val.ok && raw_val.unknown_block_index > 0 && goal_was_unknown) {
+      const int cut = static_cast<int>(search_path.size()) - 1;
+      const int keep = std::min(raw_val.unknown_block_index, cut);
+      if (keep >= 2) {
+        std::vector<Pose2D> partial(search_path.begin(), search_path.begin() + keep);
+        auto partial_val = validatePath(snap, partial);
+        if (partial_val.ok) {
+          search_path = std::move(partial);
+          raw_val = std::move(partial_val);
+          smoothing_fallback = "truncated before unexplored area (partial path)";
+          partial_truncated = true;
+        }
       }
     }
     if (!raw_val.ok) {
       res.planning_time_s = elapsed(t0);
-      return fail(res, raw_val.failure, "search path failed validation: " + raw_val.detail);
+      const std::string head = "search path failed validation: " + raw_val.detail;
+      return fail(
+        res, raw_val.failure,
+        fallback_reject.empty() ? head : head + " [fallbacks rejected: " + fallback_reject + "]");
     }
 
     // ================= 阶段 D：距离场 + 弹性带优化 =================
@@ -147,7 +186,7 @@ public:
     // **outcome 必须继承搜索层的真实结论**：兜底路径是 `kDirectLink`，不是
     // `kSearchPath`。把它一律写成搜索路径会让「这条路径末端是直连 goal」这条
     // 事实不可观测（ADR-0048 (j)：outcome 如实写）。
-    PlanOutcome outcome = so.outcome;
+    PlanOutcome outcome = partial_truncated ? PlanOutcome::kBestApproach : so.outcome;
     double clearance = raw_val.clearance_min;
     std::vector<double> curvature = raw_val.curvature;
     TimeParamResult tp = raw_val.time_param;
@@ -239,6 +278,9 @@ public:
     bool ok{false};
     PlanFailure failure{PlanFailure::kValidationFailed};
     std::string detail;
+    // 「制动视界内有未知」失败时的首个越界点下标（-1 = 不适用）。调用方据此
+    // **截断到该点之前**发布部分路径，而不是整条作废（ADR-0048 未知目标一节）。
+    int unknown_block_index{-1};
     double clearance_min{std::numeric_limits<double>::infinity()};
     std::vector<double> curvature;
     TimeParamResult time_param;
@@ -320,6 +362,7 @@ public:
             p.footprint_margin, p.commit_unknown_scan_m, 1.0, true);
           if (cu >= 0.0) {
             v.failure = PlanFailure::kValidationFailed;
+            v.unknown_block_index = static_cast<int>(i);
             v.detail = "unknown within braking horizon " + fmt(cu) + " m at pose " +
               std::to_string(i);
             return v;

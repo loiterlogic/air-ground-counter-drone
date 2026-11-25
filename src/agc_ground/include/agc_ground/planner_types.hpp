@@ -409,7 +409,9 @@ struct PlannerParams
   double analytic_connect_max_dist_m{4.0};
   // 接缝航向容差（rad）。超过即判该路径无效（**不靠平滑掩盖**）。
   // 取 0.15 rad ≈ 8.6°：小于它是"可接受的跟踪误差"，大于它是构造缺陷。
-  double seam_heading_tol_rad{0.15};
+  // 接缝容差 = **离散几何上界**：桥段步长 0.1 m 与后缀首段 0.15 m 各按 κ_max 走，
+  // 切线噪声 0.1·κ_max + 0.15·κ_max = 0.25 rad。取 0.15 会把正常拼接判成缺陷。
+  double seam_heading_tol_rad{0.25};
 
   // ---- 优化（B 样条/弹性带）----
   bool optimization_enabled{true};
@@ -438,6 +440,9 @@ struct PlannerParams
   double lambda_length{0.1};
   double lambda_heading{0.5};
   double kappa_max{1.0};   // 1/m（≈ 最小转弯半径 1 m）
+  // 曲率**离散估计容差**（相对 `kappa_max` 的比例）：实测合法几何残差仅 0.11–0.29%，
+  // 默认 0.0625 是它的 20 倍余量。**不要放大** —— 1.1 以上是平滑/拼接的真实折角。
+  double curvature_tolerance_frac{0.0625};
 
   // ---- 时间参数化 ----
   double v_cap{1.5};
@@ -456,6 +461,10 @@ struct PlannerParams
   // **最大接近**兜底（ADR-0013）：严格规划失败时，返回搜索树里离 goal 最近的可通行节点。
   // 与 `direct_link_enabled` 独立：直连会硬接一段可能穿障的直线，本项只回溯真实路径。
   bool best_approach_enabled{true};
+  // **未知目标**（目标格仍是 `unknown`）时的前沿收束：最佳接近连续这么多次扩展
+  // 没有改善就停，把预算留给"尽快发布已观测区的可达部分"（ADR-0048 未知目标一节）。
+  // 取值按 5×5 基元集估算：一次扩展约推进 0.15 m，200 次 ≈ 30 m 的无改善容差。
+  int unknown_goal_stall_expansions{200};
 
   // ---- 地图签名 ----
   int signature_free_delta_cells{200};   // 已知自由格数变化超过它 → 触发重规划
@@ -474,6 +483,10 @@ inline std::string validateParams(const PlannerParams & p)
   if (p.footprint_margin < 0.0) {return "footprint_margin must be >= 0";}
   if (!(p.kappa_max > 0.0) || !std::isfinite(p.kappa_max)) {
     return "kappa_max must be positive and finite";
+  }
+  // 容差 >50% 等于把「2 倍超限」也放行，那不是离散残差而是真实转向能力不足。
+  if (!(p.curvature_tolerance_frac > 0.0) || p.curvature_tolerance_frac > 0.5) {
+    return "curvature_tolerance_frac must be in (0, 0.5]";
   }
   // **核心自洽性**：解析连接的转弯半径不得小于曲率上限允许的最小半径。
   const double min_radius = 1.0 / p.kappa_max;

@@ -3,7 +3,7 @@ std_msgs/Header header                 # 最后一次真实观测时刻；frame_
 		int32 sec
 		uint32 nanosec
 	string frame_id
-string target_id                       # 阶段 A 为 intruder_uav
+string target_id                       # 阶段 A 为 target_uav
 geometry_msgs/PoseWithCovariance pose
 	Pose pose
 		Point position

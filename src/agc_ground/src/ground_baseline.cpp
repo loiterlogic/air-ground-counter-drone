@@ -1,4 +1,4 @@
-// ground_baseline —— 离线对照基线（R8）。
+// ground_baseline —— 离线对照基线。
 // 输出 `TwistStamped`（车体系）至 `/agc/ground/cmd_vel_raw`，**SHALL NOT** 直接写唯一执行口。
 // 见 ADR-0004、ADR-0013。
 

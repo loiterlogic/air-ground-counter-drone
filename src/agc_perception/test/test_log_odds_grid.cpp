@@ -985,3 +985,92 @@ TEST(LogOddsSigma, GateThresholdScalesWithCellSize)
   EXPECT_FALSE(a.observeHitWithSupport(5, 1, 0.0)) << "0.20 > 0.125 ⇒ 细格应拒";
   EXPECT_TRUE(b.observeHitWithSupport(5, 1, 0.0)) << "0.20 < 0.25 ⇒ 粗格应过";
 }
+
+// ---------------------------------------------------------------- 实例层注入（ADR-0035 (z) 补正）
+//
+// **为什么这些用例必须有**：改造前实例层直接写 `fine[idx] = 100`，绕过
+// `occupied_now_` 迟滞与 log-odds，于是实例的生死（一帧内整批判定）直接等于
+// 整批格的出现/消失 —— 实测 `corr(Δoccupied, 实例新增) = 0.994`、
+// 单帧 `up=426 down=0` 紧接 `up=0 down=287`。
+// 现在实例只贡献"一次观测"，这几条把该语义钉死。
+
+TEST(LogOddsInstance, SingleInjectionDoesNotBecomeOccupied)
+{
+  LogOddsGrid g;
+  std::vector<int8_t> buf;
+  g.reset(8, 8, defaults());
+  g.beginFrame(1);
+  g.beginMapFrame(1);
+  g.observeInstanceHit(9);
+  // 一次观测 ≤ p_hit 的结果仍低于 occupied_threshold，且确认次数不足。
+  EXPECT_LT(g.probAt(9), defaults().occupied_threshold);
+  g.writeSnapshot(buf);
+  EXPECT_NE(buf[9], 100) << "单次实例注入不得直接变成 occupied";
+}
+
+TEST(LogOddsInstance, KeepsAccumulatingAcrossMapFrames)
+{
+  LogOddsGrid g;
+  std::vector<int8_t> buf;
+  g.reset(8, 8, defaults());
+  // 连续若干拍都有实例观测 ⇒ 应当跨过 occupied_threshold 与确认次数。
+  for (int f = 1; f <= 4; ++f) {
+    g.beginFrame(f);
+    g.beginMapFrame(f);
+    g.observeInstanceHit(9);
+    g.writeSnapshot(buf);
+  }
+  EXPECT_GE(g.probAt(9), defaults().occupied_threshold);
+  EXPECT_EQ(g.mapFrameHitsAt(9), 4) << "每次实例注入都该记一次地图帧确认";
+  EXPECT_EQ(buf[9], 100) << "多拍实例观测后应当成为 occupied";
+}
+
+TEST(LogOddsInstance, IsDeduplicatedWithinOneMapFrame)
+{
+  LogOddsGrid g;
+  std::vector<int8_t> buf;
+  g.reset(8, 8, defaults());
+  g.beginFrame(1);
+  g.beginMapFrame(1);
+  g.observeInstanceHit(9);
+  const double once = g.probAt(9);
+  g.observeInstanceHit(9);     // 同一地图帧内重复调用
+  EXPECT_DOUBLE_EQ(g.probAt(9), once) << "同一地图帧内必须幂等";
+  EXPECT_EQ(g.mapFrameHitsAt(9), 1) << "同一地图帧内只记一次确认";
+}
+
+TEST(LogOddsInstance, DisappearingInstanceDoesNotVanishImmediately)
+{
+  // **这条是本改造的直接回归判据**：实例一旦不再被观测（死亡 / 出画幅），
+  // 证据必须按既有生命周期退出，不得整批立刻消失。
+  LogOddsGrid g;
+  LogOddsParams p = defaults();
+  p.occupied_expire_frames = 3;
+  std::vector<int8_t> buf;
+  g.reset(8, 8, p);
+  for (int f = 1; f <= 4; ++f) {
+    g.beginFrame(f);
+    g.beginMapFrame(f);
+    g.observeInstanceHit(9);
+    g.writeSnapshot(buf);
+  }
+  g.writeSnapshot(buf);
+  EXPECT_EQ(buf[9], 100);
+  // 之后实例不再被观测：只推进帧号，不放任何证据。
+  for (int f = 5; f <= 7; ++f) {
+    g.beginFrame(f);
+    g.beginMapFrame(f);
+    g.markStale(f, 1);          // 空窗判定生效（stale_after=1 帧）
+    g.writeSnapshot(buf);
+    EXPECT_EQ(buf[9], 100) << "仍在 occupied_expire_frames 内，不得退出";
+  }
+  // p_decay 每拍只削弱一点（0.97 → 0.45 需数十拍），故放到足够长的时间里。
+  for (int f = 8; f <= 200; ++f) {
+    g.beginFrame(f);
+    g.beginMapFrame(f);
+    g.markStale(f, 1);
+    g.writeSnapshot(buf);
+  }
+  EXPECT_NE(buf[9], 100)
+    << "超过生命周期后必须退出 occupied（由证据衰减决定，不是布尔量整批翻）";
+}

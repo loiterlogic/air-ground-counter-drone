@@ -179,5 +179,51 @@ TEST(SelfFilter, MixedCoarseCellKeepsUnknownOrObstacle)
   }
 }
 
+// 误差带（ADR-0063 决策 2）：车体外 `margin` 内的未知格归属自车，已知障碍照样否决。
+// 病灶：0.5 m 粗格 + 0.25 m 细格下，车体边缘那格「车占一部分、环境未知一部分」，
+// 不豁免就永远清不掉，起步门每拍 `start_collision`（实测 20261125-custom-0-172227-5781）。
+TEST(SelfFilter, MarginBandClaimsUnknownButNotObstacles)
+{
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+
+  // ① margin=0：车体外未知否决（旧口径不变）。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[3] = -1;   // 粗格 1 的子格 (3,0)，车体半长 0.5037 之外
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.0);
+    EXPECT_EQ(c.count(1U), 0U) << "无误差带时车体外未知仍否决";
+  }
+
+  // ② margin=0.3536：同一格进入误差带，未知被归属自车。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[3] = -1;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.3536);
+    EXPECT_EQ(c.count(1U), 1U) << "误差带内未知应归属自车";
+    EXPECT_EQ(cells[3], -1);
+  }
+
+  // ③ 误差带内的**已知障碍**照样否决整格（安全方向不放宽）。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[3] = 100;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.3536);
+    EXPECT_EQ(c.count(1U), 0U) << "带内已知障碍必须否决";
+    EXPECT_EQ(cells[3], 100) << "真实占据绝不被改写";
+  }
+
+  // ④ 带外（差一格以上）未知仍否决：误差带不是整车体外的全向豁免。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[15] = -1;  // 粗格 3 的子格 (3,3)：距车心 (0.4,0.2) 约 0.6×0.6 → 带外
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.3536);
+    EXPECT_EQ(c.count(3U), 0U) << "误差带外未知仍否决";
+  }
+}
+
 }  // namespace
 }  // namespace agc_perception

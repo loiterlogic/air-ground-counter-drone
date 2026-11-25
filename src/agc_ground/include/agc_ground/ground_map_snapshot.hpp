@@ -94,8 +94,13 @@ private:
     const double sine = std::sin(body.yaw);
     // 细格正方形四角在车体系两轴上的最大偏移相同。
     const double corner_extent = fine_resolution * 0.5 * (std::fabs(cosine) + std::fabs(sine));
-    const double half_length = std::min(body.half_length, snapshot.half_length_m);
-    const double half_width = std::min(body.half_width, snapshot.half_width_m);
+    // 车体外误差带（ADR-0063）：与生产端 `self_filter_margin_m` 同源，取两者较小值
+    // —— 车体只认「两边都声称覆盖」的那部分，避免消费者放宽生产者的承诺。
+    // `margin_m` 缺失/非有限/为负按 0 处理（旧消息兼容 = 仅车体）。
+    const double margin =
+      (std::isfinite(snapshot.margin_m) && snapshot.margin_m > 0.0) ? snapshot.margin_m : 0.0;
+    const double half_length = std::min(body.half_length, snapshot.half_length_m) + margin;
+    const double half_width = std::min(body.half_width, snapshot.half_width_m) + margin;
     bool copied = false;
     for (size_t i = 0; i < snapshot.coarse_indices.size(); ++i) {
       const size_t index = snapshot.coarse_indices[i];
@@ -111,7 +116,7 @@ private:
         static_cast<double>(index % raw.info.width) * raw.info.resolution;
       const double coarse_y = raw.info.origin.position.y +
         static_cast<double>(index / raw.info.width) * raw.info.resolution;
-      // **车心所在粗格一律清，其余粗格要求车体完全覆盖**（ADR-0063 修订）。
+      // **车心所在粗格一律清，其余粗格要求「车体 + 误差带」完全覆盖**（ADR-0063 修订）。
       //
       // 早先要求该粗格内**每个**自车细格都完整落在车体矩形内才清空；车体压在两个
       // 粗格交界时两个粗格都「只被覆盖一部分」→ 谁都不清 → 车心旁留一格 `-1`，

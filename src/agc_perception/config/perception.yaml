@@ -15,7 +15,7 @@ gt_bypass:
     world_name: "agc_world"
     gz_topic: "/world/agc_world/dynamic_pose/info"
     out_topic_prefix: "/agc/gt/"
-    entities: ["agc_car", "intruder_uav"]
+    entities: ["agc_car", "target_uav"]
     rate_hz: 30.0
 
 ground_odom_adapter:
@@ -38,9 +38,9 @@ ground_odom_adapter:
 gt_adapter:
   ros__parameters:
     world_frame: "world"
-    target_model: "intruder_uav"
-    target_id: "intruder_uav"
-    gt_topic: "/agc/gt/intruder_uav"
+    target_model: "target_uav"
+    target_id: "target_uav"
+    gt_topic: "/agc/gt/target_uav"
     target_topic: "/agc/targets"
     target_source: "gt_adapter"      # 契约 /agc/target/source（launch 可覆写）
     rate_hz: 10.0
@@ -91,6 +91,10 @@ map_adapter:
     # 车体半长 / 半宽与 `agc_sim` 碰撞盒、安全层 footprint 同源。
     self_filter_half_length_m: 0.5037
     self_filter_half_width_m: 0.28545
+    # 车体外的量化 / 定位误差带（m，ADR-0063 决策 2）。**必须与规划器
+    # `ground.yaml` 的 `footprint_margin` 同值**：起步门按「车体 + margin」判 footprint，
+    # 证据侧少这一圈，那圈未知就永远清不掉，起步门不可满足。0 = 仅车体（旧行为）。
+    self_filter_margin_m: 0.3536
     # 位姿过旧即**不排除**：用旧位姿挖洞会挖掉真实障碍（安全方向必须 fail-closed）。
     self_filter_odom_max_age_s: 0.5
     # `dynamic_max_age_s` / `obstacles_file` 已随静态先验与动态轨集合退役（ADR-0035 (b)）：

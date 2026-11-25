@@ -93,6 +93,10 @@ if(BUILD_TESTING)
   # 全部合成小图，不启 ROS、不启仿真。
   ament_add_gtest(test_planner_algorithms test/test_planner_algorithms.cpp)
   target_include_directories(test_planner_algorithms PRIVATE include)
+  # 目标改选与到位判定：可通行原样 / 阻挡改选 / 车脚下按已到位 / 半径内不可达 / 关闭投影。
+  # 纯逻辑、合成栅格，不启 ROS。
+  ament_add_gtest(test_goal_projection test/test_goal_projection.cpp)
+  target_include_directories(test_goal_projection PRIVATE include)
   # 重规划连续锚点：投影 / 限界 / 锚点插值 / 旋转屏障 / 前缀提取 / 桥段拼接与复核。
   # 纯逻辑、合成小图，不启 ROS 就能判定（A1/A2 的离线能力）。
   ament_add_gtest(test_path_continuity test/test_path_continuity.cpp)

@@ -26,7 +26,7 @@ public:
       "gz_topic", "/world/" + world_name_ + "/dynamic_pose/info");
     out_prefix_ = declare_parameter<std::string>("out_topic_prefix", "/agc/gt/");
     entities_ = declare_parameter<std::vector<std::string>>(
-      "entities", std::vector<std::string>{"agc_car", "intruder_uav"});
+      "entities", std::vector<std::string>{"agc_car", "target_uav"});
     rate_hz_ = declare_parameter<double>("rate_hz", 30.0);
 
     for (const auto & e : entities_) {

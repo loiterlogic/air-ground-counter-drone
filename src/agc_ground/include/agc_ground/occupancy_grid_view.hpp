@@ -180,11 +180,69 @@ inline long freeCellCount(const GridView & g)
   return n;
 }
 
+// 位图工具：一格一位。用位图而不是"阻挡格索引列表"，是因为要算
+// 「本帧阻挡 ∩ 上帧已知自由」，逐格与比"两个列表求交"更快且不用排序。
+inline std::vector<uint64_t> bitSet(const std::vector<char> & flags)
+{
+  std::vector<uint64_t> bits((flags.size() + 63) / 64, 0ULL);
+  for (size_t i = 0; i < flags.size(); ++i) {
+    if (flags[i]) {bits[i >> 6] |= (1ULL << (i & 63));}
+  }
+  return bits;
+}
+
+inline std::vector<uint64_t> blockedBits(const GridView & g)
+{
+  std::vector<char> flags(static_cast<size_t>(g.width) * static_cast<size_t>(g.height), 0);
+  for (int iy = 0; iy < g.height; ++iy) {
+    for (int ix = 0; ix < g.width; ++ix) {
+      const CellBand b = cellBandAt(g, ix, iy);
+      if (b == CellBand::kInscribed || b == CellBand::kLethal) {
+        flags[static_cast<size_t>(iy) * static_cast<size_t>(g.width) +
+          static_cast<size_t>(ix)] = 1;
+      }
+    }
+  }
+  return bitSet(flags);
+}
+
+inline std::vector<uint64_t> freeBits(const GridView & g)
+{
+  std::vector<char> flags(static_cast<size_t>(g.width) * static_cast<size_t>(g.height), 0);
+  const size_t total = flags.size();
+  for (size_t i = 0; i < total; ++i) {flags[i] = (g.cells[i] == 0) ? 1 : 0;}
+  return bitSet(flags);
+}
+
+// 「本帧阻挡 ∩ 上帧已知自由」的格数。
+//
+// **为什么只有这一个方向算数**：阻挡格出现在"上帧已知自由"的位置，是"新障碍出现在
+// 路径以为空的地方" —— 那是唯一能作废已提交路径的变化。反过来，阻挡变成自由只是
+// 空间开阔，原有路径的净空只会更好，不必因此重规划。
+// 实测（`20261124-custom-0-175308-3816`，66 帧）：阻挡集对称差每帧中位 60 格、
+// Jaccard 中位 0.57（感知每帧重算 nadir 分割导致整集翻动），而**该方向**的格数
+// 中位 0、68% 的帧为 0 —— 这是把"真增障"与"整集翻动"分开的唯一可用信号。
+inline long newlyBlockedOnFree(
+  const std::vector<uint64_t> & blocked, const std::vector<uint64_t> & was_free)
+{
+  if (blocked.size() != was_free.size()) {return 0;}
+  long n = 0;
+  for (size_t i = 0; i < blocked.size(); ++i) {
+    uint64_t x = blocked[i] & was_free[i];
+    while (x) {x &= (x - 1); ++n;}   // 逐位清 1 计数
+  }
+  return n;
+}
+
 // 地图签名快照（规划器每拍比较它决定是否重规划）。
 struct MapSignature
 {
   std::string blocked_hash;
+  std::string geometry_hash;
   long free_cells{0};
+  // 差异计数用位图（形状同 `width×height`）；几何不一致时长度不同，判据直接为"变"。
+  std::vector<uint64_t> blocked_bits;
+  std::vector<uint64_t> free_bits;
 
   bool valid() const {return !blocked_hash.empty() && blocked_hash != "invalid";}
 };
@@ -194,20 +252,45 @@ inline MapSignature computeMapSignature(const GridView & g)
   MapSignature s;
   if (!gridGeometryOk(g)) {return s;}
   s.blocked_hash = blockedSignature(g);
+  // 几何单独一份哈希：换地图 / 改分辨率必须立刻重规划，与"障碍出没"分开判。
+  std::vector<int8_t> geo;
+  for (double v : {g.resolution, g.origin_x, g.origin_y,
+      static_cast<double>(g.width), static_cast<double>(g.height)})
+  {
+    uint8_t b[8];
+    std::memcpy(b, &v, sizeof(b));
+    for (size_t k = 0; k < sizeof(b); ++k) {geo.push_back(static_cast<int8_t>(b[k]));}
+  }
+  s.geometry_hash = fnv1aBytes(geo);
   s.free_cells = freeCellCount(g);
+  s.blocked_bits = blockedBits(g);
+  s.free_bits = freeBits(g);
   return s;
 }
 
-// 重规划判据：阻挡集变 **或** 已知自由面积变化超阈值。
+// 重规划判据：几何变 **或** 新增阻挡超阈值 **或** 已知自由面积变化超阈值。
+//
+// **为什么不再用阻挡集哈希相等**：哈希对"整集翻动"与"真增障"一视同仁。感知每帧
+// 重算 nadir 分割，阻挡集对称差每帧中位 60 格（Jaccard 0.57），于是每一帧都被判
+// "地图变了"，重规划从设计的 4 s 一次变成实测 0.57 s 一次 —— 锚点拼接频繁失败，
+// 车每半秒就换一条路径。改为只数**新增阻挡**（本帧阻挡 ∩ 上帧已知自由）。
 //
 // **阈值为什么必须存在**：`publish_deadband=5` 的量化 + 单帧毛刺会让自由格数抖动
 // 几十格；不设阈值就是伪触发重规划。探索步进的增量是 +1433..+2403 格，
 // 与噪声差一个数量级（见文件头）。
+//
+// `blocked_delta_cells` 默认 0：**任何**一格在已知自由处变成阻挡都立即重规划 ——
+// 那是安全方向，宁可多算一次。放宽它属于标定量，不是这里该默认给的。
 inline bool signatureChanged(
-  const MapSignature & a, const MapSignature & b, int free_delta_cells)
+  const MapSignature & a, const MapSignature & b, int free_delta_cells,
+  int blocked_delta_cells = 0)
 {
   if (!a.valid() || !b.valid()) {return true;}
-  if (a.blocked_hash != b.blocked_hash) {return true;}
+  if (!a.geometry_hash.empty() && a.geometry_hash != b.geometry_hash) {return true;}
+  const long fresh = newlyBlockedOnFree(b.blocked_bits, a.free_bits);
+  if (fresh > static_cast<long>(blocked_delta_cells < 0 ? 0 : blocked_delta_cells)) {
+    return true;
+  }
   const long delta = std::labs(b.free_cells - a.free_cells);
   return delta > static_cast<long>(free_delta_cells < 0 ? 0 : free_delta_cells);
 }

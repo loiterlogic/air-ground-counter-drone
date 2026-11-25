@@ -77,7 +77,7 @@ def _nodes(context, *args, **kwargs):
     common = [params_file, {'use_sim_time': use_sim_time}]
 
     actions = [
-        # R2：传感器系静态 TF（costmap / RL 策略需将扫描变换到 base_frame；安全层不用 scan）
+        # 传感器系静态 TF（costmap / RL 策略需将扫描变换到 base_frame；安全层不用 scan）
         Node(
             package='tf2_ros', executable='static_transform_publisher',
             name='car_lidar_tf',
@@ -128,7 +128,7 @@ def _nodes(context, *args, **kwargs):
     ))
 
     if command_source == 'baseline':
-        # R8：离线对照基线；自持内建 costmap（参数取 costmap.yaml 的 `costmap:` 段）
+        # 离线对照基线；自持内建 costmap（参数取 costmap.yaml 的 `costmap:` 段）
         actions.append(Node(
             package='agc_ground', executable='ground_baseline',
             name='ground_baseline',
@@ -176,7 +176,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument(
             'command_source', default_value='rl',
-            description='命令源（互斥）：rl（RL 主控，ADR-0004）| baseline（离线对照基线，R8）'
+            description='命令源（互斥）：rl（RL 主控，ADR-0004）| baseline（离线对照基线）'
                         '（train / rl_high 已于 2026-11-04 随研究结档清退，'
                         '见 docs/conventions/路线分支治理.md 5.3）'),
         # 清退：`shield` 开关已删除——安全层恒定启用。

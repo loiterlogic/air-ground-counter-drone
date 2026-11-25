@@ -9,6 +9,8 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <set>
+#include <utility>
 #include <cstdint>
 #include <cstring>
 #include <sstream>
@@ -162,6 +164,11 @@ public:
     // 车体半长 / 半宽（与 `agc_sim` 碰撞盒、安全层 footprint 同源）。
     self_filter_half_length_m_ = declare_parameter<double>("self_filter_half_length_m", 0.5037);
     self_filter_half_width_m_ = declare_parameter<double>("self_filter_half_width_m", 0.28545);
+    // 车体外的量化 / 定位误差带（ADR-0063 决策 2）。与规划器 `footprint_margin` 同源：
+    // 起步门按 `车体 + margin` 判 footprint，证据侧必须覆盖同一圈，否则那一圈未知
+    // 永远清不掉，起步门不可满足（实测 20261125-custom-0-172227-5781：81 次
+    // `start_evidence_missing`、0 次搜索、路程 0 m）。
+    self_filter_margin_m_ = declare_parameter<double>("self_filter_margin_m", 0.3536);
     // 位姿最大允许年龄（s）：超过即**不排除**（宁可把车当障碍，也不能用旧位姿挖错地方）。
     self_filter_odom_max_age_s_ = declare_parameter<double>(
       "self_filter_odom_max_age_s", 0.5);
@@ -533,6 +540,7 @@ private:
     // 注意 `last_odom_dt_s_` 是"足迹帧时刻到最近 odom 样本的插值残差"，不是
     // 标签↔深度错位本身 —— 后者已在投影端按位移补偿掉，这里剩下的是**残余**错位。
     const bool frame_uncertain = misalign_m >= 0.5 * fres;
+    if (frame_uncertain) {++uncertain_frames_;}
 
 
     agc_perception::Vec3 cam_origin;
@@ -892,7 +900,8 @@ private:
     const double age = (stamp - self_stamp_).seconds();
     if (!(age >= 0.0 && age <= self_filter_odom_max_age_s_)) {return;}
     // 有新鲜的相机自车观测就按观测格标记；没有则退化为「车体覆盖的细格」
-    // （车已在那 = 该格自由，ADR-0063 修订）。车体之外的细格两种口径都要求自由观测。
+    // （车已在那 = 该格自由，ADR-0063 修订）。车体外 `self_filter_margin_m_` 的误差带内
+    // 未知格归属自车（量化 + 定位歧义），带内已知障碍照样否决；带外仍要求自由观测。
     const bool have_observation = !self_observed_cells_.empty() &&
       self_observation_stamp_.nanoseconds() > 0 &&
       (stamp - self_observation_stamp_).seconds() <= self_filter_odom_max_age_s_;
@@ -901,12 +910,14 @@ private:
       fine, perception_geo_,
       have_observation ? self_observed_cells_ : no_observation,
       self_x_, self_y_, self_yaw_,
-      self_filter_half_length_m_, self_filter_half_width_m_, have_observation);
+      self_filter_half_length_m_, self_filter_half_width_m_, have_observation,
+      self_filter_margin_m_);
     ground_snapshot_.odom_stamp = self_stamp_;
     ground_snapshot_.observation_stamp =
       have_observation ? self_observation_stamp_ : self_stamp_;
     ground_snapshot_.half_length_m = self_filter_half_length_m_;
     ground_snapshot_.half_width_m = self_filter_half_width_m_;
+    ground_snapshot_.margin_m = self_filter_margin_m_;
     ground_snapshot_.fine_factor = static_cast<uint8_t>(perception_geo_.factor);
     for (const auto & [index, mask] : candidates) {
       ground_snapshot_.coarse_indices.push_back(index);
@@ -1424,12 +1435,30 @@ private:
     ground_snapshot_.coarse_indices.clear();
     ground_snapshot_.self_masks.clear();
     std::vector<int8_t> data;
+    // 本拍的来源拆分（诊断）：log-odds 自身 / 实例并集新增 / 并集后合计。
+    long occ_logodds = -1;
+    long inst_added = 0;
+    long occ_union = -1;
     if (!accum_.empty() && perception_geo_.valid()) {
       // **地图帧推进**（ADR-0035 补正）：`min_hits_for_occupied` 的计数单位是地图帧，
       // 不是感知帧。这里（`rebuild` = 发布拍）与 `occupied_now_` 是同一个时钟，
       // 确认门槛的语义因此与对外 `/agc/map` 一致（2 Hz 下的"K 帧"真的是 K 次发布）。
       accum_.beginMapFrame(++map_frame_idx_);
       auto & fine = evidence_msg_.data;
+      // ---- 实例层：**注入观测，不直写 100**（ADR-0035 (z) 补正）----
+      //
+      // 逐点累积能跨帧合并（画幅切碎的大建筑天然长回去），但拿不到"这些点属于
+      // 同一个障碍"；实例层补的正是后者 —— 这层存在的理由不变。
+      // 变的只是**表达方式**：实例只贡献"一次观测"，
+      // 进/出 occupied 都走 log-odds 与迟滞。见 `LogOddsGrid::observeInstanceHit`。
+      // 顺序不能反：先写 100 再快照等于又回到直写（快照会把 instance 的 100 原样带出，
+      // 且 `occupied_now_` 迟滞被绕过）。
+      long inst_added_n = 0;
+      if (instances_enabled_) {
+        stampConfirmedInstances();
+        inst_added_n = static_cast<long>(instance_cells_.size());
+        for (size_t idx : instance_cells_) {accum_.observeInstanceHit(idx);}
+      }
       accum_.writeSnapshot(fine);
       // **发布值量化（deadband）**（用户裁定）：中间概率按 `publish_deadband`
       // 的步长量化后再比较/发布。否则任一格从 48 变 47 就让整图"变化"并重新发布。
@@ -1448,18 +1477,30 @@ private:
         v = static_cast<int8_t>(((v + step / 2) / step) * step);
         v = static_cast<int8_t>(std::min(99, std::max(1, static_cast<int>(v))));
       }
-      // ---- 实例层并入证据层（ADR-0035）：并集，不是替换 ----
-      //
-      // 逐点累积能跨帧合并（画幅切碎的大建筑天然长回去），但拿不到"这些点属于
-      // 同一个障碍"；实例层补的正是后者。取并集让两边各补对方缺的那一半。
-      // 实例格直接写 100：它们**已过 `confirmed` 门槛**（至少被观测到 N 帧），
-      // 与逐点证据的 `occupied_threshold` 是同一"已确认"语义。
-      if (instances_enabled_) {
-        stampConfirmedInstances();
-        for (size_t idx : instance_cells_) {
-          if (idx < fine.size()) {fine[idx] = 100;}
+      const long occ_logodds_n = static_cast<long>(std::count(
+        fine.begin(), fine.end(), static_cast<int8_t>(100)));
+      // **逐格翻转归因**（诊断）：与上一拍纯 log-odds 快照逐格比，拿出
+      // "本拍新跨门限"与"本拍掉出门限"的格集合，报它们的空间形态。
+      // 整批翻转是**局部连通区域**（画幅边缘带 / 某个实例）还是**散落全图**，
+      // 这一条就能定死；只看总数时两种情况无法区分。
+      if (diag_prev_fine_.size() == fine.size()) {
+        diag_add_cells_.clear();
+        diag_rm_cells_.clear();
+        for (size_t i = 0; i < fine.size(); ++i) {
+          const bool now_occ = fine[i] == 100;
+          const bool was_occ = diag_prev_fine_[i] == 100;
+          if (now_occ && !was_occ) {diag_add_cells_.push_back(i);}
+          else if (!now_occ && was_occ) {diag_rm_cells_.push_back(i);}
         }
       }
+      diag_prev_fine_ = fine;
+      const int fw = perception_geo_.fine_width;
+      diag_add_blocks_ = touchedBlocks(diag_add_cells_, fw, &diag_add_span_i_, &diag_add_span_j_);
+      diag_rm_blocks_ = touchedBlocks(diag_rm_cells_, fw, &diag_rm_span_i_, &diag_rm_span_j_);
+      occ_logodds = occ_logodds_n;
+      inst_added = inst_added_n;
+      // 并集后 == 快照本身：实例已经通过证据层进入，不再有"额外写入"的 100。
+      occ_union = occ_logodds_n;
       if (ground_map_pub_) {ground_base_fine_ = fine;}
       updateSelfOcclusion(fine);
       // **派生规划层**（ADR-0035）：max-pool + 保守四态合并，尺寸回到 0.5 m。
@@ -1552,6 +1593,19 @@ private:
     const long occ_prev = last_logged_occupied_;
     const long d_up = (occ_prev >= 0) ? std::max(0L, occ_now - occ_prev) : 0;
     const long d_down = (occ_prev >= 0) ? std::max(0L, occ_prev - occ_now) : 0;
+    // **来源拆分**（诊断）：同一个 up/down 里，"log-odds 自己跨门限"与"实例层写入"
+    // 是两种完全不同的机制，后者是**整批**出现的（已确认实例一次性栅格化），
+    // 与个体格在门限附近游走的形态完全不同。合成一个数就无法判定该修哪一层。
+    const long lo_prev = last_logged_occ_logodds_;
+    const long lo_up = (lo_prev >= 0 && occ_logodds >= 0)
+      ? std::max(0L, occ_logodds - lo_prev) : 0;
+    const long lo_down = (lo_prev >= 0 && occ_logodds >= 0)
+      ? std::max(0L, lo_prev - occ_logodds) : 0;
+    const long inst_prev = last_logged_inst_added_;
+    const long inst_up = (inst_prev >= 0 && inst_added >= 0)
+      ? std::max(0L, inst_added - inst_prev) : 0;
+    const long inst_down = (inst_prev >= 0 && inst_added >= 0)
+      ? std::max(0L, inst_prev - inst_added) : 0;
     const double carve_ratio = (footprint_hits_ > 0)
       ? static_cast<double>(carve_cells_) / static_cast<double>(footprint_hits_) : 0.0;
     RCLCPP_INFO(get_logger(),
@@ -1561,7 +1615,10 @@ private:
       " rays[hit=%ld edge=%ld shadow_skip=%ld] cam_h=%.2f fp=%.1fx%.1f"
       " | 同步 dt_odom=%.3fs 缺位姿帧=%ld 可信半径=%.1fm"
       " | 拒点=%ld 弱支持格=%ld 跳过hit帧=%ld 画幅异常帧=%ld 证据帧=%ld"
-      " | 自车越界点=%ld 协方差帧=%ld σ拒格=%ld",
+      " | 自车越界点=%ld 协方差帧=%ld σ拒格=%ld"
+      " | 来源 lo=%ld(up=%ld down=%ld) inst=%ld(up=%ld down=%ld) 实例 跟踪=%ld 确认=%ld"
+      " 不确定帧=%ld 错位=%.3fm"
+      " | 形态 add[blk=%zu span=%dx%d] rm[blk=%zu span=%dx%d]",
       grid_.width, grid_.height, grid_.resolution, grid_.occupied,
       static_cast<unsigned long long>(update_seq_), grid_.hash.c_str(),
       obstacle_source_.c_str(),
@@ -1571,9 +1628,44 @@ private:
       last_fp_half_x_, last_fp_half_y_, last_odom_dt_s_, odom_missing_frames_,
       last_trusted_r_, hit_rejected_, hit_weak_cells_, hit_skipped_frames_,
       implausible_fp_frames_, evidence_frames_,
-      self_rejected_, frames_with_cov_, sigma_rejected_cells_);
+      self_rejected_, frames_with_cov_, sigma_rejected_cells_,
+      occ_logodds, lo_up, lo_down, inst_added, inst_up, inst_down,
+      instance_tracked_, instance_confirmed_,
+      uncertain_frames_, last_misalign_m_,
+      diag_add_blocks_, diag_add_span_i_, diag_add_span_j_,
+      diag_rm_blocks_, diag_rm_span_i_, diag_rm_span_j_);
     last_logged_occupied_ = occ_now;
+    last_logged_occ_logodds_ = occ_logodds;
+    last_logged_inst_added_ = inst_added;
     return true;
+  }
+
+  // **翻转形态**（诊断）：一批翻转格占据多少个独立的 5×5 粗块，以及外接框跨度（格）。
+  //
+  // 为什么需要：`up=426 down=0` 这个数本身有两种完全不同的成因 ——
+  //   * 整批落在**一个连通局部**（画幅边缘带、某个已确认实例）⇒ 块数少、外接框小；
+  //   * **散落全图**的格同时跨门限（门限附近随机游走同步化）⇒ 块数 ≈ 格数。
+  // 只看总数时两者无法区分，而修法完全相反（前者调几何/实例层，后者调概率门限）。
+  static size_t touchedBlocks(
+    const std::vector<size_t> & cells, int width, int * span_i, int * span_j)
+  {
+    if (span_i != nullptr) {*span_i = 0;}
+    if (span_j != nullptr) {*span_j = 0;}
+    if (cells.empty() || width <= 0) {return 0;}
+    constexpr int kBlock = 5;   // 5 格 = 1.25 m @0.25 m 证据层
+    std::set<std::pair<int, int>> blocks;
+    int i0 = std::numeric_limits<int>::max(), i1 = -1;
+    int j0 = std::numeric_limits<int>::max(), j1 = -1;
+    for (size_t idx : cells) {
+      const int i = static_cast<int>(idx % static_cast<size_t>(width));
+      const int j = static_cast<int>(idx / static_cast<size_t>(width));
+      blocks.emplace(i / kBlock, j / kBlock);
+      i0 = std::min(i0, i); i1 = std::max(i1, i);
+      j0 = std::min(j0, j); j1 = std::max(j1, j);
+    }
+    if (span_i != nullptr) {*span_i = i1 - i0 + 1;}
+    if (span_j != nullptr) {*span_j = j1 - j0 + 1;}
+    return blocks.size();
   }
 
   // 内容身份 hash：把**几何元数据与源版本**与 data 字节一并折叠（**不只** data 字节串）。
@@ -1827,6 +1919,7 @@ private:
   long unchanged_rebuilds_{0};              // 无实质变化的重建次数（诊断）
   long decay_skipped_frames_{0};            // 画幅不可用而跳过衰减的帧数（诊断）
   long hit_skipped_frames_{0};              // 无位姿/姿态异常而跳过 hit 的帧数（诊断）
+  long uncertain_frames_{0};                // frame_uncertain（整帧不给正证据）的帧数（诊断）
   long implausible_fp_frames_{0};           // 画幅不合理（大前倾/退化）的帧数（诊断）
   long hit_rejected_{0};                    // 被可信半径拒掉的足迹点数（诊断）
   long published_changes_{0};               // 实际发布次数（诊断）
@@ -1856,6 +1949,15 @@ private:
   long last_rays_edge_{0};
   long last_shadow_skipped_{0};
   long last_logged_occupied_{-1};   // 上一次日志时的 occupied（算 up/down）
+  // 来源拆分（诊断）：上一次日志时"纯 log-odds"与"实例并集新增"两个 occupied 分量。
+  // -1 = 尚未记录（首帧不给差值，否则会报一个假的整图 up）。
+  long last_logged_occ_logodds_{-1};
+  long last_logged_inst_added_{-1};
+  // 上一拍的**纯 log-odds 快照**（逐格翻转归因用；不含实例并集）。
+  std::vector<int8_t> diag_prev_fine_;
+  std::vector<size_t> diag_add_cells_, diag_rm_cells_;
+  size_t diag_add_blocks_{0}, diag_rm_blocks_{0};
+  int diag_add_span_i_{0}, diag_add_span_j_{0}, diag_rm_span_i_{0}, diag_rm_span_j_{0};
   // 观测空窗衰减
   double stale_after_s_{3.0};
   // occupied 生命周期（ADR-0035）：超过该时长没有正向 hit ⇒ 削弱并退出 occupied
@@ -1892,6 +1994,7 @@ private:
   std::string self_filter_odom_topic_;
   double self_filter_half_length_m_{0.5037};
   double self_filter_half_width_m_{0.28545};
+  double self_filter_margin_m_{0.3536};
   double self_filter_odom_max_age_s_{0.5};
   double self_x_{0.0}, self_y_{0.0}, self_yaw_{0.0};
   bool have_self_{false};

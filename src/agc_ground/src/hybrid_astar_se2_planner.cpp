@@ -22,6 +22,7 @@
 #include "std_msgs/msg/string.hpp"
 #include "agc_msgs/msg/agc_task_state.hpp"
 
+#include "agc_ground/goal_projection.hpp"
 #include "agc_ground/ground_map_snapshot.hpp"
 #include "agc_ground/path_continuity.hpp"
 #include "agc_ground/planner_engine.hpp"
@@ -79,6 +80,10 @@ public:
     replan_displacement_m_ = declare_parameter<double>("replan_displacement_m", 1.0);
     max_path_age_s_ = declare_parameter<double>("max_path_age_s", 9.0);
     signature_free_delta_cells_ = declare_parameter<int>("signature_free_delta_cells", 200);
+    // 「新增阻挡」的死区（格）。默认 0 = 已知自由处一旦出现阻挡立即重规划（安全方向）；
+    // 放宽它是标定量。原口径「阻挡集哈希不等」会被整集翻动每帧触发（ADR-0013/0048）。
+    signature_blocked_delta_cells_ =
+      declare_parameter<int>("signature_blocked_delta_cells", 0);
     // 端到端**硬预算**（单调墙钟）：快照、地图预处理、搜索、优化、锚点回退与提交复核
     // 共用同一个 deadline。内部 `search_time_budget_s` / `optimization_time_budget_s`
     // 只是这段预算的**分配**，不是各自的独立上限。
@@ -107,6 +112,10 @@ public:
     // 车永远不动（实测 224 s 只走了 8.8 m，终态 TIMEOUT）。
     // 投影把 goal 挪到最近的**可通行**点，语义是「到目标附近」而不是「到目标正下方」。
     goal_projection_max_m_ = declare_parameter<double>("goal_projection_max_m", 3.0);
+    params_.curvature_tolerance_frac = declare_parameter<double>(
+      "curvature_tolerance_frac", params_.curvature_tolerance_frac);
+    commit_pose_heading_tol_rad_ = declare_parameter<double>(
+      "commit_pose_heading_tol_rad", commit_pose_heading_tol_rad_);
 
     // ---- 重规划连续锚点（A 节；默认开启，置 false 即退回逐次当前位姿重算）----
     // 取「旧路径投影点 + 提前量」为后缀起点，桥段 + 后缀合成一条完整路径才发布。
@@ -222,6 +231,8 @@ public:
     // 最大接近兜底（ADR-0013）：严格规划失败时返回搜索树里离 goal 最近的可通行节点。
     params_.best_approach_enabled = declare_parameter<bool>(
       "best_approach_enabled", params_.best_approach_enabled);
+    params_.unknown_goal_stall_expansions = static_cast<int>(declare_parameter<int>(
+      "unknown_goal_stall_expansions", params_.unknown_goal_stall_expansions));
     params_.resample_spacing_m = declare_parameter<double>(
       "resample_spacing_m", params_.resample_spacing_m);
     params_.signature_free_delta_cells = signature_free_delta_cells_;
@@ -419,64 +430,50 @@ private:
            std::max(0.0, car_speed_) * std::max(0.0, elapsed_s + tick);
   }
 
-  // 把 goal 投影到最近的**可通行**位姿（ADR-0013）。
-  //
-  // 为什么需要：`goal_follow_target=true` 时 goal 是目标机 XY，而目标机在 12 m 高空
-  // 飞越障碍区。地面规划器看到 goal 落在障碍 footprint 里就返回 `kGoalCollision`，
-  // 每拍失败、车零速（实测 224 s 只走 8.8 m → TIMEOUT）。语义上「跟到目标附近」
-  // 就够了，不需要「到目标正下方」。
-  //
-  // 做法：以 goal 为圆心按**环形**递增半径取样（每圈 32 个方向，半径步长 = 1 格），
-  // 取第一个 `footprintCollides == false` 的点。环采样保证「最近」在栅格分辨率内成立，
-  // 且比逐格扫描便宜（最坏 3 m / 0.5 m = 6 圈 × 32 = 192 次判定）。
-  // 半径上限 `goal_projection_max_m_`：超限说明目标周围 3 m 内都不可达，
-  // 那是**真不可达**，必须如实失败（不得无限外扩到任意远处）。
-  planner::Pose2D projectGoalToPassable(double gx, double gy) const
+  // 把 goal 改选到最近的**可通行且离自车足够远**的位姿（ADR-0048 的目标改选一节）。
+  // 几何判定在 `planner::projectGoalToPassable`（goal_projection.hpp，无 ROS 依赖）：
+  // 车脚下唯一候选如实报 `at_car`，由 `tick` 按「已到位」发布退化路径。
+  // **粘滞**（ADR-0048 的目标改选一节）：改选点一旦被采用就在后续拍沿用，
+  // 除非它变得不可通行 / 超出投影半径 / 进了到位容差。没有这一层，同一原始 goal
+  // 会随每 0.5 s 的栅格重建给出不同替代点，下游看到的是一个**每拍漂移的目标**。
+  planner::GoalProjection projectGoal(const planner::GridView & grid)
   {
-    planner::Pose2D goal;
-    goal.x = gx;
-    goal.y = gy;
-    goal.yaw = 0.0;
-    if (!(goal_projection_max_m_ > 0.0)) {return goal;}   // 0 = 关闭投影
-    const planner::GridView g = gridView();
-    if (!planner::gridGeometryOk(g)) {return goal;}
-
-    // goal 本身可通行 → 原样返回（绝大多数场景走这条，逐值不变）。
-    if (!planner::footprintCollides(
-        g, goal, params_.footprint_half_length, params_.footprint_half_width,
-        params_.footprint_margin))
-    {
-      return goal;
+    planner::Pose2D raw;
+    raw.x = goal_x_;
+    raw.y = goal_y_;
+    planner::Pose2D car;
+    car.x = car_x_;
+    car.y = car_y_;
+    car.yaw = car_yaw_;
+    const auto proj = planner::projectGoalToPassable(
+      grid, raw, car, params_, goal_projection_max_m_, goal_tol_m_,
+      have_projected_goal_ ? &projected_goal_ : nullptr);
+    // 记录/清空粘滞状态：只有"确实改选且可用"的位姿才值得记住。
+    if (proj.ok && proj.projected && !proj.at_car) {
+      projected_goal_ = proj.pose;
+      have_projected_goal_ = true;
+    } else {
+      have_projected_goal_ = false;
     }
-
-    const double step = std::max(g.resolution, 1e-3);
-    const int kDirs = 32;
-    for (double r = step; r <= goal_projection_max_m_ + 1e-9; r += step) {
-      for (int k = 0; k < kDirs; ++k) {
-        const double a = 2.0 * M_PI * static_cast<double>(k) / kDirs;
-        planner::Pose2D cand;
-        cand.x = gx + r * std::cos(a);
-        cand.y = gy + r * std::sin(a);
-        // 朝向取「从候选点指向原 goal」——到点后车头对着目标，与 standoff 语义一致。
-        cand.yaw = std::atan2(gy - cand.y, gx - cand.x);
-        if (!planner::footprintCollides(
-            g, cand, params_.footprint_half_length, params_.footprint_half_width,
-            params_.footprint_margin))
-        {
-          RCLCPP_WARN_THROTTLE(
-            get_logger(), *get_clock(), 5000,
-            "goal 落在阻挡区（%.2f,%.2f）→ 投影到最近可通行点（%.2f,%.2f），偏移 %.2f m",
-            gx, gy, cand.x, cand.y, r);
-          return cand;
-        }
-      }
+    if (proj.ok && proj.projected && proj.at_car) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "goal 落在阻挡区（%.2f,%.2f）→ 唯一可通行点（%.2f,%.2f）就在自车 %.2f m 内 → 按已到位处理",
+        raw.x, raw.y, proj.pose.x, proj.pose.y,
+        std::hypot(proj.pose.x - car.x, proj.pose.y - car.y));
+    } else if (proj.ok && proj.projected) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "goal 落在阻挡区（%.2f,%.2f）→ 投影到最近可通行点（%.2f,%.2f），偏移 %.2f m",
+        raw.x, raw.y, proj.pose.x, proj.pose.y, proj.offset_m);
+    } else if (!proj.ok) {
+      // 半径内无可通行点：**不**外扩，交回原 goal 让规划器如实报 kGoalCollision。
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "goal（%.2f,%.2f）周围 %.1f m 内无可通行点 → 不投影，规划将如实失败",
+        raw.x, raw.y, goal_projection_max_m_);
     }
-    // 半径内无可通行点：**不**外扩，交回原 goal 让规划器如实报 kGoalCollision。
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 5000,
-      "goal（%.2f,%.2f）周围 %.1f m 内无可通行点 → 不投影，规划将如实失败",
-      gx, gy, goal_projection_max_m_);
-    return goal;
+    return proj;
   }
 
   bool needReplan(double now_s)
@@ -517,7 +514,8 @@ private:
     }
     const planner::MapSignature sig = planner::computeMapSignature(gridView());
     if (planner::signatureChanged(
-        sig, planned_signature_, signature_free_delta_cells_))
+        sig, planned_signature_, signature_free_delta_cells_,
+        signature_blocked_delta_cells_))
     {
       // 双判据：阻挡集变 **或** 已知自由面积变（后者感知探索推进）。
       replan_reason_ = (sig.blocked_hash != planned_signature_.blocked_hash) ?
@@ -760,18 +758,34 @@ private:
       }
       verify.params = params_;
       verify.start_speed = car_speed_;
-      result.poses.front() = {body.x, body.y, body.yaw};
-      result.poses = planner::removeDuplicates(result.poses);
-      planner::KinodynamicSearch::normalizeTerminalHeading(&result.poses);
-      auto valid = planner::HybridAstarSe2Planner::validatePath(verify, result.poses);
-      if (!valid.ok) {
+      // **截断到车当前位置**，而不是把首点挪到新车位（后者会让首段与第二点错位，
+      // 实测曲率 4.2 /m → 整次规划作废）。车已走过的前缀不再进入发布路径。
+      planner::Pose2D car_pose;
+      car_pose.x = body.x;
+      car_pose.y = body.y;
+      car_pose.yaw = body.yaw;
+      const auto arcs_now = planner::buildArcLengthTable(result.poses);
+      planner::ProjectionOptions popt;
+      popt.max_lateral_error_m = params_.footprint_margin;
+      popt.max_heading_error_rad = commit_pose_heading_tol_rad_;
+      const auto realigned = planner::alignPathToPose(
+        result.poses, arcs_now, car_pose, popt, params_.resample_spacing_m);
+      if (!realigned.ok) {
         result.success = false;
-        result.failure = valid.failure;
-        result.detail = "fresh snapshot revalidation: " + valid.detail;
+        result.failure = planner::PlanFailure::kValidationFailed;
+        result.detail = "pose moved off the planned path (" + realigned.reject + ")";
       } else {
-        applyPathValidation(result, std::move(valid));
-        result.map_signature = planner::blockedSignature(verify.grid);
-        result.detail = "committed after fresh self occlusion revalidation";
+        result.poses = realigned.poses;
+        auto valid = planner::HybridAstarSe2Planner::validatePath(verify, result.poses);
+        if (!valid.ok) {
+          result.success = false;
+          result.failure = valid.failure;
+          result.detail = "fresh snapshot revalidation: " + valid.detail;
+        } else {
+          applyPathValidation(result, std::move(valid));
+          result.map_signature = planner::blockedSignature(verify.grid);
+          result.detail = "committed after fresh self occlusion revalidation";
+        }
       }
       commit_stamp = now();
       if (result.success && (elapsed() >= plan_budget_s_ || (used_self_occlusion &&
@@ -896,24 +910,27 @@ private:
     }
 
     // ---- 已到位：发布退化但合法的 2 点同点路径 ----
+    const auto commit_arrival = [&](const std::string & reason) {
+        anchor_mode_ = "skipped";
+        anchor_reject_ = reason;
+        const rclcpp::Time commit_stamp = now();
+        publishDegeneratePath(commit_stamp);
+        planned_goal_x_ = goal_x_;
+        planned_goal_y_ = goal_y_;
+        planned_car_x_ = car_x_;
+        planned_car_y_ = car_y_;
+        planned_signature_ = planner::computeMapSignature(gridView());
+        clearCommittedPath();          // 退化路径没有可复用前缀
+        have_plan_ = true;
+        last_commit_s_ = commit_stamp.seconds();
+        last_attempt_s_ = request_stamp;
+        last_attempt_ok_ = true;
+        last_plan_wall_ms_ = 0.0;
+        publishStatus(nullptr, reason);
+      };
     const double dist_to_goal = std::hypot(goal_x_ - car_x_, goal_y_ - car_y_);
     if (dist_to_goal <= goal_tol_m_) {
-      anchor_mode_ = "skipped";
-      anchor_reject_ = "arrived";
-      const rclcpp::Time commit_stamp = now();
-      publishDegeneratePath(commit_stamp);
-      planned_goal_x_ = goal_x_;
-      planned_goal_y_ = goal_y_;
-      planned_car_x_ = car_x_;
-      planned_car_y_ = car_y_;
-      planned_signature_ = planner::computeMapSignature(gridView());
-      clearCommittedPath();          // 退化路径没有可复用前缀
-      have_plan_ = true;
-      last_commit_s_ = commit_stamp.seconds();
-      last_attempt_s_ = request_stamp;
-      last_attempt_ok_ = true;
-      last_plan_wall_ms_ = 0.0;
-      publishStatus(nullptr, "arrived");
+      commit_arrival("arrived");
       return;
     }
 
@@ -934,10 +951,17 @@ private:
     // goal 投影：目标机在高空飞越障碍，其正下方未必可通行。
     // 这里把 goal 挪到最近的**可通行**格（半径 goal_projection_max_m_ 内），
     // 使「跟随目标」在地面语义上成立（ADR-0013）。
-    const planner::Pose2D projected = projectGoalToPassable(goal_x_, goal_y_);
-    snap.goal.x = projected.x;
-    snap.goal.y = projected.y;
-    snap.goal.yaw = 0.0;   // goal 的 orientation 恒为 w=1.0（未填），不使用它
+    const planner::GoalProjection projection = projectGoal(snap.grid);
+    if (projection.ok && projection.at_car) {
+      // 原 goal 不可通行，唯一可通行点就在车脚下：再算必然是一条失败短路径。
+      commit_arrival("arrived_projected");
+      return;
+    }
+    snap.goal.x = projection.pose.x;
+    snap.goal.y = projection.pose.y;
+    // 用投影给出的**到达航向**（与搜索收尾同式）。置 0 会造出"未填"的正东占位，
+    // 让搜索按一个不存在的约束去判 footprint —— 见 goal_projection.hpp 的 travelYaw。
+    snap.goal.yaw = projection.pose.yaw;
     snap.goal_valid = have_goal_info_ ? goal_info_valid_ : true;
     snap.authorized = authorized();
     snap.params = params_;
@@ -1100,6 +1124,9 @@ private:
         const auto body = groundFootprint();
         last_attempt_retryable_ = planner::gridGeometryOk(grid) &&
           !startBlockedByKnownRisk(grid, body);
+      } else if (result.detail.rfind("pose moved off the planned path", 0) == 0) {
+        // 不是路径不可行，而是起点已过期：下一拍就该按新位姿重算。
+        last_attempt_retryable_ = true;
       } else if (result.failure == planner::PlanFailure::kGoalNotFree) {
         const auto grid = gridView();
         last_attempt_retryable_ = planner::gridGeometryOk(grid) &&
@@ -1313,6 +1340,7 @@ private:
   bool require_task_auth_{true};
   double replan_period_s_{4.0}, replan_displacement_m_{1.0}, max_path_age_s_{9.0};
   int signature_free_delta_cells_{200};
+  int signature_blocked_delta_cells_{0};
   // 端到端硬预算（单调墙钟）；`search/optimization/commit` 是它的分配。
   double plan_budget_s_{3.6};
   double plan_budget_search_s_{3.0};
@@ -1327,6 +1355,12 @@ private:
   int map_growth_free_delta_{0};
   bool have_map_free_cells_{false};
   double goal_tol_m_{0.3};
+  // 改选粘滞（ADR-0048 目标改选）：上一次已采用的改选点，以及是否存在。
+  // 原始 goal 每拍都可能判"不可通行"，但替代点**不该**跟着每拍换。
+  planner::Pose2D projected_goal_{};
+  bool have_projected_goal_{false};
+  // 提交期「截断对齐」允许的航向差（rad）：车偏航超过它就不能截断，交由过期门停车。
+  double commit_pose_heading_tol_rad_{0.6};
   // goal 投影搜索半径（m）；0 = 关闭。见 projectGoalToPassable 的注释与 ADR-0013。
   double goal_projection_max_m_{3.0};
 
