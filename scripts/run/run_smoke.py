@@ -46,6 +46,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -131,6 +132,11 @@ def _env():
     """
     env = dict(os.environ)
     env.setdefault('ROS_DOMAIN_ID', '0')
+    # `launch` 在任何节点构造前就会建 `<ROS_LOG_DIR>/<时间戳>`；`~/.ros/log` 不可写时
+    # 表现为 8 个与本文件无关的 FAIL（`OSError: [Errno 30] Read-only file system`）。
+    # 冒烟是只读闸门，不该依赖 HOME 可写 → 未显式指定时落到临时目录。
+    if not env.get('ROS_LOG_DIR'):
+        env['ROS_LOG_DIR'] = tempfile.mkdtemp(prefix='agc-smoke-roslog-')
     sys.path.insert(0, os.path.join(ROOT, 'scripts', 'demo'))
     import dds_transport
     dds_transport.apply(env)

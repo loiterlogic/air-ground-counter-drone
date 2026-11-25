@@ -320,9 +320,9 @@ def _blocked_cells(geometry_obs, ring, world_map_mod):
     return blocked
 
 
-# s04 主场景的出生位与目标（F1，2026-10-31：**改从出生布局配置文件读取**，不再硬编码）。
+# s04 主场景的出生位与目标（**改从出生布局配置文件读取**，不再硬编码）。
 # 配置文件 = `src/agc_task/config/spawn_layout.yaml`（世界 spawn / 复位 / 己方机起飞参考的配置文件）。
-# 硬编码副本会让"配置改了、核查还在验旧位"这种漂移静默通过——正是 F1 要消灭的病灶。
+# 硬编码副本会让"配置改了、核查还在验旧位"这种漂移静默通过——正是本核查要消灭的病灶。
 SPAWN_LAYOUT_PATH = os.path.join(ROOT, 'src', 'agc_task', 'config', 'spawn_layout.yaml')
 
 
@@ -643,7 +643,7 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     out['f_derivation_and_hash'] = f
 
     # ---- (g) 出生净空（与 scenario_reset.validateCandidate 同判据）----
-    # F1（2026-10-31）：坐标来自出生布局配置文件（`spawn_layout.yaml`），并追加
+    # 坐标来自出生布局配置文件（`spawn_layout.yaml`），并追加
     # 「车-目标 / 己方机-目标 / 车-己方机」三组设计距离判据——这是派工单的验收口径，
     # 不再只有"车↔目标 ≥6 m"这一条。
     # ADR-0037（2026-11-10）：出生位是**地图属性**——按 `per_map.<map>` 取本图生效坐标，
@@ -672,7 +672,7 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     g['own_uav_target_distance_m'] = round(own_target, 6)
     g['car_own_uav_distance_m'] = round(car_own, 6)
     g['car_target_clearance_ok'] = car_target >= 6.0
-    # F1 设计目标（派工单）：车/目标 ≥30 m、己方机/目标 ≥25 m、己方车机 3–8 m。
+    # 设计目标：车/目标 ≥30 m、己方机/目标 ≥25 m、己方车机 3–8 m。
     g['car_target_ge_30'] = car_target >= 30.0
     g['own_uav_target_ge_25'] = own_target >= 25.0
     g['car_own_uav_in_3_8'] = 3.0 <= car_own <= 8.0
@@ -932,7 +932,7 @@ def main():
         o_res = {
             # 2026-10-29 用户裁定：作业区 80×80 → 100×100 并**重做 yard 数量与分布**（上限 20→32）；
             # 同日 21:00 再次要求「略增小型件」→ 上限 32→**40**（现 36 实体，仍留余量，不放任膨胀）。
-            # R6（2026-10-30）用户裁定「加尺度参照物」→ 上限 40 → **46**（现 42，留余量）。
+            # 用户裁定「加尺度参照物」→ 上限 40 → **46**（现 42，留余量）。
             # 变更理由：参照物必须**可碰撞**（禁止装饰性无碰撞件），故只能进配置文件 / 计入实体数。
             'n_obstacles_le_46': len(yard_obs) <= 46,
             'n_obstacles': len(yard_obs),
@@ -988,7 +988,7 @@ def main():
         p_res['pass'] = p_res['dimensions_match']
         res['tests']['p_work_area_dimensions'] = p_res
 
-        # ---- (q) 明度带（R6，2026-10-30）：**屋面 L − 基层地面 L ≥ 0.30** ----
+        # ---- (q) 明度带：**屋面 L − 基层地面 L ≥ 0.30** ----
         # 用户裁定「建筑与地面区分度低」的量化判据。取配置文件里 `finish: roofpanel` 的屋面
         # albedo 亮度最小值 vs base world `ground_plane` 的 albedo 亮度。
         def _lum(c):
@@ -998,7 +998,7 @@ def main():
         gp = re.search(r'<model name="ground_plane">.*?<ambient>([0-9.]+) ([0-9.]+) ([0-9.]+)',
                        world_txt, re.S)
         ground_l = _lum([float(gp.group(1)), float(gp.group(2)), float(gp.group(3))]) if gp else None
-        # R6②：地面贴了 albedo_map 时，基色会被置白（贴图与基色相乘），真实地面色在贴图里
+        # 地面贴了 albedo_map 时，基色会被置白（贴图与基色相乘），真实地面色在贴图里
         # → 从 materials/manifest.json 的 base_srgb 取，否则会误判成 "地面 L=1.0"。
         tex_m = re.search(r'<model name="ground_plane">.*?<albedo_map>([^<]+)</albedo_map>',
                           world_txt, re.S)

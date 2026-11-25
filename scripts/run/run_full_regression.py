@@ -16,7 +16,6 @@
 | 场景 | 期望终态 | 覆盖什么 |
 |---|---|---|
 | `custom` | `TRACKING_SUCCESS` | 空地上的静态跟踪基线 |
-| `capture_check` | `CAPTURE_CONFIRMED` | 捕获终态 |
 | `timeout_check` | `MISSION_FAILED` | 超时失败负例 |
 
 ## 判据（退出码与 tests/ 约定一致）
@@ -54,7 +53,6 @@ WS_SETUP = os.path.join(ROOT, 'install', 'setup.bash')
 # (scene, expected_terminal, 覆盖说明)
 SCENES = [
     ('custom', 'TRACKING_SUCCESS', '空地上的静态跟踪基线'),
-    ('capture_check', 'CAPTURE_CONFIRMED', '捕获终态'),
     ('timeout_check', 'MISSION_FAILED', '超时失败负例'),
 ]
 

@@ -11,7 +11,7 @@
 
 2. **模型本身**：`agc_x500_nadir` 存在、`<model name>` 正确（决定实体名 `agc_x500_nadir_0`）、
  恰好 1 个 `type="camera"` 传感器、相机挂在**独立 link + fixed joint** 上
- （往 `include merge` 里塞 `<link>` 会被 sdformat 静默丢弃，见 intruder_uav 注释）。
+ （往 `include merge` 里塞 `<link>` 会被 sdformat 静默丢弃，见 target_uav 注释）。
 
 3. **相机朝向**：`pitch == +1.5708`（容差 1e-3 rad）**且**把该 pitch 代进旋转矩阵算出的
  **有效光轴 z ≈ −1**（容差 1e-2）。双断言的理由：只钉数值挡不住"约定变了"，

@@ -165,7 +165,7 @@ def test_stable_map_has_perfect_set_iou():
 
 
 def test_edge_fraction_detects_border_churn():
-    """贴地图外缘的变化必须被 `edge_frac_p50` 捕获（画幅边界噪声的典型形态）。"""
+    """贴地图外缘的变化必须被 `edge_frac_p50` 检出（画幅边界噪声的典型形态）。"""
     truth = _truth_block(60, 70, 60, 70)
     # 第 0 行（地图外缘）整排交替
     a = {(i, 0) for i in range(0, 40)}

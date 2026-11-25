@@ -76,7 +76,7 @@ def expected_terminal_for_scene(scene):
 
 
 # PX4 启动的**提示窗口**（秒，仅用于进度文案；不是 launch 的等待时长）。
-# ADR-0038 起 PX4 由就绪门驱动（实体就绪 → 己方 PX4 → 己方 air odom 新鲜 → 入侵者 PX4），
+# ADR-0038 起 PX4 由就绪门驱动（实体就绪 → 己方 PX4 → 己方 air odom 新鲜 → 目标机 PX4），
 # 实测整段落在 20–40 s 量级；超过这个窗口仍未就绪就该提示"在等什么"，而不是以为卡死。
 PX4_OWN_HINT_S = 25.0
 PX4_INTRUDER_HINT_S = 35.0
@@ -125,7 +125,7 @@ def launch_argv(*, backend, scene, world_map, headless, extra=(), px4_run_root=N
     """组装 `ros2 launch agc_task main.launch.py …`（**不改**任何参数语义，只透传）。
 
  `px4_run_root`：PX4 每实例可写运行根（[ADR-0020 (d)](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#top)）。
- demo 传入本 run 的 `<run_dir>/px4`，让 own / intruder 各占独立 `-w` 目录；缺省 `None`
+ demo 传入本 run 的 `<run_dir>/px4`，让 own / target 各占独立 `-w` 目录；缺省 `None`
  时**不传**该参数，保持既有命令行逐字不变（`scripts/tools/episode_runner.py` 等调用方不受影响）。
 
     `gui_render_backend`：GUI 渲染后端（[ADR-0021](../../docs/adr/0021-gui-headless-equivalence.md#top)(d)），
@@ -305,7 +305,7 @@ class TaskMonitor:
     def __init__(self, entities='all', run_id=None):
         import rclpy
         from rclpy.node import Node
-        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         from agc_msgs.msg import AgcTaskState
         from rosgraph_msgs.msg import Clock
         from geometry_msgs.msg import PoseStamped, TwistStamped
@@ -342,10 +342,12 @@ class TaskMonitor:
         self.odom_speed_max = None # 实测速度峰值（本次运行至今）
         self.odom_valid = None
         self.odom_valid_rx = None
+        self.map_valid = None      # ADR-0038：/agc/map/valid（感知知识时效就绪项）
+        self.map_valid_rx = None
         self.air = None
         self.terminal_wall = None
         self.node.create_subscription(Clock, '/clock', self._on_clock, 1)
-        self.node.create_subscription(PoseStamped, '/agc/gt/intruder_uav', self._on_gt_tgt, 10)
+        self.node.create_subscription(PoseStamped, '/agc/gt/target_uav', self._on_gt_tgt, 10)
         if entities != 'target':
             self.node.create_subscription(Odometry, '/agc/air/odom', self._on_air, 10)
         if entities == 'all':
@@ -354,6 +356,11 @@ class TaskMonitor:
             self.node.create_subscription(TwistStamped, '/agc/ground/cmd_vel', self._on_cmd, 20)
             self.node.create_subscription(Odometry, '/agc/ground/odom', self._on_ground_odom, 30)
             self.node.create_subscription(Bool, '/agc/ground/odom_valid', self._on_odom_valid, 10)
+            # latched 发布端（map_adapter 用 transient_local），订阅端同为 transient_local 才收得到首帧。
+            self.node.create_subscription(
+                Bool, '/agc/map/valid', self._on_map_valid,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                           reliability=ReliabilityPolicy.RELIABLE))
             self.cli = self.node.create_client(Trigger, '/agc/task/start')
         else:
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -414,6 +421,10 @@ class TaskMonitor:
         self.odom_valid = bool(m.data)
         self.odom_valid_rx = time.monotonic()
 
+    def _on_map_valid(self, m):
+        self.map_valid = bool(m.data)
+        self.map_valid_rx = time.monotonic()
+
     def _on_air(self, _m):
         self.air = time.monotonic()
 
@@ -442,6 +453,9 @@ class TaskMonitor:
             'gt_target_fresh': self._fresh(self.gt_tgt),
             'cmd_vel_fresh': self.cmd is not None and (time.monotonic() - self.cmd) < CMD_FRESH_S,
             'odom_valid': bool(self.odom_valid) and self._fresh(self.odom_valid_rx),
+            # ADR-0038：感知知识时效。少了它，任务会在首帧有效地图之前启动，
+            # 安全层逐拍 MAP_INVALID、规划器逐拍拒绝——那是启动时序，不是任务结论。
+            'map_valid': bool(self.map_valid) and self._fresh(self.map_valid_rx),
         }
         if require_air:
             checks['air_odom_fresh'] = (self.air is not None
@@ -537,9 +551,9 @@ SUMMARY_KEYS = (
     'run_id', 'episode_id', 'seed', 'scenario', 'terminal_state',
     'terminal_state_latched', 'terminal_reason_code', 'reason_code',
     'duration_s', 'duration_kind', 'sim_start_s', 'sim_end_s', 'rtf',
-    'odom_valid_ratio', 'cmd_vel_rate_hz', 'reset_retries', 'reset_failed',
+    'odom_valid_ratio', 'cmd_vel_rate_hz', 'reset_retries', 'reset_failed', 'startup_reset',
     'shield_infeasible_rate', 'reset_failure_rate', 'ticks_total', 'ticks_triggered',
-    'collision_count', 'visibility_metrics', 'episode_window_metrics',
+    'collision_count', 'contact_msgs_received', 'visibility_metrics', 'episode_window_metrics',
     'command_attribution', 'ground_motion_metrics', 'git_commit', 'not_applicable',
     'evaluation_applicable',
 )
@@ -770,7 +784,7 @@ class DemoRun:
                 self._renderer_snapshot = evidence.snapshot_renderer_log()
             except Exception:                       # noqa: BLE001
                 self._renderer_snapshot = None
-        # PX4 每实例可写运行根固定落本 run 目录：own(0)/intruder(1)/warmup(3) 各占独立 `-w`
+        # PX4 每实例可写运行根固定落本 run 目录：own(0)/target(1)/warmup(3) 各占独立 `-w`
         # 目录，不再共用共享 build 的 `rootfs/`（否则 parameters.bson 互相覆写 → EKF 失锁 →
         # 目标机不 ARM）。见 common.px4_run_root 的证据说明。
         self.px4_run_root = common.px4_run_root(self.run_dir)
@@ -835,7 +849,7 @@ class DemoRun:
                            % (self.opts['backend'], self.opts['scene'],
                               self.opts['map'], self.pgid))
         if self.opts['backend'] == 'full':
-            self.progress.raw('# PX4 就绪门：实体就绪 → own → own air odom 新鲜 → intruder'
+            self.progress.raw('# PX4 就绪门：实体就绪 → own → own air odom 新鲜 → target'
                               '（ADR-0038；典型 20–40 s）')
 
     def _phase_wait_ready(self):
@@ -847,7 +861,7 @@ class DemoRun:
                 'workbench', lambda: self.workbench.tick(monitor))
         require_air = self.opts['backend'] == 'full' and self.entities != 'target'
         t0 = time.monotonic()
-        announced = {'px4_own': False, 'px4_intruder': False}
+        announced = {'px4_own': False, 'px4_target': False}
 
         def on_wait(rep):
             el = time.monotonic() - t0
@@ -856,9 +870,9 @@ class DemoRun:
                 announced['px4_own'] = True
                 self.progress.step('PX4 己方实例', '等待中',
                                    '等实体就绪门（ADR-0038，不是固定延时）')
-            if require_air and el > PX4_OWN_HINT_S and not announced['px4_intruder']:
-                announced['px4_intruder'] = True
-                self.progress.step('PX4 入侵者实例', '等待中',
+            if require_air and el > PX4_OWN_HINT_S and not announced['px4_target']:
+                announced['px4_target'] = True
+                self.progress.step('PX4 目标机实例', '等待中',
                                    '仍在等 air odom / gt 新鲜（ADR-0038 就绪门）')
             pending = [k for k, v in rep.items() if not v]
             if self.workbench is not None:
@@ -895,7 +909,7 @@ class DemoRun:
                                    detail={'ready': rep})
         if require_air:
             self.progress.step('PX4 己方实例', 'OK', 'air odom 新鲜（就绪门通过）')
-            self.progress.step('PX4 入侵者实例', 'OK', '就绪门通过（own 链路已建立）')
+            self.progress.step('PX4 目标机实例', 'OK', '就绪门通过（own 链路已建立）')
         if self.validation:
             self.result['validation_epoch'] = self.monitor.validation_epoch
             self.progress.step('目标运动就绪', 'OK', '已从起始相位开始运行')
@@ -1041,6 +1055,12 @@ class DemoRun:
                 self.run_dir, self.result, self.pgid, self._renderer_snapshot)
         except Exception as e:                      # noqa: BLE001 —— 取证不得掩盖主结论
             self._ev_running = {'error': '%s: %s' % (type(e).__name__, e)}
+        if self.monitor is not None and self.entities == 'all':
+            self.result['runtime_params_evidence'] = self._safe('runtime_params_evidence', lambda:
+                evidence.snapshot_node_params(self.monitor, self.run_dir, (
+                    'ground_safety_filter', 'hybrid_astar_se2_planner', 'map_adapter',
+                    'scan_self_filter', 'ground_policy_rl', 'gt_adapter', 'nadir_projection',
+                    'ground_odom_adapter', 'ground_drive_relay')))
         reap = self._teardown('validation' if self.validation else 'terminal')
         self.result['phases']['collect'] = {'reap': reap,
                                             'wall_s': round(time.monotonic() - t0, 3)}
@@ -1088,7 +1108,7 @@ class DemoRun:
         runtime = manifest.get('runtime', {})
         self.result.update(
             world_map=effective.get('world_map'),
-            target_motion=(effective.get('intruder_driver') or {}).get('motion'),
+            target_motion=(effective.get('target_driver') or {}).get('motion'),
             observe_yaw_mode=(effective.get('observe_yaw_mode') or {}).get('effective'),
             runtime=runtime,
             scene_manifest_path=path)
@@ -1106,6 +1126,10 @@ class DemoRun:
                                         getattr(self, '_ev_running', None),
                                         getattr(self, '_renderer_snapshot', None))
             self.result['evidence'] = ev
+            unexpected = ev['launch_log'].get('unexpected_child_exits', [])
+            if unexpected and code == 0:
+                code = 8
+                self.result['exit_reason'] = 'unexpected_child_exit'
         except Exception as e:                     # noqa: BLE001 —— 取证不得掩盖主结论
             self.result['evidence'] = {'error': '%s: %s' % (type(e).__name__, e)}
         # 2) summary

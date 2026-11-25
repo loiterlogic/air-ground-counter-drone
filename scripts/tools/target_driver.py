@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """target_driver —— 临时目标驱动脚本
 
-按速度指令驱动 `intruder_uav`（模型挂 GZ VelocityControl，经 ros_gz 桥接
-`/agc/sim/target_cmd_vel` → `/model/intruder_uav/cmd_vel`）。正式 driver / 链路中断注入属 。
+按速度指令驱动 `target_uav`（模型挂 GZ VelocityControl，经 ros_gz 桥接
+`/agc/sim/target_cmd_vel` → `/model/target_uav/cmd_vel`）。正式 driver / 链路中断注入属 。
 
 用法：
   python3 scripts/tools/target_driver.py --mode circle --speed 1.0 --radius 6.0

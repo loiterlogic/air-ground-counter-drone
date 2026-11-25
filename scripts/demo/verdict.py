@@ -10,8 +10,8 @@
  读不到就**如实说"阈值来源缺失"**，绝不写死一个数假装知道。
 
 （[#terminal-semantics]）：`TRACKING_SUCCESS` 的判定说明写"抵近并持续跟踪"，
-并用 `status_map.PHASE_A_CAVEAT` 讲清它与阶段 B 捕获的区别（阶段 B 由 `CAPTURE_CONFIRMED` +
-`reason_code` 的 `CAPTURE_NET` / `LINK_LOSS_*` 表达）。**禁词字面量只存在于 `status_map`**，
+并用 `status_map.PHASE_A_CAVEAT` 讲清它与链路中断确认的区别（后者由 `CAPTURE_CONFIRMED` +
+`reason_code` 的 `LINK_LOSS_*` 表达）。**禁词字面量只存在于 `status_map`**，
 本模块不复制，避免静态禁词检查被"到处都是例外"绕空。
 
 [#terminal-semantics]: ../../docs/adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics
@@ -175,31 +175,43 @@ def explain(summary, thresholds=None, terminal_state=None, terminal_reason=None,
     # 4) 安全 / 复位（两指标）
     ca = doc.get('command_attribution') or {}
     if doc:
-        lines.append('安全      shield_infeasible_rate=%s；介入 %s 段 / %s 拍（shield 层%s）'
-                     % (_fmt(doc.get('shield_infeasible_rate')),
-                        _fmt(ca.get('intervention_segments')), _fmt(ca.get('intervened_ticks')),
-                        '启用' if ca.get('shield_layer_enabled') else '关闭（只判定不执行）'))
-        cf = ca.get('counterfactual_ticks')
-        if ca.get('shield_layer_enabled') is False and cf is not None:
-            lines.append('安全反事实  判定会介入 %s 拍（本次实际零干预，不可当作安全臂结论）'
-                         % _fmt(cf))
-        if ca.get('intervention_applicable') is False:
-            lines.append('安全口径    介入拍数不适用（只判定不执行）；'
-                         'raw↔effective 的差值只来自采样时差与下游限幅，不代表安全层介入')
-        if doc.get('true_shield_infeasible') is not None:
+        if ca.get('shield_layer_enabled') is False:
+            lines.append('安全观察  判定会介入 %s 拍（仅仿真观察，不适用于部署）'
+                         % _fmt(ca.get('counterfactual_ticks')))
+            lines.append('安全口径  shield_infeasible_rate 不适用（地面安全层只判定）')
+        elif ca.get('same_stamp_ticks') == 0:
+            lines.append('安全      shield_infeasible_rate=%s；命令介入归因缺同戳样本'
+                         % _fmt(doc.get('shield_infeasible_rate')))
+        else:
+            lines.append('安全      shield_infeasible_rate=%s；介入 %s 段 / %s 拍'
+                         % (_fmt(doc.get('shield_infeasible_rate')),
+                            _fmt(ca.get('intervention_segments')), _fmt(ca.get('intervened_ticks'))))
+        if doc.get('contact_msgs_received') != 0 and doc.get('true_shield_infeasible') is not None:
             lines.append('安全真值  true_shield_infeasible=%s（gz_contact_v1）'
                          % _fmt(doc.get('true_shield_infeasible')))
-        lines.append('复位      reset_failure_rate=%s（reset_retries=%s，reset_failed=%s）'
+        lines.append('Episode 复位  reset_failure_rate=%s（reset_retries=%s，reset_failed=%s）'
                      % (_fmt(doc.get('reset_failure_rate')), _fmt(doc.get('reset_retries')),
                         _fmt(doc.get('reset_failed'))))
+        startup = doc.get('startup_reset')
+        if startup is not None:
+            lines.append('启动门复位  尝试 %s 次，重试 %s 次，失败=%s'
+                         % (_fmt(startup.get('attempts')), _fmt(startup.get('retries')),
+                            _fmt(startup.get('failed'))))
 
     # 5) 观测 / 接触（只在有值时打印，缺值不补 0）
     vis = doc.get('visibility_metrics') or {}
     if vis.get('visibility_rate') is not None:
-        lines.append('目标可见  visibility_rate=%s（%s/%s 拍，窗口 %s s）'
+        window = '窗口 %s s' % _fmt(vis.get('window_s'))
+        if vis.get('observed_window_s') is not None:
+            window += '，采到 %s s' % _fmt(vis['observed_window_s'])
+        if vis.get('truncated') is True:
+            window += '（截断）'
+        lines.append('目标可见  visibility_rate=%s（%s/%s 拍，%s）'
                      % (_fmt(vis.get('visibility_rate')), vis.get('ticks_visible'),
-                        vis.get('ticks_total'), _fmt(vis.get('window_s'))))
-    if doc.get('collision_count') is not None:
+                        vis.get('ticks_total'), window))
+    if doc.get('contact_msgs_received') == 0:
+        lines.append('接触真值  未收到接触消息，碰撞次数缺测')
+    elif doc.get('collision_count') is not None:
         detail = ''
         ev = doc.get('collision_events') or []
         if ev:

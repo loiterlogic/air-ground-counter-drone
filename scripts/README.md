@@ -99,6 +99,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`check_experiments_layout.py`](checks/check_experiments_layout.py) | campaign 命名、README（问题/结论带数字/保留理由/ADR）、索引一致；`--static` 跳过本地 run | 实验产物规范 |
 | [`check_scene_geometry.py`](checks/check_scene_geometry.py) | 地图配置 → 世界 SDF 几何派生链一致 | ADR-0007 |
 | [`check_lifecycle_bond_stop.py`](checks/check_lifecycle_bond_stop.py) | 生命周期 bond 失联停机与再配置（L4，需 ROS 图、不需仿真） | [ADR-0038](../docs/adr/0038-startup-readiness-gates.md#top) |
+| [`check_contact_channel_live.py`](checks/check_contact_channel_live.py) | 接触真值通道正控：teleport 车进 `yard` 的 `hut_s`，须收到含障碍名的 `Contacts`（`/agc/ground/contact`）；不启 GUI | [ADR-0010](../docs/adr/0010-safety-thresholds-and-failsafe.md#top) |
 | [`check_safety_calibration.py`](checks/check_safety_calibration.py) | 地面安全层三档标定台架（分阶段，需仿真） | ADR-0045 |
 | [`check_safety_layer_live.py`](checks/check_safety_layer_live.py) | 安全层节点级三档 + `STOP_EMERGENCY` | ADR-0045 |
 | [`check_safety_tiers_escape.py`](checks/check_safety_tiers_escape.py) | 三档整链逃逸判据 | ADR-0045 |
@@ -114,7 +115,7 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 类 | 数量 | 判据 | 能否进**默认**冒烟 | 跑法 |
 |---|---|---|---|---|
-| `static` | **15** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
+| `static` | **16** | 不 import `rclpy`，且不涉及 `experiments/` | **能** | `./run_demo.sh test` |
 | `evidence` | **0** | 不 import `rclpy`，但接受 `--experiments-root` | 不能 | `run_evidence_checks.py` |
 | `needs_sim` | **4** | `import rclpy`：判定要活着的 ROS 图 / 仿真 | 不能 | `run_all.py --run <name>` |
 
@@ -124,9 +125,9 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 
 | 前提 | 数量 | 占比 | 说明 |
 |---|---|---|---|
-| **什么都不用准备** | **15** | **78.9%** | `static` 类；`git clone` 后直接跑 |
+| **什么都不用准备** | **16** | **80.0%** | `static` 类；`git clone` 后直接跑 |
 | 需 `experiments/` 历史证据 | **0** | **0.0%** | 现有判据不再依赖历史证据根 |
-| 需活着的仿真 / ROS 图 | **4** | **21.1%** | 要 `run_demo.sh` 先起链路 |
+| 需活着的仿真 / ROS 图 | **4** | **20.0%** | 要 `run_demo.sh` 先起链路 |
 
 **真正的回归防线在哪**：`run_smoke.py` 的 10 组（纯静态 + 离线单测，`git clone` 后可全绿）
 + `src/*/test/` 的 gtest（57 条，`colcon test` 可跑）+ `checks/self/` 的离线单测。
@@ -173,6 +174,6 @@ if r.returncode != 0:
     pytest.skip('git 里取不到基线 %s' % BASELINE_REV)  # 跳过要**说明**，不静默通过
 ```
 
-**为什么**：`test_intruder_visual_highlight.py` 曾用 `git show HEAD:<path>` 取"改动前"基线。当时改动尚未提交，`HEAD` 恰好等于改动前；一次**正常入库**之后 `HEAD` 变成"改动后"，于是"与基线逐字节一致"**恒真**、"原有 joint 数 +1"**恒假**。
+**为什么**：`test_target_visual_highlight.py` 曾用 `git show HEAD:<path>` 取"改动前"基线。当时改动尚未提交，`HEAD` 恰好等于改动前；一次**正常入库**之后 `HEAD` 变成"改动后"，于是"与基线逐字节一致"**恒真**、"原有 joint 数 +1"**恒假**。
 
 **恒真的守卫比失败的守卫更危险**：它看起来一直在跑，其实什么都没守。基线钉常量后入库不再改变基线语义；取不到 rev 时 `skip` 并打印原因。

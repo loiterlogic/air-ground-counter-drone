@@ -748,7 +748,7 @@ def test_deadband_is_not_sold_as_stability_fix():
 
 
 def test_uncertainty_gate_and_missing_covariance_are_explicit():
-    """S3：逐点 sigma 门控与缺协方差不捕获语义必须可追溯。"""
+    """逐点 sigma 门控与缺协方差语义必须可追溯。"""
     grid = _code(GRID_HPP)
     adapter = _code(MAP_ADAPTER)
     assert 'sigma_reject_ratio' in grid and 'cell_size_m' in grid
@@ -759,7 +759,7 @@ def test_uncertainty_gate_and_missing_covariance_are_explicit():
 
 
 def test_evidence_lifecycle_protects_hits_and_stale_unknown():
-    """S4：同帧 hit 保护、终点不 carve、stale 只退 unknown。"""
+    """同帧 hit 保护、终点不 carve、stale 只退 unknown。"""
     grid = _code(GRID_HPP)
     assert 'if (hit_frame_[idx] == current_frame_) {return false;}' in grid
     assert 'while (!(x == x1 && y == y1))' in grid
@@ -769,7 +769,7 @@ def test_evidence_lifecycle_protects_hits_and_stale_unknown():
 
 
 def test_quality_script_keeps_layered_metrics_and_signed_int8():
-    """S7：几何、规划、稳定性分层，且地图样本按有符号 int8 解析。"""
+    """几何、规划、稳定性分层，且地图样本按有符号 int8 解析。"""
     quality = _text(ROOT / 'scripts' / 'lib' / 'perception_quality.py')
     assert "'geometry'" in quality and "'planning'" in quality and "'instance'" in quality
     assert 'dtype=np.int8' in quality
@@ -812,7 +812,7 @@ def test_instances_are_online_rebuild_input_but_not_history_overlay():
     adapter = _code(MAP_ADAPTER)
     rebuild = adapter[adapter.index('bool rebuild('):adapter.index('std::string contentIdentityHash')]
     assert 'stampConfirmedInstances' in rebuild
-    assert 'fine[idx] = 100' in rebuild
+    assert 'accum_.observeInstanceHit(idx)' in rebuild
     assert 'planningSnapshot' in rebuild
     assert 'instances_.instances()' not in rebuild, (
         'rebuild 只能消费 stampConfirmedInstances 生成的当前格集合，避免直接读取历史轨迹补画')
@@ -961,12 +961,19 @@ def test_instances_are_merged_into_evidence_layer_not_replacing_it():
     assert 'stampConfirmedInstances' in adapter, '必须把已确认实例栅格化'
     rebuild = adapter[adapter.index('bool rebuild('):]
     rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
-    assert 'fine[idx] = 100' in rebuild, (
-        '实例格必须写进**证据层**（fine），再与逐点证据一起派生规划层')
+    # **表达方式 = 注入证据层观测，不是直写 100**（ADR-0035 (z) 补正）。
+    # 直写 `fine[idx] = 100` 绕过 `occupied_now_` 迟滞与 log-odds，于是实例的
+    # 生死（一帧内整批判定）直接等于整批格的出现/消失 —— 实测 `corr(up,实例新增)=0.994`。
+    assert 'accum_.observeInstanceHit(idx)' in rebuild, (
+        '实例必须作为**一次观测**注入 log-odds，不得直写 100')
+    assert 'fine[idx] = 100' not in rebuild, (
+        '实例格不得直写 100：那会绕过硬直方图迟滞，造成整批翻转')
     assert 'planningSnapshot' in rebuild, '派生仍必须走 planningSnapshot'
-    # 顺序：先并实例，再派生（否则实例格不会进规划层）
-    assert rebuild.index('fine[idx] = 100') < rebuild.index('planningSnapshot'), (
-        '实例必须在派生**之前**并进证据层')
+    # 顺序：先注入实例观测，再取快照并派生（否则实例不进本拍地图）
+    assert rebuild.index('observeInstanceHit') < rebuild.index('accum_.writeSnapshot(fine)'), (
+        '实例注入必须在取快照**之前**')
+    assert rebuild.index('accum_.writeSnapshot(fine)') < rebuild.index('planningSnapshot'), (
+        '快照必须在派生之前')
 
 
 def test_map_outputs_risk_tiers_not_bare_occupancy():

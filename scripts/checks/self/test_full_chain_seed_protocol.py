@@ -110,7 +110,7 @@ def test_manifest_records_seed_protocol(tmp_path):
     assert protocol['master_seed'] == 5
     assert protocol['px4_sim_seeds'] == {
         'own': w6c.derive_px4_sim_seed(5, 0),
-        'intruder': w6c.derive_px4_sim_seed(5, 1),
+        'target': w6c.derive_px4_sim_seed(5, 1),
         'warmup': w6c.derive_px4_sim_seed(5, 3),
     }
 

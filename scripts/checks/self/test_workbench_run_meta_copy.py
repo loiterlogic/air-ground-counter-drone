@@ -81,6 +81,8 @@ const document = {
     return nodes.get(id);
   },
   createElement(tag) { return new Node(tag); },
+  // 顶层语句会查询页签容器与模块面板：桩给一个空节点，够 addEventListener 挂上即可。
+  querySelector(selector) { return new Node('div'); },
   querySelectorAll() { return []; },
   body: new Node('body'),
 };
@@ -106,7 +108,7 @@ const status = {
     scene: 'custom', map: 'sparse_map', target_motion: 'static', entities: 'all',
     planner: 'hybrid_astar', trajectory_tracker: 'onboard', safety_mode: 'observe', mode: 'headless',
   },
-  run_id: '20261123-custom-0-170923-0245', report_ready: false, report_exists: false,
+  run_id: '20261123-custom-0-170923-0245',
   metrics: [], modules: {}, task_age_s: 0, pending: [], error: '', exit_code: 0,
 };
 // 桩里的 const 是 vm 的词法绑定，不进 context 对象——所以断言也放进同一 context 执行。

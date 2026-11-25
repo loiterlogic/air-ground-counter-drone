@@ -1,6 +1,6 @@
 """目标机 `irregular`（确定性多频有界轨迹）运动学闸门 —— ADR-0031。
 
-**为什么存在**：`irregular` 是目标机新增的主实验运动（`intruder_driver.motion` 的新取值）。
+**为什么存在**：`irregular` 是目标机新增的主实验运动（`target_driver.motion` 的新取值）。
 它要同时满足五条互相拉扯的约束，任何一条写错都会**静默**破坏下游：
 
  ① **有界**：水平位移恒 ≤ `√((Σ|aᵢ|)² + (Σ|bᵢ|)²)`，且 `+ goal_tol < d_track`。
@@ -31,7 +31,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
-DRIVER = ROOT / 'src' / 'agc_task' / 'scripts' / 'intruder_driver.py'
+DRIVER = ROOT / 'src' / 'agc_task' / 'scripts' / 'target_driver.py'
 TASK = ROOT / 'src' / 'agc_task'
 
 # ---- 被测参数（与 `base.yaml` / `s19` 场景同值；改配置必须同步改这里并说明）----
@@ -327,7 +327,7 @@ def test_axis_value_has_live_consumer_and_seed_param():
         (TASK / 'config' / 'scenario_carriers.yaml').read_text(encoding='utf-8'))['axes']
     ent = carriers['target_motion']['irregular']
     assert ent['supported'] is True
-    assert 'intruder_driver' in ent['carrier']
+    assert 'target_driver' in ent['carrier']
 
     scenes = yaml.safe_load(
         (TASK / 'config' / 'scenarios.yaml').read_text(encoding='utf-8'))['scenes']
@@ -337,7 +337,7 @@ def test_axis_value_has_live_consumer_and_seed_param():
 
     base = yaml.safe_load(
         (TASK / 'config' / 'base.yaml').read_text(encoding='utf-8'))
-    assert 'irregular_seed' in base['intruder_driver']['ros__parameters']
+    assert 'irregular_seed' in base['target_driver']['ros__parameters']
 
 
 # ------------------------------------------------------------------------------

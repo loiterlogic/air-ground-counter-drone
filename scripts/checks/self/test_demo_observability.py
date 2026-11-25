@@ -27,6 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 DEMO = os.path.join(ROOT, 'scripts', 'demo')
 sys.path.insert(0, DEMO)
 
+import evidence     # noqa: E402
 import panel        # noqa: E402
 import status_map   # noqa: E402
 import timeline as timeline_mod   # noqa: E402
@@ -118,7 +119,7 @@ def test_reason_codes_are_translated():
     # 走变量传进来的 reason（`fail(res, reason, evid)`）来自 门禁，见下方显式清单
     found |= set(re.findall(r'reason = "([a-zA-Z0-9_]+)";', code))
     found |= {'TIMEOUT', 'abort', 'tracking_milestone', 'target_acquired', 'ground_approach'}
-    for code_name in ('CAPTURE_NET', 'LINK_LOSS_RTL', 'LINK_LOSS_LAND', 'LINK_LOSS_HOLD', 'LINK_LOSS_LOST'):
+    for code_name in ('LINK_LOSS_RTL', 'LINK_LOSS_LAND', 'LINK_LOSS_HOLD', 'LINK_LOSS_LOST'):
         found.add(code_name)
     missing = [c for c in sorted(found) if '未收录' in status_map.reason_text(c)]
     assert not missing, '这些 reason_code 没有人话文案：%s' % missing
@@ -128,8 +129,8 @@ def test_reason_codes_are_translated():
 
 
 def test_reason_text_handles_event_strings():
-    """配套事件串（`CAPTURE_NET ep=3 t=…`）取首 token 翻译，不要求调用方先切串。"""
-    assert '物理捕获' in status_map.reason_text('CAPTURE_NET ep=3 t=12.5 target=intruder_uav')
+    """配套事件串（`LINK_LOSS_RTL ep=3 t=…`）取首 token 翻译，不要求调用方先切串。"""
+    assert '返航' in status_map.reason_text('LINK_LOSS_RTL ep=3 t=12.5 target=target_uav')
     assert status_map.reason_text('') == '无'
 
 
@@ -391,6 +392,29 @@ def test_verdict_metrics_come_from_summary():
         assert token in text, '判定说明缺 summary 字段 %r' % token
 
 
+def test_verdict_shows_observation_and_missing_contact():
+    doc = {**SUMMARY, 'startup_reset': {'attempts': 7, 'retries': 6, 'failed': False},
+           'contact_msgs_received': 0, 'true_shield_infeasible': None,
+           'command_attribution': {'shield_layer_enabled': False, 'counterfactual_ticks': 1046}}
+    text = '\n'.join(verdict.explain(doc, THRESHOLDS)['lines'])
+    assert '判定会介入 1046 拍' in text
+    assert 'shield_infeasible_rate=0' not in text
+    assert '启动门复位  尝试 7 次，重试 6 次' in text
+    assert 'Episode 复位' in text
+    assert '碰撞次数缺测' in text
+
+
+def test_launch_exit_evidence_keeps_abort_after_shutdown(tmp_path):
+    (tmp_path / 'launch.log').write_text(
+        '[INFO] [sample-1]: process started with pid [100]\n'
+        '[WARNING] [launch]: user interrupted with ctrl-c (SIGINT)\n'
+        "[ERROR] [sample-1]: process has died [pid 100, exit code -2, cmd 'sample'].\n"
+        "[ERROR] [sample-2]: process has died [pid 101, exit code -6, cmd 'sample'].\n")
+    result = evidence.launch_log_evidence(tmp_path)
+    assert [item['exit_code'] for item in result['nonzero_child_exits']] == [-2, -6]
+    assert [item['exit_code'] for item in result['unexpected_child_exits']] == [-6]
+
+
 def test_verdict_thresholds_come_from_config_not_code():
     text = '\n'.join(verdict.explain(SUMMARY, THRESHOLDS)['lines'])
     assert 'd_track_m=3' in text and 't_dwell_s=3' in text
@@ -465,11 +489,16 @@ def test_no_new_topics_in_presentation_layer():
             assert topic in allowed or name == 'start.py', (
                 '%s 出现了话题 %r —— 展示层不得新增话题' % (name, topic))
     # start.py 允许的订阅集合必须与 一致（只多不少地列清，防止偷加）
+    #
+    # `/agc/map/valid`（ADR-0038 (g-1)）是**就绪判据**，不是展示层新增的话题来源：
+    # 它回答"感知的知识时效是否已建立"，缺了它任务会在首帧有效地图之前启动，
+    # 安全层逐拍 MAP_INVALID、规划器逐拍拒绝。它只读、不发布、不构成命令者。
     start_text = _read('start.py')
     subs = set(re.findall(r'create_subscription\([^,]+,\s*\'([^\']+)\'', start_text))
-    assert subs == {'/agc/task/state', '/clock', '/agc/gt/agc_car', '/agc/gt/intruder_uav',
+    assert subs == {'/agc/task/state', '/clock', '/agc/gt/agc_car', '/agc/gt/target_uav',
                     '/agc/ground/cmd_vel', '/agc/ground/odom_valid', '/agc/air/odom',
-                    '/agc/ground/odom', '/agc/sim/validation_epoch'}, subs
+                    '/agc/ground/odom', '/agc/sim/validation_epoch',
+                    '/agc/map/valid'}, subs
 
 
 def test_presentation_modules_never_publish():

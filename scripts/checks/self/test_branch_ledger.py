@@ -191,7 +191,7 @@ def test_target_motion_override_keeps_declared_axis_in_sync():
     """CLI 覆盖 `target_motion` 时，声明轴 / 承载者 / 生效参数必须一起对齐。
 
     2026-11-05 事故：`--escape` 传 `target_motion:=epicycle`，实现只改了
- `info['sc'].params.intruder_driver.motion`，没改 `info['axes']` →
+ `info['sc'].params.target_driver.motion`，没改 `info['axes']` →
  启动期断言 `target_motion_effective_equals_declared`（拿旧声明轴 s04=static 比
  新生效值 epicycle）为 False → 拒绝运行；且 manifest 的 declared_axes / carriers
  会如实写成 static 而实际跑 epicycle，证据链失真。

@@ -70,7 +70,7 @@ def test_multiline_form_is_flagged(check, tmp_path, monkeypatch):
         target.write_text(
             "x = {'ROS_AUTOMATIC_DISCOVERY_RANGE':\n     'LOCALHOST'}\n", encoding='utf-8')
         res = check.case_e_no_hardcoded_localhost({})
-        assert res['pass'] is False, '跨行写法未被捕获（闸门失效）'
+        assert res['pass'] is False, '跨行写法未被识别（闸门失效）'
         assert any('_guard_probe_multiline.py' in o for o in res['hardcoded_localhost'])
     finally:
         target.unlink(missing_ok=True)
@@ -114,7 +114,7 @@ def test_full_regression_entry_is_real(check):
     r = subprocess.run([sys.executable, str(path), '--list'],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    for scene in ('custom', 'capture_check', 'timeout_check'):
+    for scene in ('custom', 'timeout_check'):
         assert scene in r.stdout, '缺少场景 %s' % scene
 
 

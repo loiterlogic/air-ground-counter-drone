@@ -7,13 +7,13 @@
 
 ## 契约 （表述红线，写进代码防止手滑改坏）
 
-`TRACKING_SUCCESS` 的语义是**"抵近并持续跟踪"**，**不得**表述为"捕获达成"（[#hard-constraints]）。
-阶段 B 的捕获另有终态 `CAPTURE_CONFIRMED`（捕获网 / 行为级链路中断），两者不可混用。
+`TRACKING_SUCCESS` 的语义是**"抵近并持续跟踪"**，**不得**表述为"任务完成"（[#hard-constraints]）。
+链路中断另有终态 `CAPTURE_CONFIRMED`（仅 `LINK_LOSS_*`），两者不可混用。
 `TRACKING_SUCCESS` 的**任何展示文案**都不含"捕获"二字；本模块用
 [`assert_display_safe`](#status_map.py) 在导入期与回归测试里双向把关。
 
 > 改文案前先读 [终态语义](../../docs/adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics)；
-> 想加"捕获达成"之类的措辞，请先改契约——不要在这里偷偷改。
+> 想改终态语义，请先改契约——不要在这里偷偷改。
 
 [#hard-constraints]: ../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints
 """
@@ -31,10 +31,10 @@ STATE_ROWS = (
     (1, 'AIR_SEARCH', '无人机搜索中', '在找目标'),
     (2, 'TARGET_ACQUIRED', '已发现目标', '看见了'),
     (3, 'GROUND_APPROACH', '地面车前往目标', '正在靠近'),
-    (4, 'TRACKING_SUCCESS', '抵近并持续跟踪成功', '完成（阶段 A 仅跟踪）'),
+    (4, 'TRACKING_SUCCESS', '抵近并持续跟踪成功', '完成'),
     (5, 'MISSION_FAILED', '未能在时限内达成', '失败 + 原因'),
     (6, 'ABORTED', '任务被中止', '外部中断'),
-    (7, 'CAPTURE_CONFIRMED', '捕获确认（捕获网/链路中断）', '阶段 B：捕获达成'),
+    (7, 'CAPTURE_CONFIRMED', '链路中断确认', '目标已按命令返航/降落/保持'),
     (8, 'INFRA_FAILURE', '系统故障（非任务失败）', '环境问题，不算任务失败'),
 )
 
@@ -46,27 +46,27 @@ _BY_NAME = {name: {'state': n, 'name': name, 'text': text, 'audience': audience}
             for n, name, text, audience in STATE_ROWS}
 _BY_CODE = {n: _BY_NAME[name] for n, name, _t, _a in STATE_ROWS}
 
-# 阶段 A 的"成功"= 跟踪成功；不得被读成捕获成功
+# 跟踪成功与链路中断确认是两种不同终态，不得互相表述
 PHASE_A_SUCCESS = 'TRACKING_SUCCESS'
 PHASE_B_CAPTURE = 'CAPTURE_CONFIRMED'
 
-# 表述红线：TRACKING_SUCCESS 的展示文案**一个"捕获"都不许出现**。
-FORBIDDEN_IN_TRACKING = ('捕获', '网捕')
+# 表述红线：TRACKING_SUCCESS 的展示文案不得混入捕获 / 拦截措辞。
+FORBIDDEN_IN_TRACKING = ('捕获', '网捕', '拦截')
 
 # 任何展示文案都不得出现的措辞（会把"跟踪成功"读成"打下来了"）。
 # ⚠ 这几个字面量**只允许出现在这里**：其它模块一律引用本表 / `PHASE_A_CAVEAT`，
 # 不得再写一遍（否则静态禁词检查会失效——"到处都是例外"等于没有红线）。
 FORBIDDEN_ANYWHERE = ('捕获完成', '捕获成功', '已经击落', '成功击落')
 
-# 判定说明里给观众看的口径句：**不复制禁词**，只说清"跟踪 ≠ 阶段 B 捕获"。
-PHASE_A_CAVEAT = ('口径      阶段 A「抵近并持续跟踪」成功；跟踪 ≠ 阶段 B 的捕获达成'
-                  '（后者另有终态 CAPTURE_CONFIRMED：CAPTURE_NET 物理捕获 / LINK_LOSS_* 行为级链路中断）。')
-PHASE_B_CAVEAT = ('口径      阶段 B 捕获达成；具体方式由 reason_code 区分'
-                  '（CAPTURE_NET 物理捕获 / LINK_LOSS_* 行为级链路中断）。')
+# 判定说明里给观众看的口径句：**不复制禁词**，只说清跟踪成功与链路中断确认是两种终态。
+PHASE_A_CAVEAT = ('口径      跟踪成功：抵近并持续跟踪达成'
+                  '（另有终态 CAPTURE_CONFIRMED 表示 LINK_LOSS_* 行为级链路中断已确认）。')
+PHASE_B_CAVEAT = ('口径      链路中断确认；具体方式由 reason_code 区分'
+                  '（LINK_LOSS_RTL / LAND / HOLD / LOST）。')
 
 # 提示语：**不是展示文案**（不代表观众看到的字），只供代码注释 / 文档 / 回归引用。
 C8_NOTICE = ('TRACKING_SUCCESS 的语义是「抵近并持续跟踪」，'
-             '阶段 B 的捕获另有终态 CAPTURE_CONFIRMED。')
+             '链路中断另有终态 CAPTURE_CONFIRMED。')
 
 
 # --------------------------------------------------------------------------------------
@@ -74,19 +74,18 @@ C8_NOTICE = ('TRACKING_SUCCESS 的语义是「抵近并持续跟踪」，'
 # --------------------------------------------------------------------------------------
 
 # 配置文件：`src/agc_task/src/task_manager.cpp` 的 setState / enterTerminal / fail 调用点，
-# 以及 capture_adjudicator / link_loss_monitor 的配套事件首 token。
+# 以及 link_loss_monitor 的配套事件首 token。
 REASON_ROWS = (
     # —— 常态推进 ——
     ('ok', '任务启动成功，进入空中搜索'),
     ('target_acquired', '目标观测新鲜且置信度达标，确认已发现目标'),
     ('ground_approach', '地面命令回路已闭环，地面车开始接近'),
     ('tracking_milestone', '目标在跟踪距离内连续驻留达到判定时长（跟踪里程碑）'),
-    # —— 终态：成功 / 捕获 ——
-    ('CAPTURE_NET', '物理捕获：捕获网命中目标（阶段 B）'),
-    ('LINK_LOSS_RTL', '行为级链路中断生效：目标返航（阶段 B）'),
-    ('LINK_LOSS_LAND', '行为级链路中断生效：目标降落（阶段 B）'),
-    ('LINK_LOSS_HOLD', '行为级链路中断生效：目标原地保持（阶段 B）'),
-    ('LINK_LOSS_LOST', '行为级链路中断生效：目标失联（阶段 B）'),
+    # —— 终态：跟踪成功 / 链路中断确认 ——
+    ('LINK_LOSS_RTL', '行为级链路中断生效：目标返航'),
+    ('LINK_LOSS_LAND', '行为级链路中断生效：目标降落'),
+    ('LINK_LOSS_HOLD', '行为级链路中断生效：目标原地保持'),
+    ('LINK_LOSS_LOST', '行为级链路中断生效：目标失联'),
     ('LINK_LOSS_NONE', '未触发链路中断'),
     # —— 终态：失败 / 中止 ——
     ('TIMEOUT', '任务时限（t_max_s，超时一律算失败）内未达成判定条件'),
@@ -122,7 +121,7 @@ REASON_ROWS = (
 
 _REASON = {code: text for code, text in REASON_ROWS}
 
-# 配套事件串形如 `CAPTURE_NET ep=3 t=12.3 target=intruder_uav`：取首 token 再翻译。
+# 配套事件串形如 `LINK_LOSS_RTL ep=3 t=12.3 target=target_uav`：取首 token 再翻译。
 _FIRST_TOKEN = re.compile(r'^\s*([A-Za-z0-9_\-]+)')
 
 

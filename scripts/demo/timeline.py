@@ -155,26 +155,31 @@ def summary_notes(doc):
                       '是' if doc.get('terminal_state_latched') else '否'))
     ca = doc.get('command_attribution') or {}
     if ca:
-        seg = ca.get('intervention_segments')
-        ticks = ca.get('intervened_ticks')
-        out.append('安全层介入：%s 段 / %s 拍（shield 层%s）'
-                   % ('-' if seg is None else seg, '-' if ticks is None else ticks,
-                      '启用' if ca.get('shield_layer_enabled') else '关闭（只判定不执行）'))
-        # 观察臂的**反事实**：判定想介入的拍数。没有它就只剩"介入 0 拍"，看不出风险。
-        cf = ca.get('counterfactual_ticks')
-        if ca.get('shield_layer_enabled') is False and cf is not None:
-            out.append('反事实介入 %s 拍（判定会停车/限速、实际透传）' % cf)
+        if ca.get('shield_layer_enabled') is False:
+            out.append('反事实介入 %s 拍（仿真观察）' % ca.get('counterfactual_ticks', '-'))
+        elif ca.get('same_stamp_ticks') == 0:
+            out.append('安全层介入归因缺同戳样本')
+        else:
+            out.append('安全层介入：%s 段 / %s 拍'
+                       % (ca.get('intervention_segments', '-'), ca.get('intervened_ticks', '-')))
         if ca.get('clearance_min_m') is not None:
             out.append('最小净空 %.2f m（clearance_min_m）' % float(ca['clearance_min_m']))
     if doc.get('reset_retries') is not None:
-        out.append('场景复位：重试 %s 次，失败 %s'
-                   % (doc.get('reset_retries'), '是' if doc.get('reset_failed') else '否'))
+        status = {True: '是', False: '否', None: '未知'}
+        out.append('Episode 复位：重试 %s 次，失败 %s'
+                   % (doc.get('reset_retries'), status[doc.get('reset_failed')]))
+    startup = doc.get('startup_reset') or {}
+    if startup.get('attempts') is not None:
+        out.append('启动门复位：尝试 %s 次，重试 %s 次'
+                   % (startup['attempts'], startup['retries']))
     vis = doc.get('visibility_metrics') or {}
     if vis.get('visibility_rate') is not None:
         out.append('目标可见率 %.3f（%s/%s 拍）'
                    % (float(vis['visibility_rate']), vis.get('ticks_visible'),
                       vis.get('ticks_total')))
-    if doc.get('collision_count') is not None:
+    if doc.get('contact_msgs_received') == 0:
+        out.append('接触真值缺测（收到 0 条消息）')
+    elif doc.get('collision_count') is not None:
         n = int(doc['collision_count'])
         detail = ''
         ev = (doc.get('collision_events') or [])[:3]
