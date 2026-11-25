@@ -12,14 +12,13 @@ import signal
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Lock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import yaml
 from markdown_it import MarkdownIt
 
 import common
 from main import world_map_catalog
-from report import workbench_metrics, write_report
 import status_map
 from workbench_status import ALGORITHMS, STATUS_ENV
 
@@ -222,11 +221,6 @@ class Workbench:
                 info['terminal'] = status_map.state_by_name(terminal)['text']
                 info['terminal_reason'] = status_map.reason_text(result.get('terminal_reason_code'))
             info['error'] = (result.get('error') or {}).get('message')
-            info['report_ready'] = True
-            info['report_exists'] = (Path(result['run_dir']) / 'result.md').is_file()
-            info['summary_available'] = bool(result.get('summary'))
-            if info['report_exists']:
-                info['metrics'] = workbench_metrics(result)
             return info
 
     def stop(self):
@@ -234,21 +228,6 @@ class Workbench:
             if self.process is not None and self.process.poll() is None and not self.stopping:
                 self.stopping = True
                 self.process.send_signal(signal.SIGINT)
-
-    def report(self, run_id, generate=False):
-        with self.lock:
-            if self.process is None or self.process.poll() is None:
-                raise RequestError(HTTPStatus.CONFLICT, '请等待本次运行归档。')
-            result = self._result(common.read_json(self.status_path, {}))
-            recorded_id = (result or {}).get('run_id') or (result or {}).get('logger_run_id')
-            if not isinstance(run_id, str) or not run_id or run_id != recorded_id:
-                raise RequestError(HTTPStatus.NOT_FOUND, '找不到匹配的本次运行归档。')
-            artifact = Path(result['run_dir']) / 'result.md'
-            if generate and not artifact.is_file():
-                write_report(result, result['exit_code'])
-            if not artifact.is_file():
-                raise RequestError(HTTPStatus.NOT_FOUND, '本次报告尚未生成。')
-            return artifact.read_bytes()
 
     def close(self):
         self.stop()
@@ -264,15 +243,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format, *args):
         return
 
-    def _respond(self, status, payload, content_type, download=False):
+    def _respond(self, status, payload, content_type):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-        if download:
-            self.send_header('Content-Disposition', 'attachment; filename="result.md"')
         self.end_headers()
         self.wfile.write(payload)
 
@@ -315,19 +292,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(app.options())
                 if url.path == '/api/status':
                     return self._json(app.status())
-                if url.path == '/report':
-                    run_id = parse_qs(url.query).get('run_id', [''])[0]
-                    return self._respond(HTTPStatus.OK, app.report(run_id),
-                                         'text/markdown; charset=utf-8', download=True)
             else:
                 data = self._body()
                 if url.path == '/api/run':
                     return self._json(app.start(data), HTTPStatus.ACCEPTED)
                 if url.path == '/api/stop':
                     app.stop()
-                    return self._json(app.status())
-                if url.path == '/api/report':
-                    app.report(data.get('run_id'), generate=True)
                     return self._json(app.status())
             raise RequestError(HTTPStatus.NOT_FOUND, '页面或接口不存在。')
         except RequestError as exc:

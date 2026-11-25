@@ -14,7 +14,7 @@ process_wall_duration（run_logger 进程时长）；并以 RTF（仿真增量 /
 记录 run 证据，供不同 RTF 的成功率 / 耗时可比。
 
 用法：
-  python3 scripts/tools/episode_runner.py --scenes custom,capture_check --seeds 0
+  python3 scripts/tools/episode_runner.py --scenes custom,timeout_check --seeds 0
   python3 scripts/tools/episode_runner.py --all --seeds 0,1
 """
 
@@ -39,6 +39,7 @@ from nav_msgs.msg import Odometry
 from agc_msgs.msg import AgcTaskState
 from std_srvs.srv import Trigger
 from std_msgs.msg import Bool
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 # P0（T3）：GUI renderer 证据按 run 有界（snapshot + probe），不再读共享日志“最近一次”。
 import gui_renderer_evidence  # noqa: E402
@@ -48,7 +49,7 @@ import gui_renderer_evidence  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'demo'))
 import dds_transport as demo_dds  # noqa: E402
 
-# （R1）：episode 结束判定 / 预算口径的**配置文件** = `agc_rl.termination`
+# episode 结束判定 / 预算口径的**配置文件** = `agc_rl.termination`
 # （训练 adapter 与评估 adapter 共用同一判定，判据：摘要与 adapter end/reason 一致）。
 from agc_rl.termination import (  # noqa: E402
     TERMINALS,
@@ -63,7 +64,7 @@ ROOT = '/home/chen/AGC'
 
 # 就绪门槛用到的真值旁路话题（与 scenario_reset 默认一致）与新鲜窗口。
 GT_CAR_TOPIC = '/agc/gt/agc_car'
-GT_TARGET_TOPIC = '/agc/gt/intruder_uav'
+GT_TARGET_TOPIC = '/agc/gt/target_uav'
 GT_FRESH_S = 1.0
 # ADR-0027：整链就绪门——own PX4 的 `/agc/air/odom` 必须在 start 前流动。
 # own PX4 错峰到 25 s 后，若仍按地面门 start，task_manager 的 `air/reset_phase`
@@ -75,7 +76,14 @@ AIR_FRESH_S = 1.0
 # full 链下它由 ground_odom_adapter 晚到（实测曾被 task_manager 以 `odom_invalid` 拒 start）。
 ODOM_VALID_TOPIC = '/agc/ground/odom_valid'
 
-# （R5）：命令链回环门槛——`/agc/ground/cmd_vel`（唯一执行口输出）新鲜即命令链已活。
+# ADR-0038：感知地图的**知识时效**也是启动就绪判据。
+# `/agc/map/valid` 在首帧有效地图到达前恒为 false（`publishValid(geometry_ok_ && knowledge_current())`，
+# map_adapter.cpp:1650）。若不等它，任务会在"感知尚未产出任何地图"时启动，安全层随后
+# 逐拍落 `MAP_INVALID`（实测一轮 10.2 s / 222 拍），规划器也逐拍拒绝 —— 那是**启动时序**
+# 问题，不该以"运行期失效"的形态进入任务窗口。同样只观察事实，不猜秒数。
+MAP_VALID_TOPIC = '/agc/map/valid'
+
+# 命令链回环门槛——`/agc/ground/cmd_vel`（唯一执行口输出）新鲜即命令链已活。
 CMD_TOPIC = '/agc/ground/cmd_vel'
 CMD_FRESH_S = 1.0
 
@@ -97,7 +105,7 @@ def full_chain_note(backend):
     if backend == 'full':
         return ('本报告 backend=full（main.launch.py 双 PX4 整链）；pass 仅绑定本报告的明确命题，'
                 'headless 结果**不代表** GUI 验收（契约 #hc-3）。')
-    return ('本报告 backend=lightweight（main.launch.py 轻量栈：m0_skeleton+capture_adjudicator+link_loss_monitor，'
+    return ('本报告 backend=lightweight（main.launch.py 轻量栈：m0_skeleton+link_loss_gate+link_loss_monitor，'
             '无 PX4/空中链路）；pass 仅绑定本报告的明确命题，**不代表**整链 / GUI 验收（契约 #hc-3）。')
 
 
@@ -107,7 +115,7 @@ FULL_CHAIN_NOTE = full_chain_note(BACKEND)
 def build_proposition(backend, mode, scene, expected_terminal, expected_reason):
     """由 expected_terminal/expected_reason/backend 生成**明确验收命题**（pass 与命题强绑定）。"""
     if backend == BACKEND:
-        head = '轻量栈（m0_skeleton+capture_adjudicator+link_loss_monitor，%s）' % mode
+        head = '轻量栈（m0_skeleton+link_loss_gate+link_loss_monitor，%s）' % mode
         tail = '（非整链 / 非 GUI 验收）'
     else:
         head = '整链 main.launch.py backend:=full（双 PX4，%s）' % mode
@@ -132,7 +140,7 @@ def build_coverage(mode, episodes, backend=None):
     return {
         'backend': {'value': backend,
                     'evidence': 'episode_runner 起 main.launch.py backend:=%s（%s）' % (
-                        backend, '双 PX4 / 空中链路' if full else 'm0_skeleton+capture_adjudicator+link_loss_monitor；无 PX4/空中链路')},
+                        backend, '双 PX4 / 空中链路' if full else 'm0_skeleton+link_loss_gate+link_loss_monitor；无 PX4/空中链路')},
         'gui': {'value': mode, 'evidence': '--mode（headless / gui）'},
         'task_start': {'value': '%d/%d episodes started' % (len(started), len(episodes)),
                        'evidence': '每 episode /agc/task/start Trigger 响应（started + start_message）'},
@@ -144,14 +152,71 @@ def build_coverage(mode, episodes, backend=None):
                           'evidence': 'scenarios.yaml 场景登记轴 axes.target_motion'},
         'real_terminal': {'value': terminals,
                           'evidence': '每 episode terminal_state（/agc/task/state 观测）'},
-        # （ADR-0009）：观测偏航模式必须进产物——`track` 与 oracle `target` / 默认 `velocity`
-        # 是**不同的验收臂**，不记录就无法事后区分跑的是哪一臂（实测曾漏记）。
-        'observe_yaw_mode': {
-            'value': sorted({e.get('observe_yaw_mode') or 'velocity'
-                             for e in episodes}) or ['velocity'],
-            'evidence': '--observe-yaw-mode（空=用 air.yaml 缺省 velocity；track=ADR-0009 航迹指向；'
-                        'target=oracle 指向臂）'},
+        # ADR-0022 P1：研究臂必须进产物——不记录就无法事后区分跑的是哪一臂。
+        # 空 = 未覆盖（演示 / 验收，观测指向由 air.yaml 决定）。
+        'research_arm': {
+            'value': sorted({e.get('research_arm') for e in episodes
+                             if e.get('research_arm')}) or [''],
+            'evidence': '--research-arm（空=不覆盖；coop=指向track+参考开；noncoop=随速度+参考关）'},
     }
+
+
+def build_perception_evidence(summary, run_dir=None):
+    """感知层的**两条独立命题**（ADR-0018 (a) 修订）。
+
+    **为什么必须拆开**：`perception_path` 恒为 `truth` 之后，`/agc/targets` 由 `gt_adapter`
+    单源给出（ADR-0009 (a2)），而 `/agc/map` 的障碍来自 nadir 分割 + 深度。两者是**不同的
+    链路**，"感知层通过"这句话对它们各自成立与否**不能合并**。合并的结果就是本轮：
+    报告写"三层通过"，而目标链路根本没被检测算法验证过、障碍链路的质量也从没被量过。
+
+    本条按 ADR-0018 (g) 的 `not_carried` 纪律**如实登记**，不把"没测"记成"通过"：
+    * `target_link`：真值通道的**时序契约**（交付延迟 / 丢包），有数就报数；
+      但 `detection` 恒为 `not_carried` —— 本仓不做目标识别（ADR-0009）。
+    * `obstacle_map`：只要 `summary` 里没有证据层的重建质量量（`set_iou_p50` /
+      `boundary_jitter_p90_m` / `instance_drift_p50_m`），就记 `not_carried`，
+      **不**拿 `/agc/map` 的帧数或 occupied 数冒充质量。
+    """
+    sm = summary or {}
+    ev = {'definition_version': 'perception_evidence_v1'}
+
+    tel = ((sm.get('tracking_error_metrics') or {}).get('target_obs_latency_s') or {})
+    ev['target_link'] = {
+        'source': 'gt_adapter（真值通道，ADR-0009 (a2)：视觉目标路径已退役）',
+        'detection': 'not_carried',       # 本仓无目标检测算法，不得记 passed
+        'latency_s': ({k: tel.get(k) for k in ('p50', 'p95', 'max')}
+                      if tel.get('applicable') else None),
+        'note': '本项只回答"真值链路的时序与丢包是否如声明"，不回答"能否看见目标"。',
+    }
+
+    # 障碍链路的**质量**量只可能来自证据层评估产物；summary 本身不携带。
+    quality = None
+    if run_dir:
+        qpath = os.path.join(run_dir, 'metrics', 'perception_quality.json')
+        if os.path.exists(qpath):
+            try:
+                with open(qpath) as f:
+                    quality = json.load(f)
+            except (OSError, ValueError):
+                quality = None
+    obst = ((sm.get('input_freshness_v1') or {}).get('obstacles') or {})
+    if quality:
+        ev['obstacle_map'] = {
+            'quality': 'carried',
+            'set_iou_p50': quality.get('set_iou_p50'),
+            'boundary_jitter_p90_m': quality.get('boundary_jitter_p90_m'),
+            'instance_drift_p50_m': quality.get('instance_drift_p50_m'),
+            'note': '证据层口径（ADR-0035 / ADR-0060）；须与 /agc/map 规划层区分。',
+        }
+    else:
+        ev['obstacle_map'] = {
+            'quality': 'not_carried',   # 无质量产物 → 如实登记，不以帧数/占据数冒充
+            'source_msgs': obst.get('msgs'),
+            'gap_p50_s': obst.get('gap_p50_s'),
+            'gap_max_s': obst.get('gap_max_s'),
+            'note': ('本轮只观测到障碍源的**到达节拍**，未评估重建质量；'
+                     '据 ADR-0018 (g) 记 not_carried，不得据此宣称感知可用。'),
+        }
+    return ev
 
 
 def summarize_layers(episodes):
@@ -181,7 +246,7 @@ def _carriers():
 def axis_coverage(scene, registry, carriers, backend=BACKEND):
     """逐轴覆盖账本——unsupported（无承载者）/ not_carried（轻量栈缺承载）/ covered。
 
- **如实标注**，绝不以登记命名冒充已执行；轻量栈的运动轴（无 PX4/intruder_driver）与
+ **如实标注**，绝不以登记命名冒充已执行；轻量栈的运动轴（无 PX4/target_driver）与
  感知轴（无空中链路）标 not_carried。
  ⚠ 修正（2026-10-20 自查）：`backend` 原为模块常量（永远按轻量栈判）→ 整链（`full`）episode 的
  空中依赖轴被误标 `not_carried`。改为**按实际 backend 判定**（缺省保持既有轻量栈行为）。
@@ -259,6 +324,8 @@ class Monitor(Node):
         self.odom_valid = None      # /agc/ground/odom_valid 最近值（None=未收到）
         self.odom_valid_rx = None
         self.air_rx = None          # ADR-0027：/agc/air/odom 最近接收墙钟（整链就绪门）
+        self.map_valid = None       # ADR-0038：/agc/map/valid 最近值（感知知识时效门）
+        self.map_valid_rx = None
         self.sim_at_start = None    # start 调用时刻的仿真钟（ADR-0022）（固定观测时长基准）
         self.create_subscription(AgcTaskState, '/agc/task/state', self._on, 20)
         self.create_subscription(Clock, '/clock', self._on_clock, 1)
@@ -266,6 +333,11 @@ class Monitor(Node):
         self.create_subscription(PoseStamped, GT_TARGET_TOPIC, self._on_gt_target, 10)
         self.create_subscription(TwistStamped, CMD_TOPIC, self._on_cmd, 20)
         self.create_subscription(Bool, ODOM_VALID_TOPIC, self._on_odom_valid, 10)
+        # latched 发布端（map_adapter 用 transient_local），订阅端必须同为 transient_local 才收得到首帧。
+        latched = QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(Bool, MAP_VALID_TOPIC, self._on_map_valid, latched)
         self.create_subscription(Odometry, AIR_ODOM_TOPIC, self._on_air, 10)
         self.cli = self.create_client(Trigger, '/agc/task/start')
 
@@ -296,6 +368,20 @@ class Monitor(Node):
 
     def _on_air(self, _m):
         self.air_rx = time.monotonic()
+
+    def _on_map_valid(self, m):
+        self.map_valid = bool(m.data)
+        self.map_valid_rx = time.monotonic()
+
+    def map_valid_ok(self):
+        """ADR-0038：`/agc/map/valid` 已收到且为 true（感知知识时效已建立）。
+
+        判据是**事实**（地图有效性），不是"等 N 秒"。它挡的是"任务在感知产出首帧
+        有效地图之前就启动"，而那段窗口里的 `MAP_INVALID` 属于启动期噪声、
+        不属于任务拍（本轮实测 `invalid_total_s=10.248`、`flips=1`，全部在首帧之前）。
+        """
+        return bool(self.map_valid) and self.map_valid_rx is not None and \
+            (time.monotonic() - self.map_valid_rx) < GT_FRESH_S
 
     def air_fresh(self):
         """ADR-0027：own PX4 的 `/agc/air/odom` 是否在新鲜窗口内（整链 start 前置）。"""
@@ -337,7 +423,7 @@ class Monitor(Node):
         return False
 
 
-def wait_ready(mon, timeout_s, require_air=False):
+def wait_ready(mon, timeout_s, require_air=False, require_map_valid=False):
     """就绪门槛 = `/agc/task/start` 服务就绪 **且** 车/目标真值旁路**新鲜**。
 
  仅看服务存在不足以复位成功（scenario_reset 复位前置要求 gt 新鲜，年龄 ≤ 0.5 s）；故就绪须等
@@ -345,10 +431,15 @@ def wait_ready(mon, timeout_s, require_air=False):
 
  ADR-0027：整链（`backend=full`）另要求 `/agc/air/odom` 在新鲜窗口内——own PX4 错峰后
  若仍按地面门 start，task_manager 会在空中 lifecycle 就绪前调 `air/reset_phase`。
+
+ ADR-0038：地面在场时另要求 `/agc/map/valid` **已为 true**——感知首帧有效地图到达之前
+ 启动，安全层会逐拍落 `MAP_INVALID`、规划器逐拍拒绝，那是启动时序而不是任务结论。
     """
     def _ok():
         base = (mon.cli.service_is_ready() and mon.gt_fresh()
                 and mon.cmd_fresh() and mon.odom_valid_ok())
+        if require_map_valid:
+            base = base and mon.map_valid_ok()
         return base and (mon.air_fresh() if require_air else True)
 
     t0 = time.monotonic()
@@ -502,8 +593,8 @@ def _reap_process_group(proc, pgid):
 
 def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers, ready_timeout_s,
                 command_source='rl', shield='true', backend='lightweight', target_source='',
-                observe_yaw_mode='', air_tracking_ref='', log_tag='', obs_horizon_s=0.0, goal_follow_target='',
-                own_px4_delay_s=None, px4_warmup=None, intruder_px4_delay_s=None,
+                research_arm='', log_tag='', obs_horizon_s=0.0, goal_follow_target='',
+                own_px4_delay_s=None, px4_warmup=None, target_px4_delay_s=None,
                 worker_id=None, start_timeout_s=20.0, px4_run_root=None,
                 gui_render_backend='auto', px4_sim_model='', world_map='', target_motion=''):
     if target_motion:
@@ -538,12 +629,11 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     # （P1）：观测来源覆盖（仅显式给出时透传，保持既有 调用不变）
     if target_source:
         launch_args.append('target_source:=%s' % target_source)
-    # （P1·甲）：空中机观测偏航模式覆盖（同上：仅显式给出时透传）
-    if observe_yaw_mode:
-        launch_args.append('observe_yaw_mode:=%s' % observe_yaw_mode)
-    # （P1 公平性修正）：空中机是否使用目标跟踪参考（''=不覆盖；off=固定航迹臂）
-    if air_tracking_ref:
-        launch_args.append('air_tracking_ref:=%s' % air_tracking_ref)
+    # ADR-0022 P1 两臂：由**单一** `research_arm` 承载（coop | noncoop）；空 = 不覆盖。
+    # 旧的两个独立参数（observe_yaw_mode / air_tracking_ref）已退役，launch 不再声明它们；
+    # 分别透传会因 launch 参数不存在而在解析期抛错（2026-11-25 已踩）。
+    if research_arm:
+        launch_args.append('research_arm:=%s' % research_arm)
     # P2 v3（ADR-0022）：任务目标是否跟随**感知目标**——两臂同源，避免 A 拿真值固定目标。
     if goal_follow_target:
         launch_args.append('goal_follow_target:=%s' % goal_follow_target)
@@ -558,8 +648,8 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         launch_args.append('own_px4_delay_s:=%s' % own_px4_delay_s)
     if px4_warmup is not None:
         launch_args.append('px4_warmup:=%s' % px4_warmup)
-    if intruder_px4_delay_s is not None:
-        launch_args.append('intruder_px4_delay_s:=%s' % intruder_px4_delay_s)
+    if target_px4_delay_s is not None:
+        launch_args.append('target_px4_delay_s:=%s' % target_px4_delay_s)
     # （ADR-0020）：PX4 每实例可写运行根（仅显式给出时透传；空 = 既有共享 build 行为不变）
     if px4_run_root:
         launch_args.append('px4_run_root:=%s' % px4_run_root)
@@ -614,7 +704,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
               'perception_path': 'truth',
               'detector_backend': 'none',
               'px4_sim_model': px4_sim_model or None,
-              'observe_yaw_mode': observe_yaw_mode or None,
+              'research_arm': research_arm or None,
               'goal_follow_target': goal_follow_target or None,
               'px4_run_root': px4_run_root,
               'expected_terminal': registry[scene].get('expected_terminal'),
@@ -623,8 +713,19 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
               'stale_swept_pids': [p for p, _ in stale_swept],
               'stale_swept_cmds': [c for _, c in stale_swept]}
     try:
-        ready = wait_ready(mon, ready_timeout_s, require_air=(backend == 'full'))
+        ready = wait_ready(mon, ready_timeout_s, require_air=(backend == 'full'),
+                           require_map_valid=True)
         result['ready'] = ready
+        # ADR-0038：感知知识时效也是就绪判据（地面在场时）。单独记账，便于把
+        # "地图迟迟不有效"与其它就绪项区分开（否则只能从 MAP_INVALID 拍数反推）。
+        result['ready_checks'] = {
+            'start_service': bool(mon.cli.service_is_ready()),
+            'gt_fresh': bool(mon.gt_fresh()),
+            'cmd_fresh': bool(mon.cmd_fresh()),
+            'odom_valid': bool(mon.odom_valid_ok()),
+            'map_valid': bool(mon.map_valid_ok()),
+            'air_odom_fresh': (bool(mon.air_fresh()) if backend == 'full' else None),
+        }
         # P0（T3）：启动探测——见本 run 在就绪前写进共享日志的 renderer（有界段）。
         if gui_log_snapshot is not None:
             gui_startup_probe = gui_renderer_evidence.probe(gui_log_snapshot)
@@ -675,11 +776,14 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         with open(pat) as f:
             sm = json.load(f)
         for k in ('run_id', 'episode_id', 'shield_infeasible_rate', 'reset_failure_rate',
-                  'reset_retries', 'reset_failed', 'duration_s', 'odom_valid_ratio',
+                  'reset_retries', 'reset_failed', 'startup_reset', 'duration_s', 'odom_valid_ratio',
                   'cmd_vel_rate_hz', 'git_commit', 'command_attribution'):
             result[k] = sm.get(k)
         result['summary_path'] = pat
         result['summary_present'] = True
+        # ADR-0018 (a) 修订：感知层的两条命题随产物落盘（不合并成一句"感知通过"）。
+        result['perception_evidence'] = build_perception_evidence(
+            sm, run_dir=os.path.dirname(os.path.dirname(pat)))
         # 同一 run 关联校验：run_id 含 `-<scenario>-<seed>-` 且创建时间落在本 episode 窗口内
         result['same_run_verified'] = bool(
             result.get('run_id') and ('-%s-%d-' % (scenario, seed)) in result['run_id'])
@@ -782,7 +886,7 @@ def main():
                     help='等待 /agc/task/start 服务就绪的上限（秒）')
     ap.add_argument('--campaign', default='mission-eval')
     ap.add_argument('--run-id', default=None)
-    # （R5）：命令源单一选择——`rl`（RL 主控）默认 / `baseline`（Navfn + 自研 LQR 离线对照基线）。
+    # 命令源单一选择——`rl`（RL 主控）默认 / `baseline`（Navfn + 自研 LQR 离线对照基线）。
     # 由 main.launch.py 透传至 ground_bringup；缺省 `rl` → 既有 证据行为不变。
     # 2026-11-04 清退：`--command-source` 只剩 rl / baseline（train / rl_high 随 结档删除）；
     # `--shield` 参数已删除——安全层恒定启用（见 docs/conventions/路线分支治理.md 5.3）。
@@ -793,23 +897,24 @@ def main():
     ap.add_argument('--px4-sim-model', default='',
                     help='己方 PX4 gz 机型（缺省 gz_x500）')
     ap.add_argument('--target-source', default='', choices=['', 'air_fusion', 'gt_adapter'])
-    # （P1·甲）：空中机观测偏航模式覆盖（''=air.yaml 默认 velocity）
-    # （ADR-0009）：`track` = **感知航迹指向**（`/agc/targets` 驱动，无 fresh 航迹时确定性搜索）。
-    # 与 `target`（oracle，读 /agc/gt）互斥；新增本项不改默认（'' = 用 air.yaml 缺省 velocity）。
-    ap.add_argument('--observe-yaw-mode', default='', choices=['', 'velocity', 'target', 'track'])
+    # ADR-0022 P1 两臂（研究）：单一参数承载臂定义，空 = 不覆盖（演示 / 验收行为逐值不变）。
+    # coop    = 观测指向 `track` + 跟踪参考开；
+    # noncoop = 观测指向 `velocity` + 参考关（话题改到无人发布的名字，tracker 永不 acquired_）。
+    ap.add_argument('--research-arm', default='', choices=['', 'coop', 'noncoop'],
+                    help='ADR-0022 P1 研究臂；空=不覆盖')
     # ADR-0022：终态后继续采到**固定观测时长**（自 start 起、仿真钟秒；0=旧行为，终态即拆）
     ap.add_argument('--obs-horizon-s', type=float, default=0.0)
     # 放宽（2026-10-20）：/agc/task/start 等待上限（s）——须 ≥ task_manager 的 air_hover_timeout_s
     # （PX4 慢热时 start 事务内含悬停等待；缺省 60 > 45）。
     ap.add_argument('--start-timeout-s', type=float, default=60.0)
     # ADR-0027 错峰实验旋钮（**仅显式给出时**透传给 launch，缺省行为逐字不变）。
-    # 2026-11-03 实测：intruder 的 DDS participant 创建会冲掉己方正在发的 setpoint 流 →
+    # 2026-11-03 实测：target 的 DDS participant 创建会冲掉己方正在发的 setpoint 流 →
     # 己方 `invalid setpoints` → PX4 failsafe 盲降 → `air_hover_timeout`。实测两者相差 0.14 s。
     # 默认 25/35（错峰 10 s）在"己方 9.3 s 就 ARM 完"的快速启动下**不够**，故开放此旋钮做 A/B。
     ap.add_argument('--own-px4-delay-s', type=float, default=None,
                     help='己方 PX4 启动延迟（秒）；缺省用 launch 默认 25.0')
-    ap.add_argument('--intruder-px4-delay-s', type=float, default=None,
-                    help='入侵者 PX4 启动延迟（秒）；缺省用 launch 默认 35.0')
+    ap.add_argument('--target-px4-delay-s', type=float, default=None,
+                    help='目标机 PX4 启动延迟（秒）；缺省用 launch 默认 35.0')
     args = ap.parse_args()
 
     wall_watchdog_s = args.wall_watchdog_s if args.wall_watchdog_s is not None else args.timeout
@@ -865,11 +970,11 @@ def main():
                             ready_timeout_s=args.ready_timeout_s,
                             command_source=args.command_source, shield='true',
                             backend=args.backend, target_source=args.target_source,
-                            observe_yaw_mode=args.observe_yaw_mode,
+                            research_arm=args.research_arm,
                             obs_horizon_s=args.obs_horizon_s,
                             start_timeout_s=args.start_timeout_s,
                             own_px4_delay_s=args.own_px4_delay_s,
-                            intruder_px4_delay_s=args.intruder_px4_delay_s,
+                            target_px4_delay_s=args.target_px4_delay_s,
                             gui_render_backend=args.gui_render_backend,
                             px4_sim_model=args.px4_sim_model, world_map=args.world_map,
                             target_motion=args.target_motion)
@@ -889,7 +994,7 @@ def main():
         'run_id': run_id, 'campaign': args.campaign, 'mode': args.mode,
         # 后端 / launch 标注取实际 CLI 参数，不把 full 链冒充 lightweight。
         'backend': args.backend, 'launch': LAUNCH,
-        # （R5）：命令源（rl | baseline）——baseline = Navfn + 自研 LQR 离线对照基线。
+        # 命令源（rl | baseline）——baseline = Navfn + 自研 LQR 离线对照基线。
         'command_source': args.command_source,
         'shield': 'true',   # 2026-11-04：安全层恒定启用（--shield 已删；字段保留以保 schema 不漂移）
         'git_commit': next((e.get('git_commit') for e in episodes if e.get('git_commit')), 'unknown'),
@@ -923,7 +1028,7 @@ def main():
              'params_applied': 'config/params_applied.yaml'}
             for e in episodes if e.get('run_id')
         ],
-        # 口径标注（R7/8.4）：与旧义（RL 安全集为空）**不可直接对照**
+        # 口径标注：与旧义（RL 安全集为空）**不可直接对照**
         'metric_notes': {
             'shield_infeasible_rate':
                 '重定义：安全层触发(STOP/SLOWDOWN)且触发时不可行(前向扫描≤contact_dist 或 TTC<ttc_min)'
@@ -968,7 +1073,23 @@ def main():
                report['integrity_failures'] or '无'),
            '- 缺 summary 回合: %s（缺失计入分母，**不**剔除）' % (
                report['summary_missing_episodes'] or '无'),
-           '', '## 指标（口径标注；均值仅基于有效样本）',
+           '', '## 感知层（两条独立命题；**不**合并成一句"感知通过"）',
+           ]
+    for e in episodes:
+        pe = e.get('perception_evidence') or {}
+        if not pe:
+            continue
+        tl = pe.get('target_link') or {}
+        om = pe.get('obstacle_map') or {}
+        md.append('- `%s`/seed=%d — 目标链路: source=%s · detection=**%s** · latency=%s' % (
+            e['scene'], e['seed'], tl.get('source', 'n/a'), tl.get('detection', 'n/a'),
+            tl.get('latency_s')))
+        md.append('  · 障碍地图: quality=**%s**%s' % (
+            om.get('quality', 'n/a'),
+            '' if om.get('quality') == 'carried'
+            else '（source_msgs=%s, gap_p50=%ss）' % (
+                om.get('source_msgs'), om.get('gap_p50_s'))))
+    md += ['', '## 指标（口径标注；均值仅基于有效样本）',
            '- `shield_infeasible_rate`: %s — %s' % (
                _fmt_metric(report['metric_completeness']['shield_infeasible_rate']),
                report['metric_notes']['shield_infeasible_rate']),

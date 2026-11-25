@@ -171,10 +171,10 @@ def test_gz_args_differs_only_by_headless_flags():
 def test_demo_passes_px4_run_root_under_run_dir():
     """demo 必须传 `px4_run_root`，且落点在本 run 目录内（不与共享 build 抢 `rootfs/`）。
 
-    根因：不隔离时 own(0) / intruder(1) 共用 `build/px4_sitl_default/rootfs/` 这一个工作
+    根因：不隔离时 own(0) / target(1) 共用 `build/px4_sitl_default/rootfs/` 这一个工作
  目录（PX4 见 `PX4_BINARY_DIR/etc` 存在就落 `rootfs/` 且**不**追加实例号），两实例
  互相覆写同一份 `parameters.bson` / `dataman` → `px4_1` EKF 间歇报
- `Preflight Fail: Yaw estimate error` → 不发布 `vehicle_odometry` → `intruder_driver`
+ `Preflight Fail: Yaw estimate error` → 不发布 `vehicle_odometry` → `target_driver`
  收不到 odom → 不 ARM → 目标机停地面 → 全程 `AIR_SEARCH` 失败。
     """
     run_dir = os.path.join(common.DEMO_ROOT, '20990101-000000')

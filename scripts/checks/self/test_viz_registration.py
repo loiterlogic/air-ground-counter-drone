@@ -99,7 +99,7 @@ def emitted_actions(backend, viz, overrides=None):
 
 def _walk(actions):
     """展开 action 树：`RegisterEventHandler` 的事件处理动作里也可能挂 Node
- （本 launch 的 `intruder_driver` 就是这样注册的），不展开会把它误判为"缺失"。
+ （本 launch 的 `target_driver` 就是这样注册的），不展开会把它误判为"缺失"。
 
  `launch` 把 on_event 的动作存在 `OnActionEventBase._OnActionEventBase__actions_on_event`
  里（见 `launch/event_handlers/on_action_event_base.py`），名字里带类名前缀，故此处按
@@ -182,5 +182,5 @@ def test_full_chain_still_registers_its_own_nodes_once():
     for key in ('agc_air/px4_adapter', 'agc_air/takeoff_controller',
                 'agc_air/trajectory_tracker', 'agc_air/standoff_follower',
                 'agc_task/task_manager', 'agc_task/run_logger',
-                'agc_task/scenario_reset', 'agc_task/intruder_driver'):
+                'agc_task/scenario_reset', 'agc_task/target_driver'):
         assert counts.get(key) == 1, 'full 链节点 %s 注册 %r 份（期望 1）' % (key, counts.get(key))

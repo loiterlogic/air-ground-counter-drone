@@ -10,7 +10,7 @@
 所以判定不看源码，而是把模型**真的展开成 SDF** 再逐项比对基线。
 
 基线怎么来（**不存第二份 SDF 副本**，避免基线本身漂移）：从 git 取改动前的
-`intruder_uav.sdf.xacro` 到临时目录展开，与工作区版本对比。
+`target_uav.sdf.xacro` 到临时目录展开，与工作区版本对比。
 
 **基线提交是钉死的常量，不是 `HEAD`**（2026-10-31 修正）：
 本文件写作时高亮尚未提交，`HEAD` 恰好等于"改动前"；但 步骤 0 的基线卫生提交把高亮
@@ -24,7 +24,7 @@
 （不静默通过）。
 
 运行：
-  python3 -m pytest scripts/checks/self/test_intruder_visual_highlight.py -q
+  python3 -m pytest scripts/checks/self/test_target_visual_highlight.py -q
 """
 
 import os
@@ -36,9 +36,9 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
-XACRO_PATH = os.path.join(ROOT, 'src', 'agc_sim', 'models', 'intruder_uav',
-                          'intruder_uav.sdf.xacro')
-REL_PATH = 'src/agc_sim/models/intruder_uav/intruder_uav.sdf.xacro'
+XACRO_PATH = os.path.join(ROOT, 'src', 'agc_sim', 'models', 'target_uav',
+                          'target_uav.sdf.xacro')
+REL_PATH = 'src/agc_sim/models/target_uav/target_uav.sdf.xacro'
 # 改动前基线（高亮入库前的最后一次提交； 基线卫生提交把高亮入库后
 # 若仍用 `HEAD`，比对会退化为"自己跟自己比"——见文件头「基线怎么来」）
 BASELINE_REV = 'b627043'
@@ -222,7 +222,7 @@ def test_no_px4_interface_change(expanded):
     """PX4 接口零改动：plugin 名、motor_speed 话题、模型名都要原样。"""
     new, base = expanded['new'], expanded['base']
     for pattern in (r'MulticopterMotorModel', r'command/motor_speed',
-                    r'<model name=.intruder_uav.>'):
+                    r'<model name=.target_uav.>'):
         assert re.findall(pattern, new) == re.findall(pattern, base), (
             'PX4 接口字段 %r 发生了变化' % pattern)
 

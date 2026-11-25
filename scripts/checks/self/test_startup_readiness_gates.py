@@ -2,7 +2,7 @@
 
 ## 为什么需要这组测试
 
-病灶是"用固定秒数猜就绪"：车/目标 15 s、own PX4 25 s、intruder PX4 35 s、
+病灶是"用固定秒数猜就绪"：车/目标 15 s、own PX4 25 s、target PX4 35 s、
 `air_bringup` 12 s、`scenario_reset` 4 s。这类数字**看上去**是配置，**实际上**是
 对"前一步什么时候真的完成"的假设——机器慢一点就 spawn 失败，快一点就白等几十秒，
 而失败后**没有任何机制重试或上报**。
@@ -118,12 +118,12 @@ def test_world_spawn_gate_fails_loudly():
 # b. PX4 启动不再由固定延时承载
 # --------------------------------------------------------------------------------------
 def test_px4_start_is_event_driven_not_timed():
-    """own / intruder PX4 必须由就绪事件驱动，且延时默认值不得是经验秒数。"""
+    """own / target PX4 必须由就绪事件驱动，且延时默认值不得是经验秒数。"""
     src = _read(MAIN_LAUNCH)
     assert '_px4_startup_gates' in src, '缺少 PX4 就绪门编排函数'
     assert 'startup_gate.py' in src, '未使用就绪门脚本'
     # 旧实现的两个经验值不得作为**默认**回来（允许作为显式可选下限参数存在）。
-    for knob, old in (('own_px4_delay_s', '25.0'), ('intruder_px4_delay_s', '35.0')):
+    for knob, old in (('own_px4_delay_s', '25.0'), ('target_px4_delay_s', '35.0')):
         m = re.search(r"'%s',\s*default_value='([0-9.]+)'" % knob, src)
         assert m, '缺少 %s 声明' % knob
         assert float(m.group(1)) == 0.0, (
@@ -132,15 +132,15 @@ def test_px4_start_is_event_driven_not_timed():
         assert old not in m.group(0), '%s 仍保留旧经验值 %s' % (knob, old)
 
 
-def test_intruder_px4_waits_for_own_link_not_clock():
-    """入侵者 PX4 的启动条件必须是「己方 air odom 新鲜」——两个 uXRCE 参与者不得并发。"""
+def test_target_px4_waits_for_own_link_not_clock():
+    """目标机 PX4 的启动条件必须是「己方 air odom 新鲜」——两个 uXRCE 参与者不得并发。"""
     src = _read(MAIN_LAUNCH)
-    # 抓 intruder_gate 的 --await 列表
-    m = re.search(r"intruder_gate = ExecuteProcess\((.*?)\)\n", src, re.S)
-    assert m, '未找到 intruder_gate'
+    # 抓 target_gate 的 --await 列表
+    m = re.search(r"target_gate = ExecuteProcess\((.*?)\)\n", src, re.S)
+    assert m, '未找到 target_gate'
     block = m.group(1)
     assert '/agc/air/odom' in block, (
-        '入侵者 PX4 未等己方 /agc/air/odom —— 并发创建 uXRCE 参与者会触发 '
+        '目标机 PX4 未等己方 /agc/air/odom —— 并发创建 uXRCE 参与者会触发 '
         'create entities failed: participant: 255')
 
 
@@ -163,7 +163,7 @@ def test_air_bringup_shares_unified_readiness_semantics():
     assert 'startup_gate.py' in src, 'air_bringup 未复用统一就绪门'
     # 判据是"两个实体真的在 gz 世界里"（与统一入口同一口径）；话题 entities_ready 是
     # 给外部读的呈现层信号，不是门自身的依赖（见 ADR-0038 (a)/(b)）。
-    assert 'entity:agc_world:agc_car' in src and 'entity:agc_world:intruder_uav' in src, (
+    assert 'entity:agc_world:agc_car' in src and 'entity:agc_world:target_uav' in src, (
         'air_bringup 的就绪门未校验实体存在')
 
 
@@ -222,13 +222,13 @@ def test_parse_awaits_accepts_documented_forms():
         'service:/agc/scenario/reset',
         'topic:/agc/air/odom:2.5',
         'gzservice:/world/agc_world/create',
-        'entity:agc_world:intruder_uav',
+        'entity:agc_world:target_uav',
         'graph-stable:3:12',
     ])
     assert svc == ['/agc/scenario/reset']
     assert topics == [('/agc/air/odom', 2.5)]
     assert gzsvc == ['/world/agc_world/create']
-    assert ents == [('agc_world', 'intruder_uav')]
+    assert ents == [('agc_world', 'target_uav')]
     assert stable == [(3.0, 12)]
 
 
@@ -376,7 +376,7 @@ def test_launch_never_formats_substitutions_with_percent():
 def test_spawn_gate_entity_args_use_equals_form():
     """实体参数必须用 `=` 形式：位姿的 x/y 常为负数，空格形式会被 argparse 当选项名。"""
     src = _read(WORLD_BRINGUP)
-    assert "'--entity=agc_car'" in src and "'--entity=intruder_uav'" in src, (
+    assert "'--entity=agc_car'" in src and "'--entity=target_uav'" in src, (
         'world_bringup 未用 `--entity=` 形式传实体名')
     gate = _read(SPAWN_GATE)
     assert "partition('=')" in gate, 'scene_spawn_gate 未按 `=` 拆分实体参数'
@@ -393,13 +393,13 @@ def test_no_gate_waits_on_its_own_downstream_output():
     **on_activate 之后**才发布；而 activate 由 `lifecycle_manager` 执行，manager 又排在
     该门之后 ⇒ 循环等待，必然超时。
 
-    同理 `px4_intruder_gate` 也不能等 `/agc/air/odom`（那是 own PX4 起来并 activate 后
-    才有的，而本门控制的是"入侵者 PX4 何时起"）。
+    同理 `px4_target_gate` 也不能等 `/agc/air/odom`（那是 own PX4 起来并 activate 后
+    才有的，而本门控制的是"目标机 PX4 何时起"）。
 
     判据：门等的话题必须是**上游**（PX4 uXRCE 直发 / gz 侧事实），不是本链 ROS 节点的输出。
     """
     src = _code(MAIN_LAUNCH)     # 去掉注释：注释里**应当**写明"为什么不用 /agc/air/odom"
-    for gate_name in ('air_lifecycle_gate', 'px4_intruder_gate'):
+    for gate_name in ('air_lifecycle_gate', 'px4_target_gate'):
         i = src.index("'--name', '%s'" % gate_name)
         block = src[i:i + 1200]
         assert "'--await', 'topic:/agc/air/odom" not in block, (

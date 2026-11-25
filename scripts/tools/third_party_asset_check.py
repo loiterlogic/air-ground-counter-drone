@@ -9,7 +9,7 @@
  （许可**分列**、**不外推**）；`license_status` ∈ {`resolved`,`unresolved`}，
  且 `unresolved` 时 `license_note` 非空（**据实登记未决**，**不**静默断言）。
  (3) 每个 `asset_dirs` 条目：清单内该目录下匹配 `include` 的资产集合 == 目录内**实际**文件集合
- （**双向**比对 → 捕获「未列出的资产」与「清单虚构的资产」）。
+ （**双向**比对 → 检出「未列出的资产」与「清单虚构的资产」）。
 
 环境无关：**不** source ROS，只读源码 / 文档与文件系统。
 用法：`python3 scripts/tools/third_party_asset_check.py`；`--root` 可覆盖默认项目根 `/home/chen/AGC`。

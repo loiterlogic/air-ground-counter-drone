@@ -117,6 +117,8 @@ while [ $# -gt 0 ]; do
              "实际：${PX4_MODEL:-<空>}"; exit 2 ;;
       esac
       EXTRA+=("px4_sim_model:=${PX4_MODEL}"); shift 2 ;;
+    # ADR-0022 P1 研究臂（仅研究复跑需要）；空 = 不覆盖主链行为。
+    --research-arm) EXTRA+=("research_arm:=$2"); shift 2 ;;
      --escape) EXTRA+=("escape"); shift ;;
      --dry-run) EXTRA+=("dry-run"); shift ;;
     --follow-timeout) EXTRA+=("follow-timeout:$2"); shift 2 ;;

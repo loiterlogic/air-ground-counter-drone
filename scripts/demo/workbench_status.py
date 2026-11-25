@@ -24,14 +24,15 @@ SAFETY_MODE_LABELS = {
 # 链路断了；此时显示「—」而不是把最后一帧速度当成当前速度（与 `cmd_vel_fresh` 同口径）。
 SPEED_MAX_AGE_S = 1.0
 DIAGNOSTICS = {
-    'planner': ('/agc/ground/planner_status', ('success', 'failure', 'outcome',
-                 'path_revision', 'plan_wall_ms', 'path_length_m')),
-    'tracking': ('/agc/ground/recovery_status', ('state', 'classification', 'inputs_trusted',
-                  'action', 'path_end', 'at_goal')),
+    'planner': '/agc/ground/planner_status',
+    'tracking': '/agc/ground/recovery_status',
     # `enforce` / `enforced`：判定与执行分离（ADR-0045 (k)）。
     # 观察臂下 `state` 仍会报 STOP_*，但车不会停——面板必须能把这两件事分开说。
-    'safety': ('/agc/ground/safety_status', ('state', 'reason', 'enforce', 'enforced')),
+    'safety': '/agc/ground/safety_status',
 }
+# 诊断消息里**全部**字段都进 status.json：前端按模块决定「主要」与「全部」。
+# 后端不再挑字段——挑字段等于把展示口径埋进服务端，加一项诊断就要改两处。
+MAX_FIELDS = 96
 
 
 class WorkbenchStatus:
@@ -48,32 +49,56 @@ class WorkbenchStatus:
 
     def attach(self, monitor):
         from rclpy.qos import DurabilityPolicy, QoSProfile
-        from std_msgs.msg import Bool, String
+        from std_msgs.msg import Bool, String, UInt64
 
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         entities = self.result.get('entities', 'all')
         if entities != 'target':
             monitor.node.create_subscription(
-                Bool, '/agc/map/valid', lambda msg: self.record('map', {'valid': msg.data}), qos)
+                Bool, '/agc/map/valid', lambda msg: self.record_seq('map', {'valid': msg.data}), qos)
+            monitor.node.create_subscription(
+                UInt64, '/agc/map/update_seq',
+                lambda msg: self.record_seq('map', {'update_seq': int(msg.data)}), qos)
+            monitor.node.create_subscription(
+                String, '/agc/map/version_hash',
+                lambda msg: self.record_seq('map', {'version_hash': msg.data}), qos)
         if entities == 'all':
-            for key, (topic, fields) in DIAGNOSTICS.items():
+            for key, topic in DIAGNOSTICS.items():
                 monitor.node.create_subscription(
-                    String, topic, lambda msg, name=key, keys=fields: self.record_json(
-                        name, keys, msg.data), qos)
+                    String, topic, lambda msg, name=key: self.record_json(name, msg.data), qos)
 
     def record(self, name, values):
         self.samples[name] = (time.monotonic(), values)
 
-    def record_json(self, name, keys, raw):
+    def record_seq(self, name, values):
+        """地图子话题是**各自独立**的话题：逐项并入，不互相覆盖最近一帧。"""
+        current = self.samples.get(name, (None, {}))[1]
+        self.samples[name] = (time.monotonic(), dict(current, **values))
+
+    def record_json(self, name, raw):
         try:
             data = json.loads(raw)
         except ValueError:
             return
         if not isinstance(data, dict):
             return
-        fields = {k: data[k] for k in keys if k in data and (
-            data[k] is None or isinstance(data[k], (str, int, bool))
-            or isinstance(data[k], float) and math.isfinite(data[k]))}
+        # 全部字段照转（嵌套块 §params / §d_min_cell 之类转成可读文本），
+        # 主/全的取舍交给前端 `MODULE_PRIMARY`。
+        fields = {}
+        for key, value in data.items():
+            if key.startswith('_') or len(fields) >= MAX_FIELDS:
+                continue
+            if isinstance(value, (str, bool)) or value is None:
+                fields[key] = value
+            elif isinstance(value, (int, float)):
+                if isinstance(value, float) and not math.isfinite(value):
+                    continue
+                fields[key] = value
+            elif isinstance(value, list) and all(
+                    isinstance(v, (int, float, str)) for v in value):
+                fields[key] = '[' + ', '.join(str(v) for v in value) + ']'
+            elif isinstance(value, dict):
+                fields[key] = ' · '.join('%s=%s' % (k, v) for k, v in value.items())
         if fields:
             self.record(name, fields)
 

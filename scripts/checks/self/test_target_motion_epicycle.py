@@ -1,6 +1,6 @@
 """目标机 `epicycle`（漂移轨道）运动学闸门 —— ADR-0031。
 
-**为什么存在**：`epicycle` 是目标机新增的运动种类（`intruder_driver.motion` 的新取值）。
+**为什么存在**：`epicycle` 是目标机新增的运动种类（`target_driver.motion` 的新取值）。
 它要同时满足四条互相拉扯的约束，任何一条写错都会**静默**破坏下游：
 
  ① **越界安全**：水平位移恒 ≤ `drift_amplitude_m + radius_m`，且远小于 `run_region_radius_m`。
@@ -19,7 +19,7 @@
 无法 `ament_add_pytest_test` 注册；而 `scripts/checks/self/` 被 `run_smoke` 的 `offline` 组
 **按目录扫描**执行，不需要改构建脚本。测试本身仍是纯静态 + 纯数值（不启 ROS / 不启仿真）。
 
-**怎么导入被测代码**：`intruder_driver.py` 在模块顶层 import `rclpy` / `px4_msgs`。
+**怎么导入被测代码**：`target_driver.py` 在模块顶层 import `rclpy` / `px4_msgs`。
 本测试在 import 前注入**最小桩模块**，从而在没有 ROS 环境时也能测到**真实源码**的数学部分
 ——不是复制一份公式来测自己（那种测试只能证明"两份副本一致"）。
 """
@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-DRIVER = ROOT / 'src' / 'agc_task' / 'scripts' / 'intruder_driver.py'
+DRIVER = ROOT / 'src' / 'agc_task' / 'scripts' / 'target_driver.py'
 
 # ---- 被测参数（与 `base.yaml` / `s18` 场景同值；改配置必须同步改这里并说明）----
 V_MPS = 1.0          # speed_mps
@@ -95,7 +95,7 @@ def _install_stubs():
 
 
 def _load_driver():
-    """导入 `intruder_driver` 源码模块（只用于取 `IntruderDriver._target`）。"""
+    """导入 `target_driver` 源码模块（只用于取 `IntruderDriver._target`）。"""
     _install_stubs()
     spec = importlib.util.spec_from_file_location('_idr_under_test', DRIVER)
     assert spec is not None and spec.loader is not None, '无法加载 %s' % DRIVER

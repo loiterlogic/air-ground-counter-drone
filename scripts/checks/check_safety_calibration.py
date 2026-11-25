@@ -127,7 +127,7 @@ def _world_static_boxes(world_sdf=None):
     # 判据用**名字前缀**而不是高度：本仓的 curb 在 SDF 里 z 尺寸也写成 3 mm，
     # 与路面同量级，按高度分不开。名字是这个世界文件的既定事实，稳定且可读。
     DRIVABLE_PREFIX = ('road_', 'apron_', 'bay_', 'ground_')
-    DYNAMIC_NAMES = ('agc_car', 'intruder_uav', 'x500')
+    DYNAMIC_NAMES = ('agc_car', 'target_uav', 'x500')
     for m in world.findall('model'):
         name = m.get('name') or ''
         if any(k in name for k in DYNAMIC_NAMES):

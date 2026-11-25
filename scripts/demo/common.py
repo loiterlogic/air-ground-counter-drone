@@ -119,20 +119,20 @@ def px4_run_root(run_dir):
     """本 run 的 PX4 可写运行根：`<run_dir>/px4`。
 
  **为什么 demo 必须隔离**（2026-11-03 实测）：
- 不隔离时 own（实例 0）/ intruder（实例 1）**共用** `build/px4_sitl_default/rootfs/`
+ 不隔离时 own（实例 0）/ target（实例 1）**共用** `build/px4_sitl_default/rootfs/`
  这一个工作目录——PX4 以 `cwd=<build>` 启动，看到 `PX4_BINARY_DIR/etc` 存在就落回
  `rootfs/` 且**不追加实例号**（日志 `assuming working directory is rootfs, no symlinks
  needed.`；`rootfs/` 下确实没有 `0/`、`1/`）。两个实例于是共用同一份 `parameters.bson`
  与 `dataman`，`MAV_SYS_ID` / `UXRCE_DDS_KEY` 每次启动互相覆写。
 
  实测后果：`px4_1` 的 EKF 间歇性报 `Preflight Fail: Yaw estimate error` + `ekf2 missing
- data` → `ekf2` 不发布 `vehicle_odometry` → `intruder_driver` 收不到 odom → 不 ARM →
+ data` → `ekf2` 不发布 `vehicle_odometry` → `target_driver` 收不到 odom → 不 ARM →
  目标机停在地面 → 全程 `AIR_SEARCH` 失败。对照证据：目视成功的探针轮 0 次
  `Yaw estimate error`，两次 `run_demo.sh` 失败轮各 3–5 次。
 
  2026-11-03 更正：旧注释以"3D 距离 ≥14 m > 感知量程 12 m ⇒ 感知恒盲"为**诊断特征**。
  量程改为 30.0 后 √(26.17²+14²)=29.68 m 仍在量程内（余量 0.32 m），该特征**已失效**：
- 目标停地面时感知照样有航迹。⇒ 判定"目标没起飞"**只能**靠 `intruder_driver` 的
+ 目标停地面时感知照样有航迹。⇒ 判定"目标没起飞"**只能**靠 `target_driver` 的
  `have_odom` 错误日志与 `target_takeoff_guard`，**不得**依赖感知致盲。
 
  隔离后每实例独占 `instance_<n>/{dataman,parameters*.bson,log/,eeprom/}`，共享 build

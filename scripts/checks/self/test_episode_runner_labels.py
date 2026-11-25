@@ -40,8 +40,8 @@ def test_acceptance_requires_valid_rate(invalid_rate):
 # ---------------- 1. backend / 命题标注 ----------------
 
 def test_proposition_labels_full_chain():
-    p = er.build_proposition('full', 'headless', 'capture_check',
-                             'CAPTURE_CONFIRMED', 'CAPTURE_NET')
+    p = er.build_proposition('full', 'headless', 'timeout_check',
+                             'MISSION_FAILED', 'TIMEOUT')
     assert '整链' in p and '轻量栈' not in p
 
 
@@ -84,7 +84,7 @@ def test_mixed_backend_coverage_is_rejected():
 
 def test_axis_coverage_air_axes_covered_on_full():
     reg, car = er._registry(), er._carriers()
-    scene = 'capture_check'
+    scene = 'custom'
     _, full = er.axis_coverage(scene, reg, car, 'full')
     _, lite = er.axis_coverage(scene, reg, car, 'lightweight')
     # 整链：无 not_carried（空中链路在位）

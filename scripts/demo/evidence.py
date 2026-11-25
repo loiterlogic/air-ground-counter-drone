@@ -28,6 +28,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import common
 
@@ -123,8 +125,21 @@ def launch_log_evidence(run_dir):
         return {'status': MISSING, 'note': 'launch.log 不存在'}
     started = {}
     world_tf_indexes = set()
+    child_exits = []
+    shutdown_started = False
     with open(path, errors='replace') as f:
         for line in f:
+            if ('[launch]: user interrupted' in line
+                    or line.startswith('[INFO]') and 'sending signal' in line):
+                shutdown_started = True
+            died = re.match(
+                r'\[ERROR\] \[([^\]]+)-(\d+)\]: process has died '
+                r'\[pid (\d+), exit code (-?\d+),', line)
+            if died:
+                name, index, pid, code = died.groups()
+                child_exits.append({'name': name, 'launch_index': int(index), 'pid': int(pid),
+                                    'exit_code': int(code), 'during_shutdown': shutdown_started})
+                continue
             m = re.search(r'\[INFO\] \[([^\]]+)-(\d+)\]: process started with pid \[(\d+)\]', line)
             if m:
                 started.setdefault(m.group(1), []).append(
@@ -138,6 +153,10 @@ def launch_log_evidence(run_dir):
     return {
         'status': OK if started else MISSING,
         'started_counts': {k: len(v) for k, v in sorted(started.items())},
+        'nonzero_child_exits': child_exits,
+        'unexpected_child_exits': [
+            item for item in child_exits if not (
+                item['during_shutdown'] and item['exit_code'] in (-2, -15))],
         'gazebo_started': 'gazebo' in started,
         'gazebo_count': len(started.get('gazebo', [])),
         'rviz2_started': started.get('rviz2', []),
@@ -148,6 +167,52 @@ def launch_log_evidence(run_dir):
         'world_tf_started_count': len(world_tf_indexes),
         'world_tf_launch_indexes': sorted(world_tf_indexes),
     }
+
+
+def snapshot_node_params(monitor, run_dir, names, timeout_s=3.0):
+    """补录节点参数服务实际返回的值，保留未完成节点的证据。"""
+    import yaml
+    from rclpy.parameter import parameter_value_to_python
+    from rclpy.parameter_client import AsyncParameterClient
+
+    path = Path(run_dir) / 'config' / 'params_applied.yaml'
+    if not path.is_file():
+        return {'status': MISSING, 'missing_nodes': list(names)}
+    clients = {name: AsyncParameterClient(monitor.node, '/' + name) for name in names}
+    requests = {}
+    captured = {}
+    deadline = time.monotonic() + timeout_s
+    while clients and time.monotonic() < deadline:
+        for name, client in list(clients.items()):
+            if name not in requests and client.services_are_ready():
+                requests[name] = (client.list_parameters(depth=0), None)
+            if name not in requests:
+                continue
+            future, parameters = requests[name]
+            if not future.done():
+                continue
+            response = future.result()
+            if parameters is None:
+                parameters = response.result.names
+                requests[name] = (client.get_parameters(parameters), parameters)
+                continue
+            if len(parameters) == len(response.values):
+                captured[name] = {'ros__parameters': {
+                    key: parameter_value_to_python(value)
+                    for key, value in zip(parameters, response.values) if value.type}}
+            del clients[name]
+        if clients:
+            monitor.spin(min(0.05, max(0.0, deadline - time.monotonic())))
+
+    if captured:
+        configured = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        configured.update(captured)
+        pending = path.with_suffix('.yaml.pending')
+        pending.write_text(yaml.safe_dump(configured, allow_unicode=True), encoding='utf-8')
+        pending.replace(path)
+    missing = sorted(set(names) - captured.keys())
+    return {'status': ('partial' if missing else OK) if captured else MISSING,
+            'path': str(path), 'captured_nodes': sorted(captured), 'missing_nodes': missing}
 
 
 # --------------------------------------------------------------------------------------
@@ -241,10 +306,11 @@ def x11_evidence(run_dir):
 
 def collect_running(run_dir, result, pgid, renderer_snapshot):
     """**进程组仍在时**采集（回收后再拍会只剩 launch.log）。"""
+    proc = process_evidence(pgid)
     out = {
         'mode': result.get('mode'),
-        'collected_while_running': True,
-        'proc': process_evidence(pgid),
+        'collected_while_running': proc.get('member_count', 0) > 0,
+        'proc': proc,
         'launch_log': launch_log_evidence(run_dir),
         'x11': x11_evidence(run_dir) if result.get('mode') == 'gui'
         else {'status': NA, 'note': 'headless 不需要图形显示'},
@@ -262,7 +328,7 @@ def collect_final(run_dir, result, pre, renderer_snapshot):
     """回收后补：renderer 结束探测 + combine，并按四类证据给出**可判定**结论。"""
     mode = result.get('mode')
     out = dict(pre or {})
-    out['collected_while_running'] = False
+    out['collected_while_running'] = bool((pre or {}).get('collected_while_running'))
     log_ev = launch_log_evidence(run_dir)
     out['launch_log'] = log_ev
     proc_ev = (pre or {}).get('proc') or {'member_count': 0, 'gz_gui': [], 'gz_headless': [],
@@ -271,7 +337,8 @@ def collect_final(run_dir, result, pre, renderer_snapshot):
 
     if mode == 'headless':
         out['renderer'] = {'status': NA, 'note': 'headless（gz -s）无渲染客户端'}
-        out['rviz_singletons'] = {'status': NA, 'note': 'headless 无 RViz 叠加'}
+        out['rviz_singletons'] = {'status': NA, 'note': 'headless 的 RViz 窗口未验证',
+                                  'started_count': len(log_ev.get('rviz2_started', []))}
         out['gui_claim'] = {
             'verdict': NA,
             'reason': ('headless 形态：以 gz -s 运行，不产生 GUI / 渲染 / 窗口证据；'
