@@ -32,22 +32,23 @@ ament_target_dependencies(run_logger
   ros_gz_interfaces)
 target_include_directories(run_logger PRIVATE include)
 
-add_executable(capture_adjudicator src/capture_adjudicator.cpp)
+# 链路中断作用包络（行为级距离门，ADR-0015）；不发布命令、不做裁决。
+add_executable(link_loss_gate src/link_loss_gate.cpp)
+ament_target_dependencies(link_loss_gate
+  rclcpp nav_msgs std_msgs agc_msgs)
+target_include_directories(link_loss_gate PRIVATE include)
 
 # 2026-11-03：目标机"是否真的起飞"的启动期守卫（见该文件头部的病灶说明）。
 add_executable(target_takeoff_guard src/target_takeoff_guard.cpp)
 ament_target_dependencies(target_takeoff_guard rclcpp std_msgs geometry_msgs)
-ament_target_dependencies(capture_adjudicator
-  rclcpp nav_msgs std_msgs agc_msgs)
-target_include_directories(capture_adjudicator PRIVATE include)
 
-install(TARGETS task_manager scenario_reset run_logger capture_adjudicator target_takeoff_guard
+install(TARGETS task_manager scenario_reset run_logger link_loss_gate target_takeoff_guard
   DESTINATION lib/${PROJECT_NAME})
 
-# 前置 P / 捕获裁决：Python 节点（入侵者驱动 + 链路中断注入）
-install(PROGRAMS scripts/intruder_driver.py DESTINATION lib/${PROJECT_NAME} RENAME intruder_driver)
+# 前置 P / 捕获裁决：Python 节点（目标机驱动 + 链路中断注入）
+install(PROGRAMS scripts/target_driver.py DESTINATION lib/${PROJECT_NAME} RENAME target_driver)
 install(PROGRAMS scripts/link_loss_monitor.py DESTINATION lib/${PROJECT_NAME} RENAME link_loss_monitor)
-# R6：演示叠加层（RViz marker 层）。GUI 保持纯场景，语义层单独一个节点。
+# 演示叠加层（RViz marker 层）。GUI 保持纯场景，语义层单独一个节点。
 install(PROGRAMS scripts/viz_markers.py DESTINATION lib/${PROJECT_NAME} RENAME viz_markers)
 install(FILES config/agc_demo.rviz DESTINATION share/${PROJECT_NAME}/config)
 
@@ -58,13 +59,7 @@ install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(scene_config_invariants "test/test_scene_config_invariants.py")
-  # ADR-0011：目标运动估计（静止阈值 / 时间窗回归 / 新息门 / 提前量上限）单测
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_target_motion_filter test/test_target_motion_filter.cpp)
-  target_include_directories(test_target_motion_filter PRIVATE include)
-  # ADR-0011：捕获网在飞生命周期（在飞推进 / 落地 / 超时 / 中止）确定性单测
-  ament_add_gtest(test_capture_solver test/test_capture_solver.cpp)
-  target_include_directories(test_capture_solver PRIVATE include)
   # P0 / T2：summary.json epoch 秒精度回归（17 位有效数字，防退化为科学计数法）
   ament_add_gtest(test_epoch_seconds test/test_epoch_seconds.cpp)
   target_include_directories(test_epoch_seconds PRIVATE include)
@@ -72,8 +67,6 @@ if(BUILD_TESTING)
   ament_add_gtest(test_json_value test/test_json_value.cpp)
   target_include_directories(test_json_value PRIVATE include)
   # P3 / ADR-0021：固定预算任务 CCO 积分器（手算确定性案例）
-  ament_add_gtest(test_mission_cco_fixed_budget test/test_mission_cco_fixed_budget.cpp)
-  target_include_directories(test_mission_cco_fixed_budget PRIVATE include)
   # ADR-0014：任务 FSM 转移条件与 dwell 判据（纯判定类，无 ROS 依赖）
   # 这些判据原先只存在于 911 行的 task_manager 节点类里，零单元测试。
   ament_add_gtest(test_task_fsm test/test_task_fsm.cpp)
@@ -82,7 +75,6 @@ if(BUILD_TESTING)
   target_compile_definitions(test_task_fsm PRIVATE
     AGC_TASK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   # P3 / ADR-0021：真实 run_logger 节点级合成 /clock + 消息链
-  ament_add_pytest_test(test_run_logger_mission_cco "test/test_run_logger_mission_cco.py")
 endif()
 
 ament_package()

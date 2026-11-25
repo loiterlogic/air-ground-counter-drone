@@ -8,7 +8,7 @@
 
 `command_source` 透传至 agc_ground 的 ground_bringup（命令源互斥选择）：
  * rl（默认）—— `agc_rl` 推理节点为主控（ADR-0004）；
- * baseline —— `agc_ground` 的离线对照基线（R8）。
+ * baseline —— `agc_ground` 的离线对照基线。
 
  顶层入口已统一为 `main.launch.py`（`backend` 参数；见 ADR-0020），
 本文件保留为**骨架基座**供其 include（轻量栈）。

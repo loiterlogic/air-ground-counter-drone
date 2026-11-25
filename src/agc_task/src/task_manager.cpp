@@ -37,7 +37,7 @@ public:
     world_name_ = declare_parameter<std::string>("world_name", "agc_world");
     goal_x_ = declare_parameter<double>("goal_x", 4.0);
     goal_y_ = declare_parameter<double>("goal_y", 3.0);
-    // 成功 / 失败判据（R3，可标定暂定值）
+    // 成功 / 失败判据（可标定暂定值）
     d_track_ = declare_parameter<double>("d_track_m", 3.0);
     t_dwell_ = declare_parameter<double>("t_dwell_s", 3.0);
     t_max_ = declare_parameter<double>("t_max_s", 120.0);
@@ -47,10 +47,9 @@ public:
     odom_valid_max_age_s_ = declare_parameter<double>("odom_valid_max_age_s", 1.0);
     fsm_hz_ = declare_parameter<double>("fsm_hz", 10.0);
     // （ADR-0014）：tracking_milestone 是否等价为终态——缺省 true（既有行为不变）；
-    // capture 场景置 false 时，里程碑只记指标（tracking_milestone_met_ = true）并发布事件，
-    // **不**进入终态，让 `capture_adjudicator` 仍有机会判定 `CAPTURE_CONFIRMED`。
+    // 置 false 时里程碑只记指标（tracking_milestone_met_ = true）并发布事件，不进入终态。
     tracking_milestone_is_terminal_ = declare_parameter<bool>("tracking_milestone_is_terminal", true);
-    // 目标发布口径：false=固定 goal（兼容）；true=跟随目标当前 XY（移动式捕获，ADR-0001）
+    // 目标发布口径：false=固定 goal（兼容）；true=跟随目标当前 XY（移动式跟踪，ADR-0001）
     goal_follow_target_ = declare_parameter<bool>("goal_follow_target", false);
     // 目标失效策略 =「保留有期限的最后有效目标」(bounded hold-last-valid)。
     // 目标不再新鲜时，在 goal_hold_valid_s_ 窗口内保持**最后一次有效目标的原位置与源时刻**
@@ -88,10 +87,7 @@ public:
     // 授权事件 /agc/task/link_loss_state不再参与确认，故不订阅。
     const auto link_loss_confirm_topic =
       declare_parameter<std::string>("link_loss_confirm_topic", "/agc/task/link_loss_confirm");
-    // 结算事件改订**配套事件**（携带 episode / 时刻 / target），不再消费裸 capture_hit；
     // epoch_topic 学习当前 episode（新 episode 清原因 + 事件 ep 匹配）。
-    const auto capture_event_topic =
-      declare_parameter<std::string>("capture_event_topic", "/agc/task/capture_event");
     const auto epoch_topic =
       declare_parameter<std::string>("epoch_topic", "/agc/scenario/reset_epoch");
     // 新 episode 发布标识（std_msgs/Int32，transient_local，非命令者），供 配套事件关联。
@@ -201,22 +197,6 @@ public:
           link_loss_rx_ = now();   // 记录到达时刻（先命中者胜按时刻定序）（ADR-0014）
         }
       });
-    // 结算 capture 改订配套事件（ep / 时刻 / target）；ep 不匹配当前 episode → 拒收。
-    capture_sub_ = create_subscription<std_msgs::msg::String>(
-      capture_event_topic, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::String::SharedPtr m) {
-        const std::string d = m->data;
-        const int ep = parseEp(d);
-        if (ep < 0 || episode_epoch_ < 0 || ep != episode_epoch_) {
-          // ADR-0016：不再静默——episode 身份错位曾使已发生的 CAPTURE_NET 被整批丢弃（表现为 TIMEOUT）。
-          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-            "capture_event 拒收：ep=%d episode_epoch=%d（事件与当前 episode 身份不一致）",
-            ep, episode_epoch_);
-          return;   // 旧 / 异 episode 拒收
-        }
-        capture_reason_ = firstToken(d);
-        capture_rx_ = now();
-      });
     // 学习当前 episode epoch（transient_local 对齐 scenario_reset 发布端 /）。
     epoch_sub_ = create_subscription<std_msgs::msg::Int32>(
       epoch_topic, rclcpp::QoS(1).transient_local(),
@@ -247,7 +227,7 @@ public:
       episode_topic, rclcpp::QoS(1).transient_local());
     // dwell 分段事件发布（std_msgs/String，depth 10，非命令者）
     dwell_pub_ = create_publisher<std_msgs::msg::String>(dwell_event_topic, 10);
-    // 复位记账（R7）：重试次数与最终失败，供 run_logger 计算 reset_failure_rate
+    // 复位记账：重试次数与最终失败，供 run_logger 计算 reset_failure_rate
     const auto retries_topic = declare_parameter<std::string>("reset_retries_topic", "/agc/task/reset_retries");
     const auto failed_topic = declare_parameter<std::string>("reset_failed_topic", "/agc/task/reset_failed");
     reset_retries_pub_ = create_publisher<std_msgs::msg::Int32>(
@@ -255,7 +235,8 @@ public:
     reset_failed_pub_ = create_publisher<std_msgs::msg::Bool>(
       failed_topic, rclcpp::QoS(1).transient_local());
 
-    reset_client_node_ = std::make_shared<rclcpp::Node>("task_manager_svc_client");
+    reset_client_node_ = std::make_shared<rclcpp::Node>(
+      "task_manager_svc_client", rclcpp::NodeOptions().use_global_arguments(false));
     reset_client_ = reset_client_node_->create_client<Trigger>("/agc/scenario/reset");
     reset_phase_client_ = reset_client_node_->create_client<Trigger>(reset_phase_service_);
     // （步 1·甲-1）：空中控制权交接客户端（takeoff_controller 提供 /agc/air/release_control）。
@@ -315,7 +296,7 @@ private:
            s == AgcTaskState::INFRA_FAILURE;
   }
 
-  // 配套事件串 `CAPTURE_NET ep=<epoch> t=<ros_sec> target=<id>` 的解析。
+  // 配套事件串 `LINK_LOSS_* ep=<epoch> t=<ros_sec> target=<id>` 的解析。
   static int parseEp(const std::string & s)
   {
     const auto pos = s.find("ep=");
@@ -422,18 +403,17 @@ private:
         return;
       }
     }
-    // 1) 先 reset（ADR-0020 的 #lessons 竞态修复：reset 在前，不得先校验 odom，否则自伤 ODOM_INVALID）
-    // 复位失败最多重试 3 次（口径，ADR-0007）；重试不占 episode 预算（episode 计时自 start 成功起）
-    // reset 前记录 epoch（避免 reset 后 epoch 投递竞态）。
+    // ADR-0020：episode 计时前复位，之后再校验 odom。记录复位前 epoch 处理投递竞态。
     const int ep_before_reset = current_epoch_;
     CallOutcome reset_outcome = CallOutcome::Failed;
-    int attempts = 0;
-    for (; attempts < 3; ++attempts) {
+    constexpr int max_attempts = 3;
+    reset_retries_ = 0;
+    for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+      reset_retries_ = attempt - 1;
       reset_outcome = callTrigger(reset_client_, "scenario/reset", true);
       if (reset_outcome == CallOutcome::Ok) {break;}
-      RCLCPP_WARN(get_logger(), "scenario/reset 第 %d 次失败，重试（≤3）", attempts + 1);
+      RCLCPP_WARN(get_logger(), "episode reset attempt %d/%d failed", attempt, max_attempts);
     }
-    reset_retries_ = attempts;   // 0 = 首次即成功
     if (reset_outcome == CallOutcome::Failed) {
       // 确定性门禁失败（确实收到 success=false 应答）→ 允许 INFRA_FAILURE。
       reset_failed_ = true;
@@ -575,10 +555,8 @@ private:
     // 新 episode 解锁终态锁存（latched_state_/epoch 复位）。
     latched_state_ = 0xFF;
     latched_epoch_ = -1;
-    // 新 episode 起点——清 capture / jam 原因与事件时刻（episode_epoch_ 已在 reset 后按 epoch 记录）。
-    capture_reason_.clear();
+    // 新 episode 起点——清链路中断原因与事件时刻（episode_epoch_ 已在 reset 后按 epoch 记录）。
     link_loss_reason_.clear();
-    capture_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     link_loss_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     setState(AgcTaskState::AIR_SEARCH, "ok");
     res->success = true;
@@ -753,9 +731,7 @@ private:
     in.car_odom_max_age_s = car_odom_max_age_s_;
     in.tracking_milestone_is_terminal = tracking_milestone_is_terminal_;
 
-    in.capture_reason = capture_reason_;
     in.link_loss_reason = link_loss_reason_;
-    in.capture_rx_s = capture_rx_.seconds();
     in.link_loss_rx_s = link_loss_rx_.seconds();
     return in;
   }
@@ -1011,14 +987,12 @@ private:
   std::string air_controller_{};
   bool air_control_conflict_{false};   // 只读记录的空中控制冲突（**不**入状态机判据）（ADR-0010）
   std::string link_loss_reason_{};
-  std::string capture_reason_{};
   // episode 身份 + 事件到达时刻（先命中者胜按时刻定序）
   int current_epoch_{-1};     // 订阅 /agc/scenario/reset_epoch 学习的当前 epoch
   int episode_epoch_{-1};     // 本 episode epoch（start 成功后置为 current_epoch_；<0 = 尚无 episode）
-  rclcpp::Time capture_rx_{0, 0, RCL_ROS_TIME};
   rclcpp::Time link_loss_rx_{0, 0, RCL_ROS_TIME};
   bool tracking_milestone_met_{false};
-  // ADR-0014：tracking_milestone 是否等价终态（capture 场景 false → 只记指标、不改终态）
+  // ADR-0014：tracking_milestone 是否等价终态（不锁存时只记指标、不改终态）
   bool tracking_milestone_is_terminal_{true};
   int reset_retries_{0};
   bool reset_failed_{false};
@@ -1027,7 +1001,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_sub_;
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ground_odom_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_active_sub_, link_loss_sub_, capture_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_active_sub_, link_loss_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr air_conflict_sub_;   // 只读 control_conflict（ADR-0010）
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr air_odom_sub_;   // 起飞完成（悬停）判据
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr epoch_sub_;   // episode epoch 学习（ADR-0014）

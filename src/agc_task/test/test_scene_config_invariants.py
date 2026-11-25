@@ -25,47 +25,26 @@ def _param(scenarios, base, scene, node, key, default):
     return override
 
 
-def test_capture_authorized_scenes_disable_milestone_terminal():
-    """所有授权释放的场景，必须显式关闭「里程碑即终态」。"""
-    scenarios, base = _load()
-    checked = []
-    for scene in scenarios:
-        authorized = bool(_param(scenarios, base, scene, 'capture_adjudicator',
-                                 'capture_authorized', False))
-        if not authorized:
-            continue
-        terminal = bool(_param(scenarios, base, scene, 'task_manager',
-                               'tracking_milestone_is_terminal', True))
-        assert not terminal, (
-            '场景 %s 已授权释放（capture_authorized=true）但 tracking_milestone_is_terminal=true '
-            '→ 捕获结局不可达（ADR-0014）' % scene)
-        checked.append(scene)
-    # 配置文件里应至少有一个已授权场景（s08）；退化保护：若该轴被误删，测试应失败而非静默通过。
-    assert checked, '未找到任何 capture_authorized=true 的场景——场景配置可能被误改（ADR-0014）'
-
-
 def test_base_default_keeps_existing_behavior():
-    """基参必须保持 `true`（既有行为不变）；capture 场景在**场景层**覆盖。"""
+    """基参必须保持 `true`（既有行为不变）；需要时在**场景层**覆盖。"""
     _, base = _load()
     assert base['task_manager']['ros__parameters']['tracking_milestone_is_terminal'] is True
 
 
-def test_non_capture_scenes_unaffected():
-    """非授权场景不得被本次修正波及（否则会破坏既有回归）。"""
+def test_no_scene_disables_milestone_terminal_without_reason():
+    """关闭里程碑终态是有意配置，不得被误改：当前所有场景都保持 true（ADR-0014）。"""
     scenarios, base = _load()
     affected = [
         scene for scene in scenarios
-        if not bool(_param(scenarios, base, scene, 'capture_adjudicator',
-                           'capture_authorized', False))
-        and not bool(_param(scenarios, base, scene, 'task_manager',
-                            'tracking_milestone_is_terminal', True))
+        if not bool(_param(scenarios, base, scene, 'task_manager',
+                           'tracking_milestone_is_terminal', True))
     ]
     assert affected == [], (
-        '以下非授权场景被关闭了里程碑终态（非预期，会改变既有行为）：%s' % affected)
+        '以下场景被关闭了里程碑终态（当前不应存在，会改变既有行为）：%s' % affected)
 
 
 def test_spawn_layout_reaches_tracking_range():
-    """F1（2026-10-31）：固定任务目标必须落在目标的 `d_track` 可达范围内。
+    """固定任务目标必须落在目标的 `d_track` 可达范围内。
 
  守护的 bug 类别：**出生布局改了、任务目标没跟上** → 的"车↔目标 ≤ d_track"永远不成立
  → GROUND_APPROACH 的有效拍永不出现 → 终态只能 TIMEOUT（主场景"跟踪成功"变成不可达）。
@@ -75,7 +54,6 @@ def test_spawn_layout_reaches_tracking_range():
  排除两类（它们的不达成功是**设计意图**，不是缺陷）：
  * `expected_terminal: MISSION_FAILED`（s10 目标置远 → 必然超时；s11 被立柱阻隔 → 不可达）；
  * `goal_follow_target: true`（任务目标由感知目标位实时决定，不存在固定点）；
- * `capture` 场景（自带配套 goal 与 `target_x/y`，关系由各自用例覆盖）。
  旧布局实测基线 2.55 m / d_track 3.0 m，故本判据在当时即成立，不是新放宽。
     """
     import math
@@ -99,8 +77,6 @@ def test_spawn_layout_reaches_tracking_range():
         # 设计上不追求 TRACKING_SUCCESS 的场景：不按本规则判（见 docstring）。
         if str(sc.get('expected_terminal')) != 'TRACKING_SUCCESS':
             continue
-        if bool((params.get('capture_adjudicator') or {}).get('capture_authorized', False)):
-            continue
         follow = bool(tm.get('goal_follow_target', base_tm.get('goal_follow_target', False)))
         if follow:
             continue
@@ -119,11 +95,11 @@ def test_spawn_layout_reaches_tracking_range():
         + '\n  '.join(violations))
     # 退化保护：本规则至少覆盖到默认演示场景 s04，否则说明判据被架空了。
     assert 'custom' in checked, (
-        's04 未被本判据覆盖（其 goal_follow_target / capture 设置可能被误改）：checked=%s' % checked)
+        's04 未被本判据覆盖（其 goal_follow_target 设置可能被误改）：checked=%s' % checked)
 
 
 def test_s04_spawn_comes_from_layout():
-    """F1：默认演示场景 **不得**再覆盖出生位（否则改了布局、演示仍跑旧坐标）。"""
+    """默认演示场景 **不得**再覆盖出生位（否则改了布局、演示仍跑旧坐标）。"""
     scenarios, _ = _load()
     s04 = scenarios['custom']
     overrides = ((s04.get('params') or {}).get('scenario_reset') or {})
@@ -138,7 +114,7 @@ if __name__ == '__main__':
 
 
 # ------------------------------------------------------------------------------
-# F1 ：出生布局配置文件的非有限值 / 非法值守卫
+# 出生布局配置文件的非有限值 / 非法值守卫
 # ------------------------------------------------------------------------------
 def _layout_with(monkeypatch_tmp, mutate):
     """把布局文件复制到临时目录并按 `mutate` 改写，返回该临时文件的路径。"""
@@ -336,8 +312,8 @@ def test_custom_loads_selected_map_and_motion(map_name):
     merged = mod.compose_params(info['base'], info['sc'], 'full', 0)
     assert info['world_map'] == map_name and info['world_map_source'] == 'launch'
     assert info['world_obstacles'] == 'static'
-    assert info['axes']['target_motion'] == merged['intruder_driver']['motion'] == 'linear'
-    assert merged['intruder_driver']['speed_mps'] == 0.5
+    assert info['axes']['target_motion'] == merged['target_driver']['motion'] == 'linear'
+    assert merged['target_driver']['speed_mps'] == 0.5
     assert merged['task_manager']['goal_follow_target'] is True
     assert merged['run_logger']['scenario'] == 'custom'
 
@@ -346,10 +322,10 @@ def test_survey_motion_override_discards_preset_envelope():
     mod = _composition_module('survey_override')
     info = mod.load_scene(os.path.dirname(CONFIG_DIR), os.path.dirname(SIM_CONFIG_DIR),
                           'sparse_survey', 0)
-    assert info['sc']['params']['intruder_driver']['radius_m'] == 12.0
+    assert info['sc']['params']['target_driver']['radius_m'] == 12.0
     mod.apply_target_motion_override(info, info['carriers'], 'maneuver', 'full')
     merged = mod.compose_params(info['base'], info['sc'], 'full', 0)
-    driver = merged['intruder_driver']
+    driver = merged['target_driver']
     assert driver['motion'] == 'maneuver'
     assert driver['radius_m'] == 4.0
     assert driver['run_region_radius_m'] == 15.0
@@ -363,11 +339,11 @@ def test_cruise_altitude_has_single_source_in_base():
  权威名缺失或别名与之不等，都说明配置文件被破坏。
     """
     _, base = _load()
-    idr = base['intruder_driver']['ros__parameters']
+    idr = base['target_driver']['ros__parameters']
     assert 'cruise_alt_m' in idr, (
-        'intruder_driver 缺少权威参数 cruise_alt_m（H0：巡航高度必须有唯一有效来源）')
+        'target_driver 缺少权威参数 cruise_alt_m（H0：巡航高度必须有唯一有效来源）')
     cruise = float(idr['cruise_alt_m'])
-    assert cruise > 0, 'cruise_alt_m=%r 必须为正（目标在空中，0 会让感知/捕获判据静默失真）' % cruise
+    assert cruise > 0, 'cruise_alt_m=%r 必须为正（目标在空中，0 会让感知判据静默失真）' % cruise
     if 'alt_m' in idr:
         assert abs(float(idr['alt_m']) - cruise) < 1e-9, (
             'alt_m=%r 与 cruise_alt_m=%r 不等 → 节点会拒绝启动；弃用别名必须与权威值一致'
@@ -399,7 +375,7 @@ def test_cruise_altitude_conflicting_alias_is_flagged():
     """H0：`cruise_alt_m` 与 `alt_m` 同时给出且不等 → 必须被标成冲突（节点据此拒绝启动）。"""
     mod = _composition_module('h0_conflict')
     merged, sc = _merged_for('custom')
-    merged['intruder_driver'] = dict(merged['intruder_driver'], cruise_alt_m=3.0, alt_m=2.0)
+    merged['target_driver'] = dict(merged['target_driver'], cruise_alt_m=3.0, alt_m=2.0)
     blk = mod.cruise_altitude_block(merged, {'sc': {}}, None)
     assert blk['alias_conflicts'] is True, '不等的两个高度未标冲突 → 歧义会被静默放过'
 
@@ -408,8 +384,8 @@ def test_cruise_altitude_scene_override_wins_over_base():
     """H0：场景显式覆盖必须优先于基参，且来源记为 `scene`（可还原覆盖关系）。"""
     mod = _composition_module('h0_scene')
     merged, _ = _merged_for('custom')
-    merged['intruder_driver'] = dict(merged['intruder_driver'], cruise_alt_m=3.5, alt_m=3.5)
-    sc = {'params': {'intruder_driver': {'cruise_alt_m': 3.5, 'alt_m': 3.5}}}
+    merged['target_driver'] = dict(merged['target_driver'], cruise_alt_m=3.5, alt_m=3.5)
+    sc = {'params': {'target_driver': {'cruise_alt_m': 3.5, 'alt_m': 3.5}}}
     blk = mod.cruise_altitude_block(merged, {'sc': sc}, None)
     assert blk['source'] == 'scene', '场景覆盖未被记为 scene：%r' % blk['source']
     assert blk['effective_m'] == pytest.approx(3.5)
@@ -421,7 +397,7 @@ def test_cruise_altitude_missing_is_invalid_not_defaulted():
  缺省回落会让"没配置"看起来像"配置了 2.0"，正是 H0 要消除的静默语义。
     """
     mod = _composition_module('h0_missing')
-    merged = {'intruder_driver': {}}
+    merged = {'target_driver': {}}
     blk = mod.cruise_altitude_block(merged, {'sc': {}}, None)
     assert blk['source'] == 'missing', '缺参未被判 missing：%r' % blk['source']
     assert blk['valid'] is False, '缺参被当作有效值 → 会静默取缺省'
@@ -443,7 +419,7 @@ def test_cruise_altitude_comes_from_map_not_scene():
     """
     scenarios, base = _load()
     for scene in ('timeout_check', 'custom'):
-        idr = (scenarios[scene].get('params') or {}).get('intruder_driver') or {}
+        idr = (scenarios[scene].get('params') or {}).get('target_driver') or {}
         assert 'cruise_alt_m' not in idr, (
             '%s 又在场景层硬编码了 cruise_alt_m（ADR-0007：高度归地图，见地图文件 '
             'flight_altitude.target_cruise_m）' % scene)
@@ -514,7 +490,7 @@ def test_standoff_safe_max_respects_safety_floor_and_sensor_range():
     import math
 
     with open(os.path.join(CONFIG_DIR, 'base.yaml')) as f:
-        base = yaml.safe_load(f)['intruder_driver']['ros__parameters']
+        base = yaml.safe_load(f)['target_driver']['ros__parameters']
     air_path = os.path.join(os.path.dirname(os.path.dirname(CONFIG_DIR)), 'agc_air', 'config', 'air.yaml')
     with open(air_path) as f:
         air = yaml.safe_load(f)
@@ -562,7 +538,7 @@ def test_standoff_stop_point_matches_safety_floor_minimally():
     import math
 
     with open(os.path.join(CONFIG_DIR, 'base.yaml')) as f:
-        base = yaml.safe_load(f)['intruder_driver']['ros__parameters']
+        base = yaml.safe_load(f)['target_driver']['ros__parameters']
     air_path = os.path.join(os.path.dirname(os.path.dirname(CONFIG_DIR)), 'agc_air', 'config', 'air.yaml')
     with open(air_path) as f:
         air = yaml.safe_load(f)
@@ -689,7 +665,7 @@ def test_apply_flight_altitude_injects_map_values():
     air = {'standoff_follower': {}, 'takeoff_controller': {}}
     mod.apply_flight_altitude_air(air, info['geometry'])
     fa = _map_flight_altitude(info['world_map'])
-    assert merged['intruder_driver']['cruise_alt_m'] == pytest.approx(fa['target_cruise_m'])
+    assert merged['target_driver']['cruise_alt_m'] == pytest.approx(fa['target_cruise_m'])
     assert air['standoff_follower']['height'] == pytest.approx(fa['own_track_m'])
     assert air['takeoff_controller']['takeoff_altitude_m'] == pytest.approx(fa['own_takeoff_m'])
 
@@ -713,27 +689,6 @@ def test_air_hover_climb_tracks_takeoff_altitude():
         assert climb >= fa['own_takeoff_m'] - 0.5, (
             '%s: air_hover_climb_m=%.2f 与起飞高度 %.2f 差距过大（会在没爬到位时就判完成）'
             % (scene, climb, fa['own_takeoff_m']))
-
-
-def test_net_params_derived_only_when_base_cannot_reach():
-    """捕获网弹道只在**基线打不到**该高度时才重标定——否则 minimal 的历史基线会被改写。"""
-    mod = _composition_module('adr0112_net')
-    base_cap = {'v0': 6.5, 'angle_deg': 75.0, 'g': 9.81}
-    # 目标 2.0 m，基线 apex=2.009 → 打得到 → 不派生
-    assert mod.net_params_for_altitude(2.0, base_cap) is None, (
-        '目标 2.0 m 在基线包络内，不得重标定（会改写 minimal 历史证据基线）')
-    # 目标 12.0 m，基线 apex=2.009 → 打不到 → 必须派生
-    d = mod.net_params_for_altitude(12.0, base_cap)
-    assert d is not None, '目标 12.0 m 超出基线包络，必须重标定捕获网弹道'
-    # 派生后 apex 必须覆盖目标高度（否则 capture 场景仍全 TIMEOUT）
-    import math as _m
-    vy = d['net_v0_mps'] * _m.sin(_m.radians(d['net_angle_deg']))
-    apex = vy * vy / (2.0 * base_cap['g'])
-    assert apex > 12.0, '派生后 apex=%.3f 未覆盖目标 12.0 m' % apex
-    # 飞行超时必须大于落地时刻（否则网还没落就先判超时失手）
-    t_land = 2.0 * vy / base_cap['g']
-    assert d['net_flight_timeout_s'] > t_land, (
-        'net_flight_timeout_s=%.2f 必须 > 落地时刻 %.2f' % (d['net_flight_timeout_s'], t_land))
 
 
 def test_flight_altitude_assertions_pass_for_all_scenes():
@@ -764,22 +719,11 @@ def test_flight_altitude_assertions_pass_for_all_scenes():
 
 
 # ------------------------------------------------------------------------------
-# ：反无人机场景禁用固定轨迹 —— **从文档变成测试**
+# 主任务场景禁用固定轨迹 —— 把规范（飞行高度分层 #no-fixed-trajectory）变成测试。
 #
-# 背景：`docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory` 在
-# 17:12 就写死了硬规则（用户原话「各种无人机固定轨迹是用来确定之前流程的，反无人机场景
-# 直接禁止使用」），但**从未落地**：`air.yaml` 曾默认选预设运动轨迹（该插件已退役），
-# `scenarios.yaml` 零覆盖，且没有任何测试守护。
-# 后果：已退役的 `air_fusion` 路径长期靠「预设轨迹偶然扫进量程」看见目标（占空比 42%），
-# 把一条**已被否决**的机制当成了主线依赖。
-#
-# 本测试把该规则变成可执行判据。**注意它的适用边界**（写在这里以免误读）：
-# * 规则针对**反无人机（counter-UAV）场景**的己方机参考来源；
-# * 预设轨迹插件（linear / circular / helical / step）**保留**（流程验证 / 回归基线仍可用），
-# 禁止的是「在反无人机场景里把它选为参考来源」；
-# * 用户已裁定搜索能力取消、主线转真值目标指示 ——
-# 因此本测试的**要求方向**是「显式声明」，不是「必须用 Hover」。
-# `HoverTrajectory` 与其它"不产生运动"的实现同等合法。
+# 适用边界：规则针对**主任务场景**的己方机参考来源；预设轨迹插件（linear / circular /
+# helical / step）保留供流程验证 / 回归基线使用，禁止的是在主任务场景里选它们。
+# 要求方向是「显式声明」，不是「必须用 Hover」。
 # ------------------------------------------------------------------------------
 
 # 「不产生运动」的实现白名单：接管后保持位置、无速度前馈。
@@ -789,14 +733,14 @@ _NO_MOTION_PLUGINS = frozenset({
     'agc_control/HoverTrajectory',
 })
 
-# 反无人机场景的**判定口径**：场景名或 axes 表明它是 counter-UAV 任务。
-# 本仓的 `sNN_*` 场景族全部属反无人机任务（目标机 + 己方机 + 地面车协同）。
+# 主任务场景的**判定口径**：场景名或 axes 表明它属主任务。
+# 本仓的 `sNN_*` 场景族全部属主任务（目标机 + 己方机 + 地面车协同）。
 # 排除的是「流程验证」用途的显式标注场景（见规范 规范 第二条）。
-_COUNTER_UAV_SCENE_PREFIX = 's'
+_PRIMARY_TASK_SCENE_PREFIX = 's'
 
 
-def _is_counter_uav_scene(scene_id, scene_cfg):
-    """反无人机场景判定：`sNN_*` 命名族 + 未被显式标注为流程验证。
+def _is_primary_task_scene(scene_id, scene_cfg):
+    """主任务场景判定：`sNN_*` 命名族 + 未被显式标注为流程验证。
 
  规范：「新增流程验证场景（需要圆周等预设轨迹做基线）：可以选预设插件，
  但**场景名与产物必须标注**其用途是流程验证」。
@@ -806,7 +750,7 @@ def _is_counter_uav_scene(scene_id, scene_cfg):
         or scene_cfg.get('usage')
     if usage == 'flow_validation':
         return False
-    return scene_id.startswith(_COUNTER_UAV_SCENE_PREFIX)
+    return scene_id.startswith(_PRIMARY_TASK_SCENE_PREFIX)
 
 
 def _effective_trajectory_plugin(scene_cfg):
@@ -819,8 +763,8 @@ def _effective_trajectory_plugin(scene_cfg):
     return over.get('trajectory_plugin', base_plugin)
 
 
-def test_counter_uav_scenes_declare_non_motion_trajectory():
-    """反无人机场景必须**显式声明**一个"不产生运动"的兜底轨迹插件。
+def test_primary_task_scenes_declare_non_motion_trajectory():
+    """主任务场景必须**显式声明**一个"不产生运动"的兜底轨迹插件。
 
  为什么这条重要（实测证据，不是理论洁癖）：
  此前用预设运动轨迹作兜底时，一旦 `tracking_ref` 超时 0.5 s，飞机会按预设轨迹飞走。
@@ -830,13 +774,13 @@ def test_counter_uav_scenes_declare_non_motion_trajectory():
     scenarios, _base = _load()
     violations = []
     for scene_id, scene_cfg in scenarios.items():
-        if not _is_counter_uav_scene(scene_id, scene_cfg):
+        if not _is_primary_task_scene(scene_id, scene_cfg):
             continue
         plugin = _effective_trajectory_plugin(scene_cfg)
         if plugin not in _NO_MOTION_PLUGINS:
             violations.append((scene_id, plugin))
     assert not violations, (
-        '反无人机场景的 trajectory_plugin 必须是"不产生运动"的实现（白名单：%s），'
+        '主任务场景的 trajectory_plugin 必须是"不产生运动"的实现（白名单：%s），'
         '违反：%s。\n规则来源：docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory\n'
         '修法：在 scenarios.yaml 的该场景 params 里显式写 '
         'trajectory_tracker: {trajectory_plugin: "agc_control/HoverTrajectory"}'
@@ -855,7 +799,7 @@ def test_air_yaml_default_plugin_is_not_a_preset_motion_trajectory():
     plugin = air_doc['trajectory_tracker']['ros__parameters'].get('trajectory_plugin', '')
     assert plugin in _NO_MOTION_PLUGINS, (
         'air.yaml 的 trajectory_plugin 缺省值 = %r，属预设运动轨迹。\n'
-        '反无人机场景禁用固定轨迹（docs/conventions/飞行高度分层与按地图定高.md'
+        '主任务场景禁用固定轨迹（docs/conventions/飞行高度分层与按地图定高.md'
         '#no-fixed-trajectory）⇒ 缺省必须是"不产生运动"的实现（白名单：%s）。\n'
         '预设轨迹插件**保留**（流程验证场景可显式选用），只是不得作为缺省。'
         % (plugin, sorted(_NO_MOTION_PLUGINS)))
@@ -873,12 +817,12 @@ def test_flow_validation_scene_may_use_preset_trajectory():
     fake = {'usage': 'flow_validation',
             'params': {'trajectory_tracker': {'trajectory_plugin':
                 'agc_control/CircularTrajectory'}}}
-    assert not _is_counter_uav_scene('s99_preset_flow', fake), (
-        '显式 usage=flow_validation 的场景应被排除在反无人机规则之外')
+    assert not _is_primary_task_scene('s99_preset_flow', fake), (
+        '显式 usage=flow_validation 的场景应被排除在主任务规则之外')
     # 同一场景去掉标注后必须重新落入规则范围
     fake2 = dict(fake)
     fake2.pop('usage')
-    assert _is_counter_uav_scene('s99_preset_flow', fake2), (
+    assert _is_primary_task_scene('s99_preset_flow', fake2), (
         '去掉 usage 标注后必须重新受规则约束（否则标注就成了万能豁免）')
 
 
@@ -984,9 +928,9 @@ def test_spawn_layout_per_map_applies_for_dense_map():
     d_ct = math.hypot(car['x'] - tgt['x'], car['y'] - tgt['y'])
     d_ot = math.hypot(own['x'] - tgt['x'], own['y'] - tgt['y'])
     d_co = math.hypot(car['x'] - own['x'], car['y'] - own['y'])
-    assert d_ct >= 30.0, 'dense_map 车↔目标 %.2f < 30 m（F1 设计目标）' % d_ct
-    assert d_ot >= 25.0, 'dense_map 己方机↔目标 %.2f < 25 m（F1 设计目标）' % d_ot
-    assert 3.0 <= d_co <= 8.0, 'dense_map 车↔己方机 %.2f 不在 [3,8] m（F1 设计目标）' % d_co
+    assert d_ct >= 30.0, 'dense_map 车↔目标 %.2f < 30 m（设计目标）' % d_ct
+    assert d_ot >= 25.0, 'dense_map 己方机↔目标 %.2f < 25 m（设计目标）' % d_ot
+    assert 3.0 <= d_co <= 8.0, 'dense_map 车↔己方机 %.2f 不在 [3,8] m（设计目标）' % d_co
 
 
 def test_dense_map_spawn_is_not_inside_collision_tier():

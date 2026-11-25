@@ -19,30 +19,30 @@ axes:
     static:
       label: 静止
       supported: true
-      carrier: "intruder_driver (px4_ns=px4_1)"
+      carrier: "target_driver (px4_ns=px4_1)"
       requires_air_link: true
     linear:
       label: 匀速直线
       supported: true
-      carrier: "intruder_driver (px4_ns=px4_1)"
+      carrier: "target_driver (px4_ns=px4_1)"
       requires_air_link: true
       params: {speed_mps: 0.5}
     maneuver:
       label: 规则圆周
       supported: true
-      carrier: "intruder_driver (px4_ns=px4_1)"
+      carrier: "target_driver (px4_ns=px4_1)"
       requires_air_link: true
       params: {speed_mps: 0.5, radius_m: 4.0}
     epicycle:
       label: 漂移轨道
       supported: true
-      carrier: "intruder_driver (px4_ns=px4_1)"
+      carrier: "target_driver (px4_ns=px4_1)"
       requires_air_link: true
       params: {speed_mps: 1.0, radius_m: 1.8, drift_amplitude_m: 0.6, drift_period_s: 30.0}
     irregular:
       label: 确定性不规则运动
       supported: true
-      carrier: "intruder_driver (px4_ns=px4_1)"
+      carrier: "target_driver (px4_ns=px4_1)"
       requires_air_link: true
       params: {irregular_seed: 0}
 
@@ -66,9 +66,6 @@ axes:
     tracking:
       supported: true
       carrier: "task_manager"
-    capture:
-      supported: true
-      carrier: "task_manager + capture_adjudicator"
     jam:
       supported: true
       carrier: "task_manager + link_loss_monitor"

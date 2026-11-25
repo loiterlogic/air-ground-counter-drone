@@ -20,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -40,8 +41,6 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
-#include "agc_task/mission_cco_fixed_budget.hpp"
-#include "agc_task/mission_cco_json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -77,6 +76,26 @@ static bool parseSafetyFields(
     *enforced = json.compare(enf_pos + enf_key.size(), 4, "true") == 0;
   }
   return true;
+}
+
+static std::string safetyReasonBucket(const std::string & reason)
+{
+  using State = agc_msgs::msg::AgcTaskState;
+  static const auto idle_state = "task state=" + std::to_string(State::IDLE);
+  static const auto acquired_state = "task state=" + std::to_string(State::TARGET_ACQUIRED);
+  if (reason == idle_state) {return "task idle";}
+  if (reason == acquired_state) {return "task target acquired";}
+  if (reason.rfind("corridor d=", 0) == 0) {
+    return reason.find("< emergency") != std::string::npos ?
+      "corridor below emergency distance" : "corridor below collision distance";
+  }
+  for (const std::string_view prefix : {
+      "unknown ratio", "swept hit", "swept unknown", "slow corridor", "rotate slow",
+      "rotate clear", "recover pending", "map age", "body age", "command age", "permit age"})
+  {
+    if (reason.compare(0, prefix.size(), prefix) == 0) {return std::string(prefix);}
+  }
+  return reason;
 }
 
 // 证据 JSON 的标量序列化（见 agc_task/json_value.hpp）：本类不在 agc_task 命名空间内，
@@ -213,19 +232,15 @@ bool campaignNameOk(const std::string & name, std::string * why)
     air_cfg.pair_max_dt_s = declare_parameter<double>("air_pair_max_dt_s", 0.02);
     air_ = agc_task::AirEvidence(air_cfg);
     const auto target_topic = declare_parameter<std::string>("target_topic", "/agc/targets");
-    envelope_topic_ = declare_parameter<std::string>("envelope_topic", "/agc/task/envelope_in");
     visibility_max_age_s_ = declare_parameter<double>("visibility_max_age_s", 0.5);
-    // （ADR-0022，DV 口径修正）：可见 / 捕获机会率改按**固定观测时长**计（自首个 active 拍起
+    // （ADR-0022，DV 口径修正）：可见率改按**固定观测时长**计（自首个 active 拍起
     // `obs_window_s` 秒），**不**随"早成功"在终态处截断——否则该 DV 在早成功臂上**饱和**且受
     // "成功需可见"的**选择效应**影响（两臂都 ≈0.98，对"指向"自变量不敏感）。
     obs_window_s_ = declare_parameter<double>("obs_window_s", 60.0);
-    // ADR-0021：新固定预算任务 CCO 记录器（独立字段，不改旧 visibility_metrics）。
-    // T 沿用 60 s 尺度；预算与旧固定窗相互独立，可分别配置。
-    mission_cco_cfg_.budget_s = declare_parameter<double>("mission_cco_budget_s", 60.0);
-    mission_cco_cfg_.visibility_max_age_s = visibility_max_age_s_;
-    mission_cco_cfg_.envelope_max_age_s = attr_max_gap_s_;
-    mission_cco_cfg_.max_gap_s = declare_parameter<double>("mission_cco_max_gap_s", 1.0);
-    mission_cco_.configure(mission_cco_cfg_);
+    // ADR-0022：参考来源**如实登记**——决定 primary DV 能被如何解读。
+    air_.setRefSource(declare_parameter<std::string>("target_source", "unspecified"));
+    // ADR-0022 primary DV 用同一观测窗时长（AirEvidence 已构造，此处补齐配置）。
+    air_.setObsWindow(obs_window_s_);
     const auto state_topic =
       declare_parameter<std::string>("state_topic", "/agc/task/state");
     const auto odom_topic =
@@ -243,6 +258,10 @@ bool campaignNameOk(const std::string & name, std::string * why)
       declare_parameter<std::string>("reset_retries_topic", "/agc/task/reset_retries");
     const auto reset_failed_topic =
       declare_parameter<std::string>("reset_failed_topic", "/agc/task/reset_failed");
+    const auto startup_reset_attempts_topic = declare_parameter<std::string>(
+      "startup_reset_attempts_topic", "/agc/scenario/startup_reset_attempts");
+    const auto startup_ready_topic = declare_parameter<std::string>(
+      "startup_ready_topic", "/agc/scenario/ready");
     // 规划器诊断话题（JSON 字符串；空 = 不订阅，summary 中该块记 null 而非 0）。
     const auto planner_status_topic =
       declare_parameter<std::string>("planner_status_topic", "/agc/ground/planner_status");
@@ -321,15 +340,10 @@ bool campaignNameOk(const std::string & name, std::string * why)
     cmd_raw_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
       cmd_raw_topic_, 50,
       [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {onRaw(*m);});
-    // ：目标观测新鲜度 + 可捕获包络（可见性 / 有效捕获机会；纯诊断）
+    // ：目标观测新鲜度（可见性；纯诊断）
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
       target_topic, 20,
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {onTargets(*m);});
-    envelope_sub_ = create_subscription<std_msgs::msg::Bool>(
-      envelope_topic_, 10,
-      [this](std_msgs::msg::Bool::SharedPtr m) {
-        envelope_in_ = m->data; envelope_rx_s_ = now().seconds(); have_envelope_ = true;
-      });
     // ：空中跟踪误差 / hold 计数取证（纯诊断；disabled 时不建订阅）。
     if (air_.config().enabled) {
       air_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
@@ -385,8 +399,14 @@ bool campaignNameOk(const std::string & name, std::string * why)
           safety_enforce_observed_ = enforced;
           safety_enforce_known_ = true;
           safety_state_ = st;
+          const auto bucket = safetyReasonBucket(reason);
           ++safety_state_counts_[st];
-          ++safety_reason_counts_[reason];
+          ++safety_reason_counts_[bucket];
+          // 分时域记账：只有任务 active 期间的拍才算"运行期判定"。
+          if (task_active_) {
+            ++safety_state_counts_active_[st];
+            ++safety_reason_counts_active_[bucket];
+          }
           have_safety_state_ = true;
           safety_rx_s_ = now().seconds();
           // **判定 ≠ 干预**：执行开关关闭时 state 只是"若启用会怎样"，输出是透传的。
@@ -418,13 +438,18 @@ bool campaignNameOk(const std::string & name, std::string * why)
     reset_failed_sub_ = create_subscription<std_msgs::msg::Bool>(
       reset_failed_topic, rclcpp::QoS(1).transient_local(),
       [this](std_msgs::msg::Bool::SharedPtr m) {reset_failed_ = m->data;});
+    startup_reset_attempts_sub_ = create_subscription<std_msgs::msg::Int32>(
+      startup_reset_attempts_topic, rclcpp::QoS(1).transient_local(),
+      [this](const std_msgs::msg::Int32 & m) {startup_reset_attempts_ = m.data;});
+    startup_ready_sub_ = create_subscription<std_msgs::msg::Bool>(
+      startup_ready_topic, rclcpp::QoS(1).transient_local(),
+      [this](const std_msgs::msg::Bool & m) {startup_reset_failed_ = !m.data;});
     // （实验产物规范）：episode 身份贯穿日志 / config / summary（非命令者，诊断类）。
     episode_sub_ = create_subscription<std_msgs::msg::Int32>(
       episode_topic, rclcpp::QoS(1).transient_local(),
       [this](std_msgs::msg::Int32::SharedPtr m) {
         have_episode_ = true;
         episode_id_ = m->data;
-        mission_cco_.onEpisode(m->data, now().seconds());
         writeText(run_dir_ / "config" / "episode_id.txt", std::to_string(episode_id_) + "\n");
         RCLCPP_INFO(get_logger(), "episode_id = %d", episode_id_);
       });
@@ -557,6 +582,18 @@ void RunLogger::onMapValid(const std_msgs::msg::Bool & m)
       const double span = std::max(0.0, t - map_valid_false_since_s_);
       map_valid_false_total_s_ += span;
       map_valid_false_longest_s_ = std::max(map_valid_false_longest_s_, span);
+      // 按"任务是否已激活"切开这段区间（区间可能跨过激活时刻，按比例分两段）。
+      // 不切分的话，首帧地图到达前的启动期时长会永远混进"运行期失效"里。
+      if (task_enter_s_ < 0.0) {
+        map_valid_false_before_active_s_ += span;
+      } else if (map_valid_false_since_s_ >= task_enter_s_) {
+        map_valid_false_during_active_s_ += span;
+      } else if (t <= task_enter_s_) {
+        map_valid_false_before_active_s_ += span;
+      } else {
+        map_valid_false_before_active_s_ += task_enter_s_ - map_valid_false_since_s_;
+        map_valid_false_during_active_s_ += t - task_enter_s_;
+      }
       map_valid_false_since_s_ = -1.0;
     }
   }
@@ -668,13 +705,11 @@ void RunLogger::evaluateVisibility(double t_now)
     const double age = target_ok ? (t_now - target_last_stamp_s_) :
       std::numeric_limits<double>::infinity();
     const bool visible = target_ok && age >= 0.0 && age <= visibility_max_age_s_;
-    const bool env_ok = have_envelope_ && (t_now - envelope_rx_s_) <= attr_max_gap_s_;
     // —— ADR-0022（DV 口径 `window_fixed_v1`）：固定观测时长窗口（自首个 active 拍起 obs_window_s 秒），
     // **不**随终态截断 → 消除"早成功→分母截断→饱和 + 选择效应"。这是 `visibility_metrics` 的来源。
     if (obs_start_s_ >= 0.0 && (t_now - obs_start_s_) <= obs_window_s_) {
       ++obs_vis_total_;
       if (visible) {++obs_vis_visible_;}
-      if (visible && env_ok && envelope_in_) {++obs_vis_opportunity_;}
       if (!visible) {
         if (obs_gap_start_s_ < 0.0) {obs_gap_start_s_ = t_now;}
       } else if (obs_gap_start_s_ >= 0.0) {
@@ -689,20 +724,6 @@ void RunLogger::evaluateVisibility(double t_now)
     EpisodeWindow & w = windows_[current_window_];
     ++w.vis_ticks_total;
     if (visible) {++w.vis_ticks_visible;}
-    // （T4）：**无条件**包络占用（env_ok ∧ envelope_in_，不与 visible 取交）——只增不改。
-    if (env_ok && envelope_in_) {
-      ++w.envelope_in_ticks;
-      if (w.first_envelope_in_s < 0.0) {
-        w.first_envelope_in_s = t_now - w.enter_s;
-      }
-    }
-    if (visible && env_ok && envelope_in_) {
-      ++w.vis_ticks_opportunity;
-      // （T4）：首次 CCO 相对时刻（= 可见 ∧ 包络内；**首次释放时刻不得替代**）。
-      if (w.first_capture_opportunity_s < 0.0) {
-        w.first_capture_opportunity_s = t_now - w.enter_s;
-      }
-    }
     if (!visible) {
       if (w.vis_gap_start_s < 0.0) {w.vis_gap_start_s = t_now;}
     } else if (w.vis_gap_start_s >= 0.0) {
@@ -824,9 +845,14 @@ void RunLogger::onState(const agc_msgs::msg::AgcTaskState & m)
       w.index = static_cast<int>(windows_.size());
       w.enter_s = now().seconds();
       // ADR-0022：固定观测窗口起点 = **首个** active 拍（此后独立于终态计时）
-      if (obs_start_s_ < 0.0) {obs_start_s_ = w.enter_s;}
+      if (obs_start_s_ < 0.0) {
+        obs_start_s_ = w.enter_s;
+        air_.setWindowStart(w.enter_s);   // ADR-0022 primary DV 与可见率同窗
+      }
       windows_.push_back(w);
       current_window_ = w.index;
+      task_active_ = true;   // 安全层分时域记账的窗口边界
+      if (task_enter_s_ < 0.0) {task_enter_s_ = w.enter_s;}   // map_valid 失效时长的切分点
     } else if (current_window_ >= 0 && (isTerminalState(s) || s == agc_msgs::msg::AgcTaskState::IDLE)) {
       EpisodeWindow & w = windows_[current_window_];
       w.leave_s = now().seconds();
@@ -836,12 +862,8 @@ void RunLogger::onState(const agc_msgs::msg::AgcTaskState & m)
       w.exit_reason = m.reason_code;
       closeVisibilityGap(w, w.leave_s);
       current_window_ = -1;
+      task_active_ = false;
     }
-    // ADR-0021：新固定预算记录器只观察状态转换；t0/终态均保留源 stamp 与接收时刻。
-    const double state_stamp_s = rclcpp::Time(m.header.stamp).seconds();
-    mission_cco_.onState(
-      s == agc_msgs::msg::AgcTaskState::GROUND_APPROACH, isTerminalState(s),
-      m.state_name, m.reason_code, state_stamp_s, state_stamp_s > 0.0, now().seconds());
   }
 
 void RunLogger::onContacts(const ros_gz_interfaces::msg::Contacts & m)
@@ -987,7 +1009,9 @@ void RunLogger::evaluateTick()
     // 状态话题在、但输出断流 = 缺"执行层存活"，两个条件问的是不同的东西。
     // 触发判定读 `safety_state_`：`SLOW` 与 `STOP_*` 都算"介入"。
     const bool eff_fresh = have_eff_ && (t_now - eff_rx_s_) <= action_max_age_s_;
-    const bool safety_fresh = have_cm_state_ && (t_now - safety_rx_s_) <= action_max_age_s_;
+    const double safety_age_s = t_now - safety_rx_s_;
+    const bool safety_fresh = have_cm_state_ && safety_age_s <= action_max_age_s_;
+    if (!safety_fresh || safety_age_s < 0.0) {++safety_status_missing_odom_ticks_;}
     // 执行开关关闭时**没有**真实的干预输出（effective ≡ raw），干预档不适用——
     // 判据取自安全层观测值（`safety_enforce_observed_`），不再只看 launch 标签：
     // 标签与真实行为脱节时（历史上 `shield_layer_enabled` 恒 true）会把观察臂误当执行臂。
@@ -1059,21 +1083,8 @@ void RunLogger::evaluateTick()
     evaluateAttribution(t_now);
     // === ：可见性口径（按 episode active 窗口） ===
     evaluateVisibility(t_now);
-    // === ADR-0021：固定预算任务 CCO（独立积分器；predicate 与旧口径同源） ===
-    mission_cco_.onTick({
-      t_now, target_have_, target_present_, target_last_stamp_s_,
-      have_envelope_, envelope_in_, envelope_rx_s_});
   }
 
-void RunLogger::writeMissionCcoLedger() const
-  {
-    std::ofstream out(run_dir_ / "metrics" / "mission_cco_intervals.json");
-    out << agc_task::missionCcoLedgerJson(
-      mission_cco_, mission_cco_cfg_, mission_cco_.configValid());
-    RCLCPP_INFO(get_logger(),
-      "mission_cco ledger written: %s",
-      (run_dir_ / "metrics" / "mission_cco_intervals.json").c_str());
-  }
 
 std::string RunLogger::makeRunId() const
   {

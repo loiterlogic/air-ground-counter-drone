@@ -87,7 +87,6 @@ from scene_altitude import (                                              # noqa
     apply_flight_altitude_params,
     cruise_altitude_block,
     flight_altitude_block,
-    net_params_for_altitude,
 )
 from scene_assertions import (                                            # noqa: E402,F401
     _flight_altitude_assertions,
@@ -132,7 +131,7 @@ __all__ = [
     'apply_target_motion_override', 'write_derived_obstacles', 'write_derived_map',
     'load_scene', 'compose_params',
     # 高度
-    'apply_air_geometry', 'flight_altitude_block', 'net_params_for_altitude',
+    'apply_air_geometry', 'flight_altitude_block',
     'apply_flight_altitude_params', 'apply_flight_altitude_air',
     # manifest
     'assertions', '_flight_altitude_assertions', 'vision_plane_block', 'build_manifest',

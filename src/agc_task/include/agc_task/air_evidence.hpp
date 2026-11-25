@@ -40,6 +40,8 @@ public:
     std::string status_topic;
     bool enabled{true};
     double pair_max_dt_s{0.02};
+    // ADR-0022 primary DV：固定观测窗（与 visibility_metrics 同一窗口起点/时长）。
+    double obs_window_s{60.0};
   };
 
   AirEvidence() = default;
@@ -135,6 +137,46 @@ public:
   /// 观测延迟样本（由 `RunLogger::onTargets` 交付：它才是目标话题的唯一订阅者）。
   void addLatency(double lat) {latency_.push_back(lat);}
 
+  /// 固定观测窗起点（= 首个 active 拍）；<0 表示尚未开始。
+  void setWindowStart(double t) {window_start_s_ = t;}
+
+  /// 观测窗时长（构造后补齐；与 `visibility_metrics` 同值）。
+  void setObsWindow(double s) {cfg_.obs_window_s = s;}
+
+  /// ADR-0022 primary DV 的独立字段（**不改** `tracking_error_metrics` 语义）。
+  std::string dvJson() const
+  {
+    std::ostringstream o;
+    const bool ok = !win_err_.empty();
+    double se = 0.0;
+    for (double x : win_err_) {se += x * x;}
+    o << "{";
+    o << "\"definition_version\": \"air_tracking_dv_v1\", ";
+    o << "\"primary_of\": \"ADR-0022 P1\", ";
+    o << "\"metric\": \"air_ref_tracking_error_xy_m\", ";
+    o << "\"window_s\": " << cfg_.obs_window_s << ", ";
+    o << "\"window_start_s\": " << (window_start_s_ >= 0.0 ? std::to_string(window_start_s_) : std::string("null")) << ", ";
+    o << "\"applicable\": " << (ok ? "true" : "false") << ", ";
+    o << "\"samples\": " << win_err_.size() << ", ";
+    o << "\"ref_source\": \"" << ref_source_ << "\", ";
+    if (ok) {
+      o << "\"rmse\": " << std::sqrt(se / static_cast<double>(win_err_.size())) << ", "
+        << "\"p95\": " << quantile(win_err_, 0.95) << ", "
+        << "\"p50\": " << quantile(win_err_, 0.50) << ", "
+        << "\"mean\": " << mean(win_err_) << ", "
+        << "\"max\": " << *std::max_element(win_err_.begin(), win_err_.end());
+    } else {
+      o << "\"rmse\": null, \"p95\": null, \"p50\": null, \"mean\": null, \"max\": null";
+    }
+    o << ", \"note\": \"‖/agc/air/tracking_ref − /agc/air/odom‖ 水平 XY，仿真时间戳最近邻配对；"
+         "只计固定观测窗内样本。**参考若由真值派生，本量只反映协同条件下的跟随误差，"
+         "不得据此声称感知改善**。\"";
+    o << "}";
+    return o.str();
+  }
+
+  void setRefSource(std::string s) {ref_source_ = std::move(s);}
+
   /// 分位（线性插值，与 scripts/tracking/track_err_probe.py 的 aggregate 同口径）。
   static double quantile(std::vector<double> v, double q)
   {
@@ -176,7 +218,13 @@ private:
       }
       const double dx = best->second.first - it->second.first;
       const double dy = best->second.second - it->second.second;
-      err_.push_back(std::sqrt(dx * dx + dy * dy));
+      const double e = std::sqrt(dx * dx + dy * dy);
+      err_.push_back(e);
+      // ADR-0022 primary DV：只累计**固定观测窗内**的配对样本（窗口起点 = 首个 active 拍）。
+      if (window_start_s_ >= 0.0) {
+        const double dt = it->first - window_start_s_;
+        if (dt >= 0.0 && dt <= cfg_.obs_window_s) {win_err_.push_back(e);}
+      }
       it = odom_.erase(it);
     }
   }
@@ -202,7 +250,10 @@ private:
   std::map<double, std::pair<double, double>> odom_;   // stamp → (x, y)
   std::map<double, std::pair<double, double>> ref_;    // stamp → (x, y)
   std::vector<double> err_;
+  std::vector<double> win_err_;   // 固定观测窗内样本（primary DV）
   std::vector<double> latency_;   // 交付时刻 − track.header.stamp
+  double window_start_s_{-1.0};
+  std::string ref_source_{"unspecified"};
   std::uint64_t odom_msgs_{0}, ref_msgs_{0}, status_msgs_{0};
   std::uint64_t hold_events_{0}, frozen_msgs_{0};
   bool frozen_prev_{false};

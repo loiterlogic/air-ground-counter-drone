@@ -48,7 +48,7 @@ BACKENDS = {
             'world_bringup', 'ros_gz_bridge', 'set_pose_bridge',
             'perception_bringup', 'ground_bringup',
             'scenario_reset', 'task_manager', 'run_logger',
-            'capture_adjudicator', 'link_loss_monitor',
+            'link_loss_gate', 'link_loss_monitor',
         ],
         # 轻量栈无 PX4 / 空中链路：仅承载地面侧轴（obstacle / outcome）。
         'supported_axes': ['obstacle', 'outcome'],
@@ -60,11 +60,11 @@ BACKENDS = {
         'required_nodes': [
             'world_bringup', 'ros_gz_bridge', 'set_pose_bridge',
             'perception_bringup', 'ground_bringup',
-            'uxrce_dds_agent0', 'uxrce_dds_agent1', 'px4_own', 'px4_intruder',
+            'uxrce_dds_agent0', 'uxrce_dds_agent1', 'px4_own', 'px4_target',
             'px4_adapter', 'takeoff_controller', 'trajectory_tracker', 'standoff_follower',
             'lifecycle_manager_air',
             'scenario_reset', 'task_manager', 'run_logger',
-            'capture_adjudicator', 'link_loss_monitor', 'intruder_driver',
+            'link_loss_gate', 'link_loss_monitor', 'target_driver',
         ],
         # 整链承载 3 轴（obstacle / outcome + target_motion 的空中侧）。
         # `perception` 轴已于 退役（无消费者的 sensors_file 通道变体），不再登记。
@@ -118,14 +118,14 @@ def apply_target_motion_override(info, carriers, motion, backend):
         return info
     if 'target_motion' not in BACKENDS[backend]['supported_axes']:
         raise RuntimeError(
-            'backend=%s 不承载 target_motion 轴（无 intruder_driver）：'
+            'backend=%s 不承载 target_motion 轴（无 target_driver）：'
             'target_motion:=%s 无法生效 → 拒绝运行（不静默忽略）' % (backend, motion))
     catalog = carriers['target_motion']
     if motion not in catalog:
         raise RuntimeError('未知 target_motion：%s' % motion)
     entry = carrier_entry(carriers, 'target_motion', motion, info['scene'])
     params = info['sc'].setdefault('params', {})
-    drv = params.setdefault('intruder_driver', {})
+    drv = params.setdefault('target_driver', {})
     # 运动改选应恢复规则缺省参数，避免继承上一预设的速度、包络或边界。
     motion_keys = {key for rule in catalog.values() for key in rule.get('params', {})}
     motion_keys.add('run_region_radius_m')
@@ -224,9 +224,9 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
 
     params = sc.setdefault('params', {})
     driver = dict(entries['target_motion'].get('params', {}))
-    driver.update(params.get('intruder_driver', {}))
+    driver.update(params.get('target_driver', {}))
     driver['motion'] = axes['target_motion']
-    params['intruder_driver'] = driver
+    params['target_driver'] = driver
     params.setdefault('run_logger', {})['scenario'] = scene
 
     # 按轴选择承载者文件（`perception` 轴已于 退役，不再有 sensors_file）
@@ -291,7 +291,7 @@ def compose_params(base, sc, backend, seed, own_uav=(0.0, 0.0), geometry=None,
         merged['scenario_reset']['own_uav_y'] = own_uav[1]
     merged['run_logger']['seed'] = seed
     merged['scenario_reset']['spawn_seed'] = seed
-    # （R3）：训练视图按 seed 随机化出生位（显式覆盖；缺省 None → 沿用 base / 场景值）。
+    # 训练视图按 seed 随机化出生位（显式覆盖；缺省 None → 沿用 base / 场景值）。
     if spawn_randomize is not None:
         merged['scenario_reset']['spawn_randomize'] = bool(spawn_randomize)
     # P2 v3（ADR-0022）：任务目标是否跟随感知目标——显式覆盖场景值（None=不改）。

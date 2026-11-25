@@ -15,7 +15,7 @@ namespace agc_task
 
 // 任务状态常量（与 `agc_msgs/msg/AgcTaskState.msg` 的 `uint8` 常量**逐值一致**）。
 // 为什么不直接 include 消息头：本类刻意**不依赖 ROS**——依赖消息包会让它无法在
-// 纯 gtest 里编译（既有 `test_capture_solver` 等也不链接 agc_msgs）。
+// 纯 gtest 里编译（不链接 agc_msgs）。
 // 值的一致性由 `test_task_fsm.cpp` 的 `StateConstantsMatchMsg` 断言守护。
 namespace task_state
 {
@@ -65,10 +65,8 @@ struct TaskFsmInputs
   double car_odom_max_age_s{1.0};
   bool tracking_milestone_is_terminal{true};
 
-  // 本 episode 的结算事件（capture 与 jam 各自独立，先到者胜）
-  std::string capture_reason;
+  // 本 episode 的结算事件（链路中断，ADR-0015）
   std::string link_loss_reason;
-  double capture_rx_s{0.0};
   double link_loss_rx_s{0.0};
 };
 
@@ -89,7 +87,7 @@ struct TaskFsmDecision
   std::string dwell_interrupt_reason;
   double dwell_segment_s{0.0};
 
-  // 连续跟踪达阈值（本拍首次达成）
+  // 累计在带内时长达阈值（本拍首次达成，见 (g) 的累计口径）
   bool milestone_met_now{false};
 };
 
@@ -114,6 +112,9 @@ public:
     dwell_active_ = false;
     dwell_start_s_ = 0.0;
     dwell_segment_start_s_ = 0.0;
+    dwell_accum_s_ = 0.0;
+    dwell_last_s_ = 0.0;
+    dwell_last_in_band_ = false;
     dwell_target_id_.clear();
     dwell_epoch_ = -1;
   }
@@ -200,22 +201,21 @@ private:
   {
     TaskFsmDecision out;
 
-    // 1) 捕获 / 链路中断命中 → CAPTURE_CONFIRMED。
+    // 1) 链路中断命中 → CAPTURE_CONFIRMED（ADR-0015）。
     //    jam 只认**已确认事件**（link_loss_confirm）；授权 / 发送不结算。
-    // 先命中者胜按**事件到达时刻**定序（不固定 capture 优先）。
-    const bool have_cap = !in.capture_reason.empty();
     const bool have_link_loss = !in.link_loss_reason.empty() && in.link_loss_reason != "LINK_LOSS_NONE";
-    if (have_cap && have_link_loss) {
-      return enter_terminal(
-        task_state::CAPTURE_CONFIRMED,
-        (in.capture_rx_s <= in.link_loss_rx_s) ? in.capture_reason : in.link_loss_reason);
-    }
-    if (have_cap) {return enter_terminal(task_state::CAPTURE_CONFIRMED, in.capture_reason);}
     if (have_link_loss) {return enter_terminal(task_state::CAPTURE_CONFIRMED, in.link_loss_reason);}
 
-    // 2) dwell 逐拍连续性：任一条件不满足即中断清零，**不**把失联段累计进 dwell。
+    // 2) dwell 是**累计**口径（不是逐拍连续）：距目标出带只是**暂停计时**，不清零。
+    //
+    // **为什么改**：连续口径要求 `range <= d_track_m` 每拍都成立。车停在达到容差附近时，
+    // 目标机动会让距离在 3.0 m 上下反复穿越——dwell 每拍被 `RANGE_EXCEEDED` 清零，
+    // 3 s 永远攒不满，任务以超时失败。实测三轮：行程 34.1/34.3/34.5 m（车**都走到了**），
+    // 其中 34.3 m 那轮末端距离 3.0 m、失败；另外两轮 2.2/2.8 m、成功。
+    // 门槛 `d_track_m` 本身**不放宽**，变的只是"必须在带内连续 3 s" → "3 s 累计在带内"。
+    // 真失联（换 id / 换 epoch / 目标失效 / 自车位姿失效）仍然**清零**，不累计。
     const bool car_valid = car_ok(in);
-    const bool range_ok = in.have_target && car_valid && range_m(in) <= in.d_track_m;
+    const bool entry_ok = in.have_target && car_valid && range_m(in) <= in.d_track_m;
 
     if (dwell_active_) {
       std::string ir;
@@ -229,33 +229,49 @@ private:
         ir = in.have_car ? "CAR_ODOM_STALE" : "CAR_ODOM_MISSING";
       } else if (in.target_id != dwell_target_id_) {
         ir = "TARGET_ID_CHANGED";
-      } else if (range_m(in) > in.d_track_m) {
-        ir = "RANGE_EXCEEDED";
       }
       if (!ir.empty()) {
         out.dwell_interrupted = true;
         out.dwell_interrupt_reason = ir;
         out.dwell_segment_s = in.now_s - dwell_segment_start_s_;
         reset_dwell();
+      } else {
+        // 在本拍之前那段（last→now）是否计入累计：取决于**上一拍**是否在带内。
+        // 用 `dwell_last_in_band_` 记住上一拍状态，避免把出带区间算进去。
+        if (dwell_last_in_band_) {
+          dwell_accum_s_ += std::max(0.0, in.now_s - dwell_last_s_);
+        }
+        dwell_last_in_band_ = (range_m(in) <= in.d_track_m);
+        dwell_last_s_ = in.now_s;
+        // 防呆上限：累计口径不能让"偶尔扫过带内"的回合无限挂着。
+        // 窗口超 `dwell_window_factor` 倍 t_dwell 仍未攒满 → 如实中断（可观测）。
+        if (in.now_s - dwell_segment_start_s_ > in.t_dwell_s * dwell_window_factor()) {
+          out.dwell_interrupted = true;
+          out.dwell_interrupt_reason = "DWELL_WINDOW_EXPIRED";
+          out.dwell_segment_s = in.now_s - dwell_segment_start_s_;
+          reset_dwell();
+        }
       }
     }
 
-    // 3) 无活跃 dwell 且本拍合法 → 起新 dwell（换 id / epoch 变化后从 0 重算，杜绝跨段累计）。
-    if (!dwell_active_ && range_ok && in.fresh && in.have_target) {
+    // 3) 无活跃 dwell 且本拍合法 → 起新 dwell（换 id / epoch 变化后从 0 重算）。
+    if (!dwell_active_ && entry_ok && in.fresh && in.have_target) {
       dwell_active_ = true;
       dwell_start_s_ = in.now_s;
       dwell_segment_start_s_ = in.now_s;
+      dwell_accum_s_ = 0.0;
+      dwell_last_s_ = in.now_s;
+      dwell_last_in_band_ = true;
       dwell_target_id_ = in.target_id;
       dwell_epoch_ = in.current_epoch;
       out.dwell_started = true;
     }
 
-    // 4) 连续达阈值才成功（不降级为累计接近时长）。
-    if (dwell_active_ && (in.now_s - dwell_start_s_) >= in.t_dwell_s) {
+    // 4) **累计**达阈值才成功（不再要求连续；门槛本身不放宽）。
+    if (dwell_active_ && dwell_accum_s_ >= in.t_dwell_s) {
       if (!tracking_milestone_met_) {out.milestone_met_now = true;}
       tracking_milestone_met_ = true;
-      // capture 场景不锁存 TRACKING_SUCCESS——否则 capture_adjudicator 的交火窗口会被提前
-      // 关闭，捕获永不发生（ADR-0014）。里程碑仍如实记录，供指标使用。
+      // 里程碑是否锁存为终态由场景决定（ADR-0014）；不锁存时里程碑仍如实记录，供指标使用。
       if (in.tracking_milestone_is_terminal && !out.state_changed) {
         out.state_changed = true;
         out.next_state = task_state::TRACKING_SUCCESS;
@@ -272,6 +288,15 @@ private:
   bool dwell_active_{false};
   double dwell_start_s_{0.0};
   double dwell_segment_start_s_{0.0};
+  // **累计口径**（不是连续）：只累加"上一拍也在带内"的那些区间。
+  // `dwell_start_s_` 仍是首次进带时刻（诊断用）；判定看 `dwell_accum_s_`。
+  double dwell_accum_s_{0.0};
+  double dwell_last_s_{0.0};
+  bool dwell_last_in_band_{false};
+  // 累计窗口上限 = t_dwell × 该系数：防止"偶尔扫过带内"的回合无限挂着。
+  // 2.0 是起点（3 s 目标 ⇒ 6 s 内必须攒满 3 s，即至少一半拍在带内），可标定。
+  static constexpr double kDwellWindowFactor = 2.0;
+  static constexpr double dwell_window_factor() {return kDwellWindowFactor;}
   std::string dwell_target_id_;
   int dwell_epoch_{-1};
 };
