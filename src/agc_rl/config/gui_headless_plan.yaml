@@ -42,7 +42,7 @@ w8_gui_headless_plan:
     start_timeout_s: 60.0
     px4_startup:
       own_px4_delay_s: 25.0
-      intruder_px4_delay_s: 35.0
+      target_px4_delay_s: 35.0
       px4_warmup: false
       air_odom_gate: true
     mode_difference: "--mode gui|headless（gz -r vs -s -r；ROS 节点图相同）"

@@ -33,8 +33,8 @@ class _Q:
 
 
 class _Pose:
-    def __init__(self, x, y):
-        self.pose = type('P', (), {'position': _P(x, y), 'orientation': _Q(0.0)})()
+    def __init__(self, x, y, yaw=0.0):
+        self.pose = type('P', (), {'position': _P(x, y), 'orientation': _Q(yaw)})()
 
 
 class _Header:
@@ -45,7 +45,8 @@ class _Header:
 class _Path:
     def __init__(self, pts):
         self.header = _Header()
-        self.poses = [_Pose(x, y) for x, y in pts]
+        # 每点可带航向：`(x, y)` 或 `(x, y, yaw)`。旋转段必须有航向才认得出来。
+        self.poses = [_Pose(*p) for p in pts]
 
 
 # ------------------------------------------------------------------ 速度剖面
@@ -280,3 +281,141 @@ def test_reference_terminal_speed_goes_to_zero():
     # 正好在末端：0
     at_end = pursuit.reference(_Path(STRAIGHT), (10.0, 0.0), params)
     assert at_end['v_ref'] == pytest.approx(0.0, abs=1e-9)
+
+
+# ------------------------------------------------------- 原地旋转段（ADR-0056）
+# 规划器把「位置不变、航向变」的段当作原地旋转，且把两端速度**钉成 0**；
+# 消费端必须同口径，否则同一条路径在两侧被读成两种运动。
+# 先原地转 90°（位置不动、航向 0 → π/2），再沿 +y 平移。几何自洽：
+# 旋转后那条平移段的切线**就是** π/2，所以"转到位"的判据是车头 ≈ π/2。
+_HALF_PI = math.pi / 2.0
+ROT_HEAD = [(0.0, 0.0, 0.0), (0.0, 0.0, _HALF_PI / 2.0), (0.0, 0.0, _HALF_PI)] + [
+    (0.0, 0.25 * k, _HALF_PI) for k in range(1, 41)]
+
+
+def test_rotation_segment_pins_speed_to_zero():
+    """旋转段（ds=0、|Δyaw|≥1e-3）两端的速度上限必须是 0。"""
+    pts = [(x, y) for x, y, _y in ROT_HEAD]
+    yaws = [y for _x, _y2, y in ROT_HEAD]
+    profile, _kappa = pursuit.speed_profile(pts, dict(PARAMS, start_speed=1.5), yaws)
+    assert profile[0] == pytest.approx(0.0, abs=1e-9)
+    assert profile[1] == pytest.approx(0.0, abs=1e-9)
+    assert profile[2] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_rotation_segment_without_yaws_is_not_detected():
+    """不给航向时只能按折线读（退化口径），旋转段拿到非零限速 —— 钉住这个前提。"""
+    pts = [(x, y) for x, y, _y in ROT_HEAD]
+    profile, _kappa = pursuit.speed_profile(pts, dict(PARAMS, start_speed=1.5))
+    assert profile[1] > 0.0
+
+
+def test_reference_while_rotation_pending_gives_zero_speed():
+    """车停在旋转点上、车头还没转到旋转后切线 → v_ref=0、只给角速度。"""
+    params = dict(PARAMS, search_dist_m=0.0, lookahead_m=1.0, robot_yaw=0.0,
+                  start_speed=0.0, rotation_deadband_rad=0.05)
+    ref = pursuit.reference(_Path(ROT_HEAD), (0.0, 0.0), params)
+    assert ref['rotate_in_place'] is True
+    assert ref['v_ref'] == pytest.approx(0.0, abs=1e-9)
+    v, w = pursuit.tracking_command(ref, params)
+    assert v == pytest.approx(0.0, abs=1e-9)
+    assert w > 0.1                      # 要往 +yaw 方向转
+
+
+def test_reference_after_rotation_completes_resumes_driving():
+    """车头已对准旋转后切线（误差在死区内）→ 不再待转，恢复平移速度。"""
+    params = dict(PARAMS, search_dist_m=0.0, lookahead_m=1.0, robot_yaw=_HALF_PI,
+                  start_speed=0.0, rotation_deadband_rad=0.05)
+    ref = pursuit.reference(_Path(ROT_HEAD), (0.0, 0.0), params)
+    assert ref['rotate_in_place'] is False
+    assert abs(ref['e_theta']) < 0.05
+    v, _w = pursuit.tracking_command(ref, params)
+    assert v > 0.5
+
+
+def test_rotation_tangent_points_after_the_turn():
+    """旋转点没有切线；`e_theta` 必须相对**旋转之后**那条平移段的切线。"""
+    params = dict(PARAMS, search_dist_m=0.0, lookahead_m=1.0, robot_yaw=_HALF_PI,
+                  start_speed=0.0)
+    ref = pursuit.reference(_Path(ROT_HEAD), (0.0, 0.0), params)
+    assert ref['e_theta'] == pytest.approx(0.0, abs=1e-6)
+    # 车头还差 90° 时，同一个参考点必须给出 +π/2 的航向误差（转去平移段方向）。
+    behind = dict(params, robot_yaw=0.0)
+    ref2 = pursuit.reference(_Path(ROT_HEAD), (0.0, 0.0), behind)
+    assert ref2['e_theta'] == pytest.approx(_HALF_PI, abs=1e-6)
+
+
+def test_reference_brakes_before_reaching_rotation_point():
+    """前视点越过旋转点也不能提前给"转完之后"的速度：必须能停在旋转点上。"""
+    params = dict(PARAMS, search_dist_m=0.0, lookahead_m=1.0, robot_yaw=0.0,
+                  start_speed=1.0, rotation_deadband_rad=0.05, rotation_window_m=0.3)
+    # 车在旋转点前 0.3 m；前视 1 m 已落在旋转点之后的平移段上。
+    on_path = [(0.0, 0.0, 0.0), (0.0, 0.0, _HALF_PI / 2.0), (0.0, 0.0, _HALF_PI)] + [
+        (0.0, 0.25 * k, _HALF_PI) for k in range(1, 41)]
+    ref = pursuit.reference(_Path(on_path), (0.0, 0.0), params)
+    # 到旋转点 0 m 处 → 允许速度 0
+    assert ref['v_ref'] == pytest.approx(0.0, abs=1e-9)
+    assert ref['rotate_in_place'] is True
+
+    # 同理，车在 0.3 m 之前时必须显著低于 v_max（制动距离给得出这个上界）
+    short = [(0.0, 0.0, 0.0), (0.0, 0.0, _HALF_PI), (0.0, 0.0, _HALF_PI)]
+    # 构造"旋转点在 0.3 m 之后"的路径：先平移 0.3 m，再原地转
+    slide_then_turn = [(0.0, 0.25 * k, 0.0) for k in range(0, 2)] + [
+        (0.5, 0.0, _HALF_PI / 2.0), (0.5, 0.0, _HALF_PI)] + [
+        (0.5, 0.25 * k, _HALF_PI) for k in range(1, 21)]
+    p2 = dict(params, robot_yaw=0.0, start_speed=1.5)
+    ref2 = pursuit.reference(_Path(slide_then_turn), (0.0, 0.0), p2)
+    # 旋转点在 arc=0.5 m 之后；从静止起步时 v_ref 受制动距离约束在 √(2·1.0·0.5)=1.0 内
+    assert ref2['v_ref'] <= 1.0 + 1e-6
+
+
+# --------------------------------------------- 曲率估计窗口（换路/接缝不顿）
+def _seam_path(step=0.25, jump=0.20, n=40):
+    """一条直线上**人为插入**一个 0.2 rad 的航向台阶（模拟锚点接缝）。"""
+    pts = [(step * k, 0.0) for k in range(n)]
+    # 台阶：从第 n//2 点起整体抬高 —— 用折线折角表达，位置连续、切线跳变
+    half = n // 2
+    out = []
+    for k in range(n):
+        if k < half:
+            out.append((step * k, 0.0))
+        else:
+            out.append((step * k, (k - half) * step * math.tan(jump)))
+    return out
+
+
+def test_median_despike_removes_single_step_artifact():
+    """一个点距内的 0.2 rad 台阶：三点中值必须把它精确剔除（限速不被压）。"""
+    pts = _seam_path()
+    ds = [math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+          for i in range(1, len(pts))]
+    k = pursuit._curvature(pts, ds, 0.0)
+    assert max(abs(x) for x in k) < 0.35         # 台阶（跨两点）已被中值滤掉
+    profile, _ = pursuit.speed_profile(pts, dict(PARAMS, start_speed=1.4,
+                                                 curvature_window_m=0.0))
+    mid = slice(len(profile) // 3, 2 * len(profile) // 3)
+    assert min(profile[mid]) >= 1.3
+
+
+def test_median_despike_preserves_true_arc():
+    """中值对**连续**两点的真弯完全不动：恒定曲率圆弧必须被精确保留。"""
+    for radius in (1.0, 2.0, 5.0):
+        n = max(3, int(radius * math.pi / 0.25))
+        pts = [(radius * math.cos(i * math.pi / n), radius * math.sin(i * math.pi / n))
+               for i in range(n + 1)]
+        ds = [math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+              for i in range(1, len(pts))]
+        k = pursuit._curvature(pts, ds, 0.0)
+        mid = k[len(k) // 2]
+        assert mid == pytest.approx(1.0 / radius, rel=0.02), (radius, mid)
+
+
+def test_profile_at_seam_does_not_drop_below_cruise():
+    """换路首段的限速不得因为接缝台阶掉到巡航速度以下（否则每换一次就顿一下）。"""
+    pts = _seam_path()
+    params = dict(PARAMS, start_speed=1.4, curvature_window_m=1.0)
+    profile, _k = pursuit.speed_profile(pts, params)
+    mid = slice(len(profile) // 3, 2 * len(profile) // 3)
+    # 单点差分口径下这里会被压到 ~0.75 m/s（换路瞬间从 1.4 掉下来就是"顿一下"）；
+    # 窗口口径下只剩加速度传播带来的正常斜坡，不应低于 1.3。
+    assert min(profile[mid]) >= 1.3

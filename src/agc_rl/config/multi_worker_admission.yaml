@@ -21,7 +21,7 @@ w7c_admission_plan:
     arm: p2_rl_high
     mode: headless
     infra_retries: 0
-    startup_protocol: {own_px4_delay_s: 25.0, intruder_px4_delay_s: 35.0,
+    startup_protocol: {own_px4_delay_s: 25.0, target_px4_delay_s: 35.0,
                        px4_warmup: false, air_odom_gate: true}
     alternation: "A/B/A/B/A/B"
     run_id_policy: "每个 run 新 run_id；不覆盖；失败 / infra 全保留"
@@ -42,8 +42,8 @@ w7c_admission_plan:
     active_window: "episode_windows[0].enter_s / leave_s / leave_s - enter_s"
     first_cco_s: "episode_window_metrics.first_capture_opportunity_s（相对窗口 enter_s）"
     first_envelope_in_s: "episode_window_metrics.first_envelope_in_s"
-    timeline: [PX4 Ready for takeoff（own / intruder）, release_control / 接管控制权,
-               start OK -> AIR_SEARCH, "intruder OFFBOARD 相位 [tw=...]",
+    timeline: [PX4 Ready for takeoff（own / target）, release_control / 接管控制权,
+               start OK -> AIR_SEARCH, "target OFFBOARD 相位 [tw=...]",
                目标观测年龄 age=... / 目标失效策略 / B1 诊断, first envelope_in / first CCO,
                "first CAPTURE_FIRED t=... / CAPTURE flight=...", active 窗口 enter_s / leave_s / 时长,
                RTF / sim_start / sim_end]
@@ -80,8 +80,8 @@ w7c_admission_plan:
 
   attribution_rules:
     startup_state: "active 窗口 enter_s 差异 > 5 s，或 release_control / start OK 墙钟差 > 5 s"
-    target_estimation: "shot age > 0.30 s，或 no_pose / behind / rmax / fov 拒绝比例差 > 10 个百分点，或 intruder [tw=] 相位差 > 5 s"
-    physical_scatter: "active 可见率 ≥ 0.95，且 env_occ 差异可由 first CCO / 捕获时刻 / 窗口时长解释；无 startup / target 标记"
+    target_estimation: "shot age > 0.30 s，或 no_pose / behind / rmax / fov 拒绝比例差 > 10 个百分点，或 target [tw=] 相位差 > 5 s"
+    physical_scatter: "active 可见率 ≥ 0.95，且 env_occ 差异可由窗口时长解释；无 startup / target 标记"
     unexplained: "不符合以上任一类；unexplained 时不得进入 P"
 
   retention:

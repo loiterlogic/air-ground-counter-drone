@@ -8,6 +8,7 @@ import os
 import time
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
@@ -99,6 +100,15 @@ class GroundPolicyRL(Node):
                 'tracking.reacquire_heading_rad', 0.35).value,
             'k_x': self.declare_parameter('tracking.k_x', 1.0).value,
             'k_y': self.declare_parameter('tracking.k_y', 1.0).value,
+            # 曲率估计窗口（m）：与规划器 `smoothing_window_m` 同值，避免把
+            # 接缝/换路处的单点航向台阶读成超出转向能力的曲率（ADR-0056）。
+            'curvature_window_m': self.declare_parameter(
+                'tracking.curvature_window_m', 0.0).value,
+            # 原地旋转相位（ADR-0056）：对准死区与"车停在旋转点上"的弧长窗口。
+            'rotation_deadband_rad': self.declare_parameter(
+                'tracking.rotation_deadband_rad', 0.05).value,
+            'rotation_window_m': self.declare_parameter(
+                'tracking.rotation_window_m', 0.3).value,
             'k_theta': self.control['k_heading'],
             'k_lateral': self.control['k_lateral'],
         }
@@ -653,9 +663,11 @@ def main(args=None):
     node = GroundPolicyRL()
     try:
         rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

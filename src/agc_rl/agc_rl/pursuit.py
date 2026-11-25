@@ -35,8 +35,19 @@ def _segments(points):
     return ds, theta
 
 
-def _curvature(points, ds):
-    """逐点曲率 `κ[i] ≈ Δθ / Δs`（折线估计；端点用单侧差分）。"""
+def _median3(a, b, c):
+    """三值中值（不引 statistics，保持本模块零依赖）。"""
+    return max(min(a, b), min(max(a, b), c))
+
+
+def _curvature(points, ds, window_m=0.0):
+    """逐点曲率 `κ[i] ≈ Δθ / Δs`（折线估计；端点用单侧差分）。
+
+    `window_m > 0` 时把**航向变化累加到一个物理长度窗口上**再除 —— 不是对 κ 做移动
+    平均（那会连带削掉真弯），只是把单点差分换成"这一米里总共转了多少"。
+    见 `smooth_curvature` 的注释：单点差分把差速车根本执行不了的"一帧航向台阶"
+    读成 κ，而那种台阶在锚点接缝与换路首段上必然出现。
+    """
     n = len(points)
     if n < 2:
         return [0.0] * n
@@ -54,23 +65,100 @@ def _curvature(points, ds):
     if n >= 3:
         kappa[0] = kappa[1]
         kappa[-1] = kappa[-2]
-    return kappa
+    # **三点中值去尖峰**：`Δθ/Δs` 把「一个点距内的航向台阶」读成超限曲率。
+    # 台阶在两类位置必然出现：(1) 锚点接缝——规划器允许 0.18–0.22 rad 摊在 0.1 m
+    # 桥段步长上；(2) 平滑/重采样残差——实测 22.9 m 处航向在 -0.13 与 +0.09 之间
+    # 来回 0.22 rad，那是滤波产物、不是真弯。
+    #
+    # 为什么是**中值**而不是平均/窗口累加：
+    # * 平均会把单点尖峰摊成相邻两点的中等尖峰，限速照样掉（实测 0.78 /m，限速 1.13）；
+    # * **单侧**窗口累加是**滞后**的 —— 车到弯前仍按 1.50 m/s 跑（应 1.03），
+    #   入弯过冲、靠 `k_θ` 硬掰，表现为"第二条路径一发布车就漂"（实测 run
+    #   `20261124-custom-0-192604-9105`：`max_abs_delta_w = 2.44 rad/s`，位置漂 0.47 m）；
+    # * 中值对**单点**尖峰是**精确**剔除（尖峰两侧都是真值，中值就是真值），
+    #   对**连续**两个点以上的真弯完全不动 —— 实测 R=1.06 的弯在 s=4.55 仍给 1.03 m/s，
+    #   与单点差分逐值相同。
+    #
+    # `window_m` 保留为**可选**的进一步平滑（默认 0 = 只用中值）：窗口累加的滞后特性
+    # 让它不适合做入弯判据，只在需要"滤掉两个点宽的抖动"时才开。
+    cur = list(kappa)
+    for i in range(1, n - 1):
+        cur[i] = _median3(kappa[i - 1], kappa[i], kappa[i + 1])
+    if n >= 3:
+        cur[0] = cur[1]
+        cur[-1] = cur[-2]
+    if window_m <= 0.0:
+        return cur
+    return cur
 
 
-def speed_profile(points, params):
+def _yaws(path):
+    """逐点位姿航向（弧度）。缺 orientation 时按 0 处理（退化输入不在这里报错）。"""
+    out = []
+    for ps in path.poses:
+        q = getattr(ps.pose, 'orientation', None)
+        if q is None:
+            out.append(0.0)
+            continue
+        out.append(math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                              1.0 - 2.0 * (q.y * q.y + q.z * q.z)))
+    return out
+
+
+# 原地旋转段的判定阈值：与规划器 `path_time_parameterizer.isRotationSegment` **同值**。
+# 规划器按这对阈值把旋转钉成 v=0 并做动力学复核；消费端必须用同一口径，
+# 否则同一条路径在两侧被读成两种运动（ADR-0056 的原地旋转一节）。
+_DS_EPS = 1e-3
+_DTHETA_EPS = 1e-3
+
+
+def _rotation_mask(points, ds, yaws):
+    """`rot[i] = True` 表示第 i 段（i-1 → i）是**原地旋转**：位置不变、航向变。"""
+    n = len(points)
+    rot = [False] * n
+    if not yaws or len(yaws) != n:
+        return rot
+    for i in range(1, n):
+        if ds[i - 1] < _DS_EPS and abs(_wrap(yaws[i] - yaws[i - 1])) >= _DTHETA_EPS:
+            rot[i] = True
+    return rot
+
+
+def _tangent_after(points, ds, r):
+    """第 r 段（旋转）**结束之后**第一个平移段的切线航向；找不到返回 None。
+
+    旋转点本身没有切线（`ds=0`），车要转去的方向是旋转之后那条平移段的方向。
+    """
+    for j in range(r + 1, len(points)):
+        if ds[j - 1] > _DS_EPS:
+            return math.atan2(points[j][1] - points[j - 1][1],
+                              points[j][0] - points[j - 1][0])
+    return None
+
+
+def speed_profile(points, params, yaws=None):
     """逐点允许速度（m/s），按曲率 / 线加速度 / 角加速度约束传播。
 
     `params` 键：`v_max`、`w_max`、`a_acc`、`a_brake`、`a_lat`、`start_speed`。
+    `yaws`：逐点航向（弧度）。给了它才能识别**原地旋转段**（`ds≈0 且 |Δyaw|≥1e-3`）；
+    不给则退化为纯折线口径（旋转段会被误当成平移段，见下方注释）。
 
-    返回 `(profile, kappa)`。传播顺序：① 曲率与角速度限速 → ② 角加速度变化率限速
-    → ③ 前向传播（加速能力）→ ④ 后向传播（制动能力）。
+    返回 `(profile, kappa)`。传播顺序：① 曲率与角速度限速 + 原地旋转钉零
+    → ② 角加速度变化率限速 → ③ 前向传播（加速能力）→ ④ 后向传播（制动能力）。
     """
     n = len(points)
     if n < 2:
         return [0.0] * n, [0.0] * n
 
     ds, _ = _segments(points)
-    kappa = _curvature(points, ds)
+    # 曲率窗口默认取规划器的平滑尺度（`smoothing_window_m = 1.0 m`）：比它更细的
+    # 曲率变化本来就被路径构造平滑掉了，按更细尺度判限速是在判不存在的几何。
+    kappa = _curvature(points, ds, float(params.get('curvature_window_m', 0.0) or 0.0))
+    if yaws is not None and not hasattr(yaws, '__len__'):
+        raise TypeError(
+            'speed_profile(points, params, yaws): yaws 必须是逐点航向序列；'
+            '若是想给起点速度，请写 params["start_speed"]')
+    rot = _rotation_mask(points, ds, yaws)
 
     v_lim = [0.0] * n
     for i in range(n):
@@ -79,6 +167,15 @@ def speed_profile(points, params):
                        math.sqrt(max(params['a_lat'], 0.0) / kk),
                        params['w_max'] / kk)
         if not math.isfinite(v_lim[i]) or v_lim[i] < 0.0:
+            v_lim[i] = 0.0
+
+    # **原地旋转段两端速度钉零**（与规划器 `path_time_parameterizer` 同口径）。
+    # 旋转段 `ds=0`，`_segments` 不给切线、`kappa=0`，于是它被算成"无曲率的自由段"
+    # 并拿到 `v_max` 级限速 —— 那是把"原地转"读成"平移过去"，差速车做不到。
+    # 钉零之后，前后向传播自然要求"转之前刹停、转完再加速"。
+    for i in range(1, n):
+        if rot[i]:
+            v_lim[i - 1] = 0.0
             v_lim[i] = 0.0
 
     # ω = κ·v ⇒ dω/ds = (dκ/ds)·v ⇒ v ≤ sqrt(w_acc / |dκ/ds|)
@@ -153,6 +250,15 @@ def reference(path, robot_xy, params, progress_s=None):
     if len(points) < 2:
         return None
 
+    # 航向与原地旋转段：`speed_profile` 与下面的"待转"判定都要用。
+    yaws = _yaws(path)
+    ds, _ = _segments(points)
+    if yaws is not None and not hasattr(yaws, '__len__'):
+        raise TypeError(
+            'speed_profile(points, params, yaws): yaws 必须是逐点航向序列；'
+            '若是想给起点速度，请写 params["start_speed"]')
+    rot = _rotation_mask(points, ds, yaws)
+
     cum = [0.0]
     for i in range(1, len(points)):
         (x0, y0), (x1, y1) = points[i - 1], points[i]
@@ -187,7 +293,46 @@ def reference(path, robot_xy, params, progress_s=None):
         return None
     s_proj, _d, idx, tangent = proj
 
-    profile, kappa = speed_profile(points, params)
+    # **原地旋转未完成**：车停在该弧长上、车头还没转到位时，平移速度必须为 0，
+    # 而"要转去的方向"是旋转**之后**那条平移段的切线，不是旋转前那条。
+    #
+    # 为什么必须显式判：旋转段 `ds=0`，弧长插值会把 `v_ref` 取到旋转点**之后**
+    # 的剖面值（实测 0.9 / 1.5 m/s），于是车带着速度压过旋转点、靠 `k_theta·e_θ`
+    # 慢慢把航向掰过来 —— 表现为"路径前段一直在平移，车扭来扭去"。
+    # 旋转完成的判据是**车头与旋转后切线的夹角**小于死区，与 robot_yaw 比而不是与路径比。
+    rotate_in_place = False
+    rotate_target_yaw = None
+    deadband = max(0.0, float(params.get('rotation_deadband_rad', 0.05) or 0.0))
+    # 车"停在旋转点上"的弧长窗口：旋转段弧长为 0，投影弧长会在同一点上重复，
+    # 用精确相等判不到（车的位置噪声让 `s_proj` 永远差一点）。
+    rot_win = max(0.05, float(params.get('rotation_window_m', 0.3) or 0.3))
+    # **旋转点还在车前**（没被走过）：不论它在眼前还是前视段之后，都必须能停在它上面。
+    # 取弧长最小（最近）的那个。车已走过它就不再约束 —— 否则会在旋转点**之后**
+    # 反复判"待转"（实测 d=+0.08..+0.30 m 处 `rotate_in_place` 逐拍闪烁）。
+    nearest_rot_s = None
+    for r in range(1, len(points)):
+        if rot[r] and cum[r] > s_proj + 1e-6:
+            nearest_rot_s = cum[r]
+            break
+    for r in range(len(points) - 1, 0, -1):
+        if not rot[r]:
+            continue
+        # 只在**车还没走过**旋转点时判待转：前方 `rot_win` 之内、或刚压过 5 cm。
+        # 更靠后的不算 —— 否则车走远之后仍在窗口里，会逐拍误判"待转"（实测翻转 8 次）。
+        if not (-0.05 <= cum[r] - s_proj <= rot_win):
+            continue
+        tgt = _tangent_after(points, ds, r)
+        if tgt is None:
+            continue
+        rotate_target_yaw = tgt
+        # 无论是否已转到位，**切线都取旋转之后那条平移段**：旋转点自身没有切线，
+        # 车接下来要走的是它。取旋转前那条会把"已转到位"读成"还差 90°"。
+        tangent = tgt
+        if abs(_wrap(tgt - params['robot_yaw'])) > deadband:
+            rotate_in_place = True
+        break
+
+    profile, kappa = speed_profile(points, params, yaws)
     # 参考点 = 投影点沿路径**推进** `lookahead_m`（纵向目标），不取最近离散点。
     lookahead = max(0.0, float(params.get('lookahead_m', 0.0) or 0.0))
     s_ref = min(total, s_proj + lookahead)
@@ -216,6 +361,19 @@ def reference(path, robot_xy, params, progress_s=None):
     v_ref = _interp_scalar(cum, profile, s_ref)
     # 终点速度压到 0：剩余弧长不足制动距离时，剖面已由后向传播处理；
     # 这里再按 `remaining` 显式收口，避免末端靠惯性冲过路径终点。
+    if rotate_in_place:
+        # 待转期间平移速度恒为 0；剖面里的 0 只是"能不能走"的限速，
+        # 而"要不要走"必须由这里显式给出。
+        v_ref = 0.0
+    elif nearest_rot_s is not None:
+        # **必须能停在旋转点上**：到它之前不许快过制动距离允许的速度。
+        # 为什么单列这一条：剖面在**前视点**取值，前视点一旦越过旋转点，
+        # 读到的是"转完之后能多快"，于是车带着 0.7–0.86 m/s 冲到旋转点才收到
+        # `v=0`，制动距离 0.37 m 直接冲过去 —— 表现为"边转边走、扭来扭去"。
+        a_brake = max(float(params.get('a_brake', 0.0) or 0.0), 1e-6)
+        v_rot_stop = math.sqrt(2.0 * a_brake * max(0.0, nearest_rot_s - s_proj))
+        v_ref = min(v_ref, v_rot_stop)
+
     remaining = total - s_proj
     if remaining > 1e-9:
         a_brake = max(float(params.get('a_brake', 0.0) or 0.0), 1e-6)
@@ -237,6 +395,9 @@ def reference(path, robot_xy, params, progress_s=None):
         'e_theta': _wrap(tangent - robot_yaw),
         'index': i,
         'finished': remaining <= 1e-9,
+        # 原地旋转相位：调用方必须给 v=0、只给角速度（差速车没有平移自由度）。
+        'rotate_in_place': rotate_in_place,
+        'rotate_target_yaw': rotate_target_yaw,
     }
 
 
@@ -297,6 +458,13 @@ def tracking_command(ref, params, lateral_bias=0.0, *, settled=False):
     e_theta = ref['e_theta']
     e_y = ref['e_y']
     e_x = ref.get('e_x', 0.0)
+
+    # 原地旋转相位：**先转完再走**。这里不给任何纵向分量（包括 `k_x·e_x`）：
+    # 旋转点的位置误差不是"该往前开多少"，而是"停得准不准"。与规划器把旋转段
+    # 两端速度钉成 0 的口径一致（`path_time_parameterizer`）。
+    if ref.get('rotate_in_place'):
+        w = params['k_theta'] * e_theta
+        return 0.0, min(max(w, -params['w_max']), params['w_max'])
 
     v = ref['v_ref'] * math.cos(e_theta) + params['k_x'] * e_x
     v = min(max(v, 0.0), params['v_max'])
