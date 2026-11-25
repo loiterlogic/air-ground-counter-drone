@@ -36,7 +36,7 @@ trajectory_tracker:
     setpoint_rate_hz: 50.0
     max_yaw_rate: 2.0
     observe_yaw_mode: "velocity"
-    yaw_aim_gt_topic: "/agc/gt/intruder_uav"
+    yaw_aim_gt_topic: "/agc/gt/target_uav"
     tracking_ref_timeout_s: 0.5
     target_max_age_s: 0.5            # 目标源时间窗（超龄即失效）
     confidence_min: 0.5              # 目标 confidence 门槛（低于即失效）

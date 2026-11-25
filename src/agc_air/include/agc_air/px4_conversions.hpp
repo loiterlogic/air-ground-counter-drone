@@ -1,4 +1,4 @@
-// agc_air/px4_conversions.hpp —— PX4 uORB 语义 → 契约口径 的映射（R2 / ADR-0005）。
+// agc_air/px4_conversions.hpp —— PX4 uORB 语义 → 契约口径 的映射（ADR-0005）。
 // ①时间：PX4 µs（自 boot）→ ROS 时间（sim 时钟，唯一时钟）。
 
 #pragma once

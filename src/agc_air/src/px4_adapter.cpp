@@ -215,7 +215,11 @@ int main(int argc, char ** argv)
   rclcpp::executors::SingleThreadedExecutor exe;
   auto node = std::make_shared<Px4Adapter>();
   exe.add_node(node->get_node_base_interface());
-  exe.spin();
+  try {
+    exe.spin();
+  } catch (const rclcpp::exceptions::RCLError & error) {
+    if (rclcpp::ok() || error.ret != RCL_RET_NOT_INIT) {throw;}
+  }
   rclcpp::shutdown();
   return 0;
 }

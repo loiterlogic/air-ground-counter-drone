@@ -28,7 +28,7 @@ set(DEPS
   rclcpp rclcpp_lifecycle nav_msgs geometry_msgs std_msgs std_srvs trajectory_msgs
   agc_msgs agc_control px4_msgs pluginlib bond bondcpp)
 
-# 共享：PX4 uORB 语义映射（R2）＋ offboard 接口 ＋ 最小安全层（R7）
+# 共享：PX4 uORB 语义映射 ＋ offboard 接口 ＋ 最小安全层
 # 注：agc_air_lib 为**纯内部实现**（仅本包节点 / 测试使用），不对外承诺公共接口，
 # 不安装、不导出（对齐 Nav2 惯例：公共库需同时安装 include 并 ament_export_*；
 # 纯内部 / 仅 launch 的包零导出）。共享通用控制以 agc_control 为唯一公共库家（ADR-0004）。
@@ -40,7 +40,7 @@ target_include_directories(agc_air_lib PUBLIC
 ament_target_dependencies(agc_air_lib ${DEPS})
 target_link_libraries(agc_air_lib Eigen3::Eigen)
 
-# 空中链路节点（R1/R2/R4/R5/R6/R7/R8）
+# 空中链路节点
 # 注：占位目标源节点已退役（真值源改由 agc_perception 的 gt_adapter 提供，
 # 见 ADR-0025 / ADR-0009）。
 set(NODES

@@ -1,4 +1,4 @@
-// test_px4_conversions.cpp —— uORB 语义映射单测（R2 判据）
+// test_px4_conversions.cpp —— uORB 语义映射单测（判据）
 
 #include <cmath>
 #include <array>

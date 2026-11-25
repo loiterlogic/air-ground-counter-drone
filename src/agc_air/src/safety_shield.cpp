@@ -236,7 +236,7 @@ RingSet SafetyShield::deriveRings(
         false});
   }
   if (target_valid) {
-    // ⚠ 目标间距圆盘**不参与门控**：否则抬高高度即可无限接近目标，K1 视场 / 捕获几何会失效。
+    // ⚠ 目标间距圆盘**不参与门控**：否则抬高高度即可无限接近目标，K1 视场几何会失效。
     rs.rings.push_back(RingSet::Ring{target_pos.x(), target_pos.y(),
         target_min_dist_ + target_margin_m_ + extra, true});
     rs.target = 1;

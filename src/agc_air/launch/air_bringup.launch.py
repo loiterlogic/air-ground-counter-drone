@@ -145,7 +145,7 @@ def _generate(context, *args, **kwargs):
              '--timeout-s', LaunchConfiguration('px4_ready_timeout_s'),
              # 与统一入口同一判据：实体真的在 gz 世界里（直查 scene/info）。
              '--await', 'entity:agc_world:agc_car',
-             '--await', 'entity:agc_world:intruder_uav',
+             '--await', 'entity:agc_world:target_uav',
              '--await', 'gzservice:/world/agc_world/create'],
         output='screen')
 
