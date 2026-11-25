@@ -23,14 +23,15 @@ task_manager:
     air_hover_timeout_s: 45.0
     ground_controller_name: "agc_rl"
     d_track_m: 3.0
+    confidence_min: 0.5
+    target_max_age_s: 0.5
     t_dwell_s: 3.0
     t_max_s: 120.0
-    # 跟踪里程碑是否锁存终态；capture 场景在场景层覆盖为 false（ADR-0014）。
+    # 跟踪里程碑是否锁存终态（ADR-0014）；当前所有场景保持 true。
     tracking_milestone_is_terminal: true
     odom_valid_max_age_s: 1.0
     link_loss_confirm_topic: "/agc/task/link_loss_confirm"
     epoch_topic: "/agc/scenario/reset_epoch"
-    capture_event_topic: "/agc/task/capture_event"
     reset_call_timeout_s: 8.0
     episode_topic: "/agc/task/episode"
     car_odom_max_age_s: 1.0
@@ -64,9 +65,9 @@ scenario_reset:
     spawn_seed: 0
     spawn_search_radius_m: 3.0
     car_entity_name: "agc_car"
-    target_entity_name: "intruder_uav"
+    target_entity_name: "target_uav"
     car_gt_topic: "/agc/gt/agc_car"
-    target_gt_topic: "/agc/gt/intruder_uav"
+    target_gt_topic: "/agc/gt/target_uav"
     reset_epoch_topic: "/agc/scenario/reset_epoch"
     ground_odom_topic: "/agc/ground/odom"
     readback_tolerance_m: 0.25
@@ -75,7 +76,7 @@ scenario_reset:
     stop_exec_max_s: 0.5
     quiescence_eps: 0.05
 
-intruder_driver:
+target_driver:
   ros__parameters:
     px4_ns: "px4_1"
     target_system: 2
@@ -133,56 +134,25 @@ run_logger:
     a_brake_mps2: 0.9
     scan_max_age_s: 0.5
     action_max_age_s: 0.5
-    # 可见 / 捕获机会率固定观测时长，须与 runner 同值（ADR-0016）。
+    # 可见率固定观测时长，须与 runner 同值（ADR-0016）。
     obs_window_s: 60.0
     episode_topic: "/agc/task/episode"
     world_file: ""
     px4_root: ""
 
-capture_adjudicator:
+link_loss_gate:
   ros__parameters:
     ground_odom_topic: "/agc/ground/odom"
     target_topic: "/agc/targets"
-    hit_topic: "/agc/task/capture_hit"
-    envelope_topic: "/agc/task/envelope_in"
-    capture_evidence_topic: "/agc/task/capture_evidence"
-    capture_solver_topic: "/agc/task/capture_solver"
-    rate_hz: 20.0
-    # 网发射初速；目标高度超基线包络时由地图派生（ADR-0011）。
-    net_v0_mps: 6.5
-    net_angle_deg: 75.0
-    net_g: 9.81
-    net_diameter_m: 1.0
-    net_drag: 0.9
-    launcher_height_m: 0.0
-    net_t_exp_s: 0.2
-    capture_cooldown_s: 2.0
-    net_flight_timeout_s: 3.0
-    # 瞄准余量：预演最近距离 ≤ 半径 − 本值才释放（ADR-0011）。
-    net_aim_margin_m: 0.0
-    target_fit_window_s: 1.5
-    target_fit_min_s: 0.75
-    target_fit_min_samples: 8
-    target_static_speed_eps_mps: 0.15
-    target_gate_m: 1.0
-    target_pos_alpha: 0.5
-    target_max_lead_m: 1.5
-    model_id: "net_ballistic_frame_v2"
-    applicable_min_alt_m: 0.0
-    # 释放授权；缺省 false，按场景 outcome 轴覆盖（ADR-0011）。
-    capture_authorized: false
     link_loss_envelope_topic: "/agc/task/envelope_link_loss"
     link_loss_model_id: "behavioral_range_gate"
     link_loss_envelope_min_alt_m: 0.0
     link_loss_envelope_max_alt_m: 2.0
     link_loss_envelope_max_range_m: 1.0
-    task_state_topic: "/agc/task/state"
-    episode_topic: "/agc/task/episode"
-    capture_event_topic: "/agc/task/capture_event"
     car_max_age_s: 0.5
     target_max_age_s: 0.5
     confidence_min: 0.5
-    required_target_id: ""
+    rate_hz: 20.0
 
 link_loss_monitor:
   ros__parameters:

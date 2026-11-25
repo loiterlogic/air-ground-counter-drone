@@ -1,4 +1,4 @@
-// run_logger_summary.cpp —— `finalize` 与 `summary.json` 的**唯一**发射点。
+// run_logger_summary.cpp —— `finalize` 与 `summary.json` 的**唯一**写出点。
 // `finalize` 325 行里有 224 行是 summary JSON 的**逐字段序列化**，字段集合与顺序。
 
 #include <algorithm>
@@ -37,8 +37,6 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
-#include "agc_task/mission_cco_fixed_budget.hpp"
-#include "agc_task/mission_cco_json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -57,9 +55,6 @@ void RunLogger::finalize()
     wall_end_unix_s_ = std::chrono::duration<double>(
       std::chrono::system_clock::now().time_since_epoch()).count();
     if (now().seconds() > 0.0) {sim_end_s_ = now().seconds(); have_sim_ = true;}
-    // ADR-0021：在写 summary 前闭合新固定预算记录器并落独立区间账。
-    mission_cco_.finalize(have_sim_ ? sim_end_s_ : now().seconds());
-    writeMissionCcoLedger();
     const double sim_delta = have_sim_ ? (sim_end_s_ - sim_start_s_) : 0.0;
     const double ratio = odom_valid_total_ > 0 ?
       static_cast<double>(odom_valid_true_) / odom_valid_total_ : 0.0;
@@ -68,11 +63,15 @@ void RunLogger::finalize()
     for (const auto & kv : safety_state_counts_) {safety_status_msgs += kv.second;}
     const double shield_rate = triggered_ticks_ > 0 ?
       static_cast<double>(infeasible_ticks_) / triggered_ticks_ : 0.0;
-    const double reset_rate = reset_failed_ ? 1.0 : 0.0;
+    const auto optional_bool = [](std::optional<bool> value) -> const char * {
+      return value ? (*value ? "true" : "false") : "null";
+    };
+    const double obs_elapsed_s = obs_vis_total_ > 0 ?
+      std::clamp(last_tick_sim_s_ - obs_start_s_, 0.0, std::max(0.0, obs_window_s_)) : 0.0;
     // （ADR-0010）：诚实口径量 + 有效样本掩码
     const bool scan_derived_na = (total_ticks_ == 0) || (scan_samples_ == 0);
     const bool trigger_derived_na = (trigger_events_ == 0);
-    const bool collision_truth_na = contact_topic_.empty();
+    const bool collision_truth_na = contact_msgs_received_ == 0;
     // 若 episode 在**仍处于触发期**时结束且该触发期内已发生真实接触，则未发生下降沿——
     // 此处补记一次「真实安全不可行」，避免漏报（honest 优先）。
     const long infeasible_events_total = infeasible_trigger_events_ +
@@ -100,11 +99,8 @@ void RunLogger::finalize()
     long agg_ticks_invalid_scan = 0, agg_ticks_invalid_action = 0;
     long agg_triggered_ticks = 0, agg_infeasible_ticks = 0, agg_scan_samples = 0;
     long agg_ticks_intervened = 0;   // 安全层干预拍数累计
-    long agg_vis_total = 0, agg_vis_visible = 0, agg_vis_opportunity = 0;
+    long agg_vis_total = 0, agg_vis_visible = 0;
     double agg_vis_gap_longest = 0.0, agg_vis_recovery_last = 0.0;
-    // （T4）：窗口级新诊断的聚合（只增不改；相对时刻取各窗口最早值，窗口起点仍为各自 enter_s）。
-    long agg_envelope_in = 0;
-    double agg_first_cco_s = -1.0, agg_first_envelope_in_s = -1.0;
     for (const auto & w : windows_) {
       agg_ticks_total += w.ticks_total;
       agg_ticks_valid += w.ticks_valid;
@@ -116,18 +112,6 @@ void RunLogger::finalize()
       agg_ticks_intervened += w.ticks_intervened;
       agg_vis_total += w.vis_ticks_total;
       agg_vis_visible += w.vis_ticks_visible;
-      agg_vis_opportunity += w.vis_ticks_opportunity;
-      agg_envelope_in += w.envelope_in_ticks;
-      if (w.first_capture_opportunity_s >= 0.0 &&
-        (agg_first_cco_s < 0.0 || w.first_capture_opportunity_s < agg_first_cco_s))
-      {
-        agg_first_cco_s = w.first_capture_opportunity_s;
-      }
-      if (w.first_envelope_in_s >= 0.0 &&
-        (agg_first_envelope_in_s < 0.0 || w.first_envelope_in_s < agg_first_envelope_in_s))
-      {
-        agg_first_envelope_in_s = w.first_envelope_in_s;
-      }
       if (w.vis_gap_longest_s > agg_vis_gap_longest) {agg_vis_gap_longest = w.vis_gap_longest_s;}
       if (w.vis_recovery_last_s > agg_vis_recovery_last) {agg_vis_recovery_last = w.vis_recovery_last_s;}
     }
@@ -174,8 +158,14 @@ void RunLogger::finalize()
         << "  \"duration_s\": " << dur << ",\n"
         << "  \"odom_valid_ratio\": " << ratio << ",\n"
         << "  \"cmd_vel_rate_hz\": " << rate << ",\n"
-        << "  \"reset_retries\": " << reset_retries_ << ",\n"
-        << "  \"reset_failed\": " << (reset_failed_ ? "true" : "false") << ",\n"
+        << "  \"reset_retries\": "
+        << (reset_retries_ ? std::to_string(*reset_retries_) : "null") << ",\n"
+        << "  \"reset_failed\": " << optional_bool(reset_failed_) << ",\n"
+        << "  \"startup_reset\": {\"attempts\": "
+        << (startup_reset_attempts_ ? std::to_string(*startup_reset_attempts_) : "null")
+        << ", \"retries\": "
+        << (startup_reset_attempts_ ? std::to_string(std::max(0, *startup_reset_attempts_ - 1)) : "null")
+        << ", \"failed\": " << optional_bool(startup_reset_failed_) << "},\n"
         // === 感知路径与视觉模型标识：**值固定**（视觉定位路径已退役，见构造器注释）===
         // 保留键是为了 schema 不漂移、新旧 run 可直接对比。
         << "  \"perception_path\": \"" << perception_path_ << "\",\n"
@@ -185,7 +175,8 @@ void RunLogger::finalize()
         << "  \"detector_backend\": \"" << detector_backend_ << "\",\n"
         // === 历史口径 proxy_v1（**保留不动**，仅加定义版本标注）===
         << "  \"shield_infeasible_rate\": " << shield_rate << ",\n"
-        << "  \"reset_failure_rate\": " << reset_rate << ",\n"
+        << "  \"reset_failure_rate\": "
+        << (reset_failed_ ? (*reset_failed_ ? "1.0" : "0.0") : "null") << ",\n"
         << "  \"ticks_total\": " << total_ticks_ << ",\n"
         << "  \"ticks_triggered\": " << triggered_ticks_ << ",\n"
         << "  \"ticks_infeasible\": " << infeasible_ticks_ << ",\n"
@@ -210,7 +201,8 @@ void RunLogger::finalize()
            "**触发来源已从 Nav2 action_type(0/1/2) 换成自研状态机的 state 名（SLOW / STOP_*）** —— "
            "语义相近但来源不同，故 ticks_triggered / shield_infeasible_rate 与 window_valid_v1 / v2 "
            "的 run **不可逐值对照**（同一数值在两个版本下含义不同）\",\n"
-        << "  \"collision_count\": " << collision_count_ << ",\n"
+        << "  \"collision_count\": "
+        << (collision_truth_na ? "null" : std::to_string(collision_count_)) << ",\n"
         << "  \"collision_events\": [";
     for (size_t i = 0; i < collision_events_.size(); ++i) {
       const auto & ev = collision_events_[i];
@@ -261,9 +253,10 @@ void RunLogger::finalize()
         << ", \"p50\": " << lateralPercentile(0.50)
         << ", \"p95\": " << lateralPercentile(0.95)
         << ", \"definition_version\": \"ground_lateral_ey_v1\"}},\n"
-        << "  \"true_shield_infeasible\": " << (true_shield_infeasible ? "true" : "false") << ",\n"
+        << "  \"true_shield_infeasible\": "
+        << (collision_truth_na ? "null" : (true_shield_infeasible ? "true" : "false")) << ",\n"
         << "  \"true_shield_infeasible_rate\": "
-        << (trigger_events_ > 0 ?
+        << (!collision_truth_na && trigger_events_ > 0 ?
             std::to_string(static_cast<double>(infeasible_events_total) / trigger_events_) :
             std::string("null")) << ",\n"
         << "  \"not_applicable\": {\"scan_derived\": " << (scan_derived_na ? "true" : "false")
@@ -293,18 +286,6 @@ void RunLogger::finalize()
         << ", \"ticks_intervened\": " << agg_ticks_intervened
         << ", \"vis_ticks_total\": " << agg_vis_total
         << ", \"vis_ticks_visible\": " << agg_vis_visible
-        << ", \"ticks_capture_opportunity\": " << agg_vis_opportunity
-        // === （T4，ADR-0022 后续诊断）：窗口级机会 / 包络（**只增不改**）===
-        // first_* 为**相对窗口 enter_s** 的时刻（s）；-1 = 窗口内未发生（输出 null）。
-        // envelope_in_* 为**无条件**包络占用（env_ok ∧ envelope_in_，**不**与 visible 取交）；
-        // 分母沿用同窗口逐拍计数 agg_vis_total（与 visibility_rate 分母同源）。
-        << ", \"first_capture_opportunity_s\": "
-        << (agg_first_cco_s >= 0.0 ? std::to_string(agg_first_cco_s) : std::string("null"))
-        << ", \"envelope_in_ticks\": " << agg_envelope_in
-        << ", \"envelope_in_rate\": " << (agg_vis_total > 0 ?
-            std::to_string(static_cast<double>(agg_envelope_in) / agg_vis_total) : std::string("null"))
-        << ", \"first_envelope_in_s\": "
-        << (agg_first_envelope_in_s >= 0.0 ? std::to_string(agg_first_envelope_in_s) : std::string("null"))
         << ", \"visibility_rate\": "
         << (agg_vis_total > 0 ? std::to_string(static_cast<double>(agg_vis_visible) / agg_vis_total) : std::string("null"))
         << ", \"intervention_ticks_ratio\": " << window_intervention_ratio
@@ -329,19 +310,7 @@ void RunLogger::finalize()
           << ", \"ticks_intervened\": " << w.ticks_intervened
           << ", \"vis_ticks_total\": " << w.vis_ticks_total
           << ", \"vis_ticks_visible\": " << w.vis_ticks_visible
-          << ", \"ticks_capture_opportunity\": " << w.vis_ticks_opportunity
           << ", \"vis_gap_longest_s\": " << w.vis_gap_longest_s
-          // （T4）：窗口级机会 / 无条件包络（相对本窗口 enter_s；-1 → null）。
-          << ", \"first_capture_opportunity_s\": "
-          << (w.first_capture_opportunity_s >= 0.0 ?
-              std::to_string(w.first_capture_opportunity_s) : std::string("null"))
-          << ", \"envelope_in_ticks\": " << w.envelope_in_ticks
-          << ", \"envelope_in_rate\": " << (w.vis_ticks_total > 0 ?
-              std::to_string(static_cast<double>(w.envelope_in_ticks) / w.vis_ticks_total) :
-              std::string("null"))
-          << ", \"first_envelope_in_s\": "
-          << (w.first_envelope_in_s >= 0.0 ?
-              std::to_string(w.first_envelope_in_s) : std::string("null"))
           << ", \"shield_infeasible_rate\": "
           << (w.triggered_ticks > 0 ?
               std::to_string(static_cast<double>(w.infeasible_ticks) / w.triggered_ticks) :
@@ -404,8 +373,13 @@ void RunLogger::finalize()
         << "  },\n"
         << "  \"safety_diagnostics\": {\n"
         << "    \"definition_version\": \"safety_status_counts_v1\",\n"
+        << "    \"reason_definition_version\": \"safety_reason_bucket_v1\",\n"
         << "    \"status_msgs\": " << safety_status_msgs << ",\n"
         << "    \"parse_failures\": " << safety_parse_failures_ << ",\n"
+        << "    \"odom_ticks_missing_status\": " << safety_status_missing_odom_ticks_ << ",\n"
+        << "    \"odom_ticks_missing_status_ratio\": "
+        << (total_ticks_ > 0 ? jsonNumber(
+          static_cast<double>(safety_status_missing_odom_ticks_) / total_ticks_) : "null") << ",\n"
         << "    \"state_ticks\": {";
     bool first_safety_item = true;
     for (const auto & kv : safety_state_counts_) {
@@ -415,6 +389,22 @@ void RunLogger::finalize()
     out << "},\n    \"reason_ticks\": {";
     first_safety_item = true;
     for (const auto & kv : safety_reason_counts_) {
+      out << (first_safety_item ? "" : ",") << jsonString(kv.first) << ":" << kv.second;
+      first_safety_item = false;
+    }
+    // **任务激活期**口径（与上面两份全量计数并列，不改它们的语义）：
+    // 全量计数从安全层第一个心跳就开始记，因此启动期的 `MAP_INVALID` /
+    // 任务激活前的 `NO_PERMIT` / 起步瞬间的 `STOP_EMERGENCY` 都会算进去。
+    // 这两个映射只收 task active 期间的拍，**运行期抖动**必须看它们。
+    out << "},\n    \"state_ticks_active\": {";
+    first_safety_item = true;
+    for (const auto & kv : safety_state_counts_active_) {
+      out << (first_safety_item ? "" : ",") << jsonString(kv.first) << ":" << kv.second;
+      first_safety_item = false;
+    }
+    out << "},\n    \"reason_ticks_active\": {";
+    first_safety_item = true;
+    for (const auto & kv : safety_reason_counts_active_) {
       out << (first_safety_item ? "" : ",") << jsonString(kv.first) << ":" << kv.second;
       first_safety_item = false;
     }
@@ -428,6 +418,12 @@ void RunLogger::finalize()
         << ", \"false_intervals\": " << map_valid_false_intervals_
         << ", \"invalid_total_s\": " << jsonNumber(map_valid_false_total_s_)
         << ", \"longest_invalid_s\": " << jsonNumber(map_valid_false_longest_s_)
+        // 失效时长按任务期切分：`before_active` 是启动时序，`during_active` 才是运行期失效。
+        // 两者之和 == `invalid_total_s`（含结束时仍未闭合的那段）。
+        << ", \"invalid_before_active_s\": " << jsonNumber(map_valid_false_before_active_s_)
+        << ", \"invalid_during_active_s\": " << jsonNumber(map_valid_false_during_active_s_)
+        << ", \"active_enter_s\": "
+        << (task_enter_s_ >= 0.0 ? jsonNumber(task_enter_s_) : std::string("null"))
         << ", \"last_flip_s\": "
         << (map_valid_last_flip_s_ >= 0.0 ? jsonNumber(map_valid_last_flip_s_) : std::string("null"))
         << "},\n"
@@ -466,23 +462,23 @@ void RunLogger::finalize()
         << "  \"visibility_metrics\": {\n"
         << "    \"definition_version\": \"window_fixed_v1\",\n"
         << "    \"window_s\": " << obs_window_s_ << ",\n"
+        << "    \"observed_window_s\": "
+        << (obs_vis_total_ > 0 ? jsonNumber(obs_elapsed_s) : "null") << ",\n"
+        << "    \"truncated\": "
+        << (obs_vis_total_ > 0 ? (obs_elapsed_s < obs_window_s_ ? "true" : "false") : "null") << ",\n"
         << "    \"visibility_max_age_s\": " << visibility_max_age_s_ << ",\n"
         << "    \"ticks_total\": " << obs_vis_total_ << ",\n"
         << "    \"ticks_visible\": " << obs_vis_visible_ << ",\n"
         << "    \"visibility_rate\": "
         << (obs_vis_total_ > 0 ? std::to_string(static_cast<double>(obs_vis_visible_) / obs_vis_total_) : std::string("null")) << ",\n"
-        << "    \"ticks_capture_opportunity\": " << obs_vis_opportunity_ << ",\n"
-        << "    \"capture_opportunity_rate\": "
-        << (obs_vis_total_ > 0 ? std::to_string(static_cast<double>(obs_vis_opportunity_) / obs_vis_total_) : std::string("null")) << ",\n"
         << "    \"longest_outage_s\": " << obs_gap_longest_ << ",\n"
         << "    \"recovery_time_last_s\": " << obs_recovery_last_ << ",\n"
-        << "    \"not_applicable\": {\"target_truth\": " << (target_msgs_ == 0 ? "true" : "false") << ", \"episode_window\": " << (episode_window_na ? "true" : "false") << ", \"envelope\": " << (have_envelope_ ? "false" : "true") << "},\n"
+        << "    \"not_applicable\": {\"target_truth\": " << (target_msgs_ == 0 ? "true" : "false") << ", \"episode_window\": " << (episode_window_na ? "true" : "false") << "},\n"
         << "    \"note\": \"ADR-0022：可见率分母 = **自首个 active 拍起固定 window_s 秒内的拍数**（不随终态截断；"
            "消除早成功臂的饱和 / 选择效应）；tgt_age = 该拍时刻 − 目标 header.stamp。\"\n"
         << "  },\n"
         << "  \"tracking_error_metrics\": " << air_.json() << ",\n"
-        << "  \"mission_cco_fixed_budget_v1\": " << agc_task::missionCcoSummaryJson(
-           mission_cco_, mission_cco_cfg_, mission_cco_.configValid()) << ",\n"
+        << "  \"air_tracking_dv\": " << air_.dvJson() << ",\n"
         << "  \"process_metrics_note\": \"duration_s / odom_valid_ratio / cmd_vel_rate_hz / ticks_* / "
            "shield_infeasible_rate 为**进程全时长**口径（含预热 / 关闭），与 episode_window_metrics 的 "
            "episode 窗口口径互不冒充。\"\n"

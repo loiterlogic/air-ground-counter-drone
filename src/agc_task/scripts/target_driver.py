@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""intruder_driver —— 入侵者 PX4 脚本化驱动（episode 起点协议见 ADR-0014）。
+"""target_driver —— 目标机 PX4 脚本化驱动（episode 起点协议见 ADR-0014）。
 
-入侵者为**第二个 PX4 SITL 实例**（attach 到模型 `intruder_uav`）。本节点经 uXRCE / `px4_msgs`
+目标机为**第二个 PX4 SITL 实例**（attach 到模型 `target_uav`）。本节点经 uXRCE / `px4_msgs`
 以 Offboard 驱动其运动：`static`（悬停）/ `linear`（匀速直线）/ `maneuver`（圆周机动）/
 `epicycle`（**漂移轨道**，ADR-0031：绕 `radius_m` 圆轨道转、圆心以 `drift_amplitude_m` /
 `drift_period_s` 缓慢漂移）/ `irregular`（**确定性多频有界轨迹**，ADR-0031：7 个互不通约的
 正弦分量叠加，表观不规则但逐点可复现）。
-仅命令**入侵者**，不触碰己方机 / 车（契约 [唯一执行口]）。
+仅命令**目标机**，不触碰己方机 / 车（契约 [唯一执行口]）。
 
 话题：`/<ns>/fmu/{in,out}/*`（ns 由 launch 单一设置，默认 `px4_1`）。
 NED 约定：PX4 本地系为 NED（z 向下），故高度目标用 `-cruise_alt_m`（相对 **episode 原点**，
@@ -48,6 +48,7 @@ import json
 import math
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -130,7 +131,7 @@ def _qos():
 
  症状与代价（s04 抬高度 run `20261103-093912`）：
  `px4_1` 的 odom 以 87 Hz 正常发布，话题 `/px4_1/fmu/out/vehicle_odometry` 存在，
- 但 `intruder_driver._on_odom` **一次都没触发** → `origins_` 恒 None → `_tick` 每拍
+ 但 `target_driver._on_odom` **一次都没触发** → `origins_` 恒 None → `_tick` 每拍
  静默 return → 永不 ARM → 目标机停在地面 → 任务 3 分钟后才以 AIR_SEARCH 暴露。
  （2026-11-03 更正：旧注释写"三维距离恒 ≥ 14 m > `range_max_m=12` → 感知恒盲"，
  该诊断特征**已失效**——量程改为 30.0 后，目标停地面时
@@ -160,7 +161,7 @@ def _epoch_qos():
 
 class IntruderDriver(Node):
     def __init__(self):
-        super().__init__('intruder_driver')
+        super().__init__('target_driver')
         self.ns_ = self.declare_parameter('px4_ns', 'px4_1').value
         self.motion_ = self.declare_parameter('motion', 'static').value
         # ---- H0：巡航高度**单一权威输入** ----
@@ -185,7 +186,7 @@ class IntruderDriver(Node):
         self.irregular_terms_ = irregular_terms(self.irregular_seed_)
         self.rate_hz_ = self.declare_parameter('rate_hz', 20.0).value
         self.arm_retry_s_ = self.declare_parameter('arm_retry_s', 2.0).value
-        # 目标 sys id：入侵者 PX4 实例 1 → MAV_SYS_ID = px4_instance+1 = 2
+        # 目标 sys id：目标机 PX4 实例 1 → MAV_SYS_ID = px4_instance+1 = 2
         self.target_system_ = int(self.declare_parameter('target_system', 2).value)
         # 起点协议参数（ADR-0020 的 #params 单一注入，节点不得覆写）
         self.start_tol_m_ = float(self.declare_parameter('start_tol_m', 0.4).value)
@@ -285,7 +286,7 @@ class IntruderDriver(Node):
 
         self.create_timer(self.dt_, self._tick)
         self.get_logger().info(
-            f'intruder_driver: ns={self.ns_} motion={self.motion_} '
+            f'target_driver: ns={self.ns_} motion={self.motion_} '
             f'cruise_alt={self.alt_m_}m (source={self.cruise_alt_source_}) '
             f'speed={self.v_} radius={self.radius_} R_run={self.run_region_radius_m_}'
             + (f' drift_amp={self.drift_amplitude_m_}m drift_period={self.drift_period_s_}s'
@@ -304,7 +305,7 @@ class IntruderDriver(Node):
  4. 都没有 → 拒绝启动（不静默取缺省值：缺省值会让"没配置"看起来像"配置了 2.0"）。
 
  返回值必须是**有限正数**；NaN / ±Inf / ≤0 一律拒绝——高度 0 意味着目标贴地，
- 在本任务的"空中目标"语义下不是合法巡航高度，且会让感知/捕获判据静默失真。
+ 在本任务的"空中目标"语义下不是合法巡航高度，且会让感知判据静默失真。
         """
         c, a = self.cruise_alt_m_, self.alt_m_alias_
         c_set, a_set = not math.isnan(c), not math.isnan(a)
@@ -460,7 +461,7 @@ class IntruderDriver(Node):
   * **有界**：`max|p−o| ≤ √((Σ|aᵢ|)² + (Σ|bᵢ|)²) = 2.10 m`（逐轴 L1 上界，三角不等式）。
   * **限速**：`|dp/dt| ≤ Σ rᵢωᵢ = 1.078 m/s`，`|a| ≤ Σ rᵢωᵢ² = 0.737`，`|j| ≤ Σ rᵢωᵢ³ = 0.628`。
   * **与 seed 无关的安全包络**：幅频固定、seed 只平移相位 ⇒ 上述上界对任意 seed 成立。
-  * **高度固定**：z 与其余运动相同（不加 z 抖动，避免吃掉捕获网弹道余量）。
+  * **高度固定**：z 与其余运动相同（不加 z 抖动，避免吃掉判定余量）。
 
  既有三支（static / linear / maneuver）**逐字未改**——历史基线不得回归（A2）。
         """
@@ -566,7 +567,7 @@ class IntruderDriver(Node):
                 f'起步闸门打开：task_state={self.task_state_} '
                 f'己方机z={self.own_z_ if self.own_z_ is not None else float("nan"):.2f} '
                 f'目标爬升={climbed if climbed is not None else float("nan"):.2f} m '
-                f'→ 目标机开始按轨迹飞')
+                f'→ 目标机进入 {self.motion_} 模式')
             return True
 
         if waited >= self.gate_timeout_s_:
@@ -574,7 +575,7 @@ class IntruderDriver(Node):
                 self.gate_warned_ = True
                 self.get_logger().error(
                     f'起步闸门超时 {waited:.1f}s 仍未收到 task_state>={_TASK_GROUND_APPROACH}'
-                    f'（当前 {self.task_state_}）→ 放行，目标机开始按轨迹飞')
+                    f'（当前 {self.task_state_}）→ 目标机进入 {self.motion_} 模式')
             return True
         if not self.gate_warned_:
             self.gate_warned_ = True
@@ -607,7 +608,7 @@ class IntruderDriver(Node):
 
     def _tick(self):
         # H0-回归：odom（或 episode 重锚后尚无 odom）未就绪时**不得静默 return**。
-        # 病灶：`px4_1` 的 uXRCE session 比 `intruder_driver` 启动晚约 3 s，
+        # 病灶：`px4_1` 的 uXRCE session 比 `target_driver` 启动晚约 3 s，
         # driver 先收到 latched epoch → `origins_=None`，随后在上百拍内收不到 odom，
         # `_tick` 每拍静默返回 → 永不 ARM → 目标机停地面，任务 3 分钟后才以 AIR_SEARCH 超时暴露。
         # 更正：旧注释以"垂直差 14 m > 量程 12 m ⇒ 感知恒盲"为**诊断特征**；
@@ -669,11 +670,11 @@ def main():
     node = IntruderDriver()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

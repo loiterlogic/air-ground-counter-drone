@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """link_loss_monitor —— 行为级链路中断注入（单一授权 + 真实确认 + 因子分离；ADR-0015）。
 
-对**入侵者** PX4 经 uXRCE 发 `px4_msgs/VehicleCommand`（`VEHICLE_CMD_SET_NAV_STATE`）强制
+对**目标机** PX4 经 uXRCE 发 `px4_msgs/VehicleCommand`（`VEHICLE_CMD_SET_NAV_STATE`）强制
 `RTL / LAND / HOLD`；"失联"（LOST）以**停发 Offboard 流**触发 PX4 自身 failsafe。
 **不**触碰己方机 / 车（契约 [唯一执行口]）。
 
@@ -24,8 +24,8 @@
 
 （[ADR-0015]）：授权 / 发送**不等于**效果。证据链拆为
 **意图 → 授权 → 发送 → ACK → 真实 nav 状态 → 持续行为**：
- * 授权事件（`/agc/task/link_loss_state`）语义**保留**（驱动 `intruder_driver` 停发 Offboard）。
- * 发送后开 **确认窗口**（`link_loss_confirm_window_s`）；订阅入侵者 PX4 `VehicleStatus`（`vehicle_status_topic`），
+ * 授权事件（`/agc/task/link_loss_state`）语义**保留**（驱动 `target_driver` 停发 Offboard）。
+ * 发送后开 **确认窗口**（`link_loss_confirm_window_s`）；订阅目标机 PX4 `VehicleStatus`（`vehicle_status_topic`），
  **仅当**实际 `nav_state` **达到所命令模式**（`LOST` 为 `lost_expected_nav_state`）且
  **持续 ≥ `link_loss_sustain_s`** 才产出**已确认事件** `/agc/task/link_loss_confirm`
  （`std_msgs/String`，恰为 `LINK_LOSS_RTL|LINK_LOSS_LAND|LINK_LOSS_HOLD|LINK_LOSS_LOST`；**不**追加 factor）。
@@ -38,22 +38,20 @@
  `LINK_LOSS_FAIL_MODE_UNREACHED`（窗口内有状态但未达目标模式）/
  `LINK_LOSS_FAIL_NOT_SUSTAINED`（达到但未持续 `link_loss_sustain_s`）——负例亦携带 `factor`。
 
-（[ADR-0011]）：链路中断**作用包络**已与**捕获作用包络**分离。
- * 可捕获包络 `/agc/task/envelope_in` 由 `capture_adjudicator` 的**最小动态捕获捕获门**给出
- （逐帧弹道；高度含车体 `h = target.z − car.z − launcher_h`）。
- （高度含车体 `h = target.z − car.z − launcher_h`）。
- * 链路中断包络 `/agc/task/envelope_link_loss` 为**独立模型**（`behavioral_range_gate`：高度带 + 水平距离门），
- **不**与捕获网弹道共源。本节点默认门控话题即为该独立链路中断包络。
+链路中断**作用包络**由 `link_loss_gate` 发布（ADR-0015）。
+ * `/agc/task/envelope_link_loss` 为**独立模型**（`behavioral_range_gate`：高度带 + 水平距离门，
+ 高度含车体 `h = target.z − car.z`）。本节点默认门控话题即该包络。
  `envelope_max_age_s` 新鲜度门控沿用。
 
 触发：订阅 `/agc/task/link_loss_cmd`（`std_msgs/String`，取值 `RTL|LAND|HOLD|LOST|NONE`）。
-下游（`intruder_driver`）**只消费** `state_topic` 授权事件；`task_manager` 的 `CAPTURE_CONFIRMED`
+下游（`target_driver`）**只消费** `state_topic` 授权事件；`task_manager` 的 `CAPTURE_CONFIRMED`
 **只**由 `confirm_topic` 已确认事件驱动。
 """
 
 import time
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
@@ -98,15 +96,14 @@ class LinkLossMonitor(Node):
         self.ns_ = self.declare_parameter('px4_ns', 'px4_1').value
         self.cmd_topic_ = self.declare_parameter('cmd_topic', '/agc/task/link_loss_cmd').value
         self.state_topic_ = self.declare_parameter('state_topic', '/agc/task/link_loss_state').value
-        # 作用包络（R8/9.3； 分离）：链路中断门控改用**独立链路中断作用包络**
-        # `/agc/task/envelope_link_loss`（由 capture_adjudicator 以独立模型计算并发布，与捕获包络
-        # `/agc/task/envelope_in` 分离，不再共源）。
+        # 作用包络（分离）：链路中断门控改用**独立链路中断作用包络**
+        # `/agc/task/envelope_link_loss`（由 link_loss_gate 以独立模型计算并发布）。
         self.envelope_topic_ = self.declare_parameter(
             'envelope_topic', '/agc/task/envelope_link_loss').value
         # 包络新鲜度上限（s）——最近该时长内收到「包络为真」才算有效；过期视同包络外
         self.envelope_max_age_s_ = float(
             self.declare_parameter('envelope_max_age_s', 0.5).value)
-        # 目标 sys id：入侵者 PX4 实例 1 → MAV_SYS_ID = 2
+        # 目标 sys id：目标机 PX4 实例 1 → MAV_SYS_ID = 2
         self.target_system_ = int(self.declare_parameter('target_system', 2).value)
         # 真实行为确认（ADR-0020 的 #params 单一注入，节点不得覆写）
         self.vehicle_status_topic_ = self.declare_parameter(
@@ -213,7 +210,7 @@ class LinkLossMonitor(Node):
         # 因子分离：仅 `forced_mode` 发 SET_NAV_STATE；`offboard_only`（LOST）**不**发命令。
         if nav_state is not None:
             self._send_nav_state(nav_state)
-        # 授权事件（语义保留，驱动 intruder_driver）——幂等：重复命令仍发授权事件
+        # 授权事件（语义保留，驱动 target_driver）——幂等：重复命令仍发授权事件
         self.pub_state_.publish(String(data=reason))
         # 开确认窗口；LOST 的期望 nav_state = 运行时锁定 COM_OBL_RC_ACT 的映射值
         expected = nav_state if nav_state is not None else self.lost_expected_nav_state_
@@ -318,11 +315,11 @@ def main():
     node = LinkLossMonitor()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

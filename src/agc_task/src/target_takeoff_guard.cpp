@@ -18,13 +18,13 @@ public:
   TargetTakeoffGuard()
   : Node("target_takeoff_guard")
   {
-    gt_topic_ = declare_parameter<std::string>("target_gt_topic", "/agc/gt/intruder_uav");
+    gt_topic_ = declare_parameter<std::string>("target_gt_topic", "/agc/gt/target_uav");
     out_topic_ = declare_parameter<std::string>("result_topic", "/agc/task/target_takeoff");
     min_alt_ = declare_parameter<double>("min_takeoff_alt_m", 5.0);
     timeout_s_ = declare_parameter<double>("startup_timeout_s", 45.0);
     poll_hz_ = declare_parameter<double>("rate_hz", 10.0);
 
-    // latched：让晚到的消费者也能读到结论（与 `capture_hit` 等同款口径）。
+    // latched：让晚到的消费者也能读到结论。
     pub_ = create_publisher<std_msgs::msg::Bool>(
       out_topic_, rclcpp::QoS(1).transient_local());
 
@@ -74,7 +74,7 @@ private:
     RCLCPP_ERROR(
       get_logger(),
       "目标机**未起飞**：%.1fs 内 gt_z 始终 < %.2f m（最后 gt_z=%.2f m，have_gt=%d）。"
-      "常见原因：`intruder_driver` 未收到 odom（QoS durability 不匹配）/ 未 ARM / uXRCE 会话未建立。"
+      "常见原因：`target_driver` 未收到 odom（QoS durability 不匹配）/ 未 ARM / uXRCE 会话未建立。"
       "继续跑下去只会得到 AIR_SEARCH 超时，故在此显式失败。",
       timeout_s_, min_alt_, last_z_, have_gt_ ? 1 : 0);
     rclcpp::shutdown();

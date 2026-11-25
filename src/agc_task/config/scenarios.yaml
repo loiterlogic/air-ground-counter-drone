@@ -54,7 +54,7 @@ scenes:
     world_map: sparse_map
     params:
       task_manager: {goal_follow_target: true, t_max_s: 240.0}
-      intruder_driver: {radius_m: 12.0, drift_amplitude_m: 1.5, drift_period_s: 60.0,
+      target_driver: {radius_m: 12.0, drift_amplitude_m: 1.5, drift_period_s: 60.0,
                         run_region_radius_m: 28.0}
 
   timeout_check:
@@ -67,16 +67,3 @@ scenes:
     params:
       scenario_reset: {target_x: 30.0, target_y: 30.0}
       task_manager: {goal_follow_target: false, t_max_s: 40.0}
-
-  capture_check:
-    label: 捕获终态回归
-    kind: validation
-    axes: {target_motion: static, obstacle: none, outcome: capture}
-    expected_terminal: CAPTURE_CONFIRMED
-    expected_reason: CAPTURE_NET
-    world_map: empty_field
-    params:
-      scenario_reset: {target_x: 4.5, target_y: 3.0}
-      task_manager: {goal_follow_target: false, goal_x: 5.5, goal_y: 3.0,
-                     tracking_milestone_is_terminal: false}
-      capture_adjudicator: {capture_authorized: true}

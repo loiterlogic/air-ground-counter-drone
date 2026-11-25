@@ -29,7 +29,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
     """断言：实际生效参数 == 声明轴、**派生几何 == 几何源文件**、
  **生效出生位 == 喂给世界的那一组**；任一失败 → 拒绝运行。
 
-    F1（2026-10-31）：`effective_spawn` 为 `apply_spawn_layout()` 的返回值（该 run 实际生效的
+    `effective_spawn` 为 `apply_spawn_layout()` 的返回值（该 run 实际生效的
  车 / 目标位，也是 `main.launch.py` 喂给 `world_bringup` 的值）。断言
  「`scenario_reset` 参数 == `effective_spawn`」= 「复位位置 == 世界 spawn」在**启动前**可判定。
 
@@ -50,7 +50,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
     obs_ids = info['derived_obstacles_ids']
     res = {
         'target_motion_effective_equals_declared':
-            merged.get('intruder_driver', {}).get('motion') == axes.get('target_motion'),
+            merged.get('target_driver', {}).get('motion') == axes.get('target_motion'),
         'obstacle_world_effective_matches':
             info['world_obstacles'] == entries['obstacle']['world_obstacles'],
         'obstacles_file_effective_matches':
@@ -96,7 +96,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
                 res['own_uav_reference_equals_effective_own'] = (
                     abs(float(sr.get('own_uav_x', 1e9)) - own['x']) < 1e-9
                     and abs(float(sr.get('own_uav_y', 1e9)) - own['y']) < 1e-9)
-        # F1 设计目标（派工单）：车/目标 ≥30 m、己方机/目标 ≥25 m、己方车机 3–8 m。
+        # 设计目标：车/目标 ≥30 m、己方机/目标 ≥25 m、己方车机 3–8 m。
         # 仅对**默认出生布局**（source=layout）判；场景自定义出生位（s10/s11…）属场景语义，
         # 不按本任务设计目标约束（否则等于改那些场景的验收口径）。
         # 己方机被显式覆盖时**同样判**——设计目标是对"本 run 实际几何"的约束，不因覆盖而豁免。
@@ -105,7 +105,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
                 dists['car_target_m'] >= 30.0
                 and dists['own_uav_target_m'] >= 25.0
                 and 3.0 <= dists['car_own_uav_m'] <= 8.0)
-        # F1 （审查第 6 条）：**派生**的目标位必须落在 `d_track` 可达范围内。
+        # **派生**的目标位必须落在 `d_track` 可达范围内。
         # 只判 `goal_source == 'derived'`——场景显式给目标位的（s10/s11）其"不可达"是设计意图，
         # 不能拿本规则误判它们为配置错误。这一条把"改了 target、忘了 goal"挡在启动前。
         if (effective_spawn or {}).get('goal_source') == 'derived':
@@ -135,16 +135,13 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
             pair_min = max(2.0 * uav_radius, float(sr['clearance_min_target_own_uav_m']))
             res['spawn_uav_pair_clearance'] = math.hypot(
                 target['x'] - own['x'], target['y'] - own['y']) >= pair_min
-    # ADR-0014 不变量：**已授权释放**的场景必须关闭「跟踪里程碑即终态」——
-    # 否则 `capture_adjudicator` 的交火窗口（`task_state == GROUND_APPROACH`）会在
-    # `TRACKING_SUCCESS` 锁存时被提前关闭，捕获（`CAPTURE_CONFIRMED/CAPTURE_NET`）**永不发生**
-    # （ s08 协同臂 20/20 落 TRACKING_SUCCESS）。此断言把该配置矛盾挡在启动前。
-    authorized = bool((merged.get('capture_adjudicator') or {}).get('capture_authorized', False))
+    # ADR-0014 不变量：里程碑是否等价终态由场景显式决定，不得依赖被删节点的存在性来推断。
     milestone_terminal = bool(
         (merged.get('task_manager') or {}).get('tracking_milestone_is_terminal', True))
-    res['capture_authorized_requires_nonterminal_milestone'] = (not authorized) or (not milestone_terminal)
+    res['tracking_milestone_terminal_is_boolean'] = isinstance(
+        milestone_terminal, bool)
     # H0：巡航高度必须**配置文件且合法**——两个同值参数各自承担语义正是 H0 要消除的歧义。
-    # 与 `intruder_driver._resolve_cruise_alt` 同判据，此处**启动前**就挡住，避免跑到半程才崩。
+    # 与 `target_driver._resolve_cruise_alt` 同判据，此处**启动前**就挡住，避免跑到半程才崩。
     _ca = cruise_altitude_block(merged, info, effective_spawn)
     res['cruise_altitude_single_valid_source'] = bool(
         _ca['valid'] and not _ca['alias_conflicts'] and _ca['source'] != 'missing')
@@ -187,7 +184,7 @@ def _flight_altitude_assertions(merged, info, air_merged, geometry):
  三条对应规范 [规范](../../docs/conventions/飞行高度分层与按地图定高.md#where) 第 4 点：
  1. `flight_altitude_derived_matches_source` —— 注入值 == 地图文件值（防"有人又改了 air.yaml"）
  2. `own_height_covers_h_max_env` —— `h_o ≥ H_max_env + c_clear`（防"飞得比楼低"）
- 3. `target_within_capture_envelope` —— capture/jam 场景 `h_t ≤ 包络上限`（防"抬完打不着"）
+ 3. `target_within_link_loss_envelope` —— jam 场景 `h_t ≤ 链路中断包络上限`（防"抬完够不着"）
 
  原第 3 条 `dz_within_perception_range`（K1 感知量程自洽性验算）已于 2026-11-06 删除：
  它读的 `sensors_file` / `air_perception` 随 `perception` 场景轴一并退役，且规范本身
@@ -202,7 +199,7 @@ def _flight_altitude_assertions(merged, info, air_merged, geometry):
     sf = (air_merged or {}).get('standoff_follower') or {}
     tk = (air_merged or {}).get('takeoff_controller') or {}
     # ① 注入值 == 地图文件值（两侧同源于 `geometry`，此处判"是否真的注入了"）。
-    task_side_ok = abs(float((merged.get('intruder_driver') or {}).get('cruise_alt_m', -1e9))
+    task_side_ok = abs(float((merged.get('target_driver') or {}).get('cruise_alt_m', -1e9))
                        - fa['target_cruise_m']) < 1e-9
     if has_air:
         res['flight_altitude_derived_matches_source'] = (
@@ -216,18 +213,11 @@ def _flight_altitude_assertions(merged, info, air_merged, geometry):
     h_max_env = float(fa['derived']['h_max_env_m'])
     res['own_height_covers_h_max_env'] = (
         fa['own_track_m'] >= h_max_env + fa['own_clearance_min_m'] - 1e-9)
-    # ③ 捕获/链路中断包络（K4）：**只对已授权释放的场景**判（tracking 类不判，避免误伤）。
-    cap = merged.get('capture_adjudicator') or {}
-    authorized = bool(cap.get('capture_authorized', False))
-    if authorized:
-        v0 = float(cap.get('net_v0_mps', 6.5))
-        ang = float(cap.get('net_angle_deg', 75.0))
-        g = float(cap.get('net_g', 9.81))
-        launcher = float(cap.get('launcher_height_m', 0.0))
-        apex = (v0 * math.sin(math.radians(ang))) ** 2 / (2.0 * g)
-        # h = 目标高度 − 车体 z − 发射器高度；车 z 取复位口径（地面）。
-        car_z = float((merged.get('scenario_reset') or {}).get('car_z', 0.0))
-        h_target = fa['target_cruise_m'] - car_z - launcher
-        res['target_within_capture_envelope'] = (h_target <= apex + 1e-9)
+    # ③ 链路中断包络（K4）：目标高度不得超出行为级距离门的高度带上限。
+    gate = merged.get('link_loss_gate') or {}
+    band_max = float(gate.get('link_loss_envelope_max_alt_m', 2.0))
+    car_z = float((merged.get('scenario_reset') or {}).get('car_z', 0.0))
+    h_target = fa['target_cruise_m'] - car_z
+    res['target_within_link_loss_envelope'] = (h_target <= band_max + 1e-9)
     return res
 

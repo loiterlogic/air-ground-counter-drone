@@ -79,51 +79,18 @@ def flight_altitude_block(geometry):
     return out
 
 
-def net_params_for_altitude(target_cruise_m, base_cap):
-    """ADR-0007：按**目标巡航高度**反推捕获网弹道参数（仅当基线弹道打不到时使用）。
-
- 设计口径（与 `capture_solver.hpp` 的 `netPos` / `radius` 同一套物理）：
- * 抛射角固定 **85°**（近垂直 → 水平射程小，车可停在目标近旁释放）；
-      * 初速取「解析顶点 = 目标高度 + 0.65 m」反解：`v0 = √(2g(h+0.65)) / sinθ`；
- * 飞行超时 = 落地时刻 `2·v0·sinθ/g` + 0.3 s（留一个结算周期余量）。
-
- **只在基线弹道打不到该高度时才派生**（`apex_base < target_cruise_m`）——
- 这样 `minimal` / `open_field`（目标 2.0 m，基线 apex 2.009 m）**逐值不变**，
- 历史证据基线不被改写。返回 `None` 表示沿用基线参数。
-    """
-    apex_base = (base_cap['v0'] * math.sin(math.radians(base_cap['angle_deg']))) ** 2 / (
-        2.0 * base_cap['g'])
-    if target_cruise_m <= apex_base:
-        return None
-    angle_deg = 85.0
-    margin_m = 0.65
-    v0 = math.sqrt(2.0 * base_cap['g'] * (target_cruise_m + margin_m)) / math.sin(
-        math.radians(angle_deg))
-    vy = v0 * math.sin(math.radians(angle_deg))
-    return {
-        'net_v0_mps': round(v0, 2),
-        'net_angle_deg': angle_deg,
-        'net_flight_timeout_s': round(2.0 * vy / base_cap['g'] + 0.3, 2),
-        # 派生值只作证据：解析顶点与落地时刻，供断言/审查复算。
-        '_apex_m': round(vy * vy / (2.0 * base_cap['g']), 4),
-        '_t_land_s': round(2.0 * vy / base_cap['g'], 4),
-        '_rule': 'apex = target_cruise + 0.65 m; θ=85°; timeout = t_land + 0.3 s',
-    }
-
-
 def apply_flight_altitude_params(merged, info):
     """ADR-0007：把地图高度注入**任务侧**参数。原地修改并返回规范化块。
 
  注入三处（其余高度键在 `apply_flight_altitude_air`）：
- 1. `intruder_driver.cruise_alt_m`（+ 同值弃用别名 `alt_m`，否则别名冲突会让节点拒绝启动）；
- 2. `capture_adjudicator` 的捕获网弹道参数 —— **仅当基线弹道打不到该高度**时派生
- （`net_params_for_altitude`），否则逐值不变；
+ 1. `target_driver.cruise_alt_m`（+ 同值弃用别名 `alt_m`，否则别名冲突会让节点拒绝启动）；
+ 2. `link_loss_gate` 的链路中断包络上限 —— **只升不降**，否则抬目标后旧上限会让 jam 恒判包络外；
  3. `task_manager.air_hover_climb_m` —— 起飞完成判据必须跟着抬，否则「爬升量 ≥ 阈值」
  永远不成立，整链卡在 `air_hover_timeout`。
     """
     geometry = (info or {}).get('geometry')
     fa = flight_altitude_block(geometry)
-    idr = merged.setdefault('intruder_driver', {})
+    idr = merged.setdefault('target_driver', {})
     idr['cruise_alt_m'] = fa['target_cruise_m']
     if 'alt_m' in idr:
         idr['alt_m'] = fa['target_cruise_m']
@@ -133,22 +100,11 @@ def apply_flight_altitude_params(merged, info):
     # 己方机阈值直接取本图 `own_track_m`（14 m 档），容差沿用 1.0 m；
     # 目标机自身判据在节点内用 `cruise_alt_m` 比较，不需再注入。
     idr['start_gate_own_alt_m'] = round(float(fa['own_track_m']), 3)
-    cap = merged.setdefault('capture_adjudicator', {})
-    base_cap = {
-        'v0': float(cap.get('net_v0_mps', 6.5)),
-        'angle_deg': float(cap.get('net_angle_deg', 75.0)),
-        'g': float(cap.get('net_g', 9.81)),
-    }
-    derived_net = net_params_for_altitude(fa['target_cruise_m'], base_cap)
-    if derived_net is not None:
-        cap['net_v0_mps'] = derived_net['net_v0_mps']
-        cap['net_angle_deg'] = derived_net['net_angle_deg']
-        cap['net_flight_timeout_s'] = derived_net['net_flight_timeout_s']
+    gate = merged.setdefault('link_loss_gate', {})
     # 链路中断包络上限**只升不降**：抬目标后 2.0 m 的旧上限会让 jam 场景恒判包络外。
-    link_loss_max = float(cap.get('link_loss_envelope_max_alt_m', 2.0))
+    link_loss_max = float(gate.get('link_loss_envelope_max_alt_m', 2.0))
     if fa['target_cruise_m'] > link_loss_max:
-        cap['link_loss_envelope_max_alt_m'] = round(fa['target_cruise_m'] + 0.5, 3)
-    fa['_net_derived'] = derived_net
+        gate['link_loss_envelope_max_alt_m'] = round(fa['target_cruise_m'] + 0.5, 3)
     # 来源登记走 `info`（launch 自有 dict），**不**注入节点参数——否则多一个未声明参数会拒绝启动。
     # `cruise_altitude_block` 据此把 source 报成 `map`（ADR-0007 改变了 H0 的"必须来自场景"口径）。
     if isinstance(info, dict):
@@ -170,13 +126,13 @@ def cruise_altitude_block(merged, info=None, effective_spawn=None):
  把"生效值 / 来源 / 基准 / 是否叠加"四件事写进 manifest，使每个 run 的高度语义**可逐项复核**，
  而不是靠读两份 yaml 自己推。
 
-    解析规则与 `intruder_driver._resolve_cruise_alt()` **同口径**（此处只做记录，不重复实现校验；
+    解析规则与 `target_driver._resolve_cruise_alt()` **同口径**（此处只做记录，不重复实现校验；
  真正的拒绝启动由节点在运行期执行，故本函数对非法值如实标注 `invalid` 而不抛异常）。
     """
-    idr = merged.get('intruder_driver') or {}
+    idr = merged.get('target_driver') or {}
     cruise = idr.get('cruise_alt_m')
     alias = idr.get('alt_m')
-    scene_over = (((info or {}).get('sc') or {}).get('params') or {}).get('intruder_driver') or {}
+    scene_over = (((info or {}).get('sc') or {}).get('params') or {}).get('target_driver') or {}
     # ADR-0007：高度归**地图**。`apply_flight_altitude_params` 已在 `info` 里
     # 登记本图派生块，故来源优先级变为：**map > scene > base**。
     # 这是对 H0「vision 平面必须 source=scene」口径的**显式修订**（见 ADR-0007）：

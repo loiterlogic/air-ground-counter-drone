@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""viz_markers —— 演示用 RViz 叠加层（R6，2026-10-30）。
+"""viz_markers —— 演示用 RViz 叠加层。
 
 **为什么单独一个节点、而不住在 GUI 里**：本机 `ros_gz_bridge` 不映射
 `visualization_msgs`（实测：只映射 sensor_msgs / nav_msgs / geometry_msgs / tf2 /
@@ -159,7 +159,7 @@ class VizMarkers(Node):
                     p = Point(); p.x, p.y, p.z = x, y, 0.1
                     m.points.append(p)
                 self.static.markers.append(m)
-        # 预设轨迹参考 marker 不存在：反无人机场景不用预设轨迹（见飞行高度分层 #no-fixed-trajectory）。
+        # 预设轨迹参考 marker 不存在：主任务场景不用预设轨迹（见飞行高度分层 #no-fixed-trajectory）。
 
     def _world_map(self):
         try:

@@ -28,7 +28,7 @@ TaskFsmInputs fresh_inputs(double now_s = 10.0)
   in.target_conf = 0.9;
   in.confidence_min = 0.5;
   in.current_epoch = 1;
-  in.target_id = "intruder_uav";
+  in.target_id = "target_uav";
   in.target_x = 1.0;
   in.target_y = 0.0;
   in.have_car = true;
@@ -155,7 +155,7 @@ TEST(TaskFsm, DwellStartsOnlyWhenAllConditionsHold)
   const auto d = fsm.step(ok);
   EXPECT_TRUE(d.dwell_started);
   EXPECT_TRUE(fsm.dwell_active());
-  EXPECT_EQ(fsm.dwell_target_id(), "intruder_uav");
+  EXPECT_EQ(fsm.dwell_target_id(), "target_uav");
 }
 
 // ---------------------------------------------------------------- dwell 中断
@@ -199,16 +199,72 @@ TEST(TaskFsm, DwellInterruptsOnEpochChange)
   EXPECT_EQ(d.dwell_interrupt_reason, "EPOCH_CHANGED");
 }
 
-TEST(TaskFsm, DwellInterruptsOnRangeExceeded)
+// dwell 是**累计**口径：出带不清零、只是暂停计时。
+//
+// 旧口径是"出带即中断"。实测后果：车停在 3.0 m 附近时距离在门槛上下浮动，
+// dwell 每拍被清零、`t_dwell_s` 永远攒不满 → 任务超时（三轮里 34.3 m 那轮
+// 行程与成功轮完全相同、末端距离 3.0 m，却判失败）。门槛 `d_track_m` 本身不变。
+TEST(TaskFsm, DwellPausesInsteadOfResettingOnRangeExceeded)
 {
   auto fsm = to_ground_approach();
   fsm.step(fresh_inputs(10.0));
+  ASSERT_TRUE(fsm.dwell_active());
 
   auto in = fresh_inputs(11.0);
-  in.target_x = 99.0;
+  in.target_x = 99.0;                 // 远超出 d_track_m
   const auto d = fsm.step(in);
-  ASSERT_TRUE(d.dwell_interrupted);
-  EXPECT_EQ(d.dwell_interrupt_reason, "RANGE_EXCEEDED");
+  EXPECT_FALSE(d.dwell_interrupted);  // 不清零
+  EXPECT_TRUE(fsm.dwell_active());    // 段仍在，只是本段不计时
+}
+
+// 带内/带外交替：累计必须能攒满 t_dwell 并给出 milestone（这才是要修的行为）。
+TEST(TaskFsm, DwellAccumulatesAcrossIntermittentExcursions)
+{
+  auto fsm = to_ground_approach();
+  fsm.step(fresh_inputs(10.0));       // t=10 起段（带内）
+  // 每 0.5 s 一拍：带内 1 拍 / 带外 1 拍交替。10 → 18 s 共 8 s，带内累计 4 s ≥ 3 s。
+  bool milestone = false;
+  for (int i = 1; i <= 16; ++i) {
+    auto in = fresh_inputs(10.0 + 0.5 * i);
+    if (i % 2 == 0) {in.target_x = 99.0;}   // 带外
+    const auto d = fsm.step(in);
+    if (d.milestone_met_now) {milestone = true;}
+  }
+  EXPECT_TRUE(milestone);
+}
+
+// 真失联仍**清零**（累计不得吞掉换 id / 换 epoch / 目标失效）。
+TEST(TaskFsm, DwellStillResetsOnGenuineLoss)
+{
+  {
+    auto fsm = to_ground_approach();
+    fsm.step(fresh_inputs(10.0));
+    auto in = fresh_inputs(11.0);
+    in.target_id = "other";
+    EXPECT_EQ(fsm.step(in).dwell_interrupt_reason, "TARGET_ID_CHANGED");
+  }
+  {
+    auto fsm = to_ground_approach();
+    fsm.step(fresh_inputs(10.0));
+    auto in = fresh_inputs(11.0);
+    in.current_epoch = 7;
+    EXPECT_EQ(fsm.step(in).dwell_interrupt_reason, "EPOCH_CHANGED");
+  }
+}
+
+// 累计窗口有界：一直出带不能无限挂着。
+TEST(TaskFsm, DwellWindowExpiresWhenNeverInBand)
+{
+  auto fsm = to_ground_approach();
+  fsm.step(fresh_inputs(10.0));       // 起段
+  bool interrupted = false;
+  for (int i = 1; i <= 40; ++i) {     // 20 s，远超 2 × t_dwell(3) = 6 s
+    auto in = fresh_inputs(10.0 + 0.5 * i);
+    in.target_x = 99.0;
+    const auto d = fsm.step(in);
+    if (d.dwell_interrupt_reason == "DWELL_WINDOW_EXPIRED") {interrupted = true; break;}
+  }
+  EXPECT_TRUE(interrupted);
 }
 
 TEST(TaskFsm, DwellInterruptDistinguishesLowConfFromStale)
@@ -252,9 +308,10 @@ TEST(TaskFsm, DwellInterruptDistinguishesMissingFromStaleCarOdom)
 
 // ---------------------------------------------------------------- 里程碑
 
-TEST(TaskFsm, MilestoneRequiresContinuousDwell)
+TEST(TaskFsm, MilestoneNeedsFullDwellTimeInBand)
 {
-  // "连续 t_dwell 有效"，**不降级**为"累计接近时长"。
+  // 在带内**连续**攒满 `t_dwell` 才成功；差 0.1 s 不得算（累计口径下同样成立，
+  // 因为这几拍全程在带内 —— 边界精度不因改口径而放宽）。
   auto fsm = to_ground_approach();
   fsm.step(fresh_inputs(10.0));                       // dwell 起点 = 10
   EXPECT_FALSE(fsm.step(fresh_inputs(12.9)).state_changed) << "差 0.1 s 不得算成功";
@@ -268,7 +325,9 @@ TEST(TaskFsm, MilestoneRequiresContinuousDwell)
 
 TEST(TaskFsm, InterruptedDwellRestartsFromZero)
 {
-  // 中断后必须从 0 重算：10 → 11 中断 → 11 起重算，13.5 才够 3 s（不是 13.0）。
+  // **真失联**（换 id）中断后必须从 0 重算：10 → 11 中断 → 11 起重算，14.0 才够 3 s。
+  // 注意这与"出带"不同：出带只是暂停计时（见 DwellPausesInsteadOfResettingOnRangeExceeded），
+  // 失联才清零累计。
   auto fsm = to_ground_approach();
   fsm.step(fresh_inputs(10.0));
 
@@ -286,8 +345,7 @@ TEST(TaskFsm, InterruptedDwellRestartsFromZero)
 
 TEST(TaskFsm, CaptureSceneDoesNotLatchTrackingSuccess)
 {
-  // capture 场景（tracking_milestone_is_terminal=false）下**不**锁存 TRACKING_SUCCESS——
-  // 否则 capture_adjudicator 的交火窗口被提前关闭，捕获永远不发生（ADR-0014）。
+  // tracking_milestone_is_terminal=false 时**不**锁存 TRACKING_SUCCESS（ADR-0014）。
   auto fsm = to_ground_approach();
   auto in = fresh_inputs(10.0);
   in.tracking_milestone_is_terminal = false;
@@ -296,24 +354,12 @@ TEST(TaskFsm, CaptureSceneDoesNotLatchTrackingSuccess)
   auto later = fresh_inputs(13.0);
   later.tracking_milestone_is_terminal = false;
   const auto d = fsm.step(later);
-  EXPECT_FALSE(d.state_changed) << "capture 场景不得锁存 TRACKING_SUCCESS";
+  EXPECT_FALSE(d.state_changed) << "该配置下不得锁存 TRACKING_SUCCESS";
   EXPECT_TRUE(d.milestone_met_now) << "里程碑仍须如实记录，供指标使用";
   EXPECT_TRUE(fsm.tracking_milestone_met());
 }
 
-// ---------------------------------------------------------------- 捕获 / 链路中断结算
-
-TEST(TaskFsm, CaptureAloneConfirmsCaptureTerminal)
-{
-  auto fsm = to_ground_approach();
-  auto in = fresh_inputs(10.0);
-  in.capture_reason = "CAPTURE_NET";
-  in.capture_rx_s = 9.5;
-  const auto d = fsm.step(in);
-  ASSERT_TRUE(d.terminal);
-  EXPECT_EQ(d.next_state, AgcTaskState::CAPTURE_CONFIRMED);
-  EXPECT_EQ(d.reason, "CAPTURE_NET");
-}
+// ---------------------------------------------------------------- 链路中断结算
 
 TEST(TaskFsm, LinkLossAloneConfirmsCaptureTerminal)
 {
@@ -333,29 +379,6 @@ TEST(TaskFsm, LinkLossNoneIsNotAConfirmation)
   auto in = fresh_inputs(10.0);
   in.link_loss_reason = "LINK_LOSS_NONE";
   EXPECT_FALSE(fsm.step(in).terminal);
-}
-
-TEST(TaskFsm, FirstArrivalWinsBetweenCaptureAndLinkLoss)
-{
-  // 先命中者胜按**事件到达时刻**定序，不固定 capture 优先。
-  {
-    auto fsm = to_ground_approach();
-    auto in = fresh_inputs(10.0);
-    in.capture_reason = "CAPTURE_NET";
-    in.link_loss_reason = "LINK_LOSS_LAND";
-    in.capture_rx_s = 9.0;            // capture 先到
-    in.link_loss_rx_s = 9.5;
-    EXPECT_EQ(fsm.step(in).reason, "CAPTURE_NET");
-  }
-  {
-    auto fsm = to_ground_approach();
-    auto in = fresh_inputs(10.0);
-    in.capture_reason = "CAPTURE_NET";
-    in.link_loss_reason = "LINK_LOSS_LAND";
-    in.capture_rx_s = 9.6;            // jam 先到
-    in.link_loss_rx_s = 9.5;
-    EXPECT_EQ(fsm.step(in).reason, "LINK_LOSS_LAND");
-  }
 }
 
 // ---------------------------------------------------------------- 常量一致性

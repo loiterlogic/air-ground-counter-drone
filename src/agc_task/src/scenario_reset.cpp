@@ -74,9 +74,9 @@ public:
     spawn_internal_retry_ = declare_parameter<int>("spawn_internal_retry", 8);
     // （ADR-0014）：受控事务参数（config 单一注入，节点不得覆写）
     car_entity_name_ = declare_parameter<std::string>("car_entity_name", "agc_car");
-    target_entity_name_ = declare_parameter<std::string>("target_entity_name", "intruder_uav");
+    target_entity_name_ = declare_parameter<std::string>("target_entity_name", "target_uav");
     car_gt_topic_ = declare_parameter<std::string>("car_gt_topic", "/agc/gt/agc_car");
-    target_gt_topic_ = declare_parameter<std::string>("target_gt_topic", "/agc/gt/intruder_uav");
+    target_gt_topic_ = declare_parameter<std::string>("target_gt_topic", "/agc/gt/target_uav");
     reset_epoch_topic_ =
       declare_parameter<std::string>("reset_epoch_topic", "/agc/scenario/reset_epoch");
     startup_ready_topic_ =
@@ -125,7 +125,8 @@ public:
     reset_epoch_pub_ =
       create_publisher<std_msgs::msg::Int32>(reset_epoch_topic_, rclcpp::QoS(1).transient_local());
 
-    client_node_ = std::make_shared<rclcpp::Node>("scenario_reset_client");
+    client_node_ = std::make_shared<rclcpp::Node>(
+      "scenario_reset_client", rclcpp::NodeOptions().use_global_arguments(false));
     set_pose_client_ = client_node_->create_client<SetEntityPose>(
       "/world/" + world_name_ + "/set_pose");
 
@@ -150,6 +151,11 @@ public:
     startup_reset_period_ms_ = declare_parameter<int>("startup_reset_period_ms", 1000);
     ready_pub_ = create_publisher<std_msgs::msg::Bool>(
       startup_ready_topic_, rclcpp::QoS(1).transient_local());
+    const auto attempts_topic = declare_parameter<std::string>(
+      "startup_reset_attempts_topic", "/agc/scenario/startup_reset_attempts");
+    startup_attempts_pub_ = create_publisher<std_msgs::msg::Int32>(
+      attempts_topic, rclcpp::QoS(1).transient_local());
+    startup_attempts_pub_->publish(std_msgs::msg::Int32{});
     startup_timer_ = create_wall_timer(
       std::chrono::milliseconds(startup_reset_period_ms_), [this]() {onStartupTick();},
       txn_cb_group_);
@@ -300,6 +306,9 @@ private:
     if (speed >= 0.0 && speed < quiescence_eps_) {
       RCLCPP_INFO(
         get_logger(), "car quiescent: |v|=%.3f < %.3f (waited=%.3f s)", speed, quiescence_eps_,
+        waited);
+    } else if (!std::isfinite(speed) || speed < 0.0) {
+      RCLCPP_WARN(get_logger(), "car_quiescence_unknown: no valid odom speed (waited=%.3f s)",
         waited);
     } else {
       RCLCPP_WARN(
@@ -479,7 +488,9 @@ private:
     }
     const double elapsed = std::chrono::duration<double>(
       std::chrono::steady_clock::now() - startup_t0_).count();
-    ++startup_attempts_;
+    std_msgs::msg::Int32 attempts;
+    attempts.data = ++startup_attempts_;
+    startup_attempts_pub_->publish(attempts);
 
     if (doReset()) {
       startup_done_ = true;
@@ -580,7 +591,7 @@ private:
   rclcpp::Subscription<PoseStamped>::SharedPtr car_gt_sub_, target_gt_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ground_odom_sub_;
   rclcpp::Publisher<PoseStamped>::SharedPtr car_start_pub_;
-  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr reset_epoch_pub_;
+  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr reset_epoch_pub_, startup_attempts_pub_;
   // （ADR-0038）：场景就绪状态（latched）——初始复位成功才为 true，超限失败为 false。
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr ready_pub_;
   std::shared_ptr<rclcpp::Node> client_node_;

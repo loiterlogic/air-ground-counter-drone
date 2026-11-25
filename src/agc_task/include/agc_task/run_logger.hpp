@@ -1,5 +1,5 @@
 // run_logger.hpp —— RunLogger 的**声明**（实现分在 run_logger.cpp / run_logger_summary.cpp）。
-// `run_logger_summary.cpp` —— `finalize` 与 `summary.json` 的**唯一**发射点。
+// `run_logger_summary.cpp` —— `finalize` 与 `summary.json` 的**唯一**写出点。
 
 #ifndef AGC_TASK_RUN_LOGGER_HPP_
 #define AGC_TASK_RUN_LOGGER_HPP_
@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -43,8 +44,6 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
-#include "agc_task/mission_cco_fixed_budget.hpp"
-#include "agc_task/mission_cco_json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -88,14 +87,9 @@ private:
     long triggered_ticks{0}, infeasible_ticks{0}, scan_samples{0};
     long ticks_intervened{0};   // 本窗口内 raw≠effective（安全层干预）的拍数
     // ：可见性（分母 = 本窗口拍数）
-    long vis_ticks_total{0}, vis_ticks_visible{0}, vis_ticks_opportunity{0};
+    long vis_ticks_total{0}, vis_ticks_visible{0};
     double vis_gap_longest_s{0.0}, vis_recovery_last_s{0.0};
     double vis_gap_start_s{-1.0};
-    // （T4，ADR-0022 后续诊断；**只增不改**）：窗口级机会 / 包络诊断。
-    // 相对时刻一律以**本窗口 enter_s**（既有字段）为起点；-1 = 窗口内未发生。
-    double first_capture_opportunity_s{-1.0};  // 首次 CCO（visible ∧ envelope_in）相对时刻
-    long envelope_in_ticks{0};                      // **无条件**包络占用拍数（env_ok ∧ envelope_in_，不与 visible 取交）
-    double first_envelope_in_s{-1.0};               // 首次包络进入相对时刻
   };
 
   // active / 终态判据（与 task_manager 对齐；active = AIR_SEARCH|TARGET_ACQUIRED|GROUND_APPROACH）。
@@ -109,7 +103,7 @@ private:
   void onTargets(const agc_msgs::msg::TargetTrackArray & m);
 
 
-  // ：按 episode active 窗口逐拍判可见 / 有效捕获机会，记最长失联与恢复时长。
+  // ：按 episode active 窗口逐拍判可见，记最长失联与恢复时长。
   void evaluateVisibility(double t_now);
 
   static void closeVisibilityGap(EpisodeWindow & w, double t_close);
@@ -152,12 +146,6 @@ private:
 
   // 分位数（最近秩法）；样本为空时输出 JSON null。
   std::string lateralPercentile(double q) const;
-
-  // === ADR-0021：mission_cco_fixed_budget_v1 的 JSON 证据 ===
-  // 标量序列化（字符串转义 / 非有限 → null / 17 位有效数字）在 json_value.hpp，
-  // 那里无 ROS 依赖，可直接 gtest。
-
-  void writeMissionCcoLedger() const;
 
   std::string makeRunId() const;
 
@@ -213,13 +201,26 @@ private:
   double a_brake_mps2_{0.9};
 
   //
-  int reset_retries_{0};
-  bool reset_failed_{false};
+  std::optional<int> reset_retries_, startup_reset_attempts_;
+  std::optional<bool> reset_failed_, startup_reset_failed_;
   uint8_t cm_action_{0};
   // 安全层状态字符串（自研层的逐拍心跳）+ 解析失败计数（诊断；解析失败**不得**当成未触发）。
   std::string safety_state_;
   std::map<std::string, uint64_t> safety_state_counts_;
   std::map<std::string, uint64_t> safety_reason_counts_;
+  uint64_t safety_status_missing_odom_ticks_{0};
+  // **任务激活期**计数（`state_ticks_active` / `reason_ticks_active`）。
+  //
+  // 为什么必须另记一份：安全层是 20 Hz 逐拍心跳，**从节点起来就开始发**，而任务
+  // 进入 active（AIR_SEARCH / TARGET_ACQUIRED / GROUND_APPROACH）要等复位与起飞。
+  // 首帧有效地图到达之前它必然报 `map valid=false`、`MAP_INVALID`；任务激活前空中
+  // 未接管时还有 `NO_PERMIT`。这些拍数进 `state_ticks` 后会被读成"运行期失效"——
+  // 实测一轮：`MAP_INVALID` 161 拍、`STOP_EMERGENCY` 66 拍（`corridor d=0.111`，
+  // 全部落在 tasks 启动前后 3.3 s 内，真值 `clearance_min_m=1.50`、`collision=0`）。
+  // 分时域记账后，"任务期抖动"才是一个可判的量；全量计数保留（诊断仍需）。
+  std::map<std::string, uint64_t> safety_state_counts_active_;
+  std::map<std::string, uint64_t> safety_reason_counts_active_;
+  bool task_active_{false};   ///< 是否处于 task active 窗口（由 `onState` 维护）
   // **判定 vs 干预**（安全层执行开关）：状态心跳里 `enforced=false` 的拍只算"判定"，
   // 不算干预。反事实 = 判定会停 / 会限速、但输出透传（观察臂的核心观测量）。
   std::map<std::string, uint64_t> safety_counterfactual_state_counts_;
@@ -256,6 +257,12 @@ private:
   uint64_t map_valid_flips_{0}, map_valid_false_intervals_{0};
   double map_valid_false_since_s_{-1.0}, map_valid_false_total_s_{0.0};
   double map_valid_false_longest_s_{0.0}, map_valid_last_flip_s_{-1.0};
+  // **失效时长按任务期切分**：`invalid_total_s` 从第一个 `/agc/map/valid` 起记，
+  // 因此首帧有效地图之前的那段（启动时序）也计入，读起来永远像"运行期失效"。
+  // 这里按"任务首次进入 active 的时刻"切开，两份时长都可独立判读。
+  double task_enter_s_{-1.0};                    ///< 首次进 active 的仿真实时刻
+  double map_valid_false_before_active_s_{0.0};  ///< 落在任务激活之前的失效时长
+  double map_valid_false_during_active_s_{0.0};  ///< 落在任务激活之后的失效时长
   double map_valid_last_s_{-1.0};
   uint64_t obstacles_msgs_{0};
   double obstacles_source_max_age_s_{1.0};
@@ -333,21 +340,18 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_raw_sub_;
 
   // ：可见性口径
-  std::string envelope_topic_;
   double visibility_max_age_s_{0.5};
   // （ADR-0022）：固定观测时长窗口（自首个 active 拍起）；口径版本 `window_fixed_v1`
   double obs_window_s_{60.0};
   double obs_start_s_{-1.0};            // 首个 active 拍时刻（<0 = 未开始）
-  long obs_vis_total_{0}, obs_vis_visible_{0}, obs_vis_opportunity_{0};
+  long obs_vis_total_{0}, obs_vis_visible_{0};
   double obs_gap_start_s_{-1.0}, obs_gap_longest_{0.0}, obs_recovery_last_{0.0};
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr envelope_sub_;
   bool target_have_{false}, target_present_{false};
   double target_last_stamp_s_{0.0};
   float target_confidence_{0.0f};
   uint64_t target_msgs_{0};
-  bool envelope_in_{false}, have_envelope_{false};
-  double envelope_rx_s_{0.0};
+
 
   // ---- 空中跟踪误差 / hold / 观测延迟取证 ----
   // 空中跟踪误差 / hold / 观测延迟取证（状态与算法在 AirEvidence，不在此复制）。
@@ -356,17 +360,14 @@ private:
   rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr air_ref_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_status_sub_;
 
-  // ADR-0021：新固定预算任务 CCO（独立组件；不参与旧 visibility_metrics）
-  agc_task::MissionCcoConfig mission_cco_cfg_;
-  agc_task::MissionCcoFixedBudget mission_cco_;
-
   std::chrono::steady_clock::time_point start_wall_;
   // 起止事件 + RTF（sim 缺省 -1.0；have_sim_ 标注是否采到仿真时间）
   double sim_start_s_{-1.0}, sim_end_s_{-1.0};
   bool have_sim_{false};
   double wall_start_unix_s_{0.0}, wall_end_unix_s_{0.0};
   fs::path run_dir_;
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr odom_valid_sub_, reset_failed_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr odom_valid_sub_, reset_failed_sub_,
+    startup_ready_sub_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_sub_;
   rclcpp::Subscription<agc_msgs::msg::AgcTaskState>::SharedPtr state_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
@@ -379,7 +380,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr planner_status_sub_;
   // 地面路径（`nav_msgs/Path`）：只为算横向误差包络，**不**参与任何判定。
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr ground_path_sub_;
-  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_retries_sub_;
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_retries_sub_, startup_reset_attempts_sub_;
   // 接触真值订阅（contact_topic 为空时不创建）
   rclcpp::Subscription<ros_gz_interfaces::msg::Contacts>::SharedPtr contact_sub_;
 };

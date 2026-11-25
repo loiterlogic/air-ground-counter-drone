@@ -70,7 +70,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
     """产出 manifest dict（身份与入口名一致 + 完整展开节点 + 生效参数）。
 
  `launch` == `LAUNCH`（入口名）；`backend` = 实际 backend；`nodes` 由 backend 能力表派生。
- F1（2026-10-31）：传 `layout` 时追加 `spawn_layout` 块——出生布局配置文件路径 / sha256 /
+ 传 `layout` 时追加 `spawn_layout` 块——出生布局配置文件路径 / sha256 /
  **实际生效**的车 / 目标位 / 己方机起飞参考字符串 / 三组距离，使"世界 spawn、复位位置、
  己方机起飞参考"三者在**同一份 run 证据**里可逐项比对（不靠配置自述）。
     `effective_own`（`parse_own_pose()` 结果）用于让距离与生效 own pose 同源，见
@@ -93,7 +93,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
     nodes = list(BACKENDS[backend]['required_nodes'])
     if validation:
         omitted = {'ground_bringup', 'scenario_reset', 'task_manager',
-                   'run_logger', 'capture_adjudicator', 'link_loss_monitor'}
+                   'run_logger', 'link_loss_gate', 'link_loss_monitor'}
         if not own_present:
             omitted.update({'uxrce_dds_agent0', 'px4_own', 'px4_adapter', 'takeoff_controller',
                             'trajectory_tracker', 'standoff_follower', 'lifecycle_manager_air'})
@@ -103,11 +103,11 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
     px4_seed_protocol = 'agc-px4-sim-seed-v1'
     px4_seeds = {
         'own': derive_px4_sim_seed(seed, 0),
-        'intruder': derive_px4_sim_seed(seed, 1),
+        'target': derive_px4_sim_seed(seed, 1),
         'warmup': derive_px4_sim_seed(seed, 3),
     }
     if validation and not own_present:
-        px4_seeds = {'intruder': px4_seeds['intruder']}
+        px4_seeds = {'target': px4_seeds['target']}
 
     # 实际障碍集：从**配置文件派生** obstacles_file 读取 id（none → []；static → 配置文件全量）
     _obs_doc = yaml.safe_load(open(obstacles_file)) or {}
@@ -159,7 +159,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
             eff = {'world_obstacles': world_obstacles, 'obstacles_file': obstacles_file_name,
                    'obstacle_ids': obstacle_ids, 'world_map': info.get('world_map', DEFAULT_WORLD_MAP)}
         elif ax == 'target_motion':
-            eff = {'intruder_driver.motion': merged.get('intruder_driver', {}).get('motion')}
+            eff = {'target_driver.motion': merged.get('target_driver', {}).get('motion')}
         if validation and ax == 'outcome':
             st, why = 'not_carried', '实体子集验证不启动任务状态机'
         carriers_ledger[ax] = {'value': val, 'carrier': entries[ax].get('carrier'),
@@ -188,10 +188,10 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
         'effective_params': {
             'task_manager': None if validation else {k: merged.get('task_manager', {}).get(k) for k in (
                 'air_present', 'goal_follow_target', 'goal_x', 'goal_y', 't_max_s')},
-            'intruder_driver': {k: merged.get('intruder_driver', {}).get(k) for k in (
+            'target_driver': {k: merged.get('target_driver', {}).get(k) for k in (
                 'motion', 'speed_mps', 'radius_m')},
             # H0：巡航高度**实际生效值 + 来源**。`cruise_alt_m` 是唯一权威输入；
-            # 场景/基参未给时回落弃用别名 `alt_m`（与 intruder_driver 的解析规则同口径）。
+            # 场景/基参未给时回落弃用别名 `alt_m`（与 target_driver 的解析规则同口径）。
             # 同时显式登记**该值的参考基准**，避免下游把"相对 episode 原点的增量"误当世界 ENU 高度。
             'cruise_altitude': cruise_altitude_block(merged, info, effective_spawn),
             # H0 ：空中机**观测偏航实际生效值 + 来源**（场景默认 / CLI 覆盖 / air.yaml 缺省）。
@@ -204,6 +204,8 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
             'run_logger': None if validation else {
                 'scenario': merged.get('run_logger', {}).get('scenario'), 'seed': seed},
             'target_source': target_source,
+            # ADR-0022 P1：研究臂必须进证据——否则事后无法区分跑的是哪一臂。
+            'research_arm': (info.get('research_arm') or None),
             'seed_protocol': {
                 'name': px4_seed_protocol,
                 'master_seed': seed,
@@ -300,7 +302,7 @@ def spawn_layout_block(layout, layout_sha256=None, own_pose=None, effective_spaw
         # 距离一律按**实际生效**位算（own 用 own_eff）。
         'distances': spawn_layout_distances(
             {'car': car, 'target': tgt, 'own_uav': own_eff}),
-        # F1 ：固定任务目标与其来源（`derived`=由目标出生位+偏移派生）。
+        # 固定任务目标与其来源（`derived`=由目标出生位+偏移派生）。
         # 审查可据此核对"改了出生布局，goal 是否跟着走"，不必再去翻合并后的临时参数。
         'goal': {'x': (effective_spawn or {}).get('goal_x'),
                  'y': (effective_spawn or {}).get('goal_y'),
