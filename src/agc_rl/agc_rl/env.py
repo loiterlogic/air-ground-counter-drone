@@ -414,7 +414,7 @@ class GroundAgcEnv:
         return (n.x, n.y, n.yaw)
 
     def noise_sequence(self, n=20):
-        """外生 `sensor` 流的前 n 个抽样（供 R3「噪声」证据；确定性可复现）。"""
+        """外生 `sensor` 流的前 n 个抽样（供「噪声」证据；确定性可复现）。"""
         rng = self._seed_plan.rng('sensor')
         return [rng.gauss(0.0, 1.0) for _ in range(n)]
 

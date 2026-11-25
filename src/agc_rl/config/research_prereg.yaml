@@ -7,11 +7,6 @@
 w7b_prereg:
   # 预注册口径版本（变更须新版本号，旧版保留）。
   version: 6
-  # 分命题注册版本（P1 v1 已执行；v2 只补 P2 细则；v3 修 P2 臂信息等价 + CCO 口径；
-  # v4 修 P1 的 DV 窗口口径；v5 换机制激活场景 s15；v6 分离 MME 与规划量、判定改三态，均不回写历史结论）。
-  proposition_versions:
-    p1: 6
-    p2: 6
   history:
     - version: 1
       date: 2026-10-19
@@ -32,8 +27,11 @@ w7b_prereg:
       date: 2026-10-23
       scope: "判据语义修正（ADR-0022）：①分离「最小有意义收益 MME（决策门槛，decision.<命题>.minimum_meaningful_effect）」与「样本量可检测效应（规划量，statistics.<命题>.planning.*）」——旧口径把同一 MDE 兼任二者；②判定改**三态**（CI95 下限 > MME → supported；CI95 上限 < MME → falsified；CI 覆盖 MME → inconclusive）；③v1–v5 已执行 verdict 字段**不改写**，v5 补「inconclusive / 未通过门槛」读法（其 CI [+0.0281, +0.1328] 含 0.10，不得读作真实效应 < 10 pt）；④P2 v3 在三态规则下仍为 falsified（其 CI 完全低于 MME），结论不变"
   # ——判定规则（v6 三态；ADR-0022）——
-  # P1 协同收益（主线）：协同臂相对**非协同**的 primary DV 提升达到「最小有意义收益 MME」才算成立。
-  # P2 RL 职责分层（副线）：臂 B（规则高层 + 成熟低层）相对臂 A（c2）同理。
+  # 判定一律按「**改善方向为正**」定义 delta：delta 必须为正才表示前者更优。
+  # 若 DV 是"越大越好"（比率 / 成功率），delta = 前者 − 后者；
+  # 若 DV 是"越小越好"（误差 / 时延），delta = 后者 − 前者。**符号随 DV 语义翻转**，不得照抄。
+  # P1 协同收益（主线）：delta_P1 = RMSE(非协同) − RMSE(协同)（MME = 0.02 m）。
+  # P2 RL 职责分层（副线）：primary DV 与方向**均未定**，不得复用 P1 的符号或门槛。
   # **三态**（对 primary，按 95% CI 与 MME 的关系）：
   # * supported——CI 下限 > MME（95% 双侧 CI 下限 > MME ⇔ 对 MME 的单侧检验（p < α/2；α=0.05 时 0.025））：收益**达到**最小有意义量；
   # 勘误 2026-10-24：原注释写「单侧 p < α」，与 95% 双侧 CI 规则相差一个显著性水平；现改为 p < α/2。
@@ -44,17 +42,24 @@ w7b_prereg:
   decision:
     # v6：MME 与规划量分列；旧口径（`p<α AND mean(Δ)≥MDE`）保留为 legacy_criterion 仅历史。
     p1:
-      rule: "cooperative > non_cooperative"
+      # 本 DV 是误差（越小越好），故 rule 写成"更优"而非 ">"，避免与实际符号冲突。
+      rule: "cooperative_better_than_non_cooperative"
       arms:
         cooperate: p1_coop
         noncooperate: p1_noncoop
-      direction: "coop_minus_noncoop"
-      primary_dv: capture_opportunity_rate_active
+      # 本 DV 是**误差**（越小越好），故正向改善 = 非协同 RMSE − 协同 RMSE。
+      # 明确写成 noncoop_minus_coop，避免沿用 coop_minus_noncoop 造成的符号反向。
+      direction: "noncoop_minus_coop"
+      direction_note: "delta = RMSE(noncoop) − RMSE(coop)；delta > MME 即协同臂误差更小、改善成立"
+      primary_dv: air_ref_tracking_error_xy_m
       secondary_dv: min_clearance_m
-      legacy_dv: capture_opportunity_rate
+      legacy_dv: null
       criterion: "three_state_ci_vs_mme"
-      minimum_meaningful_effect: 0.10     # 决策门槛（MME；研究/工程意义显式裁定，不随数据变）
-      minimum_meaningful_effect_unit: "absolute_rate"
+      # 用户裁定（2026-11-25）：MME = 0.02 m，理由见 ADR-0022 (d)。
+      minimum_meaningful_effect: 0.02
+      minimum_meaningful_effect_unit: "m"
+      minimum_meaningful_effect_status: "ruled_by_user_2026-11-25"
+      minimum_meaningful_effect_rationale: "约为现行基线 RMSE 0.058 m 的三分之一，属实质改善；不把 p95≈0.13 m 的尾部尺度当平均门槛。非由观测组间效应反推，实测值仅作量纲 sanity check。"
       legacy_criterion: "p < statistics.p1.alpha AND mean(delta) >= statistics.p1.min_detectable_effect（v1–v5 口径，仅历史）"
       falsification: "CI95 上限 < MME → 可排除达到门槛的效应（真实效应低于门槛）"
       inconclusive: "CI95 覆盖 MME → 未通过门槛；须报告点估计 + CI + 决断所需 N"
@@ -128,16 +133,21 @@ w7b_prereg:
           note: "仅描述；与 v1（+0.2988）一致——印证固定窗口的终态后污染，未参与 v4 判定"
         note: "终态 infra 0/40；9 个 (arm, seed) 触发 infra 重试（coop 3 / noncoop 6），均恢复；协同 18/20 CAPTURE_CONFIRMED（seeds 4/5 MISSION_FAILED）、非协同 19/20（seed 13）"
     p2:
-      rule: "high_level > c2 (equal budget)"
+      # P2 的 primary DV 未定，方向取决于新 DV 是"越大越好"还是"越小越好"，暂不写死。
+      rule: "high_level_better_than_c2 (equal budget)"
+      direction: null
+      direction_status: "pending_user_ruling"
       arms:
         a: p2_c2_low_level
         b: p2_rl_high
-      direction: "b_minus_a"
-      primary_dv: capture_opportunity_rate_active
+      # P2 的旧 primary 与 P1 同源（CCO 类），数据源已不存在。
+      # 历史 verdict 保留原文；新 DV 须随新预注册版本裁定，此处显式标为未定。
+      primary_dv: null
+      primary_dv_status: "pending_user_ruling"
       secondary_dv: min_clearance_m
       criterion: "three_state_ci_vs_mme"
-      minimum_meaningful_effect: 0.10     # 决策门槛（MME；v6 起判定读此字段）
-      minimum_meaningful_effect_unit: "absolute_rate"
+      minimum_meaningful_effect: null
+      minimum_meaningful_effect_unit: "pending"
       legacy_criterion: "p < statistics.p2.alpha AND mean(delta) >= statistics.p2.min_detectable_effect（v3 口径，仅历史）"
       falsification: "CI95 上限 < MME → 可排除达到门槛的效应（保留 c2，不推翻 ADR-0004）"
       inconclusive: "CI95 覆盖 MME → 未通过门槛（保留 c2；须报告点估计 + CI + 决断所需 N）"
@@ -212,14 +222,16 @@ w7b_prereg:
   # ——P1 DV 操作化（v4；ADR-0022）——
   p1_dv:
     primary:
-      field: capture_opportunity_rate_active
-      source: "episode_window_metrics.ticks_capture_opportunity / vis_ticks_total"
-      unit: "active 窗口内有效捕获机会拍占比"
-      failure_handling: "超时 / 失败 / infra 及其缺值 → 0，计入分母（keep_all_failures_and_infra）；成功回合缺值 → 剔除该配对并计数"
-      rationale: "与 P2 v3 同口径；只计任务进行中的机会，避免 window_fixed_v1 在终态后停泊期间继续累计（v1 实测约 92%/86% 机会拍在终态后）"
+      field: air_ref_tracking_error_xy_m
+      source: "summary.air_tracking_dv.rmse（固定观测窗内 ‖tracking_ref − air_odom‖ 水平 XY；时间戳最近邻配对）"
+      unit: "m（RMSE）"
+      window: "与 visibility_metrics 同源：首个 active 拍起 obs_window_s 秒"
+      failure_handling: "超时 / 失败 / infra 及其缺值 → 该配对不计入（缺测不填 0，避免把「没测到」当成「误差为零」）；并报告剔除数与原因"
+      rationale: "直接反映空中跟随表现；参考当前由真值派生（ref_source 逐 run 记录），故只支持协同条件下的跟随误差结论"
+      claim_boundary: "参考由 gt_adapter 真值派生时，不得据此声称感知 / 检测改善；ref_source 变化时跨来源数值不可比"
     legacy:
-      field: capture_opportunity_rate
-      role: "描述量（window_fixed_v1，60 s；不参与 v4 判定；v1 历史结论的证据）"
+      field: null
+      role: "旧 CCO 类 DV 的数据源已不存在，不再产出；历史 run 中的数值仅作历史证据，不参与任何新判定"
     secondary:
       field: min_clearance_m
       unit: "m"
@@ -260,7 +272,7 @@ w7b_prereg:
         role: "c2：策略直接出 cmd_vel；任务目标 = 感知目标（goal_follow_target=true）"
       b:
         command_source: rl_high
-        role: "规则高层出捕获点；低层 Navfn + 自研 LQR"
+        role: "规则高层出跟踪点；低层 Navfn + 自研 LQR"
 
   # ——P2 DV 操作化（ADR-0022 分层多指标；与 P1 同口径以保可比）——
   p2_dv:
@@ -269,7 +281,7 @@ w7b_prereg:
       # 由 episode_window_metrics（window_active_v1）派生；v2 的 window_fixed_v1 仅保留为描述量。
       field: capture_opportunity_rate_active
       source: "episode_window_metrics.ticks_capture_opportunity / vis_ticks_total"
-      unit: "active 窗口内有效捕获机会拍占比"
+      unit: "active 窗口内有效机会拍占比"
       failure_handling: "超时 / 失败 / infra 及其缺值 → 0，计入分母（keep_all_failures_and_infra）；成功回合缺值 → 剔除该配对并计数"
       rationale: "任务出口经失败计 0 进入主量；只计任务进行中的机会，避免 window_fixed_v1 在终态后停泊期间继续累计（v2 实测约 97%/100% 机会拍在终态后）"
     legacy:
@@ -346,16 +358,14 @@ w7b_prereg:
       alpha: 0.05
       power: 0.80
       planning:
-        sigma_basis: "v5 run `20261023-w7-rl-b-p1v5-n20` 实测 active-window 配对差 SD=0.1119（n=20；仅规划用）"
-        sigma: 0.1119
-        detectable_effect_two_sided: 0.0701   # (z_{1−α/2}+z_{1−power})·σ/√n → N=20 可检测 ≈0.070
+        # 旧 σ=0.1119 是 active-window 机会**比率**的配对差 SD，单位与现行 DV（米）不同，
+        # **不得**沿用；σ 须由新的 P1 配对 run（新 DV）实测差值方差重算。
+        sigma_basis: "pending：须由新 DV 的配对差值方差实测后填入（旧 rate 口径 SD 不可复用）"
+        sigma: null
         formula: "n ≈ ((z_{1−α/2} + z_{1−power}) · σ / (Δ_true − MME))²（要断言 Δ>MME 所需的配对数）"
-        decision_n_examples:
-          margin_0.02: 246
-          margin_0.03: 109
-          margin_0.04: 62
-          margin_0.05: 39
-        note: "MME=0.10 且规划可检测效应 ≈0.070 < MME ⇒ N=20 的典型结局是 inconclusive（设计选择的结果，非数据异常）；要取得 supported/falsified 须按上表加大 N（见 ADR-0022）"
+        mme_reference: 0.02
+        decision_n_examples: null
+        status: "pending_sigma_measurement"
       report_confidence_interval: true
       confidence_level: 0.95
       secondary_in_decision: false
