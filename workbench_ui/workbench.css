@@ -17,6 +17,8 @@
   --task-glow: color-mix(in srgb, var(--surface) 95%, var(--accent));
   --good: var(--text);
   --warn: var(--accent-text);
+  /* 出问题 = 红：与主题点缀色分开，深色/护眼主题下也必须是可辨的红。 */
+  --danger: #C62822;
   --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --unit: clamp(1rem, 2.3vw, 1.75rem);
   color: var(--ink);
@@ -32,6 +34,7 @@
   --accent: #715CB2;
   --surface: color-mix(in srgb, var(--background) 96%, var(--ink));
   --accent-hover: color-mix(in srgb, var(--accent) 96%, var(--ink));
+  --danger: #FF6B61;
 }
 
 :root[data-theme="eye"] {
@@ -42,6 +45,7 @@
   --muted: var(--text);
   --surface: color-mix(in srgb, var(--background) 65%, white);
   --task-glow: color-mix(in srgb, var(--surface) 93%, white);
+  --danger: #B02A1F;
 }
 
 * { box-sizing: border-box; }
@@ -165,6 +169,7 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .64; }
 .speed dd { margin: 0; color: var(--ink); font-family: var(--mono); font-size: 1.0625rem; font-variant-numeric: tabular-nums; }
 [data-tone="good"] { color: var(--good); }
 [data-tone="warn"] { color: var(--warn); }
+[data-tone="danger"] { color: var(--danger); }
 
 .lifecycle { display: grid; grid-template-columns: repeat(3, 1fr); gap: .55rem; padding: 0; list-style: none; }
 .lifecycle li { border-top: 2px solid var(--line); padding-top: .5rem; color: var(--quiet); font-size: .8125rem; }
@@ -193,29 +198,78 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .64; }
 .copy-id:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .module-section h2 { margin-bottom: .65rem; }
-.modules { border-block: 1px solid var(--line); }
-.modules article {
-  display: grid;
-  grid-template-columns: minmax(8rem, .8fr) minmax(0, 1.05fr) minmax(0, 1.2fr);
-  align-items: baseline;
-  gap: .25rem .9rem;
-  min-height: 3.4rem;
-  padding: .9rem .15rem;
+.module-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--line); }
+.module-tabs [role="tab"] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 2.4rem;
+  margin-bottom: -1px;
+  padding: .4rem .8rem;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: .3rem .3rem 0 0;
+  background: none;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 550;
+  cursor: pointer;
 }
-.modules article + article { border-top: 1px solid var(--hairline); }
+.module-tabs [role="tab"]:hover { color: var(--text); background: var(--selected); }
+.module-tabs [role="tab"][aria-selected="true"] {
+  color: var(--accent-text);
+  border-bottom-color: var(--accent);
+  background: var(--surface);
+}
+/* 页签上的红点：不看这一页也知道它现在有问题（切过去后状态行同样是红的）。 */
+.module-tabs [role="tab"][data-severity="problem"]::after {
+  content: "";
+  width: .4rem;
+  height: .4rem;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.module-panel { padding: 1rem .15rem .25rem; }
+.module-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .algorithm, .detail { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .module-state { display: flex; align-items: baseline; gap: .45rem; color: var(--muted); font-size: .875rem; font-weight: 550; overflow-wrap: anywhere; }
 .module-state[data-tone="good"] { color: var(--good); }
 .module-state[data-tone="warn"] { color: var(--warn); }
+.module-state[data-tone="danger"] { color: var(--danger); }
+.module-state[data-tone="danger"]::before { background: var(--danger); border-color: var(--danger); }
 .module-state::before { align-self: flex-start; margin-top: .48rem; }
 .detail { margin: .2rem 0 0 .825rem; font-family: var(--mono); }
+/* 子页字段表：主要指标在上，全部指标在展开区（同一套排版，避免两套维护点）。 */
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: .5rem 1rem;
+  margin-top: .9rem;
+}
+.fields div { border-top: 1px solid var(--hairline); padding-top: .45rem; min-width: 0; }
+.fields dt { color: var(--muted); font-size: .8125rem; }
+.fields dd { margin-top: .1rem; font: 550 .9375rem/1.4 var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fields-all { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--line); }
+/* 出问题的那一行指标：红色 + 左侧竖条，恢复后随数据自动褪回。 */
+.fields div[data-tone="danger"] { border-top-color: var(--danger); }
+.fields div[data-tone="danger"] dt { color: var(--danger); font-weight: 650; }
+.fields div[data-tone="danger"] dd { color: var(--danger); }
+.expander {
+  appearance: none;
+  margin-top: .9rem;
+  min-height: 2.1rem;
+  padding: .25rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: .3rem;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: .8125rem;
+  cursor: pointer;
+}
+.expander:hover { border-color: var(--quiet); color: var(--text); }
 
-.report { border-top: 1px solid var(--line); padding-top: 1rem; }
-#report-state { color: var(--muted); margin-top: .35rem; font-size: .875rem; }
-.metrics { margin-top: .9rem; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem 1rem; }
-.metrics div { border-top: 1px solid var(--hairline); padding-top: .5rem; }
-.metrics dt { color: var(--muted); font-size: .8125rem; }
-.metrics dd { margin-top: .15rem; font: 550 1rem/1.4 var(--mono); overflow-wrap: anywhere; }
 .notice { padding: .65rem .8rem; margin-bottom: .75rem; color: var(--warn); background: var(--selected); border: 1px solid var(--line); border-radius: .4rem; }
 
 .manuals-layout {
@@ -279,8 +333,5 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .64; }
   .brand { padding-inline-end: .7rem; }
   #inputs { grid-template-columns: 1fr; }
   .choices span { min-height: 2.75rem; }
-  .modules article { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
-  .modules .algorithm { grid-area: 2 / 1; }
-  .modules .readout { grid-area: 1 / 2 / span 2; }
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fields { grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); }
 }
