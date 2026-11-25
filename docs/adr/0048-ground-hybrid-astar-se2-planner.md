@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 地面全局路径规划：Hybrid A* on SE(2) 的四阶段链、双阻挡集与双判据重规划
 
-> **结论**：全局规划按方法命名、不占主方案位；栅格语义按风险分档而非全禁；四阶段链顺序固定，兜底到目标但直连段必须满足最终复核。重规划双判据的自由格阈值同时用作**搜索预算压缩**的触发：地图快速铺开时压缩搜索，避免「搜索完就过期」。
+> **结论**：全局规划按方法命名、不占主方案位；栅格语义按风险分档而非全禁；四阶段链顺序固定，兜底到目标但直连段必须满足最终复核。重规划双判据的自由格阈值同时用作**搜索预算压缩**的触发：地图快速铺开时压缩搜索，避免「搜索完就过期」。不可通行的目标改选到离自车足够远的最近可通行点（车脚下即判到位）；曲率容差是只吸收采样残差的标定量，1.1 /m 以上的超限是真实折角、靠回退原始折线而非放宽门槛解决；新路径以旧路径第 n 米为起点（锚点夹紧 + 提交期按弧长截断对齐，接缝容差按离散上界 0.25 rad）；目标尚未观测时发布**已观测段的部分路径**，未观测段等感知铺开再接。
 
 ## Status
 
@@ -135,12 +135,15 @@ CSC 的三段**都相切**：弧末切线 == 直线方向 == 收尾弧入口切�
 
 直连兜底的目的（用户裁定）是**时刻有终点目标**：即使后一段路无效，等地图探索出来也能补上。推论有两条，缺一不可：
 
-1. 路径**末端恒为 goal**（消费侧 `goal_consistency_m = 1.0` 依赖它；截断会让消费侧零速）；
+1. 路径**末端恒为 goal**（消费侧 `goal_consistency_m = 1.0` 依赖它；截断会让消费侧零速）。
+   **唯一例外**是 (u) 的部分路径：那里目标尚未被观测到，末端停在已观测区前沿，走
+   `path.approach_allow_m` 的「接近未到达」通道；它**不**穿未知区，与本节第 2 条同口径；
 2. 直连段必须满足**发布侧最终复核**的口径（含未知）。
 
 第 2 条是实施中抓到的缺陷：兜底若只挡真占据，产出的路径**必然**在最终复核被拒（复核含未知），表现为「搜索说成功、引擎说校验失败」——整条路径作废。
 
 「未知段等重规划补上」由 (h) 的重规划判据承载，**不**由「允许发布穿未知的路径」承载。
+(u) 的部分路径同理：它把路径**截断在未知之前**，不是放行穿未知的路径。
 
 **兜底只在 `OPEN 真空`（可达区真的搜遍）时启用**。超时与扩展上限是**预算终结**，
 必须保留明确 `PlanFailure`：兜底要再花时间（必然超出墙钟预算），且会把「没规划完」
@@ -159,6 +162,10 @@ needReplan 顺序（ADR-0013 (a)）：目标变 → 地图变 → 超时 → 周
 阈值 200 的依据：探索步进的自由格增量是千级，而发布量化的噪声每帧只动几十格，两者差一个数量级。
 
 **阻挡签名把内切档也算进去**（不同于路径契约里只计 lethal 的签名）：内切档由真实障碍派生，是「小障碍出现」的实质证据；0.5 m 格里的小障碍可能只落在该档。
+
+**判据细化为「新增阻挡」而不是「阻挡集哈希不等」**（2026-11-24 修订）：哈希对「整集翻动」与「真增障」一视同仁。感知每帧重算 nadir 分割，阻挡集**对称差**在 `20261124-custom-0-175308-3816` 的 66 帧里中位 60 格、Jaccard 中位 0.57 —— 于是每一帧都被判「地图变了」，重规划从设计的 4 s 一次变成实测 **0.57 s 一次**（38 次成功规划里 36 次 `map_blocked_changed`），锚点拼接来不及生效，车每半秒换一条路径。
+
+现行判据只数**一个方向**：`|本帧阻挡 ∩ 上帧已知自由| > signature_blocked_delta_cells`（默认 `0` = 一格即重规划，安全方向不放宽）。该量在实测中中位 0 格、65 帧里 44 帧为 0 —— 这是把「真增障」与「整集翻动」分开的唯一可用信号。反向（阻挡变自由）不触发：空间开阔只会让既有路径的净空更好。几何（分辨率 / 原点 / 尺寸）另用独立哈希，换地图仍立即重规划。
 
 **同一阈值还用于压缩搜索分配**（[ADR-0057](0057-ground-replan-budget-and-lifetime.md#top) (a) 例外二）：已知自由格单帧增量 ≥ `map_growth_free_delta_cells = 200` 说明地图仍在快速铺开，此时搜索分配压到 `map_growth_search_budget_s = 1.0 s`。理由不是省时间，而是**搜索结果会过期**：1–2 s 的搜索跨 2–4 代地图，搜索时通过的路径到提交复核已被新帧判 `footprint collision`。短预算产出的路径能立刻提交，下一拍按本节的「地图变」判据自然刷新。
 
@@ -198,6 +205,9 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 违反 ADR-0013「不重发旧路径刷新 stamp」的精神）。
 
 代价如实登记：车会沿旧路径再走最多 `path.max_age_s = 5.0` s。
+
+与本条并列但**不是失败**：(u) 的部分路径是**成功**结果（`outcome = kBestApproach`，
+`failure = none`），照常发布并绑定地图签名；只有搜索/复核真的失败时才走本条的"不发布"。
 
 ### (l) 接口抽象但**不用 pluginlib**
 
@@ -300,6 +310,96 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 **数值梯度按局部项增量求值**：改变第 `i` 个点只影响 `i-2..i+2` 的局部项，单轮成本是
 `O(N)` 次 `O(1)` 求值，而不是 `O(N)` 次 `O(N)` 全量求值。
 
+### (r) 目标不可通行时：改选到「离自车足够远」的候选，车脚下则判到位
+
+`goal` 落在不可通行档时按环形递增半径投影（半径 `goal_projection_max_m = 3.0`）。两条硬约束：
+
+1. **候选必须离自车超过 `goal_reached_tol_m`（0.3 m）**。旧实现只取「离原目标最近」，
+   而该点可能落在自车脚下（实测 0.29 m）；随后是一条 1–2 m 的短路径加大航向调整，
+   曲率估计被推到 2.09–9.59 /m，整次规划必然失败（2026-11-23 run 的 14 次失败中占 8 次）。
+2. **唯一可通行候选就在容差内 → 判「已到位」**（`arrived_projected`），发布 2 点退化路径，
+   不再搜索。车已在目标旁，再算一条注定失败的短路径没有意义。
+
+半径内没有任何可通行候选时**不外扩**，原样交回让搜索如实报 `kGoalCollision`——
+「目标真的够不着」必须是可观测失败，不是被静默改到远处。
+
+**改选点必须粘滞**：一旦采用就在后续拍**沿用**（`projectGoalToPassable` 的 `keep` 入参），
+只有当它变得不可通行 / 超出投影半径 / 落进到位容差时才重新扫。理由是把"改选"从
+**每拍决策**降为**一次性决策**：`/agc/map` 每 0.5 s 重建，障碍边缘的 log-odds 翻转是常态，
+按半径升序取第一个可通行点会让同一原始 goal 每拍给出不同替代点（实测一轮 48 s 内
+在 `(-3.65,2.77)` / `(-2.21,1.47)` / `(-2.70,-0.98)` / `(-2.50,-1.00)` 之间跳，而原始 goal
+全程未动）。下游因此看到一个**每拍漂移的目标**：路径终点跟着换、锚定拼接随之失效。
+粘滞**不得**凌驾安全性：沿用点不再可通行时必须重新扫（`test_goal_projection.cpp` 钉住两条）。
+
+几何判定在无 ROS 依赖的 `goal_projection.hpp`（可离线单测），节点只负责取栅格与日志。
+
+### (s) 曲率容差是标定量，只吸收采样残差，**不**吸收真实折角
+
+门槛 = `kappa_max × (1 + curvature_tolerance_frac)`，`curvature_tolerance_frac` 默认 `0.0625`。
+
+标定（离线取证，`planner_replay --validate-path` + 生产 `validatePath`）：合法几何——半径 1 m
+圆弧 180°、90°，S 弯（曲率反转），步长 0.15 / 0.25 m——的曲率估计峰值是 **1.0011–1.0029 /m**，
+即采样残差 **0.11–0.29%**。`0.0625` 是它的 20 倍余量。
+
+因此**不放宽容差**：超限值 1.1 以上（本次 1.111 / 2.092 / 2.220 / 4.947 / 9.592）是平滑与重采样
+在急弯、拼接处产生的**真实折角**，放宽门槛等于放过真实转向能力不足。构造侧修法是在回退链
+末尾补一档「搜索回溯的原始折线」（未平滑、未重采样，基元曲率恒 ≤ `kappa_max`）。
+
+原隐式公式 `max(0.05, 0.25·ds·κ_max)` 退役为标定依据；参数由 `validateParams` 限定在 `(0, 0.5]`
+（>0.5 等于放行 1.5 倍超限，那不是残差）。
+
+### (t) 新路径的起点：锚点夹紧 + 提交期**按弧长截断对齐**
+
+新路径必须以「车将要到达的位置」为起点，且交接处几何连续。三条裁定（实测 run
+`20261123-custom-0-225213-0318`：16 次失败，含 `fresh snapshot revalidation:
+curvature 4.2044`）：
+
+1. **提交复核不得只换首点**。等待自车遮挡证据期间车会前进
+   `footprint_margin + v·(elapsed+tick)`（1.5 m/s 下约 2.6 m）；把首点挪到新车位、
+   其余点仍是搜索时刻的，首段方向与长度突变 → 曲率被估计成 2–4 /m、整次规划作废。
+   改为**按弧长截断** `[0, s_now)`（车已走过的段丢弃），首点取路径上的投影点 ——
+   几何不变，曲率不变。截断**只切不重采样**：重采样会把首段从「切点残余的短段」
+   变成整段、方向随之改变，车前方 0.5 m 有内切格时首点探针直接压进去，表现为
+   `footprint collision` 而错归因成路径不可行（实测 run `20261124-custom-0-160532-8675`）。
+   截断后的折线是原折线的子集，点距与曲率逐点不变。横向偏差超 `footprint_margin` 或航向超
+   `commit_pose_heading_tol_rad = 0.6` 时如实拒绝（`pose moved off the planned path`），
+   由消费侧过期门停车，不把偏移硬拗进路径。
+2. **锚点提前量越过旧路径余量时夹紧，不整次丢弃锚定**。夹到
+   「末端 - `replan_anchor_min_remaining_m`」，只要夹紧后仍 ≥ 0.5 m 就接受并标
+   `clamped`；不足才拒 `remaining`。丢掉锚定等于退回「以当前位姿全量搜索」，
+   而那条路径在发布时已经与车错位。
+3. **接缝容差 0.15 → 0.25 rad**。这是离散几何上界，不是放宽：桥段步长 0.1 m 与
+   后缀首段 0.15 m 各按 `kappa_max` 走，切线噪声 = `0.1·κ_max + 0.15·κ_max = 0.25`。
+   取 0.15 时实测 seam 0.23–0.37 被判缺陷，锚定频繁被弃。
+
+参数：`seam_heading_tol_rad`、`commit_pose_heading_tol_rad` 在 `ground.yaml` 规划器段；
+夹紧后的实际提前量进 `planner_status` 的 `anchor_ahead_m`（不新增字段）。
+
+### (u) 目标未观测：发布已观测区的**部分路径**，未观测段等感知铺开再接
+
+已知目标位置但该处尚未被观测（目标格仍是 `unknown`）时，不再直接判 `kGoalNotFree`。
+与 Fast-Planner「先发布已生成部分、后续平滑接上」同旨：先沿已观测区朝目标推进，
+把可达的最远点作为末端发布；未观测段由下一次重规划接上（拼接走 (t) 的锚点/截断机制）。
+
+四条判据：
+
+1. **未知 ≠ 阻挡**。`unknown` 走部分路径分支；`inscribed` / `lethal` 仍立即
+   `kGoalNotFree`——那是"看到了过不去"，不是"还没看到"。目标 footprint 碰撞检查
+   也只在目标确为可通行档时执行。
+2. **末端必须"前向可停"**：候选节点的 `corridorClearance(..., commit_unknown_scan_m,
+   1.0, true) < 0`（该视界内无未知）。否则发布的末端贴死在未知前沿上，发布侧会以
+   `unknown within braking horizon` 拒掉整条——本次实测正是 1.50005 m 卡在 1.7 m 视界。
+3. **到前沿就收束**：最佳接近连续 `unknown_goal_stall_expansions`（200）次扩展无改善
+   即停，detail 写 `goal not yet observed; stopped at explored frontier`。把预算从
+   "搜一个到不了的目标"转给"尽快发布可达部分"。
+4. **复核兜底截断**：若最终复核仍以未知视界失败，`ValidateResult::unknown_block_index`
+   给出首个越界点，引擎截断到该点之前并**重新复核**，通过则按 `kBestApproach` 发布，
+   detail 记 `truncated before unexplored area (partial path)`。只对目标确为未知的
+   路径生效，其余失败照旧。
+
+消费侧无需改动：`kBestApproach` 已有 `path.approach_allow_m`（`rl.yaml` = 30 m）
+的"接近未到达"通道，判据是「末端距 goal ≤ allow **且**比起点更接近 goal」。
+
 ## 不做什么
 
 - **不**修改安全层判据（用户已把安全层重构拆为独立任务）。
@@ -307,7 +407,10 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 - **不**做全局最优性或完备性承诺：离散基元、剪枝与时间预算决定的是工程可行性。
 - **不**把安全层改造成规划器；安全层仍只裁剪/归零速度，不主动绕行。
 - **不**用 `d_collision = 2.0 m` 作为全向规划膨胀半径。
-- **不**把未知格当自由，不通过过滤障碍或修改地图来制造可行路径。
+- **不**把未知格当自由，不通过过滤障碍或修改地图来制造可行路径。(u) 的部分路径把路径
+  **截断在未知之前**，既不穿未知、也不把未知当自由。
+- **不**把「目标在未知区」等同于「目标不可达」：那是待感知补全的正常中间态，(u) 负责
+  在其中持续给出可执行的已观测段。
 - **不**在优化失败时静默使用旧路径或几何直连。
 - **不**在本链静默加入倒车、精确 Dubins/Reeds-Shepp、速度剖面进入 Path 消息、动态障碍预测。
 - **不**为多算法共存新增任何运行时开关或第二实现。
@@ -382,7 +485,7 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 |---|---|---|
 | 1 | **安全层状态语义重构**：停车档应只由「当前 / 预测扫掠体与真实障碍相交」触发，内切档只作风险代价；通道过窄用专门状态；走廊净空改用真实障碍距离场与局部连通通道 | 独立任务（用户已给方案并裁定拆分） |
 | 2 | 密图场景期望终态何时改为成功 | 依赖 #1；[ADR-0045](0045-ground-safety-layer-self-owned.md#directional) 未决 #2 |
-| 3 | 基元离散集、`primitive_dt`、走廊阈值、优化权重、动力学上限的**标定** | 回放与真实动力学取证后回填；标定前不得写成永久契约 |
+| 3 | 基元离散集、`primitive_dt`、走廊阈值、优化权重、动力学上限、`curvature_tolerance_frac`、`unknown_goal_stall_expansions` 的**标定** | 回放与真实动力学取证后回填；标定前不得写成永久契约 |
 | 4 | 是否支持倒车 | 后续独立决策 |
 | 5 | 速度剖面是否进入 Path 消息 | 后续独立决策（立项时即列为明确不做） |
 | 6 | 密图的档位语义或间距是否调整（使本车可通行） | 新决策；会动[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) |
@@ -390,12 +493,15 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 
 ## 代码位置
 
-- 节点与算法：`src/agc_ground/src/hybrid_astar_se2_planner.cpp`、`src/agc_ground/include/agc_ground/` 下 9 个纯头文件（搜索 / 基元 / Dubins / 弧长重采样 / 平滑 / 时间参数化 / 校验 / 工厂）
+- 节点与算法：`src/agc_ground/src/hybrid_astar_se2_planner.cpp`、`src/agc_ground/include/agc_ground/` 下 10 个纯头文件（搜索 / 基元 / Dubins / 弧长重采样 / 平滑 / 时间参数化 / 校验 / 工厂 / 目标改选 `goal_projection.hpp`）
 - 参数：`src/agc_ground/config/ground.yaml`（规划器节点本地段，单一注入；映射由
   `scripts/checks/self/test_planner_param_mapping.py` 静态核对）
 - 诊断：`/agc/ground/planner_status`（字符串 JSON，transient_local；含失败枚举、
   outcome、耗时、扩展节点、净空、曲率、优化是否起跑/为何回退、起点速度）
-- 单测：`src/agc_ground/test/`（93 项，含 `evaluateDubinsPath` 直接验证）
+- 单测：`src/agc_ground/test/`（含 `evaluateDubinsPath` 直接验证；`test_goal_projection.cpp`
+  钉目标改选与到位判据；`test_planner_algorithms.cpp` 的
+  `UnknownGoalPublishesPartialPathIntoExploredArea` / `BlockedGoalStillFailsExplicitly`
+  钉 (u) 的两侧边界；`test_path_continuity.cpp` 钉 (t) 的截断对齐与锚点夹紧）
 - 回放：`install/agc_ground/lib/agc_ground/planner_replay`（生产二进制）+ 输入合成
   `scripts/tools/planner_replay_grid.py`（`--map sparse_map|yard|dense_map|minimal`）
 - 退役台账：`scripts/checks/self/test_retirement_ledger.py`（`DELETED_PATHS`）

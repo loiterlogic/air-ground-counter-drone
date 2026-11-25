@@ -81,16 +81,14 @@ flight_altitude:
   derived: {h_max_map_m: 10.55, h_max_env_m: 7.975, rule_version: 1}
 ```
 
-派生注入：`apply_flight_altitude_params`（`intruder_driver.cruise_alt_m` + 同值别名 `alt_m`、
-`task_manager.air_hover_climb_m = own_takeoff_m − 0.2`、捕获网弹道条件派生、`link_loss_envelope_max_alt_m` =
+派生注入：`apply_flight_altitude_params`（`target_driver.cruise_alt_m` + 同值别名 `alt_m`、
+`task_manager.air_hover_climb_m = own_takeoff_m − 0.2`、`link_loss_gate.link_loss_envelope_max_alt_m` =
 目标高度 + 0.5，**只升不降**）与 `apply_flight_altitude_air`（`standoff_follower.height`、
 `takeoff_controller.takeoff_altitude_m`），时序在 `compose_params` 之后、`apply_spawn_layout` /
 `assertions` 之前。`air.yaml` / `base.yaml` 同名键保留作 standalone / 单测兜底并注明「运行期由
-地图派生覆盖」。捕获网弹道**条件派生**：`target_cruise_m ≤ (v0·sinθ)²/(2g)` 时使用默认值，否则按「解析顶点 = 目标高度 + 0.65 m、θ=85°、timeout = 落地
-时刻 + 0.3 s」重标定（`yard`：`v0=15.81 / θ=85° / timeout=3.51 s`，apex 12.643 m）。
-capture 场景的任务目标和目标机之间需要所选预设配置的水平偏移。
+地图派生覆盖」。
 四条启动断言并入 `assertions`、误配即拒绝运行：`flight_altitude_derived_matches_source`、
-`own_height_covers_h_max_env`、`dz_within_perception_range`、`target_within_capture_envelope`；
+`own_height_covers_h_max_env`、`target_within_link_loss_envelope`；
 四条与 backend 无关（lightweight 用地图声明值 + `air.yaml` 基线做判据，如实降级、不伪造通过）。
 视觉平面来源白名单由 `{scene}` 扩为 `{map, scene}`，`base` 仍拒绝。
 
@@ -107,7 +105,7 @@ capture 场景的任务目标和目标机之间需要所选预设配置的水平
 | 实体 | 坐标 |
 |---|---|
 | 车 `agc_car` | **(−15, 1)** |
-| 目标 `intruder_uav` | **(15, −2)**（世界放置 `z=2.0`，PX4 attach 前瞬态） |
+| 目标 `target_uav` | **(15, −2)**（世界放置 `z=2.0`，PX4 attach 前瞬态） |
 | 己方机 | **(−11, 1)**（`z=0.2`） |
 
 **三组设计距离**：车↔目标 **30.15 m**（判据 ≥30）、己方机↔目标 **26.17 m**（判据 ≥25）、
@@ -136,7 +134,7 @@ capture 场景的任务目标和目标机之间需要所选预设配置的水平
 
 ### (k) 出生净空与复位事务：可标定量 + 逐候选校验
 
-- **语义拆两条**：①「出生净空」是场景设计约束（任意两实体出生后互不侵入各自初始安全包络）；②「复位重试预算」是失败最多重试 **3 次**、且**不占 episode 预算**——与净空数值无关。
+- 「出生净空」约束场景设计：任意两实体出生后互不侵入各自初始安全包络。Episode 复位的重试预算见 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#hc-7)。
 - **净空下限是可标定量，不写死 `2.4 m`**：以**地面安全包络**为最紧约束（安全档距离 + 车体半长 + 载荷外伸 + 最小裕度）⇒ 暂定约 **6 m**（参数 `spawn_clearance_min_m`）。实际布局远大于该下限，它只约束**场景随机化**、不约束常态布局；数值待实测回填，文档只引推导出的现行下限，不引常数。
 - **按实体对类型取口径**：静态障碍对（车/目标 ↔ 立柱）用**几何不重叠**（两实体外伸之和）；车↔目标用**地面安全包络**（[硬约束 hc-7](0020-package-boundaries-and-runtime-topology.md#hc-7) 标定值）；己方 UAV 对用几何外伸。四对各有覆盖键，覆盖值为负时按外伸之和推导（默认几何口径）。
 - **`validateCandidate` 逐候选按序检查**（含随机搜索每轮），任一不满足即拒并给出可定位 `reason`：① 边界（中心落在作业区内缩自身几何外伸）② 车↔目标 ≥ 净空下限 ③ 己方 UAV 对（仅当在场）④ 静态障碍逐项（原因带障碍名）。全部候选非法 → 返回 false，保留最后一次原因。
@@ -191,7 +189,7 @@ capture 场景的任务目标和目标机之间需要所选预设配置的水平
 ## 参考
 - [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)（地面控制栈：RL 主控 / Nav2 安全层）
 - [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)（感知真值派生与视觉路径）
-- [ADR-0011](0011-capture-protocol-and-net-ballistics.md#top)（捕获网弹道与捕获包络）
+- [ADR-0015](0015-link-loss-authorization-and-confirmation.md#top)（链路中断授权与作用包络）
 - [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)（出生净空：用派生几何）
 - [实验产物规范](../conventions/实验产物规范.md#top)（产物与证据纪律）
 - 并入：《空中高度基准：唯一世界 ENU z 与参考 / 生效同基准》

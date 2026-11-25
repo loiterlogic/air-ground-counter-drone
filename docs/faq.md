@@ -23,7 +23,7 @@
 
 **症状**：终端停在 `[00:17] PX4 己方实例 ... 等待中 (错峰 25s)` 十几秒不动。
 
-**原因**：**这是正常行为**。`backend:=full` 有 PX4 己方 25 s / 入侵者 35 s 的**错峰延时**，
+**原因**：**这是正常行为**。`backend:=full` 有 PX4 己方 25 s / 目标机 35 s 的**错峰延时**，
 用于规避 uXRCE participant 创建长尾（[ADR-0027](adr/0027-uxrce-startup-reproducibility.md#top)）。
 从启动到任务开始约 **45–60 s**。
 
@@ -147,12 +147,12 @@ python3 scripts/demo/gui_capture.py snap --out /tmp/shot.png
 
 ## 8. 演示成功了，但这个"成功"到底算什么
 
-**症状**：终态 `TRACKING_SUCCESS`，想确认能不能说"捕获成功"。
+**症状**：终态 `TRACKING_SUCCESS`，想确认它到底表示什么。
 
-**答案**：**不能**。`TRACKING_SUCCESS` = **"抵近并持续跟踪"**（阶段 A），
-**不得**表述为"捕获达成"（[契约](adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) 与
+**答案**：`TRACKING_SUCCESS` = **"抵近并持续跟踪"**，不含任何载荷或拦截判定
+（[契约](adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) 与
 [终态语义](adr/0014-task-fsm-and-scenario-transaction.md#terminal-semantics)）。
-阶段 B 的捕获另有终态 `CAPTURE_CONFIRMED`（`CAPTURE_NET` 物理捕获 / `LINK_LOSS_*` 行为级链路中断）。
+另有终态 `CAPTURE_CONFIRMED`，语义只是**链路中断已确认**（`LINK_LOSS_*`），该枚举名属历史遗留。
 
 另外两个口径也要一起说清，否则结论会被误读：
 

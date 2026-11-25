@@ -24,7 +24,7 @@ accepted（2026-11-04）
 | `scripts/run/run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 | ~240 s |
 | `scripts/run/run_regression_matrix.py` | 空地上静止、直线和圆周目标跟随 | 里程碑 | 是 | 按各组墙钟预算 |
 
-整链回归使用空地静态跟踪配置和两个短名预设 `capture_check`、`timeout_check`。矩阵直接选择目标运动规则；丢包配置为三组共用条件。[ADR-0062](0062-workbench-run-configuration.md#top)
+整链回归使用空地静态跟踪配置和短名预设 `timeout_check`。矩阵直接选择目标运动规则；丢包配置为三组共用条件。[ADR-0062](0062-workbench-run-configuration.md#top)
 
 三者**不得互相替代**：headless 回归替代不了 GUI 验收；离线冒烟也证明不了整链能力。`run_demo.sh test` 委托给冒烟入口，不另维护第二套清单。
 

@@ -9,7 +9,7 @@ accepted（2026-11-02）
 
 ## 背景
 
-链路中断是捕获的两种手段之一，但它最容易造假：只要「发了命令」就算成功，链路中断成功率与论文结论立刻失真。三个典型坑：**双授权路径**（执行者直订原始命令话题、绕过包络裁决）、**发送即确认**（发完命令立即上报成功）、**因果混淆**（把「停发 Offboard」写成数据链失联等价，且让「停流」同时镜像强制返航，使三种机制无法区分）。
+链路中断是最容易造假的一环，但它最容易造假：只要「发了命令」就算成功，链路中断成功率与论文结论立刻失真。三个典型坑：**双授权路径**（执行者直订原始命令话题、绕过包络裁决）、**发送即确认**（发完命令立即上报成功）、**因果混淆**（把「停发 Offboard」写成数据链失联等价，且让「停流」同时镜像强制返航，使三种机制无法区分）。
 
 本篇把链路中断拆成「意图 → 授权 → 发送 → ACK → 真实状态 → 持续行为」的证据链，并锁定运行时参数使因果可复核。
 
@@ -18,13 +18,14 @@ accepted（2026-11-02）
 ### (a) `link_loss_monitor` 是唯一授权 / 确认裁决者
 
 - **授权**：仅当「命令合法」**且**「作用包络**新鲜**」才产出**已校验授权事件**（发布到 `/agc/task/link_loss_state`）并发送强制模式命令；未知命令 / 包络外 / 包络过期（未就绪）一律**不产出事件**。
+- **作用包络**：`/agc/task/envelope_link_loss`（`std_msgs/Bool`，20 Hz）由 `link_loss_gate` 发布，模型为 `behavioral_range_gate`：高度带 `[link_loss_envelope_min_alt_m, link_loss_envelope_max_alt_m]` ∧ 水平距离 `≤ link_loss_envelope_max_range_m`，高度取 `h = target.z − car.z`。输入失效即停发（停发即失效）。
 - **包络新鲜度**：参数 `envelope_max_age_s`（默认 **0.5**）。判据 `envelope_in_ and last_env_rx_ is not None and (now − last_env_rx_) <= envelope_max_age_s`——**包络过期视同包络外**（与「包络以 20 Hz 发布、停发即失效」的语义一致）；日志区分「包络外」与「包络过期 / 未就绪」两种措辞。
 - **单一消费**：注入执行者**删除**原始命令订阅，改订已校验事件；未授权键（空 / `LINK_LOSS_NONE`）不触发停流；其余键触发**停发 Offboard 流**（语义见 (e)）。
 - **不新增命令者 / 命令话题**：复用既有 `/agc/task/link_loss_state` 作已校验事件（`task_manager` 已在消费）。`LINK_LOSS_NONE` = **释放**（非注入）：`''` / `NONE` / `CLEAR` 输入 → **始终**发出 `LINK_LOSS_NONE`，从不受包络 / 新鲜度门控。
 
 ### (b) 真实行为确认：授权 / 发送 / ACK 单独都不算成功
 
-- 授权裁决者订阅入侵者飞控的 `VehicleStatus`（BEST_EFFORT）。发送后开**确认窗口** `link_loss_confirm_window_s`（默认 **3.0 s**）；**仅当**实际 `nav_state`（在新鲜度阈值内）**等于所命令模式**且**持续 ≥ `link_loss_sustain_s`**（默认 **1.0 s**）才发布确认。
+- 授权裁决者订阅目标机飞控的 `VehicleStatus`（BEST_EFFORT）。发送后开**确认窗口** `link_loss_confirm_window_s`（默认 **3.0 s**）；**仅当**实际 `nav_state`（在新鲜度阈值内）**等于所命令模式**且**持续 ≥ `link_loss_sustain_s`**（默认 **1.0 s**）才发布确认。
 - `ACK` = 窗口内首次收到状态流，**仅作证据、不作确认**（对齐「goal accepted ≠ result succeeded」）。模式中途退出会**重置**持续计时起点。
 - **两条新增状态通道**（`std_msgs/String`，非冻结 9 消息、非命令话题）：`/agc/task/link_loss_confirm`（仅在满足真实条件时发布一次）与 `/agc/task/link_loss_evidence`（全量证据 / 负例，可审计）。
 - **任务层只认已确认事件**：回调**仅**对正向集合置链路中断原因；`reason_code` 与 FSM 分支不变。**授权事件不再被任务层订阅**，故单独不足以确认。
@@ -70,7 +71,7 @@ accepted（2026-11-02）
 - **新增专用「已校验事件」话题** —— 被否：违反「不新增命令话题」；复用既有话题更简且消费方已在用。
 - **包络无新鲜度（仅布尔）** —— 被否：包络过期仍授权注入（目标已飞离仍被链路中断）。
 - **让注入执行者自行做包络 / 新鲜度裁决** —— 被否：重开双裁决，违背单一授权。
-- **保持「发送即 `LINK_LOSS_*` 即确认」** —— 被否：无 status / ack 回读即成功，是能直接产生与实际飞控效果无关的捕获成功的缺陷。
+- **保持「发送即 `LINK_LOSS_*` 即确认」** —— 被否：无 status / ack 回读即成功，是能直接产生与实际飞控效果无关的成功判定的缺陷。
 - **仅凭 ACK 确认** —— 被否：ACK ≠ 效果，PX4 可能拒命令或模式瞬进瞬出。
 - **改冻结 9 消息或新增命令话题来承载确认** —— 被否：改用 `std_msgs/String` 状态 / 事件即可。
 - **`LOST` 强制 `LAND` / `HOLD` 近似 offboard-loss** —— 被否：仍是强制模式，掩盖 offboard-loss 与 data-link-loss 的机制差异。
@@ -84,14 +85,18 @@ accepted（2026-11-02）
 ## 代码位置
 
 - 授权与确认裁决：`src/agc_task/src/link_loss_monitor.cpp`（包络新鲜度、确认窗口、持续判据、负例分类）
-- 注入执行者：`src/agc_task/src/intruder_driver.cpp`（只订已校验事件）
+- 作用包络发布：`src/agc_task/src/link_loss_gate.cpp`
+- 注入执行者：`src/agc_task/src/target_driver.cpp`（只订已校验事件）
 - 任务层：`src/agc_task/src/task_manager.cpp`（只认已确认事件）
 - 运行时参数真源与注入：`src/agc_task/config/px4_failsafe_lock.yaml`、`scripts/tools/lock_px4_failsafe_params.sh`
 
 ## 参考
 
-- 捕获口径与解算（含链路中断作用包络与 `LINK_LOSS_*` 终态语义）：[ADR-0011](0011-capture-protocol-and-net-ballistics.md)
 - 任务 FSM 与终态锁存：[ADR-0014](0014-task-fsm-and-scenario-transaction.md)
 - 时间源与 `UXRCE_DDS_SYNCT`：[ADR-0027](0027-uxrce-startup-reproducibility.md)
 - 安全阈值与失效停车：[ADR-0010](0010-safety-thresholds-and-failsafe.md)
 - 契约：[硬约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)、[执行口](0020-package-boundaries-and-runtime-topology.md#execution-port)、[参数入口](0020-package-boundaries-and-runtime-topology.md#params)、[消息](0020-package-boundaries-and-runtime-topology.md#messages)、[终态语义](0014-task-fsm-and-scenario-transaction.md#terminal-semantics)
+
+---
+
+并入：《活动载荷判定与在飞生命周期》
