@@ -106,35 +106,54 @@
 
         <section class="module-section" aria-labelledby="modules-heading">
           <h2 id="modules-heading">模块诊断</h2>
-          <div class="modules">
-            <article data-module="map">
-              <h3>感知地图</h3><p class="algorithm"></p>
-              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
-            </article>
-            <article data-module="planner">
-              <h3>地面规划</h3><p class="algorithm"></p>
-              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
-            </article>
-            <article data-module="tracking">
-              <h3>地面跟踪与恢复</h3><p class="algorithm"></p>
-              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
-            </article>
-            <article data-module="safety">
-              <h3>地面安全层</h3><p class="algorithm"></p>
-              <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
-            </article>
+          <div class="module-tabs" role="tablist" aria-label="诊断模块">
+            <button type="button" role="tab" id="tab-map" data-module-tab="map"
+                    aria-controls="panel-map" aria-selected="true" tabindex="0">感知地图</button>
+            <button type="button" role="tab" id="tab-planner" data-module-tab="planner"
+                    aria-controls="panel-planner" aria-selected="false" tabindex="-1">地面规划</button>
+            <button type="button" role="tab" id="tab-tracking" data-module-tab="tracking"
+                    aria-controls="panel-tracking" aria-selected="false" tabindex="-1">地面跟踪与恢复</button>
+            <button type="button" role="tab" id="tab-safety" data-module-tab="safety"
+                    aria-controls="panel-safety" aria-selected="false" tabindex="-1">地面安全层</button>
           </div>
+          <article class="module-panel" id="panel-map" role="tabpanel"
+                   aria-labelledby="tab-map" data-module="map" tabindex="0">
+            <p class="algorithm"></p>
+            <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            <dl class="fields fields-primary" aria-label="主要指标"></dl>
+            <button type="button" class="expander" aria-expanded="false"
+                    aria-controls="fields-map-all" hidden></button>
+            <dl class="fields fields-all" id="fields-map-all" aria-label="全部指标" hidden></dl>
+          </article>
+          <article class="module-panel" id="panel-planner" role="tabpanel"
+                   aria-labelledby="tab-planner" data-module="planner" tabindex="0" hidden>
+            <p class="algorithm"></p>
+            <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            <dl class="fields fields-primary" aria-label="主要指标"></dl>
+            <button type="button" class="expander" aria-expanded="false"
+                    aria-controls="fields-planner-all" hidden></button>
+            <dl class="fields fields-all" id="fields-planner-all" aria-label="全部指标" hidden></dl>
+          </article>
+          <article class="module-panel" id="panel-tracking" role="tabpanel"
+                   aria-labelledby="tab-tracking" data-module="tracking" tabindex="0" hidden>
+            <p class="algorithm"></p>
+            <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            <dl class="fields fields-primary" aria-label="主要指标"></dl>
+            <button type="button" class="expander" aria-expanded="false"
+                    aria-controls="fields-tracking-all" hidden></button>
+            <dl class="fields fields-all" id="fields-tracking-all" aria-label="全部指标" hidden></dl>
+          </article>
+          <article class="module-panel" id="panel-safety" role="tabpanel"
+                   aria-labelledby="tab-safety" data-module="safety" tabindex="0" hidden>
+            <p class="algorithm"></p>
+            <div class="readout"><p class="module-state"></p><p class="detail" hidden></p></div>
+            <dl class="fields fields-primary" aria-label="主要指标"></dl>
+            <button type="button" class="expander" aria-expanded="false"
+                    aria-controls="fields-safety-all" hidden></button>
+            <dl class="fields fields-all" id="fields-safety-all" aria-label="全部指标" hidden></dl>
+          </article>
         </section>
 
-        <section class="report" id="report" aria-labelledby="report-heading" hidden>
-          <div class="section-bar">
-            <h2 id="report-heading">本次报告</h2>
-            <button type="button" class="primary" id="generate">生成本次报告</button>
-            <a class="secondary" id="download" hidden>下载 Markdown</a>
-          </div>
-          <p id="report-state" class="muted" aria-live="polite"></p>
-          <dl class="metrics" id="metrics" hidden></dl>
-        </section>
       </div>
     </div>
   </main>

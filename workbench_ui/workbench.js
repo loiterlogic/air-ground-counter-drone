@@ -34,12 +34,70 @@ const RECOVERY = {
   DISABLED: '恢复未启用', TRACKING: '跟随阶段', MONITORING: '监测中',
   FAILED_STOP: '恢复失败 · 停车',
 };
+// 每页默认显示的**主要指标**：只放"看这一眼就知道这模块在干什么"的字段。
+// 后端已把诊断 JSON 的全部字段写进 status.json，这里只决定先给人看哪几个。
+const MODULE_PRIMARY = {
+  map: ['valid', 'update_seq', 'version_hash'],
+  planner: ['success', 'failure', 'path_revision', 'plan_wall_ms', 'path_length_m'],
+  tracking: ['state', 'action', 'classification', 'inputs_trusted'],
+  safety: ['state', 'reason', 'enforce', 'enforced'],
+};
+const FIELD_LABELS = {
+  age_s: '数据年龄', valid: '地图有效', update_seq: '更新序号', version_hash: '版本指纹',
+  success: '规划成功', failure: '失败原因', outcome: '结果', planning_time_ms: '搜索耗时',
+  plan_wall_ms: '整拍耗时', expanded_nodes: '展开节点', raw_path_points: '原始点数',
+  final_path_points: '最终点数', path_length_m: '路径长度', clearance_min_m: '最小净空',
+  max_curvature: '最大曲率', max_linear_accel: '最大加速度', max_linear_decel: '最大减速度',
+  max_angular_accel: '最大角加速度', max_angular_velocity: '最大角速度',
+  optimization_ran: '执行优化', optimization_time_ms: '优化耗时',
+  optimization_iterations: '优化迭代', optimization_stopped_reason: '优化停止原因',
+  detail: '细节', replan_reason: '重规划原因', start_speed_mps: '起始速度',
+  consecutive_failures: '连续失败', failed_attempts: '累计失败', replan_requests: '重规划请求',
+  last_replan_request: '最近重规划请求', path_revision: '路径版本', anchor_mode: '锚点模式',
+  anchor_reject: '锚点拒绝', anchor_ahead_m: '锚点提前量', anchor_bridge_m: '桥接长度',
+  anchor_seam_jump_rad: '接缝跳变', anchor_lateral_m: '横向偏差',
+  start_snapshot_wait_ms: '起始快照等待', retryable_failure: '可重试失败',
+  map_growth_free_delta: '地图增长', planning_map_stamp_ns: '规划地图时戳',
+  planning_self_map_stamp_ns: '自车快照时戳', planning_self_observation_stamp_ns: '自车观测时戳',
+  planning_self_used: '使用自车快照', anchor_suspended: '锚点挂起', map_signature: '地图签名',
+  enabled: '恢复启用', state: '状态', classification: '归类', action: '动作',
+  align_w: '对准角速度', replan_request: '重算请求', attempts: '尝试次数',
+  max_attempts: '尝试上限', stalled_s: '停滞时长', progress_m: '位移进展',
+  progress_rad: '转角进展', event_elapsed_s: '事件已历', budget_left_s: '剩余预算',
+  latched: '已锁存', safety_stop: '安全停车', reason: '原因', events_total: '事件总数',
+  events_recovered: '已恢复', events_failed: '恢复失败', path_id: '路径标识',
+  safety_state: '安全层档位', cmd_v: '命令线速度', cmd_w: '命令角速度',
+  heading_err: '航向误差', authorized: '任务授权', inputs_trusted: '输入可信',
+  at_goal: '到达目标', path_end: '到达路径末端', odom_speed_mps: '实测速度', sim_s: '仿真时刻',
+  driving: '允许驱动', enforce: '执行开关', enforced: '本拍已执行',
+  v_raw: '命令速度', w_raw: '命令角速度', v_out: '输出速度', w_out: '输出角速度',
+  map_age_s: '地图年龄', cmd_age_s: '命令年龄', body_age_s: '车体年龄', permit_age_s: '许可年龄',
+  s_brake_m: '制动距离', d_min_m: '最小净空', d_min_cell: '最小净空格',
+  d_corridor_m: '方向净空', d_corridor_cell: '方向净空格',
+  swept_cells: '扫掠格数', swept_blocked: '扫掠阻挡', swept_unknown: '扫掠未知',
+  unknown_ratio: '未知占比', budget_ms: '单拍预算', params: '阈值',
+};
+const FIELD_UNITS = {
+  planning_time_ms: 'ms', plan_wall_ms: 'ms', optimization_time_ms: 'ms',
+  start_snapshot_wait_ms: 'ms', budget_ms: 'ms', path_length_m: 'm',
+  clearance_min_m: 'm', anchor_ahead_m: 'm', anchor_bridge_m: 'm', anchor_lateral_m: 'm',
+  start_speed_mps: 'm/s', odom_speed_mps: 'm/s', cmd_v: 'm/s', cmd_w: 'rad/s',
+  v_raw: 'm/s', w_raw: 'rad/s', v_out: 'm/s', w_out: 'rad/s', align_w: 'rad/s',
+  heading_err: 'rad', stalled_s: 's', age_s: 's', map_age_s: 's', cmd_age_s: 's',
+  body_age_s: 's', permit_age_s: 's', s_brake_m: 'm', d_min_m: 'm', d_corridor_m: 'm',
+  anchor_seam_jump_rad: 'rad', unknown_ratio: '', budget_left_s: 's', sim_s: 's',
+  progress_m: 'm', progress_rad: 'rad', event_elapsed_s: 's',
+  max_curvature: '1/m', max_linear_accel: 'm/s²', max_linear_decel: 'm/s²',
+  max_angular_accel: 'rad/s²', max_angular_velocity: 'rad/s',
+};
 
 let options;
 let state = {stage: 'idle'};
 let busy = false;
 let syncedConfig = false;
 let revision = 0;
+let activeModule = 'map';
+const expandedModules = new Set();
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -153,10 +211,15 @@ function moduleState(name, data, active, entities) {
   }
   if (!data) return [active ? '等待诊断' : '暂无运行数据', '', 'neutral'];
   const historical = active ? '' : '运行期间最后记录';
+  // 诊断停了也是"有问题"：模块本该持续发，停发就是链路断了（与 `cmd_vel_fresh` 同口径）。
   if (active && name !== 'planner' && data.age_s > 5) {
-    return ['诊断未更新', `距上次收到 ${data.age_s.toFixed(1)} s`, 'warn'];
+    return ['诊断未更新', `距上次收到 ${data.age_s.toFixed(1)} s`, 'danger'];
   }
-  if (name === 'map') return [data.valid ? '地图有效' : '地图无效', historical, data.valid ? 'good' : 'warn'];
+  // 严重度只有三档：`neutral`（没在跑 / 未启用）、`good`（正常）、`danger`（有问题）。
+  // 红是**状态量**：这一拍有问题就红，恢复后自然变回，不靠任何"确认"动作清除。
+  if (name === 'map') {
+    return [data.valid ? '地图有效' : '地图无效', historical, data.valid ? 'good' : 'danger'];
+  }
   if (name === 'planner') {
     const details = [];
     if (data.path_revision > 0) details.push(`最近发布版本 ${data.path_revision}`);
@@ -164,14 +227,15 @@ function moduleState(name, data, active, entities) {
     if (data.failure && data.failure !== 'none') details.push(data.failure);
     const label = data.success === false ? '最近一次规划失败'
       : data.path_revision > 0 ? '已发布路径' : '等待路径发布';
-    return [label, details.join(' · '), data.success === false ? 'warn' : 'good'];
+    return [label, details.join(' · '), data.success === false ? 'danger' : 'good'];
   }
   if (name === 'tracking') {
     const label = data.state === 'FAILED_STOP' ? RECOVERY.FAILED_STOP
       : data.inputs_trusted === false ? '跟踪输入未就绪'
         : (RECOVERY[data.state] || data.state || '已收到恢复诊断');
     const detail = [data.action, data.classification].filter(Boolean).join(' · ');
-    return [label, detail || historical, data.state === 'FAILED_STOP' || data.inputs_trusted === false ? 'warn' : 'neutral'];
+    const broken = data.state === 'FAILED_STOP' || data.inputs_trusted === false;
+    return [label, detail || historical, broken ? 'danger' : 'neutral'];
   }
   // 观察臂：`state` 仍是真实判定（"若启用会怎样"），`enforced===false` 才说明没真动手。
   // 面板若只显示 state，会把"判定会停车"读成"已经停车"，这是本页最容易骗人的一格。
@@ -180,8 +244,143 @@ function moduleState(name, data, active, entities) {
   const label = observing ? `观察 · ${SAFETY_ENFORCE_LABEL[false]}` : judged;
   const detail = [observing ? `判定：${judged}` : '',
     observing ? '命令未改写' : (data.reason || '')].filter(Boolean).join(' · ');
-  return [label, detail || historical,
-    observing ? 'warn' : (data.state === 'PASS' ? 'good' : 'warn')];
+  // 判定的**档位**决定颜色：PASS 绿；SLOW / 各类 STOP 与失效态红；观察臂同样按判定着色
+  // （它确实在报风险），只在文案里说明命令没被改写。
+  const tone = data.state === 'PASS' ? 'good'
+    : observing && (data.state === 'STARTUP' || data.state === 'NO_COMMAND') ? 'neutral'
+      : 'danger';
+  return [label, detail || historical, tone];
+}
+
+function fieldLabel(key) {
+  return FIELD_LABELS[key] || key;
+}
+
+function fieldValue(key, value) {
+  const unit = FIELD_UNITS[key] || '';
+  let text;
+  if (value === null || value === undefined) text = '—';
+  else if (typeof value === 'boolean') text = value ? '是' : '否';
+  else if (typeof value === 'number') {
+    // 计数类保持整数原样，物理量保留 3 位有效小数；避免 1.2000000000000002 这种噪声。
+    text = Number.isInteger(value) ? String(value)
+      : Math.abs(value) >= 100 ? value.toFixed(0) : String(Number(value.toFixed(3)));
+  } else text = String(value);
+  return unit && text !== '—' ? `${text} ${unit}`.trim() : text;
+}
+
+// 单个指标"有问题"的判据：**逐字段**判定，不靠模块整体状态反推。
+// 这就是「40 多个指标里到底哪一条不对」的答案——红的必须是那一行，不是标题。
+const PROBLEM = {
+  // 规划
+  success: v => v === false,
+  failure: v => v != null && v !== '' && v !== 'none',
+  consecutive_failures: v => Number(v) > 0,
+  retryable_failure: v => v === true,
+  // 地图
+  valid: v => v === false,
+  // 跟踪 / 恢复
+  inputs_trusted: v => v === false,
+  stalled_s: v => Number(v) > 0,
+  latched: v => v === true,
+  at_goal: () => false,
+  classification: v => v === 'input_invalid' || v === 'failed',
+  // 安全层：这几个在 JSON 里是 0/1 整数，不是 true/false。
+  swept_blocked: v => Number(v) > 0,
+  swept_unknown: v => Number(v) > 0,
+  unknown_ratio: v => Number(v) > 0,
+  map_age_s: v => Number(v) > 0,
+};
+const DANGER_STATES = {
+  safety: v => v !== 'PASS' && v !== 'STARTUP',
+  tracking: v => v === 'FAILED_STOP',
+  map: () => false,
+  planner: () => false,
+};
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+// 距离类阈值：净空掉到碰撞档以下才算"有问题"（安全档以内只是临近）。
+function clearanceProblem(data) {
+  const r = data.params && typeof data.params === 'string'
+    ? /d_collision=([\d.]+)/.exec(data.params) : null;
+  const limit = r ? Number(r[1]) : 2.0;
+  return key => (key === 'd_min_m' || key === 'd_corridor_m')
+    && isNum(data[key]) && data[key] >= 0 && data[key] < limit;
+}
+
+function fieldProblem(module, key, data) {
+  const value = data[key];
+  // 状态行单独判：`DANGER_STATES` 按**模块名**索引，不能拿字段名去查（那是永远查不到的键）。
+  if (key === 'state' && DANGER_STATES[module] && DANGER_STATES[module](value)) return true;
+  // `enforce` 关着是评估臂的**显式选择**，不是故障；开了却没执行才是。
+  if (key === 'enforced') return data.enforce === true && value === false;
+  if (PROBLEM[key]) return PROBLEM[key](value);
+  return false;
+}
+
+function renderFields(node, data, keys, module) {
+  if (!node) return;
+  const clearance = data ? clearanceProblem(data) : () => false;
+  const pairs = keys.filter(key => data && key in data)
+    .map(key => [fieldLabel(key), fieldValue(key, data[key]),
+      fieldProblem(module, key, data) || clearance(key) ? 'danger' : 'good']);
+  // 与 entries() 同因：轮询每 850 ms 一次，内容没变就不重建（否则展开态下整表闪烁）。
+  const signature = JSON.stringify(pairs);
+  if (node.dataset.signature === signature) return;
+  node.dataset.signature = signature;
+  node.replaceChildren(...pairs.map(([key, value, tone]) => {
+    const row = document.createElement('div');
+    const name = document.createElement('dt');
+    const detail = document.createElement('dd');
+    name.textContent = key;
+    detail.textContent = value;
+    // 只有出问题的那一行红；正常行标 `good`（视觉上仍是中性），不整片染红。
+    row.dataset.tone = tone;
+    row.append(name, detail);
+    return row;
+  }));
+}
+
+// 展开区是**全部**指标：主要那几个排在最前，其余按后端给的顺序。
+function allKeysOf(name, data) {
+  if (!data) return [];
+  const primary = (MODULE_PRIMARY[name] || []).filter(key => key in data);
+  const rest = Object.keys(data).filter(key => !primary.includes(key));
+  return [...primary, ...rest];
+}
+
+function renderModule(module, data) {
+  const name = module.dataset.module;
+  const keys = MODULE_PRIMARY[name] || [];
+  const primary = module.querySelector('.fields-primary');
+  const all = module.querySelector('.fields-all');
+  const expander = module.querySelector('.expander');
+  renderFields(primary, data, keys, name);
+  const allKeys = allKeysOf(name, data);
+  renderFields(all, data, allKeys, name);
+  // 没有数据（未启用 / 该模块还没发诊断）时整块不占位，只留状态行说明原因。
+  primary.hidden = !data || !keys.some(key => key in data);
+  const expanded = expandedModules.has(name);
+  expander.hidden = allKeys.length === 0;
+  expander.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  expander.textContent = expanded ? `收起全部指标（${allKeys.length}）`
+    : `展开全部指标（${allKeys.length}）`;
+  all.hidden = !expanded || allKeys.length === 0;
+}
+
+function selectModule(name, focus) {
+  const tab = document.querySelector(`[data-module-tab="${name}"]`);
+  if (!tab) return;
+  activeModule = name;
+  for (const other of document.querySelectorAll('[data-module-tab]')) {
+    const selected = other.dataset.moduleTab === name;
+    other.setAttribute('aria-selected', selected ? 'true' : 'false');
+    other.tabIndex = selected ? 0 : -1;
+  }
+  for (const panel of document.querySelectorAll('.module-panel')) {
+    panel.hidden = panel.dataset.module !== name;
+  }
+  if (focus) tab.focus();
 }
 
 function render() {
@@ -192,7 +391,8 @@ function render() {
   $('stop').hidden = !active;
   $('stop').disabled = busy || stage === 'stopping' || stage === 'finishing';
   const failed = stage === 'failed' || (stage === 'completed' && state.exit_code !== 0);
-  $('stage').dataset.tone = failed ? 'warn' : stage === 'running' ? 'good' : 'neutral';
+  // 运行异常结束也按"有问题"标红；恢复正常后（重新开始）自然回到中性。
+  $('stage').dataset.tone = failed ? 'danger' : stage === 'running' ? 'good' : 'neutral';
   setText($('stage'), STAGES[stage] || STAGES.idle);
   const taskStale = active && state.task_age_s > 5;
   showText($('task-state'), terminal || (taskStale ? '任务状态未更新' : task?.label));
@@ -217,7 +417,7 @@ function render() {
   let phase = 'preparing';
   if (stage === 'idle') phase = '';
   if (stage === 'running') phase = 'executing';
-  if (['finishing', 'stopping', 'completed', 'stopped'].includes(stage) || state.report_ready) phase = 'archiving';
+  if (['finishing', 'stopping', 'completed', 'stopped'].includes(stage)) phase = 'archiving';
   for (const step of phaseSteps) {
     if (step.dataset.phase === phase) step.setAttribute('aria-current', 'step');
     else step.removeAttribute('aria-current');
@@ -246,25 +446,20 @@ function render() {
   }
   for (const module of document.querySelectorAll('[data-module]')) {
     const name = module.dataset.module;
-    const [label, detail, tone] = moduleState(name, state.modules?.[name], active, entities);
+    const data = state.modules?.[name];
+    const [label, detail, tone] = moduleState(name, data, active, entities);
     const line = module.querySelector('.module-state');
     setText(line, label);
     line.dataset.tone = tone;
+    // 页签上的红点同步：不切页也能看出哪一页现在有问题。
+    const tab = document.querySelector(`[data-module-tab="${name}"]`);
+    if (tab) {
+      if (tone === 'danger') tab.dataset.severity = 'problem';
+      else delete tab.dataset.severity;
+    }
     showText(module.querySelector('.detail'), detail);
-  }
-  $('report').hidden = !state.report_ready;
-  $('generate').hidden = Boolean(state.report_exists);
-  $('generate').disabled = busy;
-  $('download').hidden = !state.report_exists;
-  $('metrics').hidden = !state.report_exists;
-  if (state.report_ready) {
-    setText($('report-state'), state.report_exists ? '报告已生成' : state.summary_available
-      ? '数据已归档，可生成本次报告。' : '运行记录已归档，报告会标记缺测指标。');
-  }
-  if (state.report_exists) {
-    $('download').href = `/report?run_id=${encodeURIComponent(state.run_id)}`;
-    entries($('metrics'), state.metrics.map(([name, value, unit]) => [name,
-      value === null ? '未采集' : `${Number.isInteger(value) ? value : Number(value.toFixed(4))} ${unit}`.trim()]));
+    renderModule(module, (entities === 'target' || (entities === 'air' && name !== 'map'))
+      ? null : data);
   }
 }
 
@@ -375,5 +570,29 @@ $('run-meta').addEventListener('click', async event => {
   }, 1600);
 });
 $('stop').addEventListener('click', () => change('/api/stop', {}));
-$('generate').addEventListener('click', () => change('/api/report', {run_id: state.run_id}));
+// 模块子页：页签切换按 WAI-ARIA tabs 口径（左右/Home/End 移动焦点并切换，点击直接切）。
+document.querySelector('.module-tabs').addEventListener('click', event => {
+  const tab = event.target.closest('[data-module-tab]');
+  if (tab) selectModule(tab.dataset.moduleTab, false);
+});
+document.querySelector('.module-tabs').addEventListener('keydown', event => {
+  const tabs = [...document.querySelectorAll('[data-module-tab]')];
+  const index = tabs.findIndex(tab => tab.dataset.moduleTab === activeModule);
+  if (index < 0) return;
+  const next = {ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1}[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const target = tabs[(next + tabs.length) % tabs.length];
+  selectModule(target.dataset.moduleTab, true);
+});
+document.querySelector('.module-section').addEventListener('click', event => {
+  const button = event.target.closest('.expander');
+  if (!button) return;
+  const name = button.closest('[data-module]').dataset.module;
+  if (expandedModules.has(name)) expandedModules.delete(name);
+  else expandedModules.add(name);
+  render();
+});
+
+selectModule(activeModule, false);
 init();
