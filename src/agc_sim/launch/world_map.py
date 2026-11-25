@@ -118,7 +118,7 @@ FINISHES = ('concrete', 'steel', 'paint', 'glass', 'rust', 'asphalt', 'rubber', 
 # specular 强度喂经典材质 `<specular>`；diffuse 系数用于压暗玻璃等。**纯视觉，不改几何**。
 FINISH_PBR = {
     'concrete': (0.00, 0.90, 0.12, 1.00),
-    # R6：**metalness 才是渲染亮度的杠杆**。本轮无环境贴图时
+    # **metalness 才是渲染亮度的杠杆**。本轮无环境贴图时
     # metalness=0.75 的构件几乎没有漫反射分量，`steel` 屋面在 118 m 俯视渲染里只有
     # 83/255，而旁边 metalness=0 的混凝土檐是 161/255 —— 即"提亮 albedo 对金属件无效"。
     # 故把 `steel` 从 0.75 降到 0.35（仍偏金属观感），并新增 `roofpanel`（近漫反射的

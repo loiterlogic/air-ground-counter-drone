@@ -280,7 +280,7 @@ def generate_launch_description():
 
     world_file = os.path.join(share, 'worlds', 'agc_world.sdf')
     car_xacro = os.path.join(share, 'models', 'agc_car', 'agc_car.sdf.xacro')
-    target_xacro = os.path.join(share, 'models', 'intruder_uav', 'intruder_uav.sdf.xacro')
+    target_xacro = os.path.join(share, 'models', 'target_uav', 'target_uav.sdf.xacro')
     bridge_cfg = os.path.join(share, 'config', 'bridge.yaml')
     ros_gz_sim_launch = os.path.join(
         get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
@@ -290,7 +290,7 @@ def generate_launch_description():
     tgt_m = target['model']
     tgt_s = target['spawn']
 
-    # F1：spawn 位可被上层（`main.launch.py` 由出生布局配置文件派生）显式覆盖；
+    # spawn 位可被上层（`main.launch.py` 由出生布局配置文件派生）显式覆盖；
     # 缺省 **'auto'** = 用本文件读到的 car.yaml / target.yaml 值 → standalone 行为逐字不变。
     # 为什么需要这个口：世界 spawn 与 `/agc/scenario/reset` 的复位位置必须**同一组坐标**，
     # 否则复位会把实体从出生点"挪走"（口径见 composition.apply_spawn_layout）。
@@ -352,7 +352,7 @@ def generate_launch_description():
             'gz_args', default_value=['-r -v 3 ', world_file],
             description='Arguments passed to gz sim（更 -s 可无头）'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
-        # 车（F1：spawn 位可被上层显式覆盖；`auto` = 用 config 缺省）
+        # 车（spawn 位可被上层显式覆盖；`auto` = 用 config 缺省）
         *spawn_args[:4],
         DeclareLaunchArgument('spawn_car', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('car_wheel_separation', default_value=str(car_m['wheel_separation'])),
@@ -366,10 +366,9 @@ def generate_launch_description():
         DeclareLaunchArgument('car_body_width', default_value=str(car_m['body_width'])),
         DeclareLaunchArgument('car_body_height', default_value=str(car_m['body_height'])),
         DeclareLaunchArgument('car_body_mass', default_value=str(car_m['body_mass'])),
-        DeclareLaunchArgument('car_capture_net_radius', default_value=str(car_m['capture_net_radius'])),
         DeclareLaunchArgument('car_payload_mass', default_value=str(car_m['payload_mass'])),
         DeclareLaunchArgument('car_cmd_deadman_timeout_s', default_value=str(car_m['cmd_deadman_timeout_s'])),
-        # 目标（F1：spawn 位同样可覆盖；`auto` = 用 config 缺省）
+        # 目标（spawn 位同样可覆盖；`auto` = 用 config 缺省）
         *spawn_args[4:],
         DeclareLaunchArgument('target_body_length', default_value=str(tgt_m['body_length'])),
         DeclareLaunchArgument('target_body_width', default_value=str(tgt_m['body_width'])),
@@ -451,11 +450,10 @@ def generate_launch_description():
         ' body_width:=', LaunchConfiguration('car_body_width'),
         ' body_height:=', LaunchConfiguration('car_body_height'),
         ' body_mass:=', LaunchConfiguration('car_body_mass'),
-        ' capture_net_radius:=', LaunchConfiguration('car_capture_net_radius'),
         ' payload_mass:=', LaunchConfiguration('car_payload_mass'),
         ' cmd_deadman_timeout_s:=', LaunchConfiguration('car_cmd_deadman_timeout_s'),
     ])
-    # spawn 车 / 目标（F1：坐标在 OpaqueFunction 内**解析后**注入——`auto` 落到 config 缺省，
+    # spawn 车 / 目标（坐标在 OpaqueFunction 内**解析后**注入——`auto` 落到 config 缺省，
     # 显式值时逐值使用；同时把生效值打印出来，便于与复位日志逐项比对）。
     #
     # ADR-0038：**事务式创建**替代 `TimerAction(period=15.0)` 盲等。
@@ -468,7 +466,7 @@ def generate_launch_description():
         entities = []
         if LaunchConfiguration('spawn_car').perform(context) == 'true':
             entities.append(('--entity=agc_car', 'car', car_desc))
-        entities.append(('--entity=intruder_uav', 'target', target_desc))
+        entities.append(('--entity=target_uav', 'target', target_desc))
         spawn = []
         for entity_arg, key, description in entities:
             pose = [kw[f'{key}_{axis}'] for axis in ('x', 'y', 'z', 'yaw')]
@@ -514,6 +512,6 @@ def generate_launch_description():
     ld.add_action(gz_sim)
     ld.add_action(bridge)
     ld.add_action(set_pose_bridge)
-    # F1：spawn 动作在 OpaqueFunction 内按**解析后**坐标生成（`auto` → config 缺省）。
+    # spawn 动作在 OpaqueFunction 内按**解析后**坐标生成（`auto` → config 缺省）。
     ld.add_action(OpaqueFunction(function=_spawn_actions))
     return ld

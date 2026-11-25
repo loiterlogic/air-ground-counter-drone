@@ -14,7 +14,7 @@
     * 4 轮布局（Husky 原为 4 轮滑移）：**后两轮**由 DiffDrive 驱动（`left/right_wheel_joint`），
       **前两轮**为自由 revolute 从动轮（无驱动）；**移除** TB3 基座的后万向球；
     * 3D 激光（Velodyne 语义，`gpu_lidar`）挂 `car/lidar_link`（话题 `/agc/car_lidar` 不变）；
-    * 拦截载荷（2 m 捕获网面 + 干扰载荷）沿用，位姿按 Husky 尺度上移；
+    * 装饰载荷（2 m 视觉网面）沿用，位姿按 Husky 尺度上移；
     * 不设 DiffDrive 的 topic/frame 覆盖，沿用默认 `/model/agc_car/{cmd_vel,odometry}`（与桥一致）。
 
   Husky A200 关键参数（Fuel 官方）：底盘碰撞盒 1.0074×0.5709×0.2675 m、mass 33.855 kg；
@@ -37,8 +37,7 @@
   <xacro:arg name="body_width" default="0.5709"/>
   <xacro:arg name="body_height" default="0.2675"/>
   <xacro:arg name="body_mass" default="33.855"/>
-  <!-- 拦截载荷（-interception，R10）：轻量附件、无碰撞；参数落 config -->
-  <xacro:arg name="capture_net_radius" default="1.0"/>
+  <!-- 载荷（-interception）：轻量附件、无碰撞；参数落 config -->
   <xacro:arg name="payload_mass" default="0.05"/>
 
   <!-- 车轮共用的接触/摩擦面（4 轮滑移底盘）：
@@ -188,7 +187,7 @@
       </sensor>
     </link>
 
-    <!-- 拦截载荷（-interception，R10）：轻量附件、**无碰撞**、不改动 DiffDrive 标定 -->
+    <!-- 载荷（-interception）：轻量附件、**无碰撞**、不改动 DiffDrive 标定 -->
     <!-- —— 载荷外伸 / 碰撞口径一致化（ADR-0010）——
          **显式声明各自适用域**，消除「一侧计入另侧不计」的隐含不一致：
          * 净空（布局约束，ADR-0022）：载荷外伸 1.0 m 仅作**出生净空推导**的外伸登记，约束场景随机化；
@@ -196,71 +195,24 @@
          * 物理碰撞：载荷**无 collision**（当前不参与真实接触）→ 网/干扰**行为级以外**的物理接触验证 **unsupported**；
          * 重标定义务：载荷**物理启用（加 collision）后**， [硬约束 hc-2](../../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hc-2) / [硬约束 hc-6](../../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hc-6) 与本外伸/碰撞口径**必须重新标定**，不借旧标定维持。
          **不改**载荷的任何物理/惯性/几何参数。 -->
-    <!-- 捕获网面：直径 2 m 的圆面，法线朝前（+x），供物理捕获"穿越判据"使用 -->
-    <link name="car/capture_net">
-      <!--：抬高至传感器扫描平面上方（网面底 0.60 > 雷达 0.48），否则 2 m 网面遮挡激光前向视野
-           （gpu_lidar 对 visual 求交，实测网面在正前方 0.50 m 处恒返回）；同时更贴合目标机 ~2 m 高度。 -->
-      <pose>0.55 0 1.60 0 0 0</pose>
-      <inertial>
-        <mass>$(arg payload_mass)</mass>
-        <inertia><ixx>1e-4</ixx><iyy>1e-4</iyy><izz>1e-4</izz></inertia>
-      </inertial>
-      <visual name="capture_net_visual">
-        <pose>0 0 0 0 1.5708 0</pose>
-        <geometry><cylinder><radius>$(arg capture_net_radius)</radius><length>0.01</length></cylinder></geometry>
-        <material><ambient>0.1 0.5 0.9 0.5</ambient><diffuse>0.1 0.5 0.9 0.5</diffuse></material>
-      </visual>
-    </link>
 
-    <!-- 干扰载荷：行为级电子干扰发射器（EMI 不建模）；行为接口属-->
-    <link name="car/jammer">
-      <pose>-0.20 0 0.30 0 0 0</pose>
-      <inertial>
-        <mass>$(arg payload_mass)</mass>
-        <inertia><ixx>1e-4</ixx><iyy>1e-4</iyy><izz>1e-4</izz></inertia>
-      </inertial>
-      <visual name="jammer_visual">
-        <geometry><cylinder><radius>0.03</radius><length>0.08</length></cylinder></geometry>
-        <material><ambient>0.8 0.6 0.0 1</ambient><diffuse>0.9 0.7 0.0 1</diffuse></material>
-      </visual>
-    </link>
+    <!-- ===== GUI 辨识高亮球 =====
+         **纯视觉**：独立 link + fixed joint（与 `target_uav` 的
+         `target_highlight` 同口径），**无 collision** → 不参与接触 / 测距 / 物理求解，
+         不改任何既有 link 的 inertial / collision / visual / sensor / plugin。
 
-    <!-- ===== GUI 辨识高亮球（2026-11-05，用户裁定）=====
-         **纯视觉**：独立 link + fixed joint（与 `car/capture_net` / `car/jammer` 同一装饰范式、
-         与 `intruder_uav` 的 `target_highlight` 同口径），**无 collision** → 不参与接触 / 测距 /
-         物理求解，不改任何既有 link 的 inertial / collision / visual / sensor / plugin。
+         为什么需要：50 m 正俯视下 1.0 m 的车只有约 14 px，深灰车体压在灰地面上人眼难辨。
+         1.2 m 高亮球把它抬到约 17 px 且高对比。
 
-         为什么需要：用户实测"GUI 里看不见车"。50 m 正俯视下 1.0 m 的车只有约 14 px，
-         加上深灰车体压在灰地面上，人眼难辨。1.2 m 高亮球把它抬到约 17 px 且高对比。
+         **几何放置（不可随意改）**：`gpu_lidar` 对 **visual** 求交，且本机激光是 **3D**
+         （16 束、垂直 ±15°、range 20 m）——上行光束在水平距离 d 处的高度是
+         `0.48 + d·tan(15°)`，20 m 处已到 **5.84 m**，故"球底高于 0.48 扫描面"并不够。
+         实测结论：球心 **0.95** 时假回波**全部落在 `scan_self_filter` 矩形内**
+         （`|x|≤0.6037, |y|≤0.38545`）→ **安全层无感**，下界由自滤矩形兜底。
+         该值与 `agc_x500` 的 `own_highlight`（球心 0.95）一致，两者俯视观感相同。
 
-         **几何放置（关键，不可随意改）—— 两条互相夹逼的硬约束**：
-
-         ① 下界：球**不得**挡住激光。`gpu_lidar` 对 **visual** 求交（见本文件 `capture_net`
-            注释里的实测），且本机激光是 **3D**（16 束、垂直 ±15°、range 20 m）——
-            上行光束在水平距离 d 处的高度是 `0.48 + d·tan(15°)`，到 20 m 处已到 **5.84 m**。
-            所以"球底高于 0.48 扫描面"**并不够**（2026-11-05 实测踩过这个坑：球心 1.15 时，
-            球体 z[0.55,1.75] 仍被 0.3~2 m 处的上行束扫到）。
-            正确的下界是 **球心 − 0.6 ≥ 5.84 m** 才能完全避开扫掠—— 那会让球悬在车上 6 m，
-            俯视下荒谬。
-            实测结论：球心 1.15 时的假回波**全部落在 `scan_self_filter` 矩形内**
-            （`|x|≤0.6037, |y|≤0.38545`；球水平半径 0.6 与该矩形同量级，逐束逐方位枚举
-            16×360 束确认 **0 条**未被滤除的假回波）→ **安全层无感**，故下界实际由自滤矩形
-            兜底，不靠几何回避。
-
-         ② 上界：球**不得**被 `car/capture_net` 遮挡。网面是 z=**1.60**、水平半径 **1.0** 的
-            圆盘，而正俯视视线是自上而下：球若整体或部分在网面之上，视线先撞网、球被盖住
-            （2026-11-05 实测：球心 1.15 时球只渲染出 3~10 px，理论应为 17 px，即被网切掉大半）。
-            故球顶必须**低于**网面：`球心 + 0.6 < 1.60` → 球心 < 1.00。
-
-         取 **球心 z = 0.95**（球 z[0.35,1.55]）：球顶 1.55 < 网面 1.60（留 0.05 m 余量），
-         球底 0.35 落在自滤矩形覆盖的范围内（不产生未滤除回波），且与机体同心。
-         该值与 `agc_x500` 的 `own_highlight`（球心 0.95）**一致**，两者俯视观感相同。
-
-         **重标定义务**：若将来改动以下任一量，`scan_self_filter` 矩形口径、`w5` 自滤/净空
-         断言、以及本条两条边界**必须**重新标定，不得沿用：
-           * `capture_net` 的 z（当前 1.60）或其半径（当前 1.0）；
-           * 球半径（当前 0.6）或球心高度（当前 0.95）；
-           * 激光垂直 FOV / range（当前 ±15° / 20 m）。 -->
+         **重标定义务**：若改动球半径（当前 0.6）或球心高度（当前 0.95），或改
+         `scan_self_filter` 矩形口径 / 激光垂直 FOV / range，则本条与相关断言必须重新标定。 -->
     <link name="car/highlight">
       <pose>0 0 0.95 0 0 0</pose>
       <inertial>
@@ -305,15 +257,7 @@
       <parent>car/base_link</parent>
       <child>car/lidar_link</child>
     </joint>
-    <joint name="capture_net_joint" type="fixed">
-      <parent>car/base_link</parent>
-      <child>car/capture_net</child>
-    </joint>
-    <joint name="jammer_joint" type="fixed">
-      <parent>car/base_link</parent>
-      <child>car/jammer</child>
-    </joint>
-    <!-- GUI 辨识高亮球（纯视觉，无 collision；球心 z=0.95 使球顶 1.55 低于捕获网面 1.60，避免被网遮挡） -->
+    <!-- GUI 辨识高亮球（纯视觉，无 collision；球心 z=0.95 使球顶 1.55 低于网面 1.60，避免被网遮挡） -->
     <joint name="highlight_joint" type="fixed">
       <parent>car/base_link</parent>
       <child>car/highlight</child>

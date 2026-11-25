@@ -12,7 +12,7 @@
     x500 对角仅 ≈0.35 m → **约 5 px**；85 m 时只有 **3 px**。
     对照：车（Husky 1.0 m）≈14 px、目标高亮球（1.2 m）≈17 px。
 
-  本项目**早有同样判断**：`intruder_uav.sdf.xacro` 的 `target_highlight` 注释原文——
+  本项目**早有同样判断**：`target_uav.sdf.xacro` 的 `target_highlight` 注释原文——
   "x500 原厂是白机身 + 碳纤维臂，100×100 m 场站俯视下只有 3~4 px，**不可辨识**"。
   那次只给**目标**加了球，没给我方机加。本文件补上这一半（2026-11-05，用户裁定）。
 
@@ -24,14 +24,14 @@
   刻意**不**把球塞进 `agc_x500_nadir`：那会让"取景可用性"绑死在"要不要相机"上，
   且会让 ADR-0035 的验收基线（相机帧数）与视觉装饰混在一起。
 
-  ## 挂载范式（照 `agc_x500_nadir` / `intruder_uav` 已验证的写法）
+  ## 挂载范式（照 `agc_x500_nadir` / `target_uav` 已验证的写法）
 
   * `<include merge="true">` 的子元素**只允许** `uri/pose/plugin/name/static/placement_frame`；
     往 merge 里塞 `<link>` 会被**静默丢弃**（sdformat14 spec，实测展开后 hl=0）。
   * include 之后再写一个同名 `<link name="base_link">` 会**硬失败**
     `Error Code 2: link with name[base_link] already exists.`（合并不按名字并 link）。
   * 故唯一可行注入点 = **新增独立 link + fixed joint**。这正是本仓 `agc_car` 的
-    `capture_net` / `jammer` 与 `intruder_uav` 的 `target_highlight` 的同一范式。
+    `highlight` 与 `target_uav` 的 `target_highlight` 的同一范式。
 
   ## 物理影响为零（逐项锁死）
 
@@ -54,7 +54,7 @@
 
   球心 `z = 0.95`（相对 `base_link`），半径 0.6 → 球顶 1.55、球底 0.35。
   我方机没有机载激光，故**不受**本仓"gpu_lidar 对 visual 求交"那条约束（那是 `agc_car`
-  的限制，见其 `capture_net` 注释）；但保持球心在机体上方仍是必要的视觉语义
+  的限制，见其装饰 link 注释）；但保持球心在机体上方仍是必要的视觉语义
   （俯视下球正好套住机体，不与桨叶穿插）。
 -->
 <sdf version="1.9">
@@ -65,7 +65,7 @@
     </include>
 
     <!-- 辨识高亮球：独立 link，**无 collision**（不参与接触 / 测距 / 物理求解）。
-         视觉参数与 `intruder_uav` 的 `target_highlight` 同口径（直径 1.2 m、transparency 0.45、
+         视觉参数与 `target_uav` 的 `target_highlight` 同口径（直径 1.2 m、transparency 0.45、
          cast_shadows=false、自发光），只把配色换成**青色**以区分"我方"（目标为橙色）。 -->
     <link name="own_highlight">
       <pose>0 0 0.95 0 0 0</pose>

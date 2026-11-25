@@ -16,7 +16,7 @@
       `GZ_SIM_RESOURCE_PATH`（含 `install/agc_sim/share/agc_sim/models`）解析到本文件
     → 实体名 = `<model_sim>_<instance>` = `agc_x500_nadir_0`（GZBridge.cpp:313-320）
 
-  **挂载范式**（照 PX4 官方 `x500_mono_cam` / `x500_depth`，以及本仓 `intruder_uav` 注释里的四种失败写法）：
+  **挂载范式**（照 PX4 官方 `x500_mono_cam` / `x500_depth`，以及本仓 `target_uav` 注释里的四种失败写法）：
     * `<include merge="true">` 的**子元素只允许** `uri/pose/plugin/name/static/placement_frame`；
       往 merge 里塞 `<link>` 会被**静默丢弃**（sdformat14 spec，实测只留一条
       `XML Element[link], child of element[include], not defined in SDF` 警告，展开后 hl=0）；
