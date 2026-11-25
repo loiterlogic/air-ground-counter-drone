@@ -128,8 +128,8 @@ private:
     if (!have_odom_ || !ref_pub_ || !ref_pub_->is_activated()) {return;}
 
     if (!targetFresh()) {
-      // 契约 的"过期即冻结"针对**已捕获目标后**失联的情形；
-      // 若从未捕获过目标，则不应占用跟踪参考（否则会覆盖基础轨迹参考，飞机只会原地悬停）。
+      // 契约 的"过期即冻结"针对**已获取目标后**失联的情形；
+      // 若从未获取过目标，则不应占用跟踪参考（否则会覆盖基础轨迹参考，飞机只会原地悬停）。
       if (!acquired_) {return;}
       // 过期即冻结：保持上一有效跟踪参考，不再更新（既不掉高也不追）
       if (!frozen_) {
@@ -206,7 +206,7 @@ private:
   rclcpp::Time target_stamp_{0, 0, RCL_ROS_TIME};
   bool have_odom_{false};
   bool have_target_{false};
-  bool acquired_{false};   // 是否曾捕获过目标（决定是否占用跟踪参考）
+  bool acquired_{false};   // 是否曾获取过目标（决定是否占用跟踪参考）
   bool frozen_{false};
   bool approaching_{false};
   // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
@@ -220,7 +220,11 @@ int main(int argc, char ** argv)
   rclcpp::executors::SingleThreadedExecutor exe;
   auto node = std::make_shared<StandoffFollower>();
   exe.add_node(node->get_node_base_interface());
-  exe.spin();
+  try {
+    exe.spin();
+  } catch (const rclcpp::exceptions::RCLError & error) {
+    if (rclcpp::ok() || error.ret != RCL_RET_NOT_INIT) {throw;}
+  }
   rclcpp::shutdown();
   return 0;
 }

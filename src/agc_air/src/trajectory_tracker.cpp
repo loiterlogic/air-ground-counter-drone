@@ -104,13 +104,13 @@ protected:
     observe_yaw_mode_ =
       declare_param_idempotent<std::string>("observe_yaw_mode", "velocity");
     // （P1 甲）：**指向信息来源**（仅 `observe_yaw_mode=target` 时创建订阅与使用）。
-    // 如实标注：本段用**真值方位**（`/agc/gt/intruder_uav`）作**指向**信息 → 该臂 = **显式 oracle
+    // 如实标注：本段用**真值方位**（`/agc/gt/target_uav`）作**指向**信息 → 该臂 = **显式 oracle
     // 指向臂**（ADR-0022 允许「显式 oracle 臂」并须标注）；**测量**仍走真实感知通道
     // （噪声 / 丢包 / FOV 照常生效，不因指向而放宽）。
     // 为何不用 `/agc/targets`（融合航迹）：对准会依赖「相机已看见目标」→ **冷启动自锁**
     // （目标不在初始视场时两臂可见性同为 0，对不准 ⇒ 看不见 ⇒ 更对不准）。
     yaw_aim_gt_topic_ =
-      declare_param_idempotent<std::string>("yaw_aim_gt_topic", "/agc/gt/intruder_uav");
+      declare_param_idempotent<std::string>("yaw_aim_gt_topic", "/agc/gt/target_uav");
     // （ADR-0009）：`observe_yaw_mode=track` —— **感知航迹指向**（非 oracle）。
     // 输入缝 = 既有 `/agc/targets`（`target_pos_` / `target_stamp_` / `target_confidence_`），
     // **不**创建 `/agc/gt/*` 指向订阅；与 `target` 分支的差别只在这里。
@@ -181,7 +181,7 @@ protected:
       control_permit_topic_, rclcpp::QoS(1).transient_local().reliable(),
       [this](std_msgs::msg::String::SharedPtr m) {onPermitClaim(*m);});
 
-    // 相位复位触发：episode 起始把轨迹相位归零；供 R2 起始时序调用）
+    // 相位复位触发：episode 起始把轨迹相位归零；供起始时序调用）
     reset_phase_srv_ = create_service<std_srvs::srv::Trigger>(
       reset_phase_service_,
       [this](
@@ -803,7 +803,7 @@ private:
   double conflict_clear_s_{2.0};       // 竞争者 claim 消失清冲突阈值（s；ADR-0010）
   double max_yaw_rate_{2.0};
   std::string observe_yaw_mode_{"velocity"};   // velocity（机头随速度）| target（对准目标）
-  std::string yaw_aim_gt_topic_{"/agc/gt/intruder_uav"};   // 仅 target 臂使用（oracle 指向源）
+  std::string yaw_aim_gt_topic_{"/agc/gt/target_uav"};   // 仅 target 臂使用（oracle 指向源）
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr yaw_aim_sub_;
   agc_air::Vector3 yaw_aim_pos_{agc_air::Vector3::Zero()};
   rclcpp::Time yaw_aim_stamp_{0, 0, RCL_ROS_TIME};
@@ -886,7 +886,11 @@ int main(int argc, char ** argv)
   rclcpp::executors::SingleThreadedExecutor exe;
   auto node = std::make_shared<TrajectoryTracker>();
   exe.add_node(node->get_node_base_interface());
-  exe.spin();
+  try {
+    exe.spin();
+  } catch (const rclcpp::exceptions::RCLError & error) {
+    if (rclcpp::ok() || error.ret != RCL_RET_NOT_INIT) {throw;}
+  }
   rclcpp::shutdown();
   return 0;
 }
