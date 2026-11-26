@@ -51,6 +51,7 @@ accepted（2026-11-10）
 ```
 create 服务被发现
   → 世界时钟推进（≥2 帧且严格增大）
+  → scene/info 返回初始场景
   → 创建 agc_car        → 校验 scene/info 出现
   → 创建 target_uav   → 校验 scene/info 出现
   → 发布 /agc/sim/entities_ready = true（latched）
@@ -58,6 +59,7 @@ create 服务被发现
 ```
 
 失败路径：任一步超时 / 被拒 → 发布 `false` + **非零退出**。
+初始场景与 create、时钟共用启动预算，GUI 与 headless 都等同一个服务应答再创建首个实体。
 `allow_renaming=False` 是**语义要求**而非偏好：允许改名时"创建成功"与"我们看到的那个实体"
 会分叉，事务就不再可判定。
 

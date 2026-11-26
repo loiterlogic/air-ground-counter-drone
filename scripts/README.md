@@ -174,6 +174,6 @@ if r.returncode != 0:
     pytest.skip('git 里取不到基线 %s' % BASELINE_REV)  # 跳过要**说明**，不静默通过
 ```
 
-**为什么**：`test_target_visual_highlight.py` 曾用 `git show HEAD:<path>` 取"改动前"基线。当时改动尚未提交，`HEAD` 恰好等于改动前；一次**正常入库**之后 `HEAD` 变成"改动后"，于是"与基线逐字节一致"**恒真**、"原有 joint 数 +1"**恒假**。
+`test_gazebo_vehicle_visuals.py` 从固定提交展开车与目标模型，检查展示改动和车体物理字段。
 
 **恒真的守卫比失败的守卫更危险**：它看起来一直在跑，其实什么都没守。基线钉常量后入库不再改变基线语义；取不到 rev 时 `skip` 并打印原因。
