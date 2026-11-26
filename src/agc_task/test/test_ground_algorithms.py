@@ -3,10 +3,13 @@
 
 from pathlib import Path
 import importlib.util
+import json
 import sys
 
 import pytest
 import yaml
+from launch import LaunchContext
+from launch.actions import DeclareLaunchArgument
 
 ROOT = Path(__file__).resolve().parents[3]
 LAUNCH_DIR = ROOT / 'src' / 'agc_task' / 'launch'
@@ -18,6 +21,41 @@ def _load_module(name, path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_research_arms_share_tracking_and_only_switch_ground_cue(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    main = _load_module('main_research_arm_test', LAUNCH_DIR / 'main.launch.py')
+
+    def resolve(arm, **overrides):
+        context = LaunchContext()
+        context.launch_configurations.update(
+            dict(backend='full', scene='irregular_track', research_arm=arm) | overrides)
+        for action in main.generate_launch_description().entities:
+            if isinstance(action, DeclareLaunchArgument):
+                action.visit(context)
+        return main._resolve(context)
+
+    frames = {}
+    for arm in ('coop', 'noncoop'):
+        config = main._full_params(resolve(arm), ROOT)
+        frames[arm] = config['air_merged']
+        params = json.loads(Path(config['manifest_path']).read_text())['effective_params']
+        assert params['research_arm'] == arm
+        assert params['research_arm_protocol'] == 'ground_approach_cue'
+        assert params['target_source'] == 'gt_adapter'
+        tracker = frames[arm]['trajectory_tracker']
+        assert tracker['tracking_ref_topic'] == '/agc/air/tracking_ref'
+        assert tracker['observe_yaw_mode'] == 'track' and tracker['hold_before_tracking']
+        assert frames[arm]['standoff_follower'].pop('ground_approach_cue_enabled') == (arm == 'coop')
+    assert frames['coop'] == frames['noncoop']
+
+    with pytest.raises(RuntimeError, match='P1 研究臂要求'):
+        resolve('coop', backend='lightweight')
+    with pytest.raises(RuntimeError, match='P1 研究臂要求'):
+        resolve('noncoop', entities='air')
 
 
 def test_registry_loads_via_composition_facade():

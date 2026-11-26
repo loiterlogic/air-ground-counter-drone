@@ -206,6 +206,7 @@ def build_manifest(backend, info, merged, assertions_result, sim_share=None,
             'target_source': target_source,
             # ADR-0022 P1：研究臂必须进证据——否则事后无法区分跑的是哪一臂。
             'research_arm': (info.get('research_arm') or None),
+            'research_arm_protocol': ('ground_approach_cue' if info.get('research_arm') else None),
             'seed_protocol': {
                 'name': px4_seed_protocol,
                 'master_seed': seed,

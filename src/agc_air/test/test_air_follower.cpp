@@ -64,6 +64,30 @@ TEST(AirFollowerInterface, ValidateConfigRejectsInvalidBand)
   EXPECT_FALSE(f->validateConfig(bad).empty());
 }
 
+TEST(AirFollowerInterface, GroundCueTurnsApproachWithoutChangingStepMagnitude)
+{
+  auto f = createAirFollower();
+  FollowerInput inp;
+  inp.ground_position = Vector3(0.0, 10.0, 0.0);
+  for (const double range : {20.0, 11.25}) {
+    inp.drone_pos.x() = range;
+    auto independent = inp;
+    independent.ground_position.reset();
+    const auto shared = f->compute(inp);
+    const auto radial = f->compute(independent);
+    EXPECT_GT(shared.vel.y(), 0.0);
+    EXPECT_LT(shared.vel.x(), 0.0);
+    EXPECT_NEAR(shared.vel.norm(), radial.vel.norm(), 1e-9);
+    EXPECT_NEAR(shared.pos.z(), radial.pos.z(), 1e-9);
+  }
+  for (const double range : {10.0, 6.0}) {
+    inp.drone_pos.x() = range;
+    auto independent = inp;
+    independent.ground_position.reset();
+    EXPECT_TRUE(f->compute(inp).pos.isApprox(f->compute(independent).pos));
+  }
+}
+
 TEST(AirFollowerInterface, ScopedRegistrationSupportsCustomFollowerAndCleanup)
 {
   class MockFollower final : public IAirFollower

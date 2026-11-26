@@ -22,7 +22,8 @@ from std_srvs.srv import Trigger
 from trajectory_msgs.msg import MultiDOFJointTrajectory, MultiDOFJointTrajectoryPoint
 
 
-def test_first_tracking_reference_freezes_when_target_expires(tmp_path):
+@pytest.mark.parametrize('hold_before_tracking', [False, True])
+def test_first_tracking_reference_freezes_when_target_expires(tmp_path, hold_before_tracking):
     binary = Path(get_package_prefix('agc_air')) / 'lib/agc_air/trajectory_tracker'
     domain = 110 + os.getpid() % 80
     context = rclpy.Context()
@@ -70,10 +71,12 @@ def test_first_tracking_reference_freezes_when_target_expires(tmp_path):
         ref_pub.publish(msg)
 
     log = tmp_path / 'tracker.log'
+    preacquisition_source = 'hold' if hold_before_tracking else 'base'
     with log.open('w') as output:
         proc = subprocess.Popen(
             [str(binary), '--ros-args', '-p', 'origin_pose:=0,0,0,0,0,0',
-             '-p', 'safety.enabled:=false', '-p', 'target_topic:=/agc_test/targets'],
+             '-p', 'safety.enabled:=false', '-p', 'target_topic:=/agc_test/targets',
+             '-p', f'hold_before_tracking:={str(hold_before_tracking).lower()}'],
             env=dict(os.environ, ROS_DOMAIN_ID=str(domain)), stdout=output,
             stderr=subprocess.STDOUT,
         )
@@ -85,7 +88,9 @@ def test_first_tracking_reference_freezes_when_target_expires(tmp_path):
                 wait_for(future.done)
                 assert future.result().success, log.read_text()
             authority_pub.publish(String(data='trajectory_tracker'))
-            wait_for(lambda: statuses and statuses[-1]['source'] == 'base', drive=drive)
+            wait_for(lambda: statuses and statuses[-1]['source'] == preacquisition_source,
+                     drive=drive)
+            assert not statuses[-1]['acquired']
 
             target = TargetTrack(confidence=0.9)
             target.header.stamp = node.get_clock().now().to_msg()
@@ -103,8 +108,9 @@ def test_first_tracking_reference_freezes_when_target_expires(tmp_path):
             future = reset.call_async(Trigger.Request())
             wait_for(future.done, drive=drive)
             assert future.result().success
-            wait_for(lambda: statuses[-1]['source'] == 'base', drive=drive)
-            assert not statuses[-1]['acquired'] and not statuses[-1]['frozen']
+            wait_for(lambda: statuses[-1]['source'] == preacquisition_source
+                     and not statuses[-1]['acquired'], drive=drive)
+            assert statuses[-1]['frozen'] == hold_before_tracking
         finally:
             proc.terminate()
             try:

@@ -114,10 +114,7 @@ def _resolve(context):
     safety_enforce = _se != 'false'
     if (planner or tracker) and command_source != 'rl':
         raise RuntimeError('工作台规划和跟踪算法只适用于主导航实现')
-    # （P1，ADR-0022）：`target_source` **覆盖**——P1 的自变量 α（协同程度）：
-    # 缺省（空）= 用 backend 能力表值（** 起两 backend 都恒为 gt_adapter**）；
-    # 显式 `gt_adapter` = 地面直取真值（空中域不参与观测 → **非协同**臂）。
-    # 仅变更观测来源，余同（同场景 / seed / 安全层 / 终态 / 预算）。
+    # 两个 backend 的目标源均为 gt_adapter。
     _ts = LaunchConfiguration('target_source').perform(context)
     target_source = _ts if _ts else BACKENDS[backend]['target_source']
     # ADR-0022 P1 两臂（研究）：空 = 不覆盖。非法值在解析期拒绝，避免跑到半程才失真。
@@ -159,6 +156,11 @@ def _resolve(context):
     air_algos = resolve_air_algorithms(
         air_follower=air_follower, air_controller=air_controller,
         task_share=task_share, own_present=own)
+    if research_arm:
+        if not (ground and own and safety_enforce and target_source == 'gt_adapter'):
+            raise RuntimeError('P1 研究臂要求 full、entities:=all、启用安全层及 gt_adapter')
+        if air_algos['air_follower_algorithm'] != 'radial_standoff':
+            raise RuntimeError('P1 研究臂要求 radial_standoff 跟随器')
     info['runtime'] = {
         'entities': entities,
         'spawned': (['target_uav'] + (['own_uav'] if own else [])
@@ -331,19 +333,11 @@ def _full_params(ctx, agc_root):
                                   info['geometry'], sim_share=sim_share)
     for node_name, overrides in (ctx.get('air_algo_overrides') or {}).items():
         air_merged.setdefault(node_name, {}).update(overrides)
-    # ADR-0022 P1 两臂：覆盖空中观测指向与跟踪参考来源（空 research_arm 时不动）。
-    # 非协同臂不订阅跟踪参考：把话题改到无人发布的名字，tracker 永不 acquired_，
-    # 只飞基础轨迹（自保语义不变，隔离的是「是否喂入跟踪参考」本身）。
-    _arm = ctx.get('research_arm') or ''
-    if _arm == 'coop':
-        air_merged.setdefault('trajectory_tracker', {})['observe_yaw_mode'] = 'track'
-    elif _arm == 'noncoop':
-        air_merged.setdefault('trajectory_tracker', {})['observe_yaw_mode'] = 'velocity'
-        air_merged['trajectory_tracker']['tracking_ref_topic'] = \
-            '/agc/air/tracking_ref__inactive_research_noncoop'
-    # 来源登记走 `info`（launch 自有 dict），**不**注入节点参数——多一个未声明参数会拒绝启动。
-    if _arm and isinstance(info, dict):
-        info['research_arm'] = _arm
+    arm = ctx['research_arm']
+    if arm:
+        air_merged['trajectory_tracker'].update(observe_yaw_mode='track', hold_before_tracking=True)
+        air_merged['standoff_follower']['ground_approach_cue_enabled'] = arm == 'coop'
+        info['research_arm'] = arm
     if ctx['entities'] == 'air':
         air_merged['takeoff_controller']['release_at_hover'] = True
     air_tmp = write_air_params(air_merged, backend, scene, seed)
@@ -980,14 +974,9 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='',
         description='观测来源覆盖（空=用 backend 能力表值，恒为 gt_adapter；air_fusion 已退役）'))
-    # ---- ADR-0022 P1 两臂：研究臂覆盖口（仅 `research_arm` 非空时生效）----
-    # 为什么恢复：P1 primary DV 已改为空中跟踪参考误差，须有可运行的两臂对照入口才能采数据。
-    # 为什么不是无条件 override：默认 `research_arm=`（空）时两者**完全不生效**，主链行为逐值不变；
-    # 非空时由下方 `_resolve` 校验取值并把覆盖写进 `air_merged`，manifest 记实际生效值。
     ld.add_action(DeclareLaunchArgument(
         'research_arm', default_value='',
-        description='P1 研究臂：空=不覆盖（演示 / 验收）；coop=协同臂（指向 track + 参考开）；'
-                    'noncoop=非协同臂（随速度 velocity + 参考关）'))
+        description='P1 研究臂：coop=共享地面里程计；noncoop=独立跟随；空=常规运行'))
     # ---- 用户裁定清退的路线分支（见 docs/conventions/路线分支治理.md 5.3）----
     # `observe_yaw_mode` / `air_tracking_ref` / `standoff_safe_max` 三个 launch 参数已删除：
     # * 前两者服务已结档的 对照实验（ADR-0022: P1 inconclusive / P2 falsified）；

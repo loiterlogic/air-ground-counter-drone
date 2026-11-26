@@ -75,6 +75,7 @@ protected:
     ref_topic_ = declare_param_idempotent<std::string>("ref_topic", "/agc/air/ref");
     tracking_ref_topic_ =
       declare_param_idempotent<std::string>("tracking_ref_topic", "/agc/air/tracking_ref");
+    hold_before_tracking_ = declare_param_idempotent<bool>("hold_before_tracking", false);
     target_topic_ = declare_param_idempotent<std::string>("target_topic", "/agc/targets");
     active_topic_ = declare_param_idempotent<std::string>("active_controller_topic",
         "/agc/air/active_controller");
@@ -453,12 +454,17 @@ private:
       last_good_ref_ = tracking_ref_;
       effective = tracking_ref_;
       source = "tracking";
-    } else if (acquired_) {
+    } else if (acquired_ || hold_before_tracking_) {
       if (!frozen_) {
         frozen_ = true;
-        RCLCPP_WARN(get_logger(),
-          "已获目标后参考 / 目标失效（ref_fresh=%d tgt_fresh=%d）→ 显式 hold（不回落预设轨迹）",
-          static_cast<int>(ref_fresh), static_cast<int>(tgt_fresh));
+        if (acquired_) {
+          RCLCPP_WARN(get_logger(),
+            "已获目标后参考 / 目标失效（ref_fresh=%d tgt_fresh=%d）→ 显式 hold（不回落预设轨迹）",
+            static_cast<int>(ref_fresh), static_cast<int>(tgt_fresh));
+        } else {
+          last_good_ref_.pos = state.pos;
+          last_good_ref_.pos.z() -= z_offset_;
+        }
       }
       effective = last_good_ref_;
       effective.vel = agc_air::Vector3::Zero();
@@ -795,6 +801,7 @@ private:
   std::string self_uid_;               // 进程实例唯一标识（区分同名重复节点；ADR-0010）
   double rate_hz_{50.0};
   double tracking_ref_timeout_s_{0.5};
+  bool hold_before_tracking_{false};
   double target_max_age_s_{0.5};       // 目标源时间窗（超龄即失效）
   double confidence_min_{0.5};         // 目标 confidence 门槛（低于即失效）
   double rl_offset_timeout_s_{0.5};    // RL offset 寿命 / 生效窗口（ADR-0016）

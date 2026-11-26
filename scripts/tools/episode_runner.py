@@ -152,12 +152,10 @@ def build_coverage(mode, episodes, backend=None):
                           'evidence': 'scenarios.yaml 场景登记轴 axes.target_motion'},
         'real_terminal': {'value': terminals,
                           'evidence': '每 episode terminal_state（/agc/task/state 观测）'},
-        # ADR-0022 P1：研究臂必须进产物——不记录就无法事后区分跑的是哪一臂。
-        # 空 = 未覆盖（演示 / 验收，观测指向由 air.yaml 决定）。
         'research_arm': {
             'value': sorted({e.get('research_arm') for e in episodes
                              if e.get('research_arm')}) or [''],
-            'evidence': '--research-arm（空=不覆盖；coop=指向track+参考开；noncoop=随速度+参考关）'},
+            'evidence': '--research-arm（coop=共享地面里程计；noncoop=独立跟随；空=常规运行）'},
     }
 
 
@@ -638,9 +636,6 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     # （P1）：观测来源覆盖（仅显式给出时透传，保持既有 调用不变）
     if target_source:
         launch_args.append('target_source:=%s' % target_source)
-    # ADR-0022 P1 两臂：由**单一** `research_arm` 承载（coop | noncoop）；空 = 不覆盖。
-    # 旧的两个独立参数（observe_yaw_mode / air_tracking_ref）已退役，launch 不再声明它们；
-    # 分别透传会因 launch 参数不存在而在解析期抛错（2026-11-25 已踩）。
     if research_arm:
         launch_args.append('research_arm:=%s' % research_arm)
     # P2 v3（ADR-0022）：任务目标是否跟随**感知目标**——两臂同源，避免 A 拿真值固定目标。
@@ -910,11 +905,8 @@ def main():
     ap.add_argument('--px4-sim-model', default='',
                     help='己方 PX4 gz 机型（缺省 gz_x500）')
     ap.add_argument('--target-source', default='', choices=['', 'air_fusion', 'gt_adapter'])
-    # ADR-0022 P1 两臂（研究）：单一参数承载臂定义，空 = 不覆盖（演示 / 验收行为逐值不变）。
-    # coop    = 观测指向 `track` + 跟踪参考开；
-    # noncoop = 观测指向 `velocity` + 参考关（话题改到无人发布的名字，tracker 永不 acquired_）。
     ap.add_argument('--research-arm', default='', choices=['', 'coop', 'noncoop'],
-                    help='ADR-0022 P1 研究臂；空=不覆盖')
+                    help='P1 研究臂（要求 full）：coop=共享地面里程计；noncoop=独立跟随')
     # ADR-0022：终态后继续采到**固定观测时长**（自 start 起、仿真钟秒；0=旧行为，终态即拆）
     ap.add_argument('--obs-horizon-s', type=float, default=0.0)
     # 放宽（2026-10-20）：/agc/task/start 等待上限（s）——须 ≥ task_manager 的 air_hover_timeout_s

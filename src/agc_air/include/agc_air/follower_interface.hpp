@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -40,6 +41,7 @@ struct FollowerInput
   Vector3 target_pos{Vector3::Zero()};
   Vector3 target_vel{Vector3::Zero()};
   FollowerConfig config;
+  std::optional<Vector3> ground_position;
 };
 
 inline std::string validateFollowerConfig(const FollowerConfig & cfg)
@@ -118,6 +120,16 @@ public:
       standoff.z() = cfg.height_m;
       Vector3 move = standoff - inp.drone_pos;
       const double step = std::hypot(move.x(), move.y());
+      if (r > cfg.safe_max && inp.ground_position) {
+        const Vector3 ground_side = *inp.ground_position - inp.target_pos;
+        const double distance = std::hypot(ground_side.x(), ground_side.y());
+        if (std::isfinite(distance) && distance > 1e-3) {
+          // ADR-0022：只转向地面抵近侧，保留原水平步幅与向内分量。
+          const Vector3 tangent(-w.y(), w.x(), 0.0);
+          const double turn = 0.5 * tangent.head<2>().dot(ground_side.head<2>()) / distance;
+          move.head<2>() = step * (-w + turn * tangent).normalized().head<2>();
+        }
+      }
       if (step > cfg.max_step_m) {move *= cfg.max_step_m / step;}
       ref.pos = inp.drone_pos + move;
       ref.pos.z() = cfg.height_m;
