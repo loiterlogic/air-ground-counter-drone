@@ -131,6 +131,7 @@ public:
     recovery_status_topic_ = declare_parameter<std::string>(
       "recovery_status_topic", "/agc/ground/recovery_status");
     recovery_status_rate_hz_ = declare_parameter<double>("recovery_status_rate_hz", 5.0);
+    recovery_safety_enforce_ = declare_parameter<bool>("recovery.safety_enforce", true);
     safety_status_topic_ = declare_parameter<std::string>(
       "safety_status_topic", "/agc/ground/safety_status");
 
@@ -144,12 +145,14 @@ public:
     // 非命令型诊断：与 RL 命令源同名字段（`arm` 标明实验臂；基线条无恢复动作）。
     recovery_status_pub_ = create_publisher<std_msgs::msg::String>(
       recovery_status_topic_, rclcpp::QoS(1).transient_local());
-    safety_status_sub_ = create_subscription<std_msgs::msg::String>(
-      safety_status_topic_, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::String::SharedPtr m) {
-        safety_state_ = agc_ground::progress::safetyStateOf(m->data);
-        safety_non_driving_ = agc_ground::progress::isNonDrivingSafetyState(safety_state_);
-      });
+    if (recovery_safety_enforce_) {
+      safety_status_sub_ = create_subscription<std_msgs::msg::String>(
+        safety_status_topic_, rclcpp::QoS(1).transient_local(),
+        [this](std_msgs::msg::String::SharedPtr m) {
+          safety_state_ = agc_ground::progress::safetyStateOf(m->data);
+          safety_non_driving_ = agc_ground::progress::isNonDrivingSafetyState(safety_state_);
+        });
+    }
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic_, 20,
@@ -711,6 +714,7 @@ private:
        << "\"progress_rad\":" << d.progress_rad << ","
        << "\"events_total\":" << d.events << ","
        << "\"cmd_v\":" << v << ",\"cmd_w\":" << w << ","
+       << "\"safety_enforce\":" << (recovery_safety_enforce_ ? "true" : "false") << ","
        << "\"safety_state\":\"" << safety_state_ << "\","
        << "\"sim_s\":" << smp.now_s << "}";
     std_msgs::msg::String msg;
@@ -795,6 +799,7 @@ private:
   agc_ground::progress::Monitor progress_monitor_;
   std::string recovery_status_topic_, safety_status_topic_;
   double recovery_status_rate_hz_{5.0};
+  bool recovery_safety_enforce_{true};
   std::string safety_state_;
   bool safety_non_driving_{false};
   double last_status_s_{-1.0e9};
