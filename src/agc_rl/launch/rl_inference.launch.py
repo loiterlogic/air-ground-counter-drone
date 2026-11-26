@@ -33,7 +33,10 @@ def _nodes(context, *args, **kwargs):
     node_params = [params_file]
     if tracker_extra:
         node_params.append(tracker_extra)
-    overrides = {'use_sim_time': use_sim_time}
+    overrides = {
+        'use_sim_time': use_sim_time,
+        'recovery.safety_enforce': LaunchConfiguration('safety_enforce'),
+    }
     if tracker_algorithm:
         overrides['tracker_algorithm'] = tracker_algorithm
     node_params.append(overrides)
@@ -48,6 +51,7 @@ def _nodes(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('safety_enforce', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('mode', default_value='low_level',
                               description='low_level（RL 主控写 cmd_vel_raw）| high_level（只出目标点）'),
         DeclareLaunchArgument('tracker_algorithm', default_value='samson',

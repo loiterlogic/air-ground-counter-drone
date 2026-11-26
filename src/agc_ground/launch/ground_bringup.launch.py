@@ -68,6 +68,7 @@ GZ_LIDAR_FRAME = 'agc_car/car/lidar_link/lidar3d'
 def _nodes(context, *args, **kwargs):
     command_source = LaunchConfiguration('command_source').perform(context)
     use_sim_time = LaunchConfiguration('use_sim_time')
+    safety_enforce = LaunchConfiguration('safety_enforce')
     ground_share = get_package_share_directory('agc_ground')
     rl_share = get_package_share_directory('agc_rl')
     params_file = os.path.join(ground_share, 'config', 'ground.yaml')
@@ -118,7 +119,7 @@ def _nodes(context, *args, **kwargs):
     actions.append(Node(
         package='agc_ground', executable='ground_safety_filter',
         name='ground_safety_filter',
-        parameters=common + [{'enforce': LaunchConfiguration('safety_enforce')}],
+        parameters=common + [{'enforce': safety_enforce}],
         output='screen',
     ))
     # 唯一执行口中继
@@ -132,7 +133,9 @@ def _nodes(context, *args, **kwargs):
         actions.append(Node(
             package='agc_ground', executable='ground_baseline',
             name='ground_baseline',
-            parameters=[baseline_file, costmap_file, {'use_sim_time': use_sim_time}],
+            parameters=[baseline_file, costmap_file, {
+                'use_sim_time': use_sim_time, 'recovery.safety_enforce': safety_enforce,
+            }],
             output='screen',
         ))
         managed.append('ground_baseline')
@@ -182,6 +185,7 @@ def _nodes(context, *args, **kwargs):
                     os.path.join(rl_share, 'launch', 'rl_inference.launch.py')),
                 launch_arguments={
                     'use_sim_time': use_sim_time,
+                    'safety_enforce': safety_enforce,
                     'tracker_algorithm': tracker_algorithm or 'samson',
                     'tracker_params_file': tracker_extra,
                 }.items(),
