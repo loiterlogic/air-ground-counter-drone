@@ -8,6 +8,7 @@
 # ./run_demo.sh --entities target --target-motion maneuver # 只生成目标并验证圆周运动
 # --entities target|air|all # 目标、双方无人机、三实体（默认）
 # --planner hybrid_astar --trajectory-tracker onboard # 地面导航算法
+# --air-follower radial_standoff --air-controller lqr # 空中导航算法（仅 full）
 # --safety-enforce off # 安全层只判定不执行（评估臂：诊断照发、命令透传，**不可部署**）
 # ./run_demo.sh --backend lightweight # full（默认）| lightweight
 # ./run_demo.sh --duration 90 # 到时触发 stop（默认跟到终态）
@@ -67,6 +68,8 @@ ENTITIES=""
 TARGET_MOTION=""
 PLANNER=""
 TRAJECTORY_TRACKER=""
+AIR_FOLLOWER=""
+AIR_CONTROLLER=""
 SAFETY_ENFORCE=""
 EXTRA=()
 DOCTOR_ONLY=""
@@ -85,7 +88,7 @@ while [ $# -gt 0 ]; do
     --scene) SCENE="${2:-}"; shift 2 ;;
     --duration) DURATION="${2:-}"; shift 2 ;;
     --backend) BACKEND="${2:-}"; shift 2 ;;
-    --entities|--target-motion|--planner|--trajectory-tracker|--safety-enforce)
+    --entities|--target-motion|--planner|--trajectory-tracker|--air-follower|--air-controller|--safety-enforce)
       if [ $# -lt 2 ] || [[ "$2" == -* ]] || [ -z "$2" ]; then
         fail "$1 需要一个值"; exit 2
       fi
@@ -94,6 +97,8 @@ while [ $# -gt 0 ]; do
         --target-motion) TARGET_MOTION="$2" ;;
         --planner) PLANNER="$2" ;;
         --trajectory-tracker) TRAJECTORY_TRACKER="$2" ;;
+        --air-follower) AIR_FOLLOWER="$2" ;;
+        --air-controller) AIR_CONTROLLER="$2" ;;
         --safety-enforce)
           case "$2" in
             on|true) SAFETY_ENFORCE="on" ;;
@@ -220,6 +225,8 @@ exec python3 "${DEMO_PY}/main.py" start \
   --target-motion "${TARGET_MOTION}" \
   --planner "${PLANNER}" \
   --trajectory-tracker "${TRAJECTORY_TRACKER}" \
+  --air-follower "${AIR_FOLLOWER}" \
+  --air-controller "${AIR_CONTROLLER}" \
   --safety-enforce "${SAFETY_ENFORCE}" \
   --gui-render-backend "${GUI_RENDER_BACKEND}" \
   --argv "${ORIG_ARGV}" \

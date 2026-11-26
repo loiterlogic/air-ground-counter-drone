@@ -121,6 +121,7 @@ def launch_argv(*, backend, scene, world_map, headless, extra=(), px4_run_root=N
                 gui_render_backend='auto', spawn_verify_timeout_s=None,
                 startup_reset_max_attempts=None, startup_reset_timeout_s=None,
                 entities=None, target_motion=None, planner=None, trajectory_tracker=None,
+                air_follower=None, air_controller=None,
                 evidence_config_dir=None, safety_enforce=None):
     """组装 `ros2 launch agc_task main.launch.py …`（**不改**任何参数语义，只透传）。
 
@@ -167,6 +168,7 @@ def launch_argv(*, backend, scene, world_map, headless, extra=(), px4_run_root=N
         argv.append('world_map:=%s' % world_map)
     for name, value in (('entities', entities), ('target_motion', target_motion),
                         ('planner', planner), ('trajectory_tracker', trajectory_tracker),
+                        ('air_follower', air_follower), ('air_controller', air_controller),
                         ('evidence_config_dir', evidence_config_dir)):
         if value:
             argv.append(f'{name}:={value}')
@@ -799,6 +801,8 @@ class DemoRun:
                           entities=self.entities, target_motion=self.opts.get('target_motion'),
                           planner=self.opts.get('planner'),
                           trajectory_tracker=self.opts.get('trajectory_tracker'),
+                          air_follower=self.opts.get('air_follower'),
+                          air_controller=self.opts.get('air_controller'),
                           safety_enforce=self.opts.get('safety_enforce'),
                           evidence_config_dir=os.path.join(self.run_dir, 'config'))
         launch_params = dict(arg.split(':=', 1) for arg in argv[4:] if ':=' in arg)
@@ -1056,10 +1060,26 @@ class DemoRun:
         except Exception as e:                      # noqa: BLE001 —— 取证不得掩盖主结论
             self._ev_running = {'error': '%s: %s' % (type(e).__name__, e)}
         if self.monitor is not None and self.entities == 'all':
+            planner_node = 'hybrid_astar_se2_planner'
+            tracker_node = 'ground_policy_rl'
+            try:
+                from main import ground_algorithm_catalog
+                raw = ground_algorithm_catalog()['raw']
+                p_key = (self.opts.get('planner') or '').strip() or raw['defaults']['planner']
+                t_key = ((self.opts.get('trajectory_tracker') or '').strip()
+                         or raw['defaults']['trajectory_tracker'])
+                p_spec = raw['planners'].get(p_key) or {}
+                t_spec = raw['trajectory_trackers'].get(t_key) or {}
+                if p_spec.get('mode') == 'standalone_node' and p_spec.get('executable'):
+                    planner_node = str(p_spec['executable']).strip()
+                if t_spec.get('mode') == 'standalone_node' and t_spec.get('executable'):
+                    tracker_node = str(t_spec['executable']).strip()
+            except Exception:                       # noqa: BLE001
+                pass
             self.result['runtime_params_evidence'] = self._safe('runtime_params_evidence', lambda:
                 evidence.snapshot_node_params(self.monitor, self.run_dir, (
-                    'ground_safety_filter', 'hybrid_astar_se2_planner', 'map_adapter',
-                    'scan_self_filter', 'ground_policy_rl', 'gt_adapter', 'nadir_projection',
+                    'ground_safety_filter', planner_node, 'map_adapter',
+                    'scan_self_filter', tracker_node, 'gt_adapter', 'nadir_projection',
                     'ground_odom_adapter', 'ground_drive_relay')))
         reap = self._teardown('validation' if self.validation else 'terminal')
         self.result['phases']['collect'] = {'reap': reap,

@@ -93,7 +93,14 @@ def generate_launch_description():
         launch_arguments={
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'command_source': LaunchConfiguration('command_source'),
-            # ：安全层开关透传（缺省 true；false = 无 shield 对照臂，纯仿真）
+            'planner_algorithm': LaunchConfiguration('planner_algorithm'),
+            'planner_node_pkg': LaunchConfiguration('planner_node_pkg'),
+            'planner_node_exe': LaunchConfiguration('planner_node_exe'),
+            'planner_params_file': LaunchConfiguration('planner_params_file'),
+            'tracker_algorithm': LaunchConfiguration('tracker_algorithm'),
+            'tracker_node_pkg': LaunchConfiguration('tracker_node_pkg'),
+            'tracker_node_exe': LaunchConfiguration('tracker_node_exe'),
+            'tracker_params_file': LaunchConfiguration('tracker_params_file'),
         }.items(),
     )
     # **必须在 `ld` 创建之前收集**：这两个声明原先直接 `ld.add_action(...)`，
@@ -158,6 +165,16 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'command_source', default_value='rl',
         description='地面命令源（互斥）：rl | baseline'))
+    for _arg, _default, _desc in (
+            ('planner_algorithm', 'hybrid_astar_se2', '地面规划宿主算法标识（ADR-0048）'),
+            ('planner_node_pkg', '', '独立规划节点包名（非空时替换宿主节点）'),
+            ('planner_node_exe', '', '独立规划节点可执行名（与 planner_node_pkg 成对）'),
+            ('planner_params_file', '', '规划器额外参数文件路径（可选）'),
+            ('tracker_algorithm', 'samson', '地面跟踪宿主算法标识（ADR-0056）'),
+            ('tracker_node_pkg', '', '独立跟踪节点包名（非空时替换宿主节点）'),
+            ('tracker_node_exe', '', '独立跟踪节点可执行名（与 tracker_node_pkg 成对）'),
+            ('tracker_params_file', '', '跟踪器额外参数文件路径（可选）')):
+        ld.add_action(DeclareLaunchArgument(_arg, default_value=_default, description=_desc))
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='gt_adapter',
         description='观测来源（gt_adapter；air_fusion 已退役）'))

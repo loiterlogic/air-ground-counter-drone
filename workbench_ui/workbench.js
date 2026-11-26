@@ -44,6 +44,8 @@ const MODULE_PRIMARY = {
 };
 const FIELD_LABELS = {
   age_s: '数据年龄', valid: '地图有效', update_seq: '更新序号', version_hash: '版本指纹',
+  algorithm: '运行算法', tracker_algorithm: '跟踪算法', tracker_fault: '跟踪器异常',
+  policy_algorithm: '局部策略',
   success: '规划成功', failure: '失败原因', outcome: '结果', planning_time_ms: '搜索耗时',
   plan_wall_ms: '整拍耗时', expanded_nodes: '展开节点', raw_path_points: '原始点数',
   final_path_points: '最终点数', path_length_m: '路径长度', clearance_min_m: '最小净空',
@@ -281,6 +283,7 @@ const PROBLEM = {
   valid: v => v === false,
   // 跟踪 / 恢复
   inputs_trusted: v => v === false,
+  tracker_fault: v => Boolean(v),
   stalled_s: v => Number(v) > 0,
   latched: v => v === true,
   at_goal: () => false,
@@ -447,6 +450,15 @@ function render() {
   for (const module of document.querySelectorAll('[data-module]')) {
     const name = module.dataset.module;
     const data = state.modules?.[name];
+    const algoNode = module.querySelector('.algorithm');
+    if (algoNode) {
+      const selected = name === 'planner' && config?.planner
+        ? (options.planners?.[config.planner] || config.planner)
+        : name === 'tracking' && config?.trajectory_tracker
+          ? (options.trajectory_trackers?.[config.trajectory_tracker] || config.trajectory_tracker)
+          : options.algorithms?.[name];
+      if (selected) setText(algoNode, selected);
+    }
     const [label, detail, tone] = moduleState(name, data, active, entities);
     const line = module.querySelector('.module-state');
     setText(line, label);

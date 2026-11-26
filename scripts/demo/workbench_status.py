@@ -8,13 +8,24 @@ import common
 import status_map
 
 
+from main import ground_algorithm_catalog
+
 STATUS_ENV = 'AGC_DEMO_WORKBENCH_STATUS'
-ALGORITHMS = {
-    'map': '地图融合 · map_adapter',
-    'planner': 'Hybrid A*（SE(2)）',
-    'tracking': 'Samson 前馈与反馈',
-    'safety': '地面安全层 · ground_safety_filter',
-}
+
+
+def _default_algorithm_labels():
+    cat = ground_algorithm_catalog()
+    def_p = cat['defaults']['planner']
+    def_t = cat['defaults']['trajectory_tracker']
+    return {
+        'map': '地图融合 · map_adapter',
+        'planner': cat['planners'].get(def_p, def_p),
+        'tracking': cat['trajectory_trackers'].get(def_t, def_t),
+        'safety': '地面安全层 · ground_safety_filter',
+    }
+
+
+ALGORITHMS = _default_algorithm_labels()
 # 安全层执行方式的展示名（`enforced` 缺失 = 旧版安全层，按"正常链路中断"处理）。
 SAFETY_MODE_LABELS = {
     True: '正常链路中断 · 限速与停车生效',

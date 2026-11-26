@@ -1,0 +1,20 @@
+# 空中主导航算法登记表（ADR-0004 / ADR-0031 / ADR-0062）。
+# Launch、CLI、manifest 与核查共用本表；新增算法须写明插件/标识与退役规则。
+
+defaults:
+  air_follower: radial_standoff
+  air_controller: lqr
+
+air_followers:
+  radial_standoff:
+    label: "径向站距跟随"
+    algorithm_id: radial_standoff
+    status: active
+    retirement_rule: "默认空中跟随参考生成器；被新跟随算法取代并完成整链验收后清退"
+
+air_controllers:
+  lqr:
+    label: "LQR 位置环（agc_control）"
+    plugin: "agc_control/LqrController"
+    status: active
+    retirement_rule: "默认空中位置环控制器插件；被新控制器插件取代并完成整链验收后清退"

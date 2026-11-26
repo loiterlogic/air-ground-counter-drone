@@ -66,6 +66,8 @@ from composition import (  # noqa: E402
     px4_cmd,
     px4_paths,
     require_toolchain,
+    resolve_air_algorithms,
+    resolve_ground_algorithms,
     seed_px4_run_root,
     spawn_args,
     spawn_layout_sha256,
@@ -104,6 +106,8 @@ def _resolve(context):
         raise RuntimeError('实体子集验证需要 full 后端')
     planner = LaunchConfiguration('planner').perform(context)
     tracker = LaunchConfiguration('trajectory_tracker').perform(context)
+    air_follower = LaunchConfiguration('air_follower').perform(context)
+    air_controller = LaunchConfiguration('air_controller').perform(context)
     # 安全层执行开关（ADR-0045 (k)）：'true'/'false' 字符串 → bool。
     # 缺省/空 = true（现行行为逐值不变）。
     _se = (LaunchConfiguration('safety_enforce').perform(context) or '').strip().lower()
@@ -149,18 +153,26 @@ def _resolve(context):
     info = load_scene(task_share, sim_share, scene, seed, world_map=world_map)
     ground = entities == 'all'
     own = backend == 'full' and entities != 'target'
-    implementations = {
-        'rl': ('hybrid_astar', 'onboard'),
-        'baseline': ('navfn', 'lqr'),
-        'train': (None, None),
-    }
-    running_planner, running_tracker = implementations.get(command_source, (None, None))
+    ground_algos = resolve_ground_algorithms(
+        command_source, planner=planner, trajectory_tracker=tracker,
+        task_share=task_share, entities=entities)
+    air_algos = resolve_air_algorithms(
+        air_follower=air_follower, air_controller=air_controller,
+        task_share=task_share, own_present=own)
     info['runtime'] = {
         'entities': entities,
         'spawned': (['target_uav'] + (['own_uav'] if own else [])
                     + (['agc_car'] if ground else [])),
-        'planner': running_planner if ground else None,
-        'trajectory_tracker': running_tracker if ground else None,
+        'planner': ground_algos['planner'],
+        'planner_algorithm': ground_algos['planner_algorithm'],
+        'planner_mode': ground_algos['planner_mode'],
+        'trajectory_tracker': ground_algos['trajectory_tracker'],
+        'tracker_algorithm': ground_algos['tracker_algorithm'],
+        'tracker_mode': ground_algos['tracker_mode'],
+        'air_follower': air_algos['air_follower'],
+        'air_follower_algorithm': air_algos['air_follower_algorithm'],
+        'air_controller': air_algos['air_controller'],
+        'air_controller_plugin': air_algos['air_controller_plugin'],
     }
 
     # `target_motion:=` CLI 覆盖（`--escape`）：必须在 **load_scene 之后、两个 backend 分支之前**
@@ -202,6 +214,8 @@ def _resolve(context):
         'target_source': target_source, 'research_arm': research_arm,
         'spawn_randomize': spawn_randomize,
         'entities': entities, 'ground': ground, 'own': own,
+        'ground_algo_args': ground_algos['launch_args'],
+        'air_algo_overrides': air_algos['air_param_overrides'],
         'evidence_config_dir': LaunchConfiguration('evidence_config_dir').perform(context),
         'goal_follow_target': goal_follow_target, 'scene': scene, 'seed': seed,
         # 安全层**执行开关**（ADR-0045 (k)）：透传给 ground_bringup 与 run_logger。
@@ -273,6 +287,8 @@ def _compose_lightweight(ctx):
                 # **空串**，会**覆盖** perception_bringup 的默认值 → gt_adapter 不发布
                 # 「不发布 /agc/targets」→ 任务无目标 → TIMEOUT（轻量栈回归）。
                 'target_source': ctx['target_source'],
+                'command_source': ctx['command_source'],
+                **ctx['ground_algo_args'],
             }, **world_spawn_args).items(),
         ),
         # 链路中断作用包络（地面侧，无需 PX4）：行为级距离门，只发布包络
@@ -310,9 +326,11 @@ def _full_params(ctx, agc_root):
     running_params = merged if ctx['ground'] else {'target_driver': merged['target_driver']}
     tmp = write_temp_params(running_params, backend, scene, seed)
 
-    # 空中链路节点参数 = air.yaml 基参 + 场景覆盖 + 几何/高度派生（**唯一**合并入口在 composition）。
+    # 空中链路节点参数 = air.yaml 基参 + 场景覆盖 + 几何/高度派生（唯一合并入口在 composition）。
     air_merged = merge_air_params(ctx['air_share'], info['sc'].get('params'),
                                   info['geometry'], sim_share=sim_share)
+    for node_name, overrides in (ctx.get('air_algo_overrides') or {}).items():
+        air_merged.setdefault(node_name, {}).update(overrides)
     # ADR-0022 P1 两臂：覆盖空中观测指向与跟踪参考来源（空 research_arm 时不动）。
     # 非协同臂不订阅跟踪参考：把话题改到无人发布的名字，tracker 永不 acquired_，
     # 只飞基础轨迹（自保语义不变，隔离的是「是否喂入跟踪参考」本身）。
@@ -559,6 +577,7 @@ def _compose_full(ctx, agc_root):
                               'command_source': ctx['command_source'],
                               # 安全层执行开关（ADR-0045 (k)）：true=正常链路中断；false=只判定不执行。
                               'safety_enforce': 'true' if ctx['safety_enforce'] else 'false',
+                              **ctx['ground_algo_args'],
                               }.items())] if ctx['ground'] else []),
         # 两个 uXRCE-DDS Agent（实例各一，端口独立）
         *([ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent0_port], output='screen')]
@@ -922,11 +941,17 @@ def generate_launch_description():
         'entities', default_value='all', choices=['target', 'air', 'all'],
         description='生成实体：目标、双方无人机、三实体'))
     ld.add_action(DeclareLaunchArgument(
-        'planner', default_value='', choices=['', 'hybrid_astar'],
-        description='地面路径规划算法'))
+        'planner', default_value='',
+        description='地面路径规划算法（留空取 ground_algorithms.yaml 默认值）'))
     ld.add_action(DeclareLaunchArgument(
-        'trajectory_tracker', default_value='', choices=['', 'onboard'],
-        description='地面轨迹跟踪算法'))
+        'trajectory_tracker', default_value='',
+        description='地面轨迹跟踪算法（留空取 ground_algorithms.yaml 默认值）'))
+    ld.add_action(DeclareLaunchArgument(
+        'air_follower', default_value='',
+        description='空中目标跟随算法（留空取 air_algorithms.yaml 默认值，仅 full 生效）'))
+    ld.add_action(DeclareLaunchArgument(
+        'air_controller', default_value='',
+        description='空中位置环控制器算法（留空取 air_algorithms.yaml 默认值，仅 full 生效）'))
     # 安全层**执行开关**（ADR-0045 (k)）：不是"启用/停用安全层"——判定恒开、执行可关。
     # 关闭时诊断照发、唯一执行口透传原值，仅供算法评估，产物标 not_deployable。
     ld.add_action(DeclareLaunchArgument(
