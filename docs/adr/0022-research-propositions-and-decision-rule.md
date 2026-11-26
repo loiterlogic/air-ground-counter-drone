@@ -78,6 +78,7 @@ accepted（2026-11-02）
 - 距离大于站距上沿时，用目标至地面车的单位向量在当前站距圆切向的投影决定转向，权重为 0.5。将其加到单位向内方向后归一化，保留原水平步幅，再过同一速度限幅。最大转向 `atan(0.5)`，保留至少约 89% 的向内分量。该方向让下视观测朝地面车所在的抵近侧移动。站距带内和退避段仍按原律执行。
 - 地面位置须有限、在 `world` 坐标系且源时间戳年龄在 `[0, 0.5 s)` 内。提示缺失或退化时走径向律。两臂共用目标新鲜度门、站距、控制器、速度约束、安全层、终态和预算。[跟踪常开和参考来源约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)
 - `research_arm:=coop|noncoop` 仅用于三实体 `full` 运行。manifest 记录 `research_arm_protocol=ground_approach_cue` 和臂标签。指标核验以两臂消费同一个参考话题和固定窗为前提，同时查提示是否产生切向分量、限幅是否支配 RMSE。新确证使用独立预注册和种子。
+- 主实验使用 `yard` 静态障碍与 `irregular` 目标运动。两臂的地面安全层均在观察模式，原始命令透传、判定留证，恢复逻辑独立于观察判定；空中自避障均执行。主条件内重测配对差 σ，MME 仍为 0.02 m。[地面观察模式](0045-ground-safety-layer-self-owned.md#observe-mode) · [P1 模式等价](0021-gui-headless-equivalence.md#p1-mode-equivalence)
 
 ### (e) 预注册与门禁
 
