@@ -14,7 +14,7 @@
 | `messages` | 9 消息 ABI 字段与顺序不变 + `AgcTaskState` 9 个状态常量 | 契约红线，离线可判 |
 | `docs` | 活跃文档本地链接与锚点可解析 + **计数与实况一致**（`scripts/checks/docs/docs_link_check.py` + `scripts/checks/check_doc_counts.py`） | 改 README / 计划文档后必跑 |
 | `index` | 脚本索引与实际文件集合一致（`scripts/tools/adr_index.py --check` + `scripts/checks/self/test_scripts_index.py`） | 索引漂移靠测试拦，不靠纪律 |
-| `offline` | `scripts/checks/self/` 全部离线单测（不启 ROS 节点 / 不启仿真） | 演示入口、视觉接线、视觉高亮等回归 |
+| `offline` | `scripts/checks/self/` 全部离线单测（不启 ROS 节点 / 不启仿真） | 演示入口、视觉接线、Gazebo 车与目标模型等回归 |
 | `dds` | DDS 契约：不写死发现范围 / launch 不覆盖 | 写死 `LOCALHOST` 曾两次让收发链静默零送达 |
 | `toolchain` | PX4 工具链 pin 清单与实机一致 | 外部依赖，缺失时如实 FAIL 而非静默跳过 |
 | `buildtype` | 已构建 CMake 包的 `CMAKE_BUILD_TYPE` 一致 | 混合构建类型会影响整链行为 |
