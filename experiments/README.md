@@ -16,6 +16,10 @@
 |---|---|---|---|---|
 | [air-tracking-metrics](air-tracking-metrics/README.md#top) | 空中跟踪误差怎么度量、判据怎么定 | closed | [ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#top) | [README](air-tracking-metrics/README.md#top) |
 | [camera-ownership](camera-ownership/README.md#top) | 相机话题归属与「话题存在 ≠ 有帧」 | closed | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) | [README](camera-ownership/README.md#top) |
+| [double-channel-gui-tracking](double-channel-gui-tracking/README.md#top) | GUI 整链在双通道夹具上卡在哪一层（场景派生 / 规划 / 跟踪） | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](double-channel-gui-tracking/README.md#top) |
+| [ground-dual-channel-search](ground-dual-channel-search/README.md#top) | 双通道引导在等预算下的搜索收益、路径质量与生产准入 | closed | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#multichannel-admission) | [验收收口](ground-dual-channel-search/README.md#adaptation-completion) |
+| [ground-path-guidance](ground-path-guidance/README.md#top) | 单候选构造失败能否由二阶差分平滑救回，固定路径引导是否带来增量 | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](ground-path-guidance/README.md#top) |
+| [ground-planner-failure-layers](ground-planner-failure-layers/README.md#top) | 生产地面规划引擎的离线基线，以及失败落在输入/搜索/后处理/复核哪一层 | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](ground-planner-failure-layers/README.md#top) |
 | [ground-planning-baseline](ground-planning-baseline/README.md#top) | 固定路点规划的基线与失败归因 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) |
 | [ground-nav-safety](ground-nav-safety/README.md#top) | 地面导航安全层分级与失联/超龄处置 | closed | [ADR-0010](../docs/adr/0010-safety-thresholds-and-failsafe.md#top) | [README](ground-nav-safety/README.md#top) |
 | [gazebo-online-static-navigation](gazebo-online-static-navigation/README.md#top) | 在 Gazebo 静态场景里跑**在线** ROS 2 静态导航链的端到端/周期超期/资源基线 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) | [README](gazebo-online-static-navigation/README.md#top) |
