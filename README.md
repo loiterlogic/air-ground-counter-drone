@@ -360,7 +360,7 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 | [FAQ](docs/faq.md#top) | 新人高频 8 条症状与处置 |
 | [实验产物规范](docs/conventions/实验产物规范.md#top) | 实验落点、命名、收录、证据归档与演示语义 |
 | [整链排障速查](docs/conventions/整链排障速查.md#preflight) | 故障判别顺序与处置（面向开发者） |
-| [交接工作区](.handoff/README.md#top) | Codex 与 dsh 分工、任务单与结果模板 |
+| [交接工作区](.handoff/README.md#top) | Codex / 反重力与 dsh 分工、任务单与结果模板 |
 
 > README **不复述**契约条款，只给链接（[ADR-0002](docs/adr/0002-docs-source-of-truth-and-reference-discipline.md#top)：
 > 每类信息只有一个家，下游只引用）。要改约束请改契约真源，不要改这里。

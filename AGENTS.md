@@ -23,9 +23,9 @@ AGC（空地协同无人机跟踪仿真）：同一世界、同一时钟下，�
 <a id="handoff"></a>
 ## Codex 与 dsh 交接
 
-- Codex 做复杂技术工作，dsh 自主执行实验、数据采集、实验脚本和常规调研。Codex 给目标和验收要求，执行方法和实验次数由 dsh 决定。
-- Codex 优先通过 `dsh-bridge` 落盘并派发任务。dsh 通过 `dsh-codex-report` 回报到发起会话。双方通过[交接工作区](.handoff/README.md#top)保留任务和结果，桥接不可用时再由用户转交。
-- 完整规则见 [ADR-0059](docs/adr/0059-codex-dsh-handoff.md#top)。
+- Codex 与反重力（Antigravity）同级：都做复杂技术工作，都给 dsh 目标和验收要求，执行方法和实验次数由 dsh 决定。
+- 各自通过桥接落盘并派发任务：Codex 用 `dsh-bridge`，反重力用 `dsh-bridge-antigravity`。dsh 按会话绑定回报——Codex 派发的用 `dsh-codex-report` 的 `report_to_codex`，反重力派发的用 `dsh-antigravity-report` 的 `report_to_antigravity`。双方通过[交接工作区](.handoff/README.md#top)保留任务和结果，桥接不可用时再由用户转交。
+- 派发成功后结束本轮，收到回报再续接。完整规则见 [ADR-0059](docs/adr/0059-codex-dsh-handoff.md#flow)。
 
 ## 按需查（不预读）
 

@@ -83,6 +83,12 @@ v = clamp(v_ref·cos(e_θ) + k_x·e_x, 0, v_max)
 - [ADR-0013](0013-ground-planning-path-contract.md#top) 的「不把 Nav2 planner / controller 拉回在线主控」**不变**：本律是自研纯逻辑，不是 `nav2_core::Controller` 插件。
 - [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top) 的「跨域跟踪能力只实现一次」需**重新表述**：`agc_control` 的 LQR 与 `agc_rl/pursuit` 是两套律，分属离线基线与在线命令源两条互斥臂。二者不共享实现，共享的是**误差定义与符号约定**（本篇 (b)）。
 
+### (e) 可插拔跟踪器接口与宿主守卫（2026-11-26 用户裁定）
+
+- 在 `src/agc_rl/agc_rl/trackers/` 建立纯逻辑接口 `ITrajectoryTracker`（`configure` / `reset` / `on_path_changed` / `compute`）、算法无关数据结构（`TrackerInput` / `TrackerOutput` / `VehicleLimits`）与按名注册表 `create_tracker(name, params)`；现行 Samson 律封装为默认实现 `SamsonTracker`（注册名 `samson`，登记表键 `onboard`），数值逐拍不变。
+- 宿主节点 `ground_policy_rl` 通过 ROS 参数 `tracker_algorithm` 加载实现，并在 `/agc/ground/recovery_status` 中上报 `tracker_algorithm`。输入新鲜度、任务授权门、路径质量门与领航绑定（[ADR-0013](0013-ground-planning-path-contract.md#top)）、寿命限速、非有限数与幅值裁剪守卫（`guard_tracker_output`）以及卡死恢复 FSM（[ADR-0054](0054-ground-stuck-recovery-and-bounded-stop.md#top)）固定留在宿主层，不随跟踪器切换而弱化。
+- 算法目录统一由 `src/agc_task/config/ground_algorithms.yaml` 维护，同步支持 `host_plugin`（宿主按名加载）与 `standalone_node`（跨语言/异构独立节点互斥替换，保证 `/agc/ground/cmd_vel_raw` 单发布者）。未知算法名在 launch 与节点启动期显式拒绝。
+
 验证方式：
 
 - `src/agc_rl/test/test_pursuit.py`（25 条；含进度窗口、`e_x` 符号、前视点取剖面、末端压零）：剖面的限速/传播方向、误差符号、前馈在误差为零时的纯净性、`sinc(0)=1`、不倒车、上限夹取。
@@ -104,7 +110,7 @@ v = clamp(v_ref·cos(e_θ) + k_x·e_x, 0, v_max)
 
 ## 代码位置
 
-- 律与剖面：`src/agc_rl/agc_rl/pursuit.py`（`speed_profile` / `reference` / `tracking_command`）
-- 接线：`src/agc_rl/agc_rl/inference_node.py`（`_path_reference` 返回跟踪参考、`_tick` 走 `tracking_command`）
-- 参数：`src/agc_rl/config/rl.yaml`（`tracking.*`，复用 `control.k_heading` / `control.k_lateral`）
-- 测试：`src/agc_rl/test/test_pursuit.py`、`scripts/checks/check_pursuit_closed_loop.py`
+- 律与接口：`src/agc_rl/agc_rl/pursuit.py`、`src/agc_rl/agc_rl/trackers/`（`base.py` / `samson.py` / `__init__.py`）
+- 接线与登记：`src/agc_rl/agc_rl/inference_node.py`、`src/agc_rl/launch/rl_inference.launch.py`、`src/agc_task/config/ground_algorithms.yaml`
+- 参数：`src/agc_rl/config/rl.yaml`（`tracker_algorithm` 与 `tracking.*`，复用 `control.k_heading` / `control.k_lateral`）
+- 测试：`src/agc_rl/test/test_pursuit.py`、`src/agc_rl/test/test_trackers.py`、`scripts/checks/check_pursuit_closed_loop.py`
