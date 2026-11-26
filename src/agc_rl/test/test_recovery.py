@@ -198,6 +198,25 @@ def test_safety_stop_is_classified_and_never_starts_alignment():
     assert d.state == rc.FAILED_STOP and d.classification == rc.CLS_BUDGET_EXHAUSTED
 
 
+@pytest.mark.parametrize('safety_state', ['STOP_COLLISION', 'PASS', None])
+def test_observe_recovery_ignores_safety_state_through_bounded_alignment(safety_state):
+    p = _params(window_s=1.0, replan_wait_s=0.5, align_enabled=True)
+    fsm = rc.RecoveryFsm(p, safety_enforce=False)
+
+    def step(now, yaw=0.0):
+        return fsm.step(_inp(now, yaw=yaw, heading_err=1.0, body_speed_mps=0.0,
+                             safety_state=safety_state))
+
+    for i in range(6):
+        d = step(i * 0.2)
+        assert not d.safety_stop
+    assert d.state == rc.SUSPECTED and d.classification == rc.CLS_NO_PROGRESS
+    assert step(1.4).action == rc.ACTION_REPLAN
+    assert step(1.95).state == rc.RECOVER_ALIGN
+    assert step(2.0).action == rc.ACTION_ALIGN
+    assert step(2.1, yaw=0.65).state == rc.VERIFY
+
+
 # --------------------------------------------------------------- 跟踪失配
 def test_yaw_oscillation_with_large_heading_error_is_tracking_mismatch():
     fsm = rc.RecoveryFsm(_params(window_s=1.0))
@@ -234,7 +253,8 @@ def test_align_waits_for_speed_decay_then_rotates_and_is_bounded():
     assert d.state == rc.VERIFY and d.action == rc.ACTION_TRACK
 
 
-def test_align_rejected_by_safety_ends_attempt_immediately():
+@pytest.mark.parametrize('safety_state', ['STOP_COLLISION', None])
+def test_align_rejected_by_safety_ends_attempt_immediately(safety_state):
     p = _params(window_s=1.0, replan_wait_s=0.5, align_enabled=True)
     fsm = rc.RecoveryFsm(p)
     _feed(fsm, 6)
@@ -242,7 +262,7 @@ def test_align_rejected_by_safety_ends_attempt_immediately():
     d = fsm.step(_inp(1.95, heading_err=1.0))
     assert d.state == rc.RECOVER_ALIGN
     d = fsm.step(_inp(2.0, heading_err=1.0, body_speed_mps=0.0,
-                      safety_state='STOP_COLLISION'))
+                      safety_state=safety_state))
     assert d.state == rc.FAILED_STOP and d.classification == rc.CLS_SAFETY_STOP
     assert d.action == rc.ACTION_STOP
 
