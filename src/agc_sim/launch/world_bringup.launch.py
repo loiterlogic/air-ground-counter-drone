@@ -458,7 +458,7 @@ def generate_launch_description():
     #
     # ADR-0038：**事务式创建**替代 `TimerAction(period=15.0)` 盲等。
     # 原实现无论 Gazebo 是否就绪都固定等 15 s：就绪快则白等，就绪慢则 spawn 失败且无人重试。
-    # 现在由 `scene_spawn_gate` 做「create 服务可用 → 世界时钟推进 → 逐个创建 → 校验存在」，
+    # `scene_spawn_gate` 核对 create、时钟与初始场景，再逐个创建并校验实体。
     # 失败有界重试并**非零退出**；成功后发布 `/agc/sim/entities_ready`（latched），
     # 供上层（PX4 / 复位 / 感知）作为**真实就绪信号**依赖。
     def _spawn_actions(context, *args, **kwargs):

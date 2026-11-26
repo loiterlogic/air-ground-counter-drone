@@ -118,7 +118,11 @@
       </visual>
       <visual name="top_plate_visual">
         <geometry><mesh><uri>model://agc_car/meshes/top_plate.stl</uri></mesh></geometry>
-        <material><ambient>0.85 0.7 0.1 1</ambient><diffuse>0.9 0.75 0.15 1</diffuse></material>
+        <material>
+          <ambient>1.0 0.70 0.04 1</ambient>
+          <diffuse>1.0 0.78 0.08 1</diffuse>
+          <emissive>0.40 0.25 0.03 1</emissive>
+        </material>
       </visual>
       <visual name="front_bumper_visual">
         <pose>0.47 0 0.091 0 0 0</pose>
@@ -196,39 +200,13 @@
          * 重标定义务：载荷**物理启用（加 collision）后**， [硬约束 hc-2](../../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hc-2) / [硬约束 hc-6](../../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hc-6) 与本外伸/碰撞口径**必须重新标定**，不借旧标定维持。
          **不改**载荷的任何物理/惯性/几何参数。 -->
 
-    <!-- ===== GUI 辨识高亮球 =====
-         **纯视觉**：独立 link + fixed joint（与 `target_uav` 的
-         `target_highlight` 同口径），**无 collision** → 不参与接触 / 测距 / 物理求解，
-         不改任何既有 link 的 inertial / collision / visual / sensor / plugin。
-
-         为什么需要：50 m 正俯视下 1.0 m 的车只有约 14 px，深灰车体压在灰地面上人眼难辨。
-         1.2 m 高亮球把它抬到约 17 px 且高对比。
-
-         **几何放置（不可随意改）**：`gpu_lidar` 对 **visual** 求交，且本机激光是 **3D**
-         （16 束、垂直 ±15°、range 20 m）——上行光束在水平距离 d 处的高度是
-         `0.48 + d·tan(15°)`，20 m 处已到 **5.84 m**，故"球底高于 0.48 扫描面"并不够。
-         实测结论：球心 **0.95** 时假回波**全部落在 `scan_self_filter` 矩形内**
-         （`|x|≤0.6037, |y|≤0.38545`）→ **安全层无感**，下界由自滤矩形兜底。
-         该值与 `agc_x500` 的 `own_highlight`（球心 0.95）一致，两者俯视观感相同。
-
-         **重标定义务**：若改动球半径（当前 0.6）或球心高度（当前 0.95），或改
-         `scan_self_filter` 矩形口径 / 激光垂直 FOV / range，则本条与相关断言必须重新标定。 -->
+    <!-- 保留原高亮支架的惯量与固定连接，展示改动独立于车体动力学。 -->
     <link name="car/highlight">
       <pose>0 0 0.95 0 0 0</pose>
       <inertial>
         <mass>0.000001</mass>
         <inertia><ixx>1e-9</ixx><ixy>0</ixy><ixz>0</ixz><iyy>1e-9</iyy><iyz>0</iyz><izz>1e-9</izz></inertia>
       </inertial>
-      <visual name="car_highlight_visual">
-        <cast_shadows>false</cast_shadows>
-        <transparency>0.45</transparency>
-        <geometry><sphere><radius>0.6</radius></sphere></geometry>
-        <material>
-          <ambient>0.05 0.85 0.95 1</ambient>
-          <diffuse>0.10 0.90 1.00 1</diffuse>
-          <emissive>0.02 0.40 0.50 1</emissive>
-        </material>
-      </visual>
     </link>
 
     <!-- 关节：后两轮驱动（DiffDrive），前两轮自由从动。关节系与子 link 系重合（不写 joint pose）。
@@ -257,12 +235,10 @@
       <parent>car/base_link</parent>
       <child>car/lidar_link</child>
     </joint>
-    <!-- GUI 辨识高亮球（纯视觉，无 collision；球心 z=0.95 使球顶 1.55 低于网面 1.60，避免被网遮挡） -->
     <joint name="highlight_joint" type="fixed">
       <parent>car/base_link</parent>
       <child>car/highlight</child>
     </joint>
-
     <!-- 差速驱动（真实物理；后两轮驱动，Husky 尺度参数，ADR-0010 / ADR-0021） -->
     <plugin filename="gz-sim-diff-drive-system" name="gz::sim::systems::DiffDrive">
       <left_joint>left_wheel_joint</left_joint>

@@ -115,7 +115,7 @@ ROLE_DIRS = {
         'test_full_chain_seed_protocol.py',
         'test_gui_render_backend.py',
         'test_gui_renderer_evidence.py',
-        'test_target_visual_highlight.py',
+        'test_gazebo_vehicle_visuals.py',
         'test_grid_geometry.py',
         'test_guard_bypasses.py',
         'test_ground_margin_consistency.py',
