@@ -13,9 +13,10 @@
 | 3 | 指标通过核验后，交 dsh 做 σ 预实验。使用同场景、同 seed 和共同外生随机流配对，报告 `RMSE(非协同) − RMSE(协同)` 的样本标准差。 | `experiments/` 下有逐对原始数据、有效配对数、失败及基础设施异常、代码和配置身份、σ 与依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (g) 得出的 N。记录所用 α、目标功效、独立规划效应及其高于 0.02 m 的余量。若规划效应尚未定，报告各候选余量对应的 N，待锁定一个余量后再登记 N。 |
 | 4 | 预注册提交后交 dsh 执行确证。锁定两臂配置、场景、主指标、阈值、N、统计方法和与预实验隔离的种子集。 | 预注册提交早于确证 run。按 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (f) 报告差值、95% CI 和 `supported`、`falsified` 或 `inconclusive`。`inconclusive` 附决断所需 N；同时报告次指标、失败、基础设施异常和证据路径。 |
 
-## 依赖与当前阻塞
+## 基线与对照方案
 
-- **执行已暂停。** [ADR-0020 的跟踪常开要求](../adr/0020-package-boundaries-and-runtime-topology.md#hc-10) 与现有 P1 `noncoop` 入口直接冲突。[launch 覆盖](../../src/agc_task/launch/main.launch.py) 将控制器的 `tracking_ref_topic` 改到无人发布的话题，[轨迹控制器](../../src/agc_air/src/trajectory_tracker.cpp) 在未获跟踪参考时选择 `base`。把该臂用于主任务场景还会触及 [主任务参考来源约束](../adr/0020-package-boundaries-and-runtime-topology.md#hc-1)。
-- [记录器](../../src/agc_task/src/run_logger.cpp) 两臂仍订阅原来的 `/agc/air/tracking_ref`，因此非协同臂即使产生 RMSE，数值也是相对控制器未执行参考的偏差。启动配对前，须裁定保留两臂跟踪常开时具体切换的协同信息，并确认指标对两臂表达同一物理量。
+- 收口基线为 `3f22a69`。在提交前的同一工作树完成 9 包 Release 构建、10 组冒烟、ADR 索引核查及全包测试。colcon 汇总 15,810 项，0 错误、0 失败、4,928 跳过。
+- 采用[地面抵近侧提示对照](../adr/0022-research-propositions-and-decision-rule.md#ground-approach-cue)。实际配置只切换空中跟随器能否读取地面车里程计。两臂跟踪常开，使用 `track` 偏航、同一个跟踪参考话题和同一个记录器口径。两臂都在安全层修正之前计算 RMSE。[主指标定义](../adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv)
+- 配对检查用现成 `irregular_track`（`yard`、不规则运动）。`episode_runner.py` 选 `--backend full --research-arm coop|noncoop --obs-horizon-s 60`。同一对复用同一场景、种子、配置和模式，保持相同目标观测与终态。先核对参数快照只差提示开关，并在运行证据中确认 `tracking`、`hold`、提示实际影响过参考和观测窗完整，再进入 σ 预实验。
 - [单臂限幅证据](../../experiments/air-tracking-metrics/README.md) 用于设计第二步诊断。现行 MME 为 0.02 m，任何口径调整依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (e)、(h) 管理。
 - 每个实验阶段按 [交接流程](../adr/0059-codex-dsh-handoff.md#flow) 给出基线、固定条件、验收和证据要求，由 dsh 决定具体采样、运行和重试。定量批跑依赖相同配置的 GUI 与 headless 等价证据，产物依 [实验产物规范](../conventions/实验产物规范.md#top) 归档，确证前完成预注册。

@@ -9,6 +9,7 @@
 
 #include <rclcpp/executors/single_threaded_executor.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <optional>
 #include <rclcpp/qos.hpp>
 
 #include <agc_msgs/msg/target_track_array.hpp>
@@ -48,6 +49,8 @@ protected:
     rate_hz_ = declare_param_idempotent<double>("rate_hz", 20.0);
     ref_max_age_s_ = declare_param_idempotent<double>("ref_max_age_s", 0.5);
     confidence_min_ = declare_param_idempotent<double>("confidence_min", 0.5);
+    const bool ground_cue_enabled = declare_param_idempotent<bool>(
+      "ground_approach_cue_enabled", false);
 
     follower_ = agc_air::createAirFollower(follower_algorithm_);
     const std::string cfg_err = follower_->validateConfig(followerConfig());
@@ -84,6 +87,23 @@ protected:
         have_target_ = true;
       });
 
+    if (ground_cue_enabled) {
+      ground_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+        "/agc/ground/odom", rclcpp::QoS(1).reliable(),
+        [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+          const auto & p = m->pose.pose.position;
+          const auto & stamp = m->header.stamp;
+          if (m->header.frame_id != world_frame_ || !std::isfinite(p.x) || !std::isfinite(p.y) ||
+            stamp.sec < 0 || (stamp.sec == 0 && stamp.nanosec == 0))
+          {
+            ground_position_.reset();
+            return;
+          }
+          ground_position_ = agc_air::Vector3(p.x, p.y, 0.0);
+          ground_stamp_ = rclcpp::Time(stamp, RCL_ROS_TIME);
+        });
+    }
+
     ref_pub_ = create_publisher<trajectory_msgs::msg::MultiDOFJointTrajectory>(
       out_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
 
@@ -95,6 +115,7 @@ protected:
   CallbackReturn on_activate_impl() override
   {
     ref_pub_->on_activate();
+    ground_position_.reset();
     frozen_ = false;
     if (follower_) {follower_->reset();}
     last_ref_ = agc_control::Reference();
@@ -118,6 +139,8 @@ protected:
     timer_.reset();
     odom_sub_.reset();
     target_sub_.reset();
+    ground_odom_sub_.reset();
+    ground_position_.reset();
     ref_pub_.reset();
     return CallbackReturn::SUCCESS;
   }
@@ -161,6 +184,10 @@ private:
     inp.target_pos = target_pos_;
     inp.target_vel = target_vel_;
     inp.config = followerConfig();
+    if (ground_position_) {
+      const double ground_age = (now() - ground_stamp_).seconds();
+      if (ground_age >= 0.0 && ground_age < 0.5) {inp.ground_position = ground_position_;}
+    }
     agc_control::Reference ref = follower_->compute(inp);
     // 宿主硬守卫：非有限参考退回安全悬停（零前馈），防坏插件注入 NaN/Inf。
     if (!ref.pos.allFinite() || !ref.vel.allFinite() || !ref.acc.allFinite()) {
@@ -187,6 +214,9 @@ private:
 
   std::string follower_algorithm_;
   std::string world_frame_, odom_topic_, target_topic_, out_topic_;
+  std::optional<agc_air::Vector3> ground_position_;
+  rclcpp::Time ground_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ground_odom_sub_;
   double safe_min_{8.0}, safe_max_{15.0}, height_m_{2.5}, hysteresis_m_{1.0};
   double max_step_m_{0.1}, rate_hz_{20.0}, ref_max_age_s_{0.5}, confidence_min_{0.5};
   agc_air::IAirFollower::Ptr follower_;
