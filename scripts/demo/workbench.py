@@ -18,7 +18,7 @@ import yaml
 from markdown_it import MarkdownIt
 
 import common
-from main import world_map_catalog
+from main import ground_algorithm_catalog, world_map_catalog
 import status_map
 from workbench_status import ALGORITHMS, STATUS_ENV
 
@@ -42,8 +42,9 @@ ENTITIES = {
     'target': '仅目标',
     'air': '己方无人机和目标',
 }
-PLANNERS = {'hybrid_astar': 'Hybrid A*'}
-TRAJECTORY_TRACKERS = {'onboard': '车载轨迹跟踪'}
+_ALGO_CATALOG = ground_algorithm_catalog()
+PLANNERS = dict(_ALGO_CATALOG['planners'])
+TRAJECTORY_TRACKERS = dict(_ALGO_CATALOG['trajectory_trackers'])
 # 安全层**执行开关**（ADR-0045 (k)）：不是"启用/停用安全层"——判定恒开、执行可关。
 # 关闭时诊断与碰撞风险照常上报，只有命令不被改写，供评估路径规划算法本身。
 SAFETY_MODES = {

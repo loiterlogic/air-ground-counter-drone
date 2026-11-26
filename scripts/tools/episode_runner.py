@@ -596,7 +596,8 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
                 research_arm='', log_tag='', obs_horizon_s=0.0, goal_follow_target='',
                 own_px4_delay_s=None, px4_warmup=None, target_px4_delay_s=None,
                 worker_id=None, start_timeout_s=20.0, px4_run_root=None,
-                gui_render_backend='auto', px4_sim_model='', world_map='', target_motion=''):
+                gui_render_backend='auto', px4_sim_model='', world_map='', target_motion='',
+                planner='', trajectory_tracker='', air_follower='', air_controller=''):
     if target_motion:
         declared = registry[scene]
         registry = dict(registry)
@@ -626,6 +627,14 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         launch_args.append('world_map:=%s' % world_map)
     if target_motion:
         launch_args.append('target_motion:=%s' % target_motion)
+    if planner:
+        launch_args.append('planner:=%s' % planner)
+    if trajectory_tracker:
+        launch_args.append('trajectory_tracker:=%s' % trajectory_tracker)
+    if air_follower:
+        launch_args.append('air_follower:=%s' % air_follower)
+    if air_controller:
+        launch_args.append('air_controller:=%s' % air_controller)
     # （P1）：观测来源覆盖（仅显式给出时透传，保持既有 调用不变）
     if target_source:
         launch_args.append('target_source:=%s' % target_source)
@@ -874,6 +883,10 @@ def main():
     ap.add_argument('--all', action='store_true', help='跑登记表全部配置')
     ap.add_argument('--world-map', default='', help='覆盖场景默认地图')
     ap.add_argument('--target-motion', default='', help='使用指定目标运动规则')
+    ap.add_argument('--planner', default='', help='地面路径规划算法（见 ground_algorithms.yaml）')
+    ap.add_argument('--trajectory-tracker', default='', help='地面轨迹跟踪算法（见 ground_algorithms.yaml）')
+    ap.add_argument('--air-follower', default='', help='空中目标跟随算法（见 air_algorithms.yaml）')
+    ap.add_argument('--air-controller', default='', help='空中位置环控制器算法（见 air_algorithms.yaml）')
     ap.add_argument('--seeds', default='0', help='逗号分隔 seed')
     ap.add_argument('--mode', default='headless', choices=['headless', 'gui'])
     ap.add_argument('--gui-render-backend', default='auto',
@@ -977,7 +990,11 @@ def main():
                             target_px4_delay_s=args.target_px4_delay_s,
                             gui_render_backend=args.gui_render_backend,
                             px4_sim_model=args.px4_sim_model, world_map=args.world_map,
-                            target_motion=args.target_motion)
+                            target_motion=args.target_motion,
+                            planner=args.planner,
+                            trajectory_tracker=args.trajectory_tracker,
+                            air_follower=args.air_follower,
+                            air_controller=args.air_controller)
             print('  terminal=%s reason=%s expected_match=%s pass=%s integrity=%s outcome_class=%s shield=%s reset=%s'
                   % (r.get('terminal_state'), r.get('reason_code'), r.get('expected_match'),
                      r.get('pass'), r.get('layer_integrity'), r.get('outcome_class'),

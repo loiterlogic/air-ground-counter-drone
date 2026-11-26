@@ -170,6 +170,18 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
     # 空中侧两键改用地图声明值 + air.yaml 基线做判据，见 `_flight_altitude_assertions`）。
     # 放在 `if air_merged is not None` **之外**是刻意的：地图高度配置是否自洽与后端无关。
     res.update(_flight_altitude_assertions(merged, info, air_merged, geometry))
+    runtime = info.get('runtime') or {}
+    if entities == 'all' and runtime.get('planner') is not None:
+        res['ground_algorithms_effective_resolved'] = bool(
+            runtime.get('planner_algorithm') and runtime.get('tracker_algorithm')
+            and runtime.get('planner_mode') in ('host_plugin', 'standalone_node', 'baseline')
+            and runtime.get('tracker_mode') in ('host_plugin', 'standalone_node', 'baseline'))
+    if air_merged is not None and runtime.get('air_follower') is not None:
+        res['air_algorithms_effective_matches_declared'] = (
+            (air_merged.get('standoff_follower') or {}).get('follower_algorithm')
+            == runtime.get('air_follower_algorithm')
+            and (air_merged.get('trajectory_tracker') or {}).get('controller_plugin')
+            == runtime.get('air_controller_plugin'))
     bad = [k for k, v in res.items() if not v]
     if bad:
         raise RuntimeError(

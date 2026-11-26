@@ -1,0 +1,24 @@
+# 地面主导航算法登记表（ADR-0048 / ADR-0056 / ADR-0062）。
+# Launch、CLI、工作台、manifest 与核查共用本表；新增算法须写明模式与退役规则。
+
+defaults:
+  planner: hybrid_astar
+  trajectory_tracker: onboard
+
+planners:
+  hybrid_astar:
+    label: "Hybrid A*（SE(2)）"
+    mode: host_plugin
+    algorithm_id: hybrid_astar_se2
+    command_sources: [rl]
+    status: active
+    retirement_rule: "默认主规划器；被新主规划器取代并完成整链验收后清退"
+
+trajectory_trackers:
+  onboard:
+    label: "Samson 前馈与反馈"
+    mode: host_plugin
+    algorithm_id: samson
+    command_sources: [rl]
+    status: active
+    retirement_rule: "默认主跟踪器；被新主跟踪器取代并完成整链验收后清退"

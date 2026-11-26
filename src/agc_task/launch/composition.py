@@ -38,6 +38,16 @@ _HERE = os.path.dirname(os.path.realpath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from scene_algorithms import (                                           # noqa: E402,F401
+    AIR_ALGORITHMS_FILE,
+    GROUND_ALGORITHMS_FILE,
+    air_algorithm_catalog,
+    ground_algorithm_catalog,
+    load_air_algorithms,
+    load_ground_algorithms,
+    resolve_air_algorithms,
+    resolve_ground_algorithms,
+)
 from scene_common import new_run_token                                    # noqa: E402,F401
 from scene_geometry import (                                              # noqa: E402,F401
     DEFAULT_WORLD_MAP,
@@ -114,7 +124,10 @@ from scene_px4 import (                                                   # noqa
 __all__ = [
     # 常量
     'LAUNCH', 'GEOMETRY_FILE', 'DEFAULT_WORLD_MAP', 'SPAWN_LAYOUT_FILE',
-    'BACKENDS',
+    'GROUND_ALGORITHMS_FILE', 'AIR_ALGORITHMS_FILE', 'BACKENDS',
+    # 算法登记
+    'load_ground_algorithms', 'ground_algorithm_catalog', 'resolve_ground_algorithms',
+    'load_air_algorithms', 'air_algorithm_catalog', 'resolve_air_algorithms',
     # 工具
     'new_run_token',
     # 几何

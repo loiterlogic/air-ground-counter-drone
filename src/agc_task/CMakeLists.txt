@@ -59,6 +59,7 @@ install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(scene_config_invariants "test/test_scene_config_invariants.py")
+  ament_add_pytest_test(ground_algorithms "test/test_ground_algorithms.py")
   find_package(ament_cmake_gtest REQUIRED)
   # P0 / T2：summary.json epoch 秒精度回归（17 位有效数字，防退化为科学计数法）
   ament_add_gtest(test_epoch_seconds test/test_epoch_seconds.cpp)

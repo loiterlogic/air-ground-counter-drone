@@ -59,6 +59,28 @@ def _world_maps():
     return world_map_catalog()[0]
 
 
+def ground_algorithm_catalog():
+    """从地面算法单一登记表读取已登记的规划器与轨迹跟踪器。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    path = os.path.join(root, 'src', 'agc_task', 'launch', 'scene_algorithms.py')
+    spec = importlib.util.spec_from_file_location('_ground_algorithms_registry', path)
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    return registry.ground_algorithm_catalog()
+
+
+def air_algorithm_catalog():
+    """从空中算法单一登记表读取已登记的跟随与控制器算法。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    path = os.path.join(root, 'src', 'agc_task', 'launch', 'scene_algorithms.py')
+    spec = importlib.util.spec_from_file_location('_air_algorithms_registry', path)
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    return registry.air_algorithm_catalog()
+
+
 # --------------------------------------------------------------------------------------
 # preflight（start 前的阻断性检查）
 # --------------------------------------------------------------------------------------
@@ -139,6 +161,8 @@ def cmd_start(args):
     motion = (getattr(args, 'target_motion', '') or '').strip()
     planner = (getattr(args, 'planner', '') or '').strip()
     tracker = (getattr(args, 'trajectory_tracker', '') or '').strip()
+    air_follower = (getattr(args, 'air_follower', '') or '').strip()
+    air_controller = (getattr(args, 'air_controller', '') or '').strip()
     # 安全层执行开关（ADR-0045 (k)）：'' 缺省 = 不传（沿用 yaml 的 true），保持既有命令行不变。
     try:
         safety_enforce = parse_safety_enforce(getattr(args, 'safety_enforce', ''))
@@ -148,8 +172,26 @@ def cmd_start(args):
         return common.fail('未知实体组合：%s' % entities, ['可用：target | air | all'])
     if motion and motion not in ('static', 'linear', 'maneuver', 'epicycle', 'irregular'):
         return common.fail('未知目标运动规则：%s' % motion)
-    if planner not in ('', 'hybrid_astar') or tracker not in ('', 'onboard'):
-        return common.fail('未知地面导航算法', ['可用：hybrid_astar | onboard'])
+    algo_catalog = ground_algorithm_catalog()
+    if planner and planner not in algo_catalog['planners']:
+        return common.fail(
+            '未知地面路径规划算法：%s' % planner,
+            ['可用：%s' % ' | '.join(algo_catalog['planners'])])
+    if tracker and tracker not in algo_catalog['trajectory_trackers']:
+        return common.fail(
+            '未知地面轨迹跟踪算法：%s' % tracker,
+            ['可用：%s' % ' | '.join(algo_catalog['trajectory_trackers'])])
+    air_catalog = air_algorithm_catalog()
+    if air_follower and air_follower not in air_catalog['air_followers']:
+        return common.fail(
+            '未知空中跟随算法：%s' % air_follower,
+            ['可用：%s' % ' | '.join(air_catalog['air_followers'])])
+    if air_controller and air_controller not in air_catalog['air_controllers']:
+        return common.fail(
+            '未知空中控制器算法：%s' % air_controller,
+            ['可用：%s' % ' | '.join(air_catalog['air_controllers'])])
+    if (air_follower or air_controller) and (backend == 'lightweight' or entities == 'target'):
+        return common.fail('空中算法参数需要 full 后端且启用己方无人机')
     if backend == 'lightweight' and (entities != 'all' or motion):
         return common.fail('实体子集与显式目标运动需要 full 后端')
     # GUI 渲染后端（ADR-0021(d)）：空 → auto。取值校验交给 gui_render_backend 模块的
@@ -169,6 +211,8 @@ def cmd_start(args):
         'target_motion': motion,
         'planner': planner,
         'trajectory_tracker': tracker,
+        'air_follower': air_follower,
+        'air_controller': air_controller,
         'safety_enforce': safety_enforce,
         'duration': (args.duration or '').strip() or None,
         'gui_render_backend': gui_render_backend,
@@ -270,6 +314,8 @@ def main(argv=None):
     p.add_argument('--target-motion', default='')
     p.add_argument('--planner', default='')
     p.add_argument('--trajectory-tracker', default='')
+    p.add_argument('--air-follower', default='')
+    p.add_argument('--air-controller', default='')
     p.add_argument('--safety-enforce', default='',
                    help='安全层执行开关：on/off（off = 只判定不执行，评估臂，不可部署）')
     p.add_argument('--gui-render-backend', default='')

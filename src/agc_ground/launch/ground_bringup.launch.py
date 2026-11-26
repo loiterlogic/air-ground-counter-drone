@@ -137,26 +137,55 @@ def _nodes(context, *args, **kwargs):
         ))
         managed.append('ground_baseline')
     else:
-        # 命令源 = agc_rl 推理节点（include agc_rl 的 launch）。
-        # （ADR-0004）：RL 主控**不消费** costmap → **不**起闲置的独立 `nav2_costmap_2d` 进程；
-        # 分层 costmap 仅由离线基线（`command_source=baseline`）自持（见上分支）。
-        #
-        # （ADR-0048）：`rl` 拓扑起地面全局路径规划器 Hybrid A* on SE(2)。
-        # * 它**只发路径、不发速度** → 不产生第二 `cmd_vel_raw` 生产者；
-        # * 不进 `command_source` 互斥域（路径是数据，不是命令）；
-        # * 不接 Navfn / planner_server、不起 costmap；唯一障碍输入是 `/agc/map`。
-        # * **不提供 launch 级开关**：是否消费路径只由节点本地 `path.enabled` 决定
-        # （显式对照模式）；本文件**不为它新增任何 launch 参数**，也不新增契约全局入口。
-        # 顺序上先起规划器（发布方），再 include RL（订阅方），避免启动瞬间无发布者。
-        actions.append(Node(
-            package='agc_ground', executable='hybrid_astar_se2_planner',
-            name='hybrid_astar_se2_planner', parameters=common, output='screen',
-        ))
-        actions.append(IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                os.path.join(rl_share, 'launch', 'rl_inference.launch.py')),
-            launch_arguments={'use_sim_time': use_sim_time}.items(),
-        ))
+        # 地面全局路径规划与轨迹跟踪（ADR-0048 / ADR-0056）：
+        # 支持宿主插件按参数切换，以及独立节点互斥替换，确保各自话题严格单发布者。
+        planner_algorithm = LaunchConfiguration('planner_algorithm').perform(context).strip()
+        planner_pkg = LaunchConfiguration('planner_node_pkg').perform(context).strip()
+        planner_exe = LaunchConfiguration('planner_node_exe').perform(context).strip()
+        planner_extra = LaunchConfiguration('planner_params_file').perform(context).strip()
+        tracker_algorithm = LaunchConfiguration('tracker_algorithm').perform(context).strip()
+        tracker_pkg = LaunchConfiguration('tracker_node_pkg').perform(context).strip()
+        tracker_exe = LaunchConfiguration('tracker_node_exe').perform(context).strip()
+        tracker_extra = LaunchConfiguration('tracker_params_file').perform(context).strip()
+
+        if bool(planner_pkg) != bool(planner_exe):
+            raise RuntimeError('planner_node_pkg 与 planner_node_exe 必须同时指定或同时留空')
+        if bool(tracker_pkg) != bool(tracker_exe):
+            raise RuntimeError('tracker_node_pkg 与 tracker_node_exe 必须同时指定或同时留空')
+
+        if planner_pkg:
+            p_params = ([planner_extra] if planner_extra else []) + [{'use_sim_time': use_sim_time}]
+            actions.append(Node(
+                package=planner_pkg, executable=planner_exe,
+                name=planner_exe, parameters=p_params, output='screen',
+            ))
+        else:
+            p_params = list(common)
+            if planner_extra:
+                p_params.append(planner_extra)
+            if planner_algorithm:
+                p_params.append({'planner_algorithm': planner_algorithm})
+            actions.append(Node(
+                package='agc_ground', executable='hybrid_astar_se2_planner',
+                name='hybrid_astar_se2_planner', parameters=p_params, output='screen',
+            ))
+
+        if tracker_pkg:
+            t_params = ([tracker_extra] if tracker_extra else []) + [{'use_sim_time': use_sim_time}]
+            actions.append(Node(
+                package=tracker_pkg, executable=tracker_exe,
+                name=tracker_exe, parameters=t_params, output='screen',
+            ))
+        else:
+            actions.append(IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    os.path.join(rl_share, 'launch', 'rl_inference.launch.py')),
+                launch_arguments={
+                    'use_sim_time': use_sim_time,
+                    'tracker_algorithm': tracker_algorithm or 'samson',
+                    'tracker_params_file': tracker_extra,
+                }.items(),
+            ))
 
     # lifecycle 编排：复用 Nav2 lifecycle_manager 统一 configure→activate（ADR-0038）
     if managed:
@@ -186,5 +215,29 @@ def generate_launch_description():
             description='安全层执行开关：true=正常链路中断；'
                         'false=只判定不执行（诊断照发、/agc/ground/cmd_vel 透传原值），'
                         '供算法评估，不可部署'),
+        DeclareLaunchArgument(
+            'planner_algorithm', default_value='hybrid_astar_se2',
+            description='地面规划宿主算法标识（ADR-0048）'),
+        DeclareLaunchArgument(
+            'planner_node_pkg', default_value='',
+            description='独立规划节点包名（非空时互斥替换宿主节点）'),
+        DeclareLaunchArgument(
+            'planner_node_exe', default_value='',
+            description='独立规划节点可执行名（与 planner_node_pkg 成对）'),
+        DeclareLaunchArgument(
+            'planner_params_file', default_value='',
+            description='规划器额外参数文件路径（可选）'),
+        DeclareLaunchArgument(
+            'tracker_algorithm', default_value='samson',
+            description='地面跟踪宿主算法标识（ADR-0056）'),
+        DeclareLaunchArgument(
+            'tracker_node_pkg', default_value='',
+            description='独立跟踪节点包名（非空时互斥替换宿主节点）'),
+        DeclareLaunchArgument(
+            'tracker_node_exe', default_value='',
+            description='独立跟踪节点可执行名（与 tracker_node_pkg 成对）'),
+        DeclareLaunchArgument(
+            'tracker_params_file', default_value='',
+            description='跟踪器额外参数文件路径（可选）'),
         OpaqueFunction(function=_nodes),
     ])
