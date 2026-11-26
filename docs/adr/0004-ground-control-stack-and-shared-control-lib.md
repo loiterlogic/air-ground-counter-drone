@@ -79,11 +79,11 @@ magnitude = min_offset + ratio*(max_offset - min_offset)
 
 ## 代码位置
 
-- 策略与动作映射：`src/agc_rl/agc_rl/interface.py`（`action_to_twist`）、`src/agc_rl/agc_rl/inference_node.py`、`src/agc_rl/agc_rl/path_consumer.py`
-- 配置：`src/agc_rl/config/rl.yaml`（`max_offset` / `min_offset` / `clearance_ref_m`）
+- 策略与动作映射：`src/agc_rl/agc_rl/policy.py`（`Policy` 按名注册表与加载器）、`src/agc_rl/agc_rl/interface.py`（`action_to_twist`）、`src/agc_rl/agc_rl/inference_node.py`、`src/agc_rl/agc_rl/path_consumer.py`
+- 配置：`src/agc_rl/config/rl.yaml`（`policy_algorithm` / `policy_file` / `max_offset` / `min_offset` / `clearance_ref_m`）、`src/agc_task/config/air_algorithms.yaml`（`air_controller` 启动参数登记）
 - 共享控制库：`src/agc_control/`（LQR + 轨迹生成器插件）
 - 安全层与唯一执行口：`src/agc_ground/config/ground.yaml`、`/agc/ground/cmd_vel` 中继
-- 单测：`src/agc_rl/test/test_interface.py`、`scripts/checks/check_action_direction_escape.py`
+- 单测：`src/agc_rl/test/test_interface.py`、`src/agc_rl/test/test_policy.py`、`scripts/checks/check_action_direction_escape.py`
 
 ## 参考
 

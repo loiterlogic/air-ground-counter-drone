@@ -1,0 +1,21 @@
+# P1 协同收益确证计划
+
+## 目标与范围
+
+先收口地面规划工作区，固定通过回归的代码基线，再验证 P1 两臂的测量可比性、估计配对差标准差 σ，最后按预注册完成确证。地面规划以现行单次 Hybrid A* 和已完成的等预算消融为交接依据。[地面规划裁定](../adr/0048-ground-hybrid-astar-se2-planner.md) · [等预算收口](../../experiments/ground-dual-channel-search/README.md#adaptation-completion)
+
+## 执行顺序与出口
+
+| 顺序 | 工作 | 出口判据 |
+|---|---|---|
+| 1 | 审查现有改动，按依赖拆为算法登记、跟踪器、实验结论及文档提交。联动的接口和调用方随同一提交。 | 提交前跑 `scripts/run/run_smoke.py`、`scripts/tools/adr_index.py --check` 和 `colcon build`、`colcon test`、`colcon test-result --all --verbose`。记录结果与基线 SHA，工作区在纳入本计划后干净。 |
+| 2 | 固定合规两臂和共同条件后，交 dsh 做少量完整配对，核对共同参考的语义、窗口覆盖、时间戳配对和限幅对差值的影响。 | 两臂均能在同一口径下得到有效 RMSE。报告逐对差值、样本数、配对时差、误差分位数，以及上限附近和远离上限的误差分布。有可观测的限幅信号时，按限幅状态分层并说明各层贡献。若现口径由限幅支配，先定新口径和版本，再用隔离种子重做验证。 |
+| 3 | 指标通过核验后，交 dsh 做 σ 预实验。使用同场景、同 seed 和共同外生随机流配对，报告 `RMSE(非协同) − RMSE(协同)` 的样本标准差。 | `experiments/` 下有逐对原始数据、有效配对数、失败及基础设施异常、代码和配置身份、σ 与依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (g) 得出的 N。记录所用 α、目标功效、独立规划效应及其高于 0.02 m 的余量。若规划效应尚未定，报告各候选余量对应的 N，待锁定一个余量后再登记 N。 |
+| 4 | 预注册提交后交 dsh 执行确证。锁定两臂配置、场景、主指标、阈值、N、统计方法和与预实验隔离的种子集。 | 预注册提交早于确证 run。按 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (f) 报告差值、95% CI 和 `supported`、`falsified` 或 `inconclusive`。`inconclusive` 附决断所需 N；同时报告次指标、失败、基础设施异常和证据路径。 |
+
+## 依赖与当前阻塞
+
+- **执行已暂停。** [ADR-0020 的跟踪常开要求](../adr/0020-package-boundaries-and-runtime-topology.md#hc-10) 与现有 P1 `noncoop` 入口直接冲突。[launch 覆盖](../../src/agc_task/launch/main.launch.py) 将控制器的 `tracking_ref_topic` 改到无人发布的话题，[轨迹控制器](../../src/agc_air/src/trajectory_tracker.cpp) 在未获跟踪参考时选择 `base`。把该臂用于主任务场景还会触及 [主任务参考来源约束](../adr/0020-package-boundaries-and-runtime-topology.md#hc-1)。
+- [记录器](../../src/agc_task/src/run_logger.cpp) 两臂仍订阅原来的 `/agc/air/tracking_ref`，因此非协同臂即使产生 RMSE，数值也是相对控制器未执行参考的偏差。启动配对前，须裁定保留两臂跟踪常开时具体切换的协同信息，并确认指标对两臂表达同一物理量。
+- [单臂限幅证据](../../experiments/air-tracking-metrics/README.md) 用于设计第二步诊断。现行 MME 为 0.02 m，任何口径调整依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (e)、(h) 管理。
+- 每个实验阶段按 [交接流程](../adr/0059-codex-dsh-handoff.md#flow) 给出基线、固定条件、验收和证据要求，由 dsh 决定具体采样、运行和重试。定量批跑依赖相同配置的 GUI 与 headless 等价证据，产物依 [实验产物规范](../conventions/实验产物规范.md#top) 归档，确证前完成预注册。
