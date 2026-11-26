@@ -54,7 +54,7 @@ accepted（2026-11-18）
 - **唯一发布者**：两实验臂由 `ground_bringup` 的 `command_source` 单一选择，同一时刻只有一路发布 `cmd_vel_raw`；恢复状态机是**该命令源的内部状态**，不是第二个命令者。
 - **非命令型诊断** `/agc/ground/recovery_status`：`std_msgs/String` JSON，transient_local + depth 1，发布者 = 当前命令源。字段：`enabled`、`arm`（`rl` / `baseline`）、`recovery_capable`、`state`、`classification`、`attempts`、`max_attempts`、`replan_requests`、`stalled_s`、`progress_m`、`progress_rad`、`event_elapsed_s`、`budget_left_s`、`latched`、`safety_state`、`events_total/recovered/failed`、`sim_s`。它**不承载**任何命令语义，RViz/录制只读它。
 - **非命令型请求** `/agc/ground/replan_request`：`std_msgs/String` JSON，volatile + depth 1，发布者 = 当前命令源，内容仅作诊断（`reason/state/classification/attempts/state_s`）。规划器消费一次 = 一次重规划触发（`replan_reason = "recovery_requested"`），**不锚定**；它不携带速度/方向，也不改变路径契约（[ADR-0013](0013-ground-planning-path-contract.md#top)）。请求在规划器 0.2 s 限流之后、普通判据之前生效，不抢占安全判定；跨 episode 作废。
-- **安全层不动**：`ground_safety_filter` 继续只裁剪；若恢复动作被它判阻挡/未知，按既有 STOP 处理且本次尝试结束。安全档位由命令源读 `safety_status` 做**归因**，超时按"未知"处理，不据此阻断判定。
+- **执行模式**：如果 `ground_safety_filter` 的判定阻挡恢复动作，按 STOP 处理且本次尝试结束。命令源使用新鲜的 `safety_status` 归因。在 [观察模式](0045-ground-safety-layer-self-owned.md#observe-mode)，命令源由同一个启动开关得知判定仅供记录，恢复依据自己的进展信号、输入有效性与预算运行。
 - **规划器可观测性**：`planner_status` 增加 `failed_attempts`（累计失败尝试，按 episode 清零）与 `replan_requests` / `last_replan_request`，保留既有 `consecutive_failures` / `failure` / `detail`。等待类失败（`start_evidence_missing`，见 [ADR-0057](0057-ground-replan-budget-and-lifetime.md#top) (a)）**不**计入 `consecutive_failures`：它是输入缺口而非规划失败，不该抬高恢复判据；`failed_attempts` 照计。状态另带 `retryable_failure` 与 `map_growth_free_delta`，使「为什么这么久没出路径」在回放里可归因。
 
 ### (d) 参数、灰度与两臂同源

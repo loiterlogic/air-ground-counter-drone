@@ -17,6 +17,7 @@
 
 - 收口基线为 `3f22a69`。在提交前的同一工作树完成 9 包 Release 构建、10 组冒烟、ADR 索引核查及全包测试。colcon 汇总 15,810 项，0 错误、0 失败、4,928 跳过。
 - 采用[地面抵近侧提示对照](../adr/0022-research-propositions-and-decision-rule.md#ground-approach-cue)。实际配置只切换空中跟随器能否读取地面车里程计。两臂跟踪常开，使用 `track` 偏航、同一个跟踪参考话题和同一个记录器口径。两臂都在安全层修正之前计算 RMSE。[主指标定义](../adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv)
-- 配对检查用现成 `irregular_track`（`yard`、不规则运动）。`episode_runner.py` 选 `--backend full --research-arm coop|noncoop --obs-horizon-s 60`。同一对复用同一场景、种子、配置和模式，保持相同目标观测与终态。先核对参数快照只差提示开关，并在运行证据中确认 `tracking`、`hold`、提示实际影响过参考和观测窗完整，再进入 σ 预实验。
+- 无静态障碍的 `irregular_track` 承担链路诊断。主实验改用 `--scenes custom --world-map yard --target-motion irregular --backend full --safety-enforce off --research-arm coop|noncoop --obs-horizon-s 60`。两臂地面安全层记录判定、透传命令，恢复逻辑按自身进展与预算运行，空中自避障保留。核对 `world_obstacles=static`、地面 `enforce=false`、空中 `shield_enforced=true` 与两臂唯一的提示开关差异。
+- 在带障碍条件下确认 `tracking`、`hold`、提示实际影响过参考、两臂观测窗完整及限幅贡献，再估计正式 σ。先用必要的 GUI 配对证据核验[模式等价](../adr/0021-gui-headless-equivalence.md#p1-mode-equivalence)，通过后用 `--mode headless` 执行批跑，确证种子与模式诊断及预实验隔离。
 - [单臂限幅证据](../../experiments/air-tracking-metrics/README.md) 用于设计第二步诊断。现行 MME 为 0.02 m，任何口径调整依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (e)、(h) 管理。
 - 每个实验阶段按 [交接流程](../adr/0059-codex-dsh-handoff.md#flow) 给出基线、固定条件、验收和证据要求，由 dsh 决定具体采样、运行和重试。定量批跑依赖相同配置的 GUI 与 headless 等价证据，产物依 [实验产物规范](../conventions/实验产物规范.md#top) 归档，确证前完成预注册。

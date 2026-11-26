@@ -40,17 +40,27 @@ def test_research_arms_share_tracking_and_only_switch_ground_cue(tmp_path, monke
 
     frames = {}
     for arm in ('coop', 'noncoop'):
-        config = main._full_params(resolve(arm), ROOT)
+        context = resolve(arm, scene='custom', world_map='yard', target_motion='irregular',
+                          safety_enforce='false')
+        assert not context['safety_enforce']
+        config = main._full_params(context, ROOT)
         frames[arm] = config['air_merged']
-        params = json.loads(Path(config['manifest_path']).read_text())['effective_params']
+        manifest = json.loads(Path(config['manifest_path']).read_text())
+        params = manifest['effective_params']
         assert params['research_arm'] == arm
         assert params['research_arm_protocol'] == 'ground_approach_cue'
         assert params['target_source'] == 'gt_adapter'
+        assert params['world_map'] == 'yard' and params['world_obstacles'] == 'static'
+        assert params['target_driver']['motion'] == 'irregular'
+        assert not manifest['runtime']['ground_safety_enforce']
+        assert manifest['runtime']['air_safety_enforce']
         tracker = frames[arm]['trajectory_tracker']
         assert tracker['tracking_ref_topic'] == '/agc/air/tracking_ref'
         assert tracker['observe_yaw_mode'] == 'track' and tracker['hold_before_tracking']
+        assert tracker['safety']['enabled']
         assert frames[arm]['standoff_follower'].pop('ground_approach_cue_enabled') == (arm == 'coop')
     assert frames['coop'] == frames['noncoop']
+    assert resolve('coop')['safety_enforce']
 
     with pytest.raises(RuntimeError, match='P1 研究臂要求'):
         resolve('coop', backend='lightweight')

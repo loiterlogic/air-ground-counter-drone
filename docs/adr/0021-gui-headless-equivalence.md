@@ -105,7 +105,14 @@ co-primary = **固定预算任务机会占比、任务成功率、超时率**；
 <a id="next"></a>
 ### (j) 现行出口状态（deferred）
 
-gate = **`not_evaluable_as_specified`**；headless 规模统计**未授权**；出口二未进入；本篇整体 **`deferred`**。解除阻塞需要：实现并验证 (g)(h) 的记录器 → 预声明新 seed 网格与 seed 内执行重复的建模方式 → 选择等价界限、缺测规则与多指标推断方法 → 重新规划 n 与成本。旧 n 公式与 pilot 差值门**不因本篇获得新的有效性**。
+平台冻结的 gate 为 **`not_evaluable_as_specified`**，整体 **`deferred`**。解除阻塞需要：实现并验证 (g)(h) 的记录器 → 预声明新 seed 网格与 seed 内执行重复的建模方式 → 选择等价界限、缺测规则与多指标推断方法 → 重新规划 n 与成本。
+
+<a id="p1-mode-equivalence"></a>
+#### P1 主实验的模式等价
+
+- 在[固定的 P1 主条件](0022-research-propositions-and-decision-rule.md#ground-approach-cue)内核验。同一 seed 覆盖两臂和两种模式，共用启动、预算及记录口径；记录模式、证据身份与全部尝试。GUI 用于本项等价取证及关键场景观察。
+- 模式差的主量为同一配对种子下的 `delta_headless − delta_gui`，其中每种模式的 `delta` 都是 `RMSE(noncoop) − RMSE(coop)`。等价界限取 **±0.005 m**，即 P1 MME 的四分之一。另核验两臂各自的任务成功率及超时率模式差，用先前的 **±5 个百分点**界限。全部 95% 双侧 CI 须落入相应界限。两臂各自的 RMSE、净空、实际安全修正、缺测和 infra 用于核对差异来源及运行完整性。
+- 先做可行性配对。正式核验前锁定种子、配对区间方法、缺测和 infra 处置及样本量，记录种子内重复的处理。硬不变量或窗口完整性有缺陷时暂停。达到等价门后，该配置的 P1 σ 批跑及确证可用 headless。模式等价的证据域限于此次运行配置和 P1 指标。
 
 <a id="freeze"></a>
 ### (k) 平台冻结

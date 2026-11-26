@@ -164,6 +164,7 @@ Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（
 
 **取证形式**：三档取证必须是独立场景轴的一格，且先通过几何可行性闸门（障碍顶面高度、相机高度、像素尺寸、goal 是否在障碍另一侧、逼近段长度）；判据只读 `/agc/ground/safety_status` 的 `state`，禁止从「速度变小」反推介入。
 
+<a id="observe-mode"></a>
 ### (k) 执行开关：判定恒开、执行可关
 
 安全层有两个**正交**的量：**判定**（算净空、定档、出 `state`/`reason`/诊断）与**执行**（是否改写输出）。它们必须分开——评估路径规划算法时，需要安全层把「哪里危险」说出来，但**不许**它动手，否则测到的是"安全层 + 算法"的复合体。
@@ -183,6 +184,7 @@ Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（
 | `run_logger` 的 `cm_action_` | 只认 `enforced=true` 的判定；观察臂记 0，反事实单独计数 |
 | `run_logger` 的 action 新鲜度门 | 判据取**观测到的** `enforced`，不取 launch 标签 |
 | `summary.json` 的 `shield_layer_enabled` | 观测优先（`safety_enforce_observed`），标签与行为脱节时产物说真话 |
+| 地面卡死恢复 | 只使用执行模式的判定。观察模式仍运行进展检测和自身恢复预算，同一执行开关由 launch 透传到命令源。见 [ADR-0054](0054-ground-stuck-recovery-and-bounded-stop.md#top)。 |
 | `check_safety_layer_live.py` | 关闭时**不适用**：显式 SKIP，不静默绿也不假红 |
 
 **取证形式**：`/agc/ground/safety_status` 带 `enforce`（配置）与 `enforced`（本拍）两个字段；空中侧 `/agc/air/tracking_status` 带 `shield_enforced`。
