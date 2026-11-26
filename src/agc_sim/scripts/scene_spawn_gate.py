@@ -12,6 +12,7 @@
 
     create 服务可用（gz-transport 发现）
       → 世界时钟推进（≥2 帧且单调增，排除暂停/未启动）
+      → scene/info 返回初始场景
       → spawn 实体 1 → 校验 scene/info 中出现 → spawn 实体 2 → 校验 → …
       → 发布 /agc/sim/entities_ready = true（latched）
       → 退出码 0
@@ -111,16 +112,19 @@ class Gate:
             return None
         return {m.name for m in reply.model}
 
-    def await_entity(self, name, timeout_s=30.0):
-        deadline = time.monotonic() + float(timeout_s)
+    def await_scene(self, deadline, name=None):
+        """等初始场景已可读取，或等指定实体进入场景。"""
         while True:
             timeout_ms = int(min(3.0, deadline - time.monotonic()) * 1000)
             if timeout_ms <= 0:
                 return False
             names = self.model_names(timeout_ms)
-            if names is not None and name in names and time.monotonic() <= deadline:
+            if names is not None and (name is None or name in names) and time.monotonic() <= deadline:
                 return True
             time.sleep(max(0.0, min(self.poll_s, deadline - time.monotonic())))
+
+    def await_entity(self, name, timeout_s=30.0):
+        return self.await_scene(time.monotonic() + float(timeout_s), name=name)
 
     # ---- 创建 --------------------------------------------------------------
     def spawn(self, entity, pose, sdf, attempts=20, per_try_ms=4000):
@@ -227,7 +231,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument('--world', default='agc_world')
     ap.add_argument('--timeout-s', type=float, default=120.0,
-                    help='世界就绪（create 服务 + 时钟推进）的墙钟上界')
+                    help='世界就绪（create 服务 + 时钟推进 + 初始场景）的墙钟上界')
     ap.add_argument('--verify-timeout-s', type=float, default=30.0,
                     help='单个实体"创建后确认存在"的墙钟上界')
     ap.add_argument('--ready-topic', default='/agc/sim/entities_ready',
@@ -254,6 +258,10 @@ def main(argv=None):
     log('等待世界时钟推进 %s' % gate.clock_topic)
     if not gate.await_clock_advancing(world_deadline):
         return publish_and_exit(args.ready_topic, False, 'world_clock_not_advancing')
+    log('等待读取初始场景 %s' % gate.scene_srv)
+    if not gate.await_scene(world_deadline):
+        return publish_and_exit(args.ready_topic, False, 'world_scene_unavailable')
+    log('初始场景已就绪')
 
     for ent in entities:
         name = ent['name']

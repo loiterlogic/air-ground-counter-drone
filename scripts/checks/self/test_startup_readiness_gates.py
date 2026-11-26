@@ -277,6 +277,7 @@ def test_spawn_world_readiness_shares_deadline(monkeypatch):
         def __init__(self, _world, _timeout):
             self.create_srv = '/create'
             self.clock_topic = '/clock'
+            self.scene_srv = '/scene/info'
 
         def await_create_service(self, deadline):
             deadlines.append(deadline)
@@ -284,12 +285,17 @@ def test_spawn_world_readiness_shares_deadline(monkeypatch):
 
         def await_clock_advancing(self, deadline):
             deadlines.append(deadline)
+            return True
+
+        def await_scene(self, deadline):
+            deadlines.append(deadline)
             return False
 
     monkeypatch.setattr(mod, 'Gate', StubGate)
     monkeypatch.setattr(mod, 'publish_and_exit', lambda _topic, ok, _reason: int(not ok))
-    assert mod.main(['--timeout-s', '1']) == 1
-    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert mod.main(['--timeout-s', '1', '--entity=agc_car', '--pose=0,0,0,0,0,0',
+                     '--sdf=<sdf/>']) == 1
+    assert len(deadlines) == 3 and len(set(deadlines)) == 1
 
 
 # --------------------------------------------------------------------------------------
