@@ -17,6 +17,7 @@
 
 ground_policy_rl:
   ros__parameters:
+    tracker_algorithm: "samson"
     base_frame: "car/base_link"
     rate_hz: 20.0
     odom_topic: "/agc/ground/odom"
@@ -29,7 +30,8 @@ ground_policy_rl:
     lidar_max_range: 10.0
     pose_norm_m: 10.0
     track_norm_m: 5.0
-    # 策略加载路径：agc_rl/policies/ 下的文件名（改此值即换策略，行为变化可复现）
+    # 策略加载路径与算法名：留空 algorithm 时按 policy_file 的 name/algorithm 自动解析。
+    policy_algorithm: ""
     policy_file: "go_to_goal.json"
     # 四类必需输入的**独立寿命**（秒，节点只读、不得覆写；单调钟判龄）
     # task_auth / goal：task_manager 以 1 Hz 发布 → 寿命须 > 1 s（取 2.0 s）；
