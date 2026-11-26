@@ -19,6 +19,7 @@
 #include "agc_ground/planner_interface.hpp"
 #include "agc_ground/planner_types.hpp"
 #include "agc_ground/spline_optimizer_2d.hpp"
+#include "replay_channel_search.hpp"
 
 namespace agc_ground
 {
@@ -1611,6 +1612,74 @@ TEST(PlannerInterface, PlannerNameIsMethodSpecificNotGeneric)
   EXPECT_NE(n.find("se2"), std::string::npos) << "名字应表明状态空间";
 }
 
+TEST(PlannerInterface, RegistryListsAndCreatesBuiltinPlanner)
+{
+  const auto names = registeredPlanners();
+  EXPECT_NE(std::find(names.begin(), names.end(), kDefaultPlannerId), names.end());
+  auto by_name = createPlanner(kDefaultPlannerId);
+  ASSERT_NE(by_name, nullptr);
+  EXPECT_EQ(by_name->name(), kDefaultPlannerId);
+  auto by_empty = createPlanner("");
+  ASSERT_NE(by_empty, nullptr);
+  EXPECT_EQ(by_empty->name(), kDefaultPlannerId);
+}
+
+TEST(PlannerInterface, RegistryRejectsUnknownPlanner)
+{
+  EXPECT_THROW(createPlanner("nonexistent_planner_algo"), std::invalid_argument);
+}
+
+TEST(PlannerInterface, ScopedRegistrationSupportsPluggableMockAndCleanup)
+{
+  class MockPlanner : public IPlanner
+  {
+  public:
+    std::string name() const override {return "mock_test_planner";}
+    std::string validateConfig(const PlannerParams & p) const override
+    {
+      return p.v_cap > 0.0 ? "" : "v_cap must be positive";
+    }
+    PathResult plan(const PlannerSnapshot & snap) override
+    {
+      PathResult res;
+      res.success = true;
+      res.failure = PlanFailure::kNone;
+      res.outcome = PlanOutcome::kSearchPath;
+      res.poses = {snap.start, snap.goal};
+      return res;
+    }
+  };
+
+  {
+    ScopedPlannerRegistration guard(
+      "mock_test_planner",
+      []() -> IPlanner::Ptr {return std::make_unique<MockPlanner>();});
+    auto p = createPlanner("mock_test_planner");
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->name(), "mock_test_planner");
+    PlannerParams bad;
+    bad.v_cap = -1.0;
+    EXPECT_FALSE(p->validateConfig(bad).empty());
+
+    PlannerSnapshot snap;
+    snap.start = {0.0, 0.0, 0.0};
+    snap.goal = {1.0, 0.0, 0.0};
+    const PathResult out = p->plan(snap);
+    EXPECT_TRUE(out.success);
+    EXPECT_EQ(out.poses.size(), 2u);
+  }
+  EXPECT_THROW(createPlanner("mock_test_planner"), std::invalid_argument);
+}
+
+TEST(PlannerInterface, ValidateConfigRejectsInconsistentParams)
+{
+  auto p = createPlanner(kDefaultPlannerId);
+  PlannerParams bad;
+  bad.kappa_max = 1.0;
+  bad.analytic_min_turn_radius_m = 0.2;
+  EXPECT_FALSE(p->validateConfig(bad).empty());
+}
+
 // ---------------------------------------------------------------------------------
 // 走廊判据（双阻挡集的落地）
 // ---------------------------------------------------------------------------------
@@ -2008,6 +2077,156 @@ TEST(PlannerSearchBudget, TimeoutNeverFallsBackToDirectLink)
   EXPECT_FALSE(r.success);
   EXPECT_EQ(r.failure, PlanFailure::kSearchTimeout);
   EXPECT_TRUE(r.poses.empty()) << "超时不得发布兜底路径";
+}
+
+// 停车位姿贴在门 0 边上：该格心的零航向足迹判碰撞，但格档本身可通行。
+// 引导不得因此关闭起始格（否则两门引导皆空、SE(2) 一次都不扩展）。
+TEST(GuidedChannel, StartCellStaysOpenWhenCellCenterFootprintCollides)
+{
+  constexpr int width = 100;
+  constexpr int height = 60;
+  constexpr int wall_column = 50;
+  std::vector<int8_t> cells(width * height, 0);
+  for (int wall_row = 0; wall_row < height; ++wall_row) {
+    if ((wall_row >= 5 && wall_row < 12) || (wall_row >= 48 && wall_row < 55)) {continue;}
+    for (int dy = -2; dy <= 2; ++dy) {
+      const int row = wall_row + dy;
+      if (row < 0 || row >= height) {continue;}
+      for (int dx = -2; dx <= 2; ++dx) {
+        const int squared = dx * dx + dy * dy;
+        if (squared > 4) {continue;}
+        const int8_t band = squared == 0 ? 100 : squared == 1 ? 99 : squared == 2 ? 44 : 5;
+        auto & cell = cells[row * width + wall_column + dx];
+        cell = std::max(cell, band);
+      }
+    }
+  }
+  PlannerSnapshot snapshot;
+  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "world", 0.0};
+  snapshot.start = {24.165271574326606, 5.092528219241841, -0.27435100699257375};
+  snapshot.goal = {45.0, 15.25, 0.0};
+  snapshot.goal_valid = snapshot.authorized = true;
+  int sx = 0, sy = 0;
+  ASSERT_TRUE(worldToCell(snapshot.grid, snapshot.start.x, snapshot.start.y, &sx, &sy));
+  EXPECT_EQ(sx, 48);
+  EXPECT_EQ(sy, 10);
+  const auto deadline = replay::Clock::now() + std::chrono::seconds(3);
+  const auto section = replay::findSection(snapshot, deadline);
+  ASSERT_EQ(section.gates.size(), 2u);
+  const auto guides = replay::buildGuides(snapshot, section, deadline);
+  ASSERT_FALSE(guides.empty());
+  Pose2D center;
+  cellToWorld(snapshot.grid, sx, sy, &center.x, &center.y);
+  EXPECT_TRUE(footprintCollides(
+      snapshot.grid, center, snapshot.params.footprint_half_length,
+      snapshot.params.footprint_half_width, snapshot.params.footprint_margin));
+  EXPECT_NE(std::find_if(guides.begin(), guides.end(), [](const auto & guide) {
+      return guide.gate == 0;
+    }), guides.end());
+  const auto gate0 = std::find_if(guides.begin(), guides.end(), [](const auto & guide) {
+      return guide.gate == 0;
+    });
+  DistanceField2D field;
+  field.build(snapshot.grid);
+  HybridAstarSe2Planner planner;
+  const auto result = replay::planGuidedChannel(planner, snapshot, section, *gate0, field, deadline);
+  ASSERT_TRUE(result.success) << result.detail;
+  EXPECT_EQ(replay::crossingGate(snapshot.grid, section, result.poses), 0);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snapshot, result.poses).ok);
+}
+
+TEST(GuidedChannel, ReplansThroughRequestedGateFromStoppedPose)
+{
+  constexpr int width = 100;
+  constexpr int height = 60;
+  constexpr int wall_column = 50;
+  std::vector<int8_t> cells(width * height, 0);
+  // Recreate the double-channel fixture with its lethal, inscribed and cost bands.
+  for (int wall_row = 0; wall_row < height; ++wall_row) {
+    if ((wall_row >= 5 && wall_row < 12) || (wall_row >= 48 && wall_row < 55)) {continue;}
+    for (int dy = -2; dy <= 2; ++dy) {
+      const int row = wall_row + dy;
+      if (row < 0 || row >= height) {continue;}
+      for (int dx = -2; dx <= 2; ++dx) {
+        const int squared = dx * dx + dy * dy;
+        if (squared > 4) {continue;}
+        const int8_t band = squared == 0 ? 100 : squared == 1 ? 99 : squared == 2 ? 44 : 5;
+        auto & cell = cells[row * width + wall_column + dx];
+        cell = std::max(cell, band);
+      }
+    }
+  }
+  PlannerSnapshot snapshot;
+  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "world", 0.0};
+  snapshot.start = {20.709730037293767, 11.076637676783577, -1.3005498356114489};
+  snapshot.goal = {45.0, 15.25, 0.0};
+  snapshot.goal_valid = snapshot.authorized = true;
+  const auto deadline = replay::Clock::now() + std::chrono::seconds(3);
+  const auto section = replay::findSection(snapshot, deadline);
+  const auto guides = replay::buildGuides(snapshot, section, deadline);
+  const auto gate = std::find_if(guides.begin(), guides.end(), [](const auto & guide) {
+      return guide.gate == 0;
+    });
+  ASSERT_NE(gate, guides.end());
+  DistanceField2D field;
+  field.build(snapshot.grid);
+  HybridAstarSe2Planner planner;
+  const auto result = replay::planGuidedChannel(planner, snapshot, section, *gate, field, deadline);
+  ASSERT_TRUE(result.success) << result.detail;
+  EXPECT_NE(result.search_outcome, PlanOutcome::kBestApproach);
+  EXPECT_EQ(replay::crossingGate(snapshot.grid, section, result.poses), 0);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snapshot, result.poses).ok);
+}
+
+TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
+{
+  constexpr int width = 100;
+  constexpr int height = 60;
+  constexpr int wall_column = 50;
+  std::vector<int8_t> cells(width * height, 0);
+  for (int wall_row = 0; wall_row < height; ++wall_row) {
+    if ((wall_row >= 5 && wall_row < 12) || (wall_row >= 48 && wall_row < 55)) {continue;}
+    for (int dy = -2; dy <= 2; ++dy) {
+      const int row = wall_row + dy;
+      if (row < 0 || row >= height) {continue;}
+      for (int dx = -2; dx <= 2; ++dx) {
+        const int squared = dx * dx + dy * dy;
+        if (squared > 4) {continue;}
+        const int8_t band = squared == 0 ? 100 : squared == 1 ? 99 : squared == 2 ? 44 : 5;
+        auto & cell = cells[row * width + wall_column + dx];
+        cell = std::max(cell, band);
+      }
+    }
+  }
+  PlannerSnapshot snapshot;
+  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "world", 0.0};
+  snapshot.start = {20.978158731306483, 13.210062502312862, -0.5293429318097043};
+  snapshot.goal = {45.0, 15.25, 0.0};
+  snapshot.goal_valid = snapshot.authorized = true;
+  snapshot.params.max_expanded_nodes = 60000;
+  snapshot.params.search_time_budget_s = 3.0;
+  const auto section = replay::findSection(snapshot, replay::Clock::now() + std::chrono::seconds(3));
+  ASSERT_EQ(section.gates.size(), 2u);
+  const auto deadline = replay::Clock::now() + std::chrono::seconds(3);
+  const auto guides = replay::buildGuides(snapshot, section, deadline);
+  const auto gate0 = std::find_if(guides.begin(), guides.end(), [](const auto & guide) {
+      return guide.gate == 0;
+    });
+  const auto gate1 = std::find_if(guides.begin(), guides.end(), [](const auto & guide) {
+      return guide.gate == 1;
+    });
+  ASSERT_NE(gate0, guides.end());
+  ASSERT_NE(gate1, guides.end());
+  DistanceField2D field;
+  field.build(snapshot.grid);
+  HybridAstarSe2Planner planner;
+  const auto first = replay::planGuidedChannel(planner, snapshot, section, *gate0, field, deadline);
+  ASSERT_FALSE(first.success) << "gate 0 unexpectedly passed; fallback trigger witness changed";
+  EXPECT_EQ(first.failure, PlanFailure::kDynamicsInfeasible);
+  const auto fallback = replay::planGuidedChannel(planner, snapshot, section, *gate1, field, deadline);
+  ASSERT_TRUE(fallback.success) << fallback.detail;
+  EXPECT_EQ(replay::crossingGate(snapshot.grid, section, fallback.poses), 1);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snapshot, fallback.poses).ok);
 }
 
 TEST(PlannerSearchBudget, NodeLimitIsExplicitSearchExhausted)

@@ -76,6 +76,10 @@ install(DIRECTORY include/
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
+  add_executable(channel_gui_planner EXCLUDE_FROM_ALL src/hybrid_astar_se2_planner.cpp)
+  target_include_directories(channel_gui_planner PRIVATE include test)
+  target_compile_definitions(channel_gui_planner PRIVATE AGC_GROUND_GUI_CHANNEL_EXPERIMENT)
+  ament_target_dependencies(channel_gui_planner rclcpp geometry_msgs nav_msgs std_msgs agc_msgs)
   ament_add_pytest_test(test_start_snapshot_wait test/test_start_snapshot_wait.py)
   # 未知空间规划策略：纯逻辑判定（不启 ROS / 不启仿真）。
   # 守护"未知不可走"这条口径 —— 它不依赖任何 Navfn 私有参数（与 Nav2 解绑）。

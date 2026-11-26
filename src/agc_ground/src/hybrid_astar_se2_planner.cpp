@@ -29,6 +29,10 @@
 #include "agc_ground/planner_interface.hpp"
 #include "agc_ground/planner_types.hpp"
 
+#ifdef AGC_GROUND_GUI_CHANNEL_EXPERIMENT
+#include "gui_channel_planner.hpp"
+#endif
+
 namespace agc_ground
 {
 
@@ -49,6 +53,10 @@ public:
   HybridAstarSe2PlannerNode()
   : rclcpp::Node("hybrid_astar_se2_planner")
   {
+    // ---- 算法选择 ----
+    planner_algorithm_ = declare_parameter<std::string>(
+      "planner_algorithm", planner::kDefaultPlannerId);
+
     // ---- 话题 ----
     map_topic_ = declare_parameter<std::string>("map_topic", "/agc/map");
     map_valid_topic_ = declare_parameter<std::string>("map_valid_topic", "/agc/map/valid");
@@ -314,7 +322,17 @@ public:
         }
       }, input_options);
 
-    planner_ = planner::createPlanner();
+#ifdef AGC_GROUND_GUI_CHANNEL_EXPERIMENT
+    planner_ = std::make_unique<planner::replay::GuiChannelPlanner>(
+      declare_parameter<int>("experiment.gate", 0));
+#else
+    planner_ = planner::createPlanner(planner_algorithm_);
+#endif
+    const std::string cfg_err = planner_->validateConfig(params_);
+    if (!cfg_err.empty()) {
+      throw std::runtime_error(
+        "planner '" + planner_->name() + "' config invalid: " + cfg_err);
+    }
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3));
     timer_ = create_wall_timer(
@@ -514,7 +532,7 @@ private:
     }
     const planner::MapSignature sig = planner::computeMapSignature(gridView());
     if (planner::signatureChanged(
-        sig, planned_signature_, signature_free_delta_cells_,
+        planned_signature_, sig, signature_free_delta_cells_,
         signature_blocked_delta_cells_))
     {
       // 双判据：阻挡集变 **或** 已知自由面积变（后者感知探索推进）。
@@ -1052,7 +1070,7 @@ private:
       result = planner_->plan(snap);
     }
 
-    if (anchor_plan_failed) {
+    if (anchor_plan_failed && result.failure != planner::PlanFailure::kSearchTimeout) {
       // 回退**共用**同一个 deadline（不连跑两个完整搜索），并给提交复核留出余量。
       const double left = remaining() - plan_budget_commit_s_;
       if (left > 0.05) {
@@ -1243,8 +1261,9 @@ private:
   void publishStatus(const planner::PathResult * result, const std::string & reason)
   {
     std::string json = "{";
+    json += "\"algorithm\":\"" + escapeJson(planner_ ? planner_->name() : planner_algorithm_) + "\"";
     if (result != nullptr) {
-      json += "\"success\":" + std::string(result->success ? "true" : "false");
+      json += ",\"success\":" + std::string(result->success ? "true" : "false");
       json += ",\"failure\":\"" + std::string(planner::toString(result->failure)) + "\"";
       json += ",\"outcome\":\"" + std::string(planner::toString(result->outcome)) + "\"";
       json += ",\"planning_time_ms\":" + std::to_string(result->planning_time_s * 1e3);
@@ -1269,7 +1288,7 @@ private:
         escapeJson(result->optimization_stopped_reason) + "\"";
       json += ",\"detail\":\"" + escapeJson(result->detail) + "\"";
     } else {
-      json += "\"success\":true,\"failure\":\"none\"";
+      json += ",\"success\":true,\"failure\":\"none\"";
     }
     json += ",\"replan_reason\":\"" + escapeJson(reason) + "\"";
     json += ",\"start_speed_mps\":" + std::to_string(car_speed_);
@@ -1465,6 +1484,7 @@ private:
   uint8_t last_task_state_{agc_msgs::msg::AgcTaskState::IDLE};
 
   planner::PlannerParams params_;
+  std::string planner_algorithm_{planner::kDefaultPlannerId};
   planner::IPlanner::Ptr planner_;
 
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
