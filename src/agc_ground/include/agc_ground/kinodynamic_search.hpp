@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <queue>
 #include <cstdio>
@@ -26,6 +27,9 @@ namespace agc_ground
 namespace planner
 {
 
+// Replay may add a finite, nonnegative penalty to the OPEN queue priority.
+using SearchPriorityBias = std::function<double(const Pose2D &)>;
+
 // 搜索输入。
 struct SearchInput
 {
@@ -36,6 +40,7 @@ struct SearchInput
   // 离障距离场（可选）。给了就用 O(1) 查表算净空代价；没给则退化为逐圈扫描。
   // **这是性能关键**：逐圈扫描 1.4 µs/次，而每个基元要查十几个采样位姿。
   const DistanceField2D * distance_field{nullptr};
+  const SearchPriorityBias * priority_bias{nullptr};
 };
 
 // 搜索输出。
@@ -477,6 +482,18 @@ public:
     const auto t0 = std::chrono::steady_clock::now();
     const PlannerParams & p = in.params;
     const GridView & g = in.grid;
+    const auto elapsed = [&t0]() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      };
+    const auto timed_out = [&]() {
+        out.elapsed_s = elapsed();
+        if (out.elapsed_s < p.search_time_budget_s) {return false;}
+        out.failure = out.strict_search_failure = PlanFailure::kSearchTimeout;
+        out.outcome = PlanOutcome::kFailure;
+        out.poses.clear();
+        out.detail = "search wall-clock budget exhausted";
+        return true;
+      };
 
     if (!gridGeometryOk(g)) {
       out.failure = PlanFailure::kNoMap;
@@ -574,11 +591,15 @@ public:
     using Entry = std::pair<double, int>;
     std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
 
+    const auto estimate = [&](const Pose2D & pose) {
+        const double base = heuristicCost(pose, in.goal, p.heuristic_weight);
+        return in.priority_bias ? base + (*in.priority_bias)(pose) : base;
+      };
     SearchNode root;
     root.state.pose = in.start;
     root.key = makeKey(g, in.start, p.yaw_bins);
     root.g = 0.0;
-    root.h = heuristicCost(in.start, in.goal, p.heuristic_weight);
+    root.h = estimate(in.start);
     root.f = root.h;
     root.parent = -1;
     nodes_.push_back(root);
@@ -588,7 +609,6 @@ public:
     const std::vector<Control> controls = candidateControls(p);
     const double step = std::max(p.primitive_max_step_m, g.resolution * 0.25);
 
-    int goal_reached_index = -1;
     // 只有「OPEN 真空」才允许走前沿直连兜底。超时 / 扩展上限是**预算**终结，
     // 必须保留明确 `PlanFailure`：兜底会再花时间，且会把「没规划完」伪装成成功。
     bool open_empty = false;
@@ -610,14 +630,7 @@ public:
     int stall_since_expanded = 0;
 
     while (!open.empty()) {
-      // 墙钟预算
-      const double elapsed = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - t0).count();
-      if (elapsed > p.search_time_budget_s) {
-        out.failure = PlanFailure::kSearchTimeout;
-        out.detail = "search wall-clock budget exhausted";
-        break;
-      }
+      if (timed_out()) {return out;}
       if (out.expanded_nodes >= p.max_expanded_nodes) {
         out.failure = PlanFailure::kSearchExhausted;
         out.detail = "expanded node limit reached";
@@ -645,9 +658,12 @@ public:
       // ---- 到达判定：位置 + 航向容差 ----
       const double d_goal = std::hypot(in.goal.x - cur.state.pose.x, in.goal.y - cur.state.pose.y);
       if (d_goal <= p.goal_position_tolerance_m) {
-        // 位置到了但航向可能不对；航向容差由「末段切线」口径决定（见 finalizePath）。
-        goal_reached_index = ci;
-        break;
+        const auto tail = d_goal > 1e-6 ? straightPoses(cur.state.pose, goal_pose, step) :
+          std::vector<Pose2D>{};
+        if (appendAndFinish(out, ci, tail, path_clearance_min, p, g)) {
+          timed_out();
+          return out;
+        }
       }
 
       // ---- 解析连接：只在接近目标时尝试（直连 → 圆弧 shot）----
@@ -661,8 +677,7 @@ public:
       // 位姿 + 复核）。早先它不受门控 —— 于是每个节点都白算一次整段 CSC，
       // 把「只在近邻尝试」的性能决定架空。墙钟余量不足时也不再尝试：
       // 花完最后一毫秒去构造一个必然没时间复核的 shot 只是浪费。
-      const double now_s = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - t0).count();
+      const double now_s = elapsed();
       const bool try_analytic =
         d_goal <= p.analytic_connect_max_dist_m &&
         now_s < p.search_time_budget_s - p.analytic_connect_min_budget_s;
@@ -685,11 +700,10 @@ public:
           if (corridor_ok) {
             // 直连成功：把这条线接到当前节点后面。
             if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
-            appendAndFinish(
-              out, ci, line, PlanOutcome::kSearchPath, path_clearance_min, p, g);
-            out.elapsed_s = std::chrono::duration<double>(
-              std::chrono::steady_clock::now() - t0).count();
-            return out;
+            if (appendAndFinish(out, ci, line, path_clearance_min, p, g)) {
+              timed_out();
+              return out;
+            }
           }
         }
         // 圆弧 shot：CSC 三段相切，接缝按构造连续。
@@ -712,11 +726,10 @@ public:
             }
             if (corridor_ok) {
               if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
-              appendAndFinish(
-                out, ci, arc, PlanOutcome::kSearchPath, path_clearance_min, p, g);
-              out.elapsed_s = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - t0).count();
-              return out;
+              if (appendAndFinish(out, ci, arc, path_clearance_min, p, g)) {
+                timed_out();
+                return out;
+              }
             }
           }
         }
@@ -765,6 +778,12 @@ public:
         {
           continue;
         }
+        // 引导搜索在扩展曲线时预检发布用的切线航向，及早舍弃压格边。
+        if (in.priority_bias && c.v > 1e-6 && std::fabs(c.omega) > 1e-6 &&
+          tangentFootprintCollides(g, prim.sampled_poses, p))
+        {
+          continue;
+        }
         // 走廊判据：只对**有位移**的基元检查（纯旋转没有「前方」）。
         // 这正是安全层 `pure_rotation` 分支的同一条理由。
         if (p.corridor_enabled && std::fabs(c.v) > 1e-6) {
@@ -796,7 +815,7 @@ public:
           if (ng >= existing.g - 1e-9) {continue;}   // 不更优
           existing.state.pose = end_pose;
           existing.g = ng;
-          existing.h = heuristicCost(end_pose, in.goal, p.heuristic_weight);
+          existing.h = estimate(end_pose);
           existing.f = ng + existing.h;
           existing.parent = ci;
           existing.edge_poses.assign(
@@ -809,7 +828,7 @@ public:
           node.state.angular_velocity = c.omega;
           node.key = nk;
           node.g = ng;
-          node.h = heuristicCost(end_pose, in.goal, p.heuristic_weight);
+          node.h = estimate(end_pose);
           node.f = ng + node.h;
           node.parent = ci;
           node.edge_poses.assign(
@@ -823,9 +842,8 @@ public:
     }
 
     // ---- 搜索未自然结束：看是否有兜底 ----
-    out.elapsed_s = std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - t0).count();
-    if (out.failure == PlanFailure::kNone && goal_reached_index < 0) {
+    if (timed_out()) {return out;}
+    if (out.failure == PlanFailure::kNone) {
       out.failure = PlanFailure::kSearchExhausted;
       out.detail = "open set empty";
       open_empty = true;
@@ -865,12 +883,13 @@ public:
         out.clearance_min = std::min(path_clearance_min, link_clr);
         out.seam_count = seam.seam_count;
         out.detail = "frontier direct link (open set empty)";
+        timed_out();
         return out;
       }
 
       // ---- 最大接近兜底（ADR-0013）----
       //
-      // 触发条件：**严格规划失败**（超时 / 扩展耗尽 / goal 不可通行）。
+      // 触发条件：严格搜索在时限内结束（扩展耗尽 / 未知目标前沿）。
       // 语义：不假装到达 goal，而是把搜索树里**离 goal 最近的可通行节点**回溯成路径。
       // 这正是"以尽可能接近目标点的目的做规划"——目标机在高空飞越障碍区时，
       // 它正下方本来就不可达，继续要求"末端 == goal"只会让车原地冻结。
@@ -894,6 +913,7 @@ public:
             out.detail = goal_unknown ?
               "partial path (goal not yet observed; ends at explored frontier)" :
               "best approach (goal unreachable, returned nearest reachable node)";
+            timed_out();
             return out;
           }
           out.detail = "seam discontinuity in best approach: " + seam.detail;
@@ -902,36 +922,27 @@ public:
       return out;
     }
 
-    // ---- 回溯 + 接上末段 ----
-    std::vector<Pose2D> path = backtrack(goal_reached_index);
-    if (path.empty()) {
-      out.failure = PlanFailure::kValidationFailed;
-      out.detail = "backtrack produced empty path";
-      return out;
-    }
-    // 末端补到精确 goal（位置容差内），并让末段航向 = 进入方向（ADR-0048.7）。
-    const Pose2D & last = path.back();
-    if (std::hypot(goal_pose.x - last.x, goal_pose.y - last.y) > 1e-6) {
-      const std::vector<Pose2D> tail = straightPoses(last, goal_pose, step);
-      path.insert(path.end(), tail.begin() + 1, tail.end());
-    }
-    normalizeTerminalHeading(&path);
-    {
-      const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
-      if (!seam.ok) {
-        out.failure = PlanFailure::kValidationFailed;
-        out.detail = "seam discontinuity: " + seam.detail;
-        return out;
-      }
-      out.seam_count = seam.seam_count;
-    }
-    out.poses = std::move(path);
-    out.outcome = PlanOutcome::kSearchPath;
-    out.clearance_min = path_clearance_min;
     return out;
   }
 
 private:
+  static bool tangentFootprintCollides(
+    const GridView & grid, const std::vector<Pose2D> & poses, const PlannerParams & params)
+  {
+    for (size_t i = 1; i < poses.size(); ++i) {
+      Pose2D tangent = poses[i - 1];
+      if (std::hypot(poses[i].x - tangent.x, poses[i].y - tangent.y) < 1e-6) {continue;}
+      tangent.yaw = std::atan2(poses[i].y - tangent.y, poses[i].x - tangent.x);
+      if (footprintCollides(
+          grid, tangent, params.footprint_half_length, params.footprint_half_width,
+          params.footprint_margin))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static DiscreteKey makeKey(const GridView & g, const Pose2D & pose, int yaw_bins)
   {
     DiscreteKey k;
@@ -1019,32 +1030,38 @@ public:
     return rev;
   }
 
-  void appendAndFinish(
+  bool appendAndFinish(
     SearchOutput & out, int node_index, const std::vector<Pose2D> & tail,
-    PlanOutcome outcome, double clearance, const PlannerParams & p, const GridView & g)
+    double clearance, const PlannerParams & p, const GridView & g)
   {
-    (void)g;
     std::vector<Pose2D> path = backtrack(node_index);
     if (path.empty()) {path = tail;}
-    else {
-      // 拼接：**保留 tail 的首点航向**，但从 tail 的第二点开始接（避免重复点）。
-      // `straightPoses` 已保证 tail[0].yaw == 上一节点航向，所以这里不会引入跳变。
+    else if (!tail.empty()) {
       path.insert(path.end(), tail.begin() + 1, tail.end());
     }
     normalizeTerminalHeading(&path);
+    // 航向归一后足迹可能变大到触及阻挡格。拒绝这条候选并继续搜索。
+    if (std::any_of(path.begin(), path.end(), [&](const Pose2D & pose) {
+        return footprintCollides(
+          g, pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
+      }))
+    {
+      return false;
+    }
     // 接缝连续性闸：不连续的路径**不得**作为搜索结果发布。
     const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
     if (!seam.ok) {
       out.poses.clear();
       out.failure = PlanFailure::kValidationFailed;
       out.detail = "seam discontinuity: " + seam.detail;
-      return;
+      return true;
     }
     out.poses = std::move(path);
-    out.outcome = outcome;
+    out.outcome = PlanOutcome::kSearchPath;
     out.failure = PlanFailure::kNone;
     out.clearance_min = clearance;
     out.seam_count = seam.seam_count;
+    return true;
   }
 
   std::vector<SearchNode> nodes_;

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -29,9 +30,21 @@ namespace planner
 class HybridAstarSe2Planner : public IPlanner
 {
 public:
-  std::string name() const override {return "hybrid_astar_se2";}
+  std::string name() const override {return kDefaultPlannerId;}
+
+  std::string validateConfig(const PlannerParams & p) const override
+  {
+    return validateParams(p);
+  }
 
   PathResult plan(const PlannerSnapshot & snap) override
+  {
+    return plan(snap, nullptr, nullptr);
+  }
+
+  PathResult plan(
+    const PlannerSnapshot & snap, const DistanceField2D * prepared_field,
+    const SearchPriorityBias * priority_bias)
   {
     PathResult res;
     const auto t0 = std::chrono::steady_clock::now();
@@ -66,16 +79,34 @@ public:
     // 距离场在这里就建（不只给优化用）：搜索的离障代价查表比逐圈扫描快一个数量级。
     // 逐圈版本 ~1 ms/节点，3 s 预算只够 3 千节点，34 m 绕障路线直接超时。
     DistanceField2D df;
-    df.build(snap.grid);
+    if (prepared_field == nullptr) {
+      df.build(snap.grid);
+      prepared_field = &df;
+    }
 
     SearchInput si;
     si.grid = snap.grid;
     si.start = snap.start;
     si.goal = snap.goal;
     si.params = p;
-    si.distance_field = df.valid() ? &df : nullptr;
+    si.distance_field = prepared_field->valid() ? prepared_field : nullptr;
+    si.priority_bias = priority_bias;
     KinodynamicSearch search;
     const SearchOutput so = search.search(si);
+    return finishSearch(
+      snap, so, *prepared_field, t0, p.search_time_budget_s + p.optimization_time_budget_s);
+  }
+
+  // Replay can reuse one search result and try a smoothing alternative before the first review.
+  using SmoothingCandidate = std::function<std::vector<Pose2D>(const std::vector<Pose2D> &)>;
+  static PathResult finishSearch(
+    const PlannerSnapshot & snap, const SearchOutput & so, const DistanceField2D & field,
+    std::chrono::steady_clock::time_point t0, double budget_s,
+    const SmoothingCandidate & smoothing_candidate = {})
+  {
+    const PlannerParams & p = snap.params;
+    PathResult res;
+    res.replan_reason = snap.replan_reason;
     res.expanded_nodes = so.expanded_nodes;
     res.search_outcome = so.outcome;
     const bool goal_was_unknown = so.goal_was_unknown;
@@ -117,14 +148,30 @@ public:
         return resampleByArcLengthGuarded(smoothed, p.resample_spacing_m, collides);
       };
     auto search_path = smooth_and_resample(smooth_hw);
-
     // 搜索路径必须先通过最终复核，否则谈不上「优化失败时回退」。
+    std::vector<Pose2D> alternative;
+    double warm_start_s = 0.0;
+    if (smoothing_candidate && elapsed(t0) < budget_s) {
+      const auto smoothing_begin = std::chrono::steady_clock::now();
+      alternative = smoothing_candidate(sampled);
+      warm_start_s = elapsed(smoothing_begin);
+    }
     auto raw_val = validatePath(snap, search_path);
-    const double budget = p.search_time_budget_s + p.optimization_time_budget_s;
     std::string smoothing_fallback;
     // 回退链全失败时必须留下**每个候选**的结论，否则「曲率超限」无法区分是平滑残差还是
     // 几何真超限（原始折线的失败原因会被默认候选的 detail 覆盖掉）。
     std::string fallback_reject;
+    if (!raw_val.ok && !alternative.empty() && elapsed(t0) < budget_s) {
+      auto candidate = resampleByArcLengthGuarded(alternative, p.resample_spacing_m, collides);
+      auto candidate_val = validatePath(snap, candidate);
+      if (candidate_val.ok) {
+        search_path = std::move(candidate);
+        raw_val = std::move(candidate_val);
+        smoothing_fallback = "additional smoothing candidate";
+      } else {
+        fallback_reject = "additional smoothing candidate: " + candidate_val.detail;
+      }
+    }
     if (!raw_val.ok) {
       const int smaller_window = smooth_hw / 2;
       // 最后再试**搜索回溯的原始折线**：基元曲率 <= kappa_max，若连它也超限，
@@ -138,7 +185,7 @@ public:
       }
       alternatives.emplace_back("raw search polyline", so.poses);
       for (auto & cand : alternatives) {
-        if (elapsed(t0) >= budget) {
+        if (elapsed(t0) >= budget_s) {
           fallback_reject += (fallback_reject.empty() ? "" : "; ") + cand.first +
             ": skipped (budget)";
           break;
@@ -192,13 +239,16 @@ public:
     TimeParamResult tp = raw_val.time_param;
 
     // 优化只有在**总墙钟预算还够**时才起跑（搜索 + 优化两段预算是硬上限）。
-    const double budget_left = budget - elapsed(t0);
+    const double budget_left = budget_s - elapsed(t0);
+    const double optimization_left = p.optimization_time_budget_s - warm_start_s;
     SplineOptimizer2D::Result opt_res;
-    if (p.optimization_enabled && df.valid() && budget_left > 1e-3) {
+    if (p.optimization_enabled && field.valid() && budget_left > 1e-3 &&
+      (!smoothing_candidate || optimization_left > 1e-3))
+    {
       SplineOptimizer2D opt;
       auto opt_params = p;
-      opt_params.optimization_time_budget_s = std::min(p.optimization_time_budget_s, budget_left);
-      opt_res = opt.optimize(search_path, df, snap.grid, opt_params, collides);
+      opt_params.optimization_time_budget_s = std::min(optimization_left, budget_left);
+      opt_res = opt.optimize(search_path, field, snap.grid, opt_params, collides);
       res.optimization_ran = true;
       res.optimization_time_s = opt_res.elapsed_s;
       res.optimization_iterations = opt_res.iterations;
@@ -233,7 +283,7 @@ public:
       res.detail = "optimization not used (" +
         (res.optimization_stopped_reason.empty() ? std::string("unknown") :
         res.optimization_stopped_reason) + "); fell back to search path";
-    } else if (p.optimization_enabled && df.valid() && budget_left <= 1e-3) {
+    } else if (p.optimization_enabled && field.valid()) {
       res.detail = "optimization skipped (wall-clock budget exhausted)";
     }
     if (!smoothing_fallback.empty()) {
@@ -410,10 +460,31 @@ private:
   }
 };
 
-// 工厂实现：**当前唯一**的实现。
+// 内置规划器幂等注册（ADR-0048）。
+inline void registerBuiltinPlanners()
+{
+  PlannerRegistry::instance().registerFactory(
+    kDefaultPlannerId,
+    []() -> IPlanner::Ptr {return IPlanner::Ptr(new HybridAstarSe2Planner());},
+    false);
+}
+
+inline IPlanner::Ptr createPlanner(const std::string & id)
+{
+  registerBuiltinPlanners();
+  const std::string resolved = id.empty() ? std::string(kDefaultPlannerId) : id;
+  return PlannerRegistry::instance().create(resolved);
+}
+
 inline IPlanner::Ptr createPlanner()
 {
-  return IPlanner::Ptr(new HybridAstarSe2Planner());
+  return createPlanner(kDefaultPlannerId);
+}
+
+inline std::vector<std::string> registeredPlanners()
+{
+  registerBuiltinPlanners();
+  return PlannerRegistry::instance().list();
 }
 
 }  // namespace planner

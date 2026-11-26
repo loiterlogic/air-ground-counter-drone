@@ -90,6 +90,7 @@ trajectory_tracker:
 # 安全间距带由安全层几何定，与量程无关；量程 R=30.0 推导见 飞行高度分层 K1。
 standoff_follower:
   ros__parameters:
+    follower_algorithm: "radial_standoff"
     safe_min: 8.0                   # 安全间距带下沿（水平距离，m）
     safe_max: 11.2                  # 安全间距带上沿（m）；停止点 10.2 = 安全圆盘下界（与量程无关）
     height: 2.5                     # 跟踪高度（m）

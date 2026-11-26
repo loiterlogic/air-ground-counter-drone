@@ -327,124 +327,28 @@ struct PathResult
 };
 
 // ---------------------------------------------------------------------------------
-// 参数（全部为**可标定量**；在回放与真实动力学取证前不得写成永久契约）
+// 参数（全部为可标定量；公共车体/动力学/契约参数与算法私有参数分层）
 // ---------------------------------------------------------------------------------
 
-struct PlannerParams
+struct CommonPlannerParams
 {
   // ---- 车体（与 `ground.yaml` 的安全层 footprint 同源）----
   double footprint_half_length{0.5037};
   double footprint_half_width{0.28545};
-  // footprint 的**全向**外扩量：半格对角（量化）+ 定位/跟踪误差。
-  // **不是** `d_collision=2.0` —— 那会造出全向 2 m 禁行区（ADR-0045 的教训）。
   double footprint_margin{0.3536};
 
-  // ---- 运动基元：按**曲率档**生成，而不是按 omega 档 ----
-  //
-  // 几何搜索回答「沿哪条线走」，时间参数化回答「多快走」。所以基元应当用
-  // **曲率 κ** 表达方向，而不是用 `(v, ω)` 的笛卡尔积 —— 后者会让同一条圆弧
-  // 被多种速度重复表达，而且极易与 `kappa_max` 冲突。
-  //
-  // 教训：早先 `omega_set = {±2, ±1, ±0.5, 0}` 配 `v_set = {0.3..1.5}`，
-  // 在 `kappa_max = 1.0` 下 `v=0.3, ω=2.0` 的曲率是 6.67 /m（半径 0.15 m），
-  // 这条基元**永远**过不了曲率复核。搜索却大量使用它，产出的路径曲率 2.44 /m。
-  //
-  // 现在：`κ ∈ {±κ_max, ±κ_max/2, 0}` × `v ∈ v_set`，`ω = κ·v` 自动满足
-  // `|ω| <= κ_max·v`。`candidateControls` 仍会按 `kappa_max` 过滤，
-  // `validateParams` 会拒绝不自洽的组合。
-  std::vector<double> v_set{0.3, 0.6, 1.0, 1.5};
-  // 曲率档（相对 kappa_max 的比例）：-1, -1/2, 0, +1/2, +1
-  std::vector<double> curvature_fractions{-1.0, -0.5, 0.0, 0.5, 1.0};
-  // **仅**用于原地旋转基元的角速度档（`v=0`，曲率无定义，不受 kappa_max 约束）。
-  std::vector<double> omega_set{-2.0, -1.0, -0.5, 0.5, 1.0, 2.0};
-  bool allow_in_place_rotation{true};   // 差速车真实能力；安全层对纯旋转特殊处理
-  double primitive_dt{0.333};
-  double primitive_max_step_m{0.15};    // 采样最大空间步长（不能只查终点）
-
-  // ---- 搜索 ----
-  int yaw_bins{16};
-  double search_time_budget_s{3.0};     // 墙钟预算；超时 → kSearchTimeout
-  int max_expanded_nodes{60000};
-  // 到达判据只看位置：终端航向 = 末段切线（ADR-0048 的用户裁定），
-  // 而不是 goal 消息里那个恒为 w=1.0 的假朝向。因此**没有**航向容差参数 ——
-  // 有它就是第二条互相矛盾的到达口径。
+  // ---- 目标与走廊判据 ----
   double goal_position_tolerance_m{0.4};
-  // 启发式权重（>1 是加权 A*，换取速度；不承诺最优）
-  double heuristic_weight{1.0};
-
-  // ---- 代价权重 ----
-  double w_time{1.0};
-  double w_length{0.5};
-  double w_turn{0.3};
-  double w_clearance{0.4};
-  double w_cost{0.6};          // `1–98` 代价带
-  double clearance_target_m{1.2};   // 离障目标（代价项；不是硬约束）
-
-  // ---- 走廊判据（**质量偏好**，不是安全证明）----
-  // 走廊 = 沿运动方向、车体宽度带内的纵向间隙；阻挡档 = `kLethal`（见 corridorBlocks）。
   bool corridor_enabled{true};
   double corridor_clearance_m{2.0};
   double corridor_max_scan_m{6.0};
-  // 提交门的**未知视界**（m）：`0` = 关闭该档。默认按保守执行能力
-  // `v_cap·τ + v_cap²/(2a) + margin` ≈ 1.5·0.2341 + 1.125 + 0.20 ≈ 1.68 m 取 1.7。
-  // 它只挡"制动距离内还有未知"，不挡 6 m 外的未知前沿（那会让探索无法规划）。
   double commit_unknown_scan_m{1.7};
-
-  // ---- 解析连接 ----
-  // Dubins shot 的转弯半径。**必须 >= 1/kappa_max**，否则 shot 产出的弧曲率超限。
-  //
-  // 教训：早先取 0.3（= v_min/ω_cap），而 `kappa_max = 1.0` 要求半径 >= 1.0。
-  // 于是 Dubins 弧的曲率是 3.33 /m，必然违反曲率上限；表现为接缝处航向跳变
-  // 0.3849 rad（弦长 0.1148 → `2·asin(0.1148/0.6) = 0.385`，精确吻合 R=0.3 的弧），
-  // 归因完全错位成"接缝不连续"。
-  //
-  // 取 `1.0` 而不是 `0.3`：与 `kappa_max` 自洽。`validateParams` 会强制校验。
-  double analytic_min_turn_radius_m{1.0};
-  // 解析连接（直连 + Dubins shot）的**墙钟余量门**：剩余预算少于它就不再尝试。
-  // 花掉最后几毫秒去构造一个必然没时间复核的 shot 只是浪费。
-  double analytic_connect_min_budget_s{0.05};
-  // 只在距目标这么近时才尝试解析连接。
-  // **性能关键**：每个扩展节点都做整段直连扫掠会退化成 O(距离/步长) 的位姿表构建，
-  // 把 `dense_map` 的单次规划推到 20 s 超时。经典 Hybrid A* 同样只在接近时尝试。
-  double analytic_connect_max_dist_m{4.0};
-  // 接缝航向容差（rad）。超过即判该路径无效（**不靠平滑掩盖**）。
-  // 取 0.15 rad ≈ 8.6°：小于它是"可接受的跟踪误差"，大于它是构造缺陷。
-  // 接缝容差 = **离散几何上界**：桥段步长 0.1 m 与后缀首段 0.15 m 各按 κ_max 走，
-  // 切线噪声 0.1·κ_max + 0.15·κ_max = 0.25 rad。取 0.15 会把正常拼接判成缺陷。
   double seam_heading_tol_rad{0.25};
 
-  // ---- 优化（B 样条/弹性带）----
-  bool optimization_enabled{true};
+  // ---- 几何与动力学上限 ----
   double resample_spacing_m{0.25};
-  // 移动平均平滑（**路径构造的一部分**，不是优化可选项）：
-  // Hybrid A* 回溯路径在基元边界曲率跳变，不平滑则角加速度复核必然失败。
-  // 窗口按点数（= 弧长 / resample_spacing_m），3 点 × 3 遍 ≈ 有效平滑长度 0.75 m。
-  int smoothing_passes{3};
-  // 平滑窗口按**物理长度**标定，不按点数：`smoothing_window_m / resample_spacing_m`。
-  // （`yard` 的 s19 路线，34 m、需绕障）：窗口 0.5 m 时曲率 0.66 /m 虽在限内，
-  // 但**曲率变化率**过大 ⇒ 角加速度 2.96 rad/s² 超限 2.0。
-  // 差速车的转向不能瞬变，所以平滑窗口必须够长（默认 1.0 m ≈ 2 个车长）。
-  double smoothing_window_m{1.0};
-  int optimization_max_iterations{200};
-  double optimization_time_budget_s{0.5};
-  // 每轮候选位移的上限（信任域半径，米）。单步大步会把控制点甩到障碍另一侧，
-  // 让线搜索只剩「全接受 / 全回退」两种结果。
-  double optimization_max_step_m{0.25};
-  double lambda_smooth{1.0};
-  double lambda_clearance{1.0};
-  double lambda_curvature{0.5};
-  // 曲率**变化率**代价。只罚「曲率超限」不够： s19 的曲率 0.66 /m 在限内，
-  // 但曲率在相邻点间跳变 ⇒ 角加速度 2.96 rad/s² 超限 2.0。
-  // 差速车的转向不能瞬变，所以「曲率平滑」与「曲率幅值」必须分别罚。
-  double lambda_curvature_rate{2.0};
-  double lambda_length{0.1};
-  double lambda_heading{0.5};
-  double kappa_max{1.0};   // 1/m（≈ 最小转弯半径 1 m）
-  // 曲率**离散估计容差**（相对 `kappa_max` 的比例）：实测合法几何残差仅 0.11–0.29%，
-  // 默认 0.0625 是它的 20 倍余量。**不要放大** —— 1.1 以上是平滑/拼接的真实折角。
+  double kappa_max{1.0};
   double curvature_tolerance_frac{0.0625};
-
-  // ---- 时间参数化 ----
   double v_cap{1.5};
   double w_cap{2.0};
   double a_lat_max{1.0};
@@ -452,30 +356,64 @@ struct PlannerParams
   double a_brake_max{1.0};
   double w_acc_max{2.0};
 
-  // ---- 兜底（有界直连）----
-  // 意图：**时刻有终点目标**。搜索到已知区前沿后直连 goal，末端恒为 goal
-  // （消费侧的 `goal_consistency_m` 要求路径末端与 goal 一致）。
-  // 未知段由后续重规划补上（重规划由「已知自由面积变化」触发）。
-  bool direct_link_enabled{true};
-  int frontier_min_expansions{200};   // 至少扩展这么多节点后才允许兜底（避免一开始就偷懒）
-  // **最大接近**兜底（ADR-0013）：严格规划失败时，返回搜索树里离 goal 最近的可通行节点。
-  // 与 `direct_link_enabled` 独立：直连会硬接一段可能穿障的直线，本项只回溯真实路径。
-  bool best_approach_enabled{true};
-  // **未知目标**（目标格仍是 `unknown`）时的前沿收束：最佳接近连续这么多次扩展
-  // 没有改善就停，把预算留给"尽快发布已观测区的可达部分"（ADR-0048 未知目标一节）。
-  // 取值按 5×5 基元集估算：一次扩展约推进 0.15 m，200 次 ≈ 30 m 的无改善容差。
-  int unknown_goal_stall_expansions{200};
-
   // ---- 地图签名 ----
-  int signature_free_delta_cells{200};   // 已知自由格数变化超过它 → 触发重规划
+  int signature_free_delta_cells{200};
 };
 
-// 参数自洽性校验。返回空串表示合法，否则是**人读的**具体原因。
-//
-// 为什么必须有这一层：本仓已有过一次同类事故（`inflation_radius < robot_radius`
-// 让膨胀带静默为空）。参数各自合法、组合起来不自洽时，现象会以**完全无关的形式**
-// 出现 —— 本次是"接缝不连续"，实际是"转弯半径与曲率上限矛盾"。
-inline std::string validateParams(const PlannerParams & p)
+struct HybridAstarParams
+{
+  // ---- 运动基元 ----
+  std::vector<double> v_set{0.3, 0.6, 1.0, 1.5};
+  std::vector<double> curvature_fractions{-1.0, -0.5, 0.0, 0.5, 1.0};
+  std::vector<double> omega_set{-2.0, -1.0, -0.5, 0.5, 1.0, 2.0};
+  bool allow_in_place_rotation{true};
+  double primitive_dt{0.333};
+  double primitive_max_step_m{0.15};
+
+  // ---- 搜索与代价 ----
+  int yaw_bins{16};
+  double search_time_budget_s{3.0};
+  int max_expanded_nodes{60000};
+  double heuristic_weight{1.0};
+  double w_time{1.0};
+  double w_length{0.5};
+  double w_turn{0.3};
+  double w_clearance{0.4};
+  double w_cost{0.6};
+  double clearance_target_m{1.2};
+
+  // ---- 解析连接 ----
+  double analytic_min_turn_radius_m{1.0};
+  double analytic_connect_min_budget_s{0.05};
+  double analytic_connect_max_dist_m{4.0};
+
+  // ---- 平滑与弹性带优化 ----
+  bool optimization_enabled{true};
+  int smoothing_passes{3};
+  double smoothing_window_m{1.0};
+  int optimization_max_iterations{200};
+  double optimization_time_budget_s{0.5};
+  double optimization_max_step_m{0.25};
+  double lambda_smooth{1.0};
+  double lambda_clearance{1.0};
+  double lambda_curvature{0.5};
+  double lambda_curvature_rate{2.0};
+  double lambda_length{0.1};
+  double lambda_heading{0.5};
+
+  // ---- 兜底与前沿收束 ----
+  bool direct_link_enabled{true};
+  int frontier_min_expansions{200};
+  bool best_approach_enabled{true};
+  int unknown_goal_stall_expansions{200};
+};
+
+struct PlannerParams : CommonPlannerParams, HybridAstarParams
+{
+};
+
+// 公共参数自洽性校验（对所有 IPlanner 生效）。
+inline std::string validateCommonParams(const CommonPlannerParams & p)
 {
   if (p.footprint_half_length <= 0.0 || p.footprint_half_width <= 0.0) {
     return "footprint half sizes must be positive";
@@ -484,11 +422,22 @@ inline std::string validateParams(const PlannerParams & p)
   if (!(p.kappa_max > 0.0) || !std::isfinite(p.kappa_max)) {
     return "kappa_max must be positive and finite";
   }
-  // 容差 >50% 等于把「2 倍超限」也放行，那不是离散残差而是真实转向能力不足。
   if (!(p.curvature_tolerance_frac > 0.0) || p.curvature_tolerance_frac > 0.5) {
     return "curvature_tolerance_frac must be in (0, 0.5]";
   }
-  // **核心自洽性**：解析连接的转弯半径不得小于曲率上限允许的最小半径。
+  if (p.v_cap <= 0.0 || p.w_cap <= 0.0) {return "v_cap / w_cap must be positive";}
+  if (p.corridor_clearance_m < 0.0) {return "corridor_clearance_m must be >= 0";}
+  if (p.seam_heading_tol_rad <= 0.0 || p.seam_heading_tol_rad > M_PI) {
+    return "seam_heading_tol_rad must be in (0, pi]";
+  }
+  return "";
+}
+
+// 完整参数自洽性校验（公共 + Hybrid A* 基元/解析连接）。
+inline std::string validateParams(const PlannerParams & p)
+{
+  const std::string common_err = validateCommonParams(p);
+  if (!common_err.empty()) {return common_err;}
   const double min_radius = 1.0 / p.kappa_max;
   if (p.analytic_min_turn_radius_m < min_radius - 1e-9) {
     std::ostringstream os;
@@ -498,8 +447,6 @@ inline std::string validateParams(const PlannerParams & p)
        << "); Dubins arcs would violate kappa_max";
     return os.str();
   }
-  // 曲率档与角速度上限的自洽：`omega = frac*kappa_max*v` 必须不超 `w_cap`。
-  // 超了会被 `candidateControls` 静默跳过 —— 那是"少给基元"，应当显式报出来。
   for (double v : p.v_set) {
     for (double frac : p.curvature_fractions) {
       const double w = frac * p.kappa_max * v;
@@ -512,7 +459,6 @@ inline std::string validateParams(const PlannerParams & p)
       }
     }
   }
-  // 原地旋转档不得超 `w_cap`。
   for (double w : p.omega_set) {
     if (std::fabs(w) > p.w_cap + 1e-9) {
       std::ostringstream os;
@@ -520,11 +466,6 @@ inline std::string validateParams(const PlannerParams & p)
       os << "in-place rotation omega=" << w << " > w_cap=" << p.w_cap;
       return os.str();
     }
-  }
-  if (p.v_cap <= 0.0 || p.w_cap <= 0.0) {return "v_cap / w_cap must be positive";}
-  if (p.corridor_clearance_m < 0.0) {return "corridor_clearance_m must be >= 0";}
-  if (p.seam_heading_tol_rad <= 0.0 || p.seam_heading_tol_rad > M_PI) {
-    return "seam_heading_tol_rad must be in (0, pi]";
   }
   return "";
 }

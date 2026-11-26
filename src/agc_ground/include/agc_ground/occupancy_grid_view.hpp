@@ -282,16 +282,18 @@ inline MapSignature computeMapSignature(const GridView & g)
 // `blocked_delta_cells` 默认 0：**任何**一格在已知自由处变成阻挡都立即重规划 ——
 // 那是安全方向，宁可多算一次。放宽它属于标定量，不是这里该默认给的。
 inline bool signatureChanged(
-  const MapSignature & a, const MapSignature & b, int free_delta_cells,
+  const MapSignature & previous, const MapSignature & current, int free_delta_cells,
   int blocked_delta_cells = 0)
 {
-  if (!a.valid() || !b.valid()) {return true;}
-  if (!a.geometry_hash.empty() && a.geometry_hash != b.geometry_hash) {return true;}
-  const long fresh = newlyBlockedOnFree(b.blocked_bits, a.free_bits);
+  if (!previous.valid() || !current.valid()) {return true;}
+  if (!previous.geometry_hash.empty() && previous.geometry_hash != current.geometry_hash) {
+    return true;
+  }
+  const long fresh = newlyBlockedOnFree(current.blocked_bits, previous.free_bits);
   if (fresh > static_cast<long>(blocked_delta_cells < 0 ? 0 : blocked_delta_cells)) {
     return true;
   }
-  const long delta = std::labs(b.free_cells - a.free_cells);
+  const long delta = std::labs(current.free_cells - previous.free_cells);
   return delta > static_cast<long>(free_delta_cells < 0 ? 0 : free_delta_cells);
 }
 

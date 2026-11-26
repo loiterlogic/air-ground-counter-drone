@@ -186,6 +186,7 @@ ground_safety_filter:
 # 实测在 dense_map 上无解）。
 hybrid_astar_se2_planner:
   ros__parameters:
+    planner_algorithm: "hybrid_astar_se2"
     map_topic: "/agc/map"
     map_valid_topic: "/agc/map/valid"
     odom_topic: "/agc/ground/odom"

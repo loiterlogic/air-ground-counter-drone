@@ -14,6 +14,7 @@
 #include <agc_msgs/msg/target_track_array.hpp>
 
 #include "agc_air/agc_lifecycle_node.hpp"
+#include "agc_air/follower_interface.hpp"
 #include "agc_air/px4_conversions.hpp"
 #include "agc_air/reference_msg.hpp"
 
@@ -30,6 +31,8 @@ public:
 protected:
   CallbackReturn on_configure_impl() override
   {
+    follower_algorithm_ = declare_param_idempotent<std::string>(
+      "follower_algorithm", agc_air::kDefaultAirFollowerId);
     world_frame_ = declare_param_idempotent<std::string>("world_frame", "world");
     odom_topic_ = declare_param_idempotent<std::string>("odom_topic", "/agc/air/odom");
     target_topic_ = declare_param_idempotent<std::string>("target_topic", "/agc/targets");
@@ -38,7 +41,7 @@ protected:
 
     safe_min_ = declare_param_idempotent<double>("safe_min", 8.0);
     safe_max_ = declare_param_idempotent<double>("safe_max", 15.0);
-    // 跟踪高度：相对**参考基准**（trajectory_tracker 统一叠加高度基准偏移，见其接管处说明）
+    // 跟踪高度：相对参考基准（trajectory_tracker 统一叠加高度基准偏移）
     height_m_ = declare_param_idempotent<double>("height", 2.5);
     hysteresis_m_ = declare_param_idempotent<double>("hysteresis", 1.0);
     max_step_m_ = declare_param_idempotent<double>("max_step_m", 0.1);
@@ -46,33 +49,37 @@ protected:
     ref_max_age_s_ = declare_param_idempotent<double>("ref_max_age_s", 0.5);
     confidence_min_ = declare_param_idempotent<double>("confidence_min", 0.5);
 
+    follower_ = agc_air::createAirFollower(follower_algorithm_);
+    const std::string cfg_err = follower_->validateConfig(followerConfig());
+    if (!cfg_err.empty()) {
+      RCLCPP_ERROR(get_logger(), "air follower '%s' 参数非法：%s",
+        follower_->name().c_str(), cfg_err.c_str());
+      return CallbackReturn::FAILURE;
+    }
+
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic_, rclcpp::SensorDataQoS(),
       [this](nav_msgs::msg::Odometry::SharedPtr m) {
         drone_pos_ = agc_air::Vector3(m->pose.pose.position.x, m->pose.pose.position.y,
             m->pose.pose.position.z);
+        drone_vel_ = agc_air::Vector3(m->twist.twist.linear.x, m->twist.twist.linear.y,
+            m->twist.twist.linear.z);
         have_odom_ = true;
       });
 
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
       target_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
-        // 空数组 = **本拍无新观测**（感知侧门控 / 丢包），**不是**目标消失（ADR-0009）。
-        // 修正：旧实现 `have_target_ = false` 把"没新数据"当成"目标丢了"——
-        // `drop_prob=0.1` 在 10 Hz 下每 ~10 拍就有一次空数组，每次都会立刻把航迹判死 →
-        // `targetFresh` 返回 false → 冻结（hold）。**丢包被放大成航迹中断**（ nominal 档
-        // 3 次 hold，全部对应空数组拍；ideal 档 0 次）。
-        // 正确语义：保持上一有效航迹不动，由**年龄**判定失效——
-        // 那才是契约 的"过期即冻结"。空数组只是"这一拍没送来新东西"。
         if (m->tracks.empty()) {
           ++diag_empty_;
           return;
         }
         const auto & tr = m->tracks.front();
         const auto & p = tr.pose.pose.position;
+        const auto & v = tr.twist.twist.linear;
         target_pos_ = agc_air::Vector3(p.x, p.y, p.z);
+        target_vel_ = agc_air::Vector3(v.x, v.y, v.z);
         target_conf_ = tr.confidence;
-        // 新鲜度以消息自身时刻衡量（契约）
         target_stamp_ = rclcpp::Time(tr.header.stamp, RCL_ROS_TIME);
         have_target_ = true;
       });
@@ -80,8 +87,8 @@ protected:
     ref_pub_ = create_publisher<trajectory_msgs::msg::MultiDOFJointTrajectory>(
       out_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
 
-    RCLCPP_INFO(get_logger(), "standoff_follower 就绪：距离带 [%.1f, %.1f] m，高度 %.1f m",
-      safe_min_, safe_max_, height_m_);
+    RCLCPP_INFO(get_logger(), "standoff_follower[%s] 就绪：距离带 [%.1f, %.1f] m，高度 %.1f m",
+      follower_->name().c_str(), safe_min_, safe_max_, height_m_);
     return CallbackReturn::SUCCESS;
   }
 
@@ -89,6 +96,7 @@ protected:
   {
     ref_pub_->on_activate();
     frozen_ = false;
+    if (follower_) {follower_->reset();}
     last_ref_ = agc_control::Reference();
     last_ref_.pos = drone_pos_;
     last_ref_.pos.z() = height_m_;
@@ -147,52 +155,41 @@ private:
     acquired_ = true;
     frozen_ = false;
 
-    // 水平距离（世界系 ENU，XY 平面）
-    const agc_air::Vector3 delta = drone_pos_ - target_pos_;
-    const double r = std::hypot(delta.x(), delta.y());
-
-    // 距离带 + 滞回：决定目标距离
-    double d_target = r;
-    if (r > safe_max_) {
-      d_target = safe_max_;
-      approaching_ = true;
-    } else if (r < safe_min_) {
-      d_target = safe_min_;
-      approaching_ = false;
-    } else if (approaching_ && r <= safe_max_ - hysteresis_m_) {
-      approaching_ = false;   // 进入带内并越过滞回下沿 → 停止趋近
-    } else if (!approaching_ && r >= safe_min_ + hysteresis_m_) {
-      approaching_ = false;
-    }
-    if (r > safe_max_) {approaching_ = true;}
-
-    // 站定参考：目标→机体的射线方向上取 d_target
-    agc_control::Reference ref;
-    if (r < 1e-3) {
-      ref.pos = drone_pos_;
-    } else {
-      const agc_air::Vector3 w(delta.x() / r, delta.y() / r, 0.0);
-      agc_air::Vector3 standoff = target_pos_ + w * d_target;
-      standoff.z() = height_m_;
-      // 单拍限幅（0.1 m@20 Hz → 最大水平速度 2.0 m/s）
-      agc_air::Vector3 move = standoff - drone_pos_;
-      const double step = std::hypot(move.x(), move.y());
-      if (step > max_step_m_) {move *= max_step_m_ / step;}
-      ref.pos = drone_pos_ + move;
-      ref.pos.z() = height_m_;
-      // 速度前馈只取**水平**分量：高度参考 `height_m_` 是常量，其“参考速度”必须为 0。
-      // 若照搬 `move * rate_hz_`，z 误差会被放大成 ±20·e_z 的垂直速度前馈（ ±13 m/s），
-      // 与位置环重复控制高度 → 高增益双环 → 机体上下大幅振荡（高度环全靠 LQR 的 PD 项即可）。
-      ref.vel = agc_air::Vector3(move.x() * rate_hz_, move.y() * rate_hz_, 0.0);
+    agc_air::FollowerInput inp;
+    inp.drone_pos = drone_pos_;
+    inp.drone_vel = drone_vel_;
+    inp.target_pos = target_pos_;
+    inp.target_vel = target_vel_;
+    inp.config = followerConfig();
+    agc_control::Reference ref = follower_->compute(inp);
+    // 宿主硬守卫：非有限参考退回安全悬停（零前馈），防坏插件注入 NaN/Inf。
+    if (!ref.pos.allFinite() || !ref.vel.allFinite() || !ref.acc.allFinite()) {
+      ref = last_ref_;
+      ref.vel = agc_air::Vector3::Zero();
+      ref.acc = agc_air::Vector3::Zero();
     }
 
     last_ref_ = ref;
     ref_pub_->publish(agc_air::toMsg(ref, world_frame_, now()));
   }
 
+  agc_air::FollowerConfig followerConfig() const
+  {
+    agc_air::FollowerConfig cfg;
+    cfg.safe_min = safe_min_;
+    cfg.safe_max = safe_max_;
+    cfg.height_m = height_m_;
+    cfg.hysteresis_m = hysteresis_m_;
+    cfg.max_step_m = max_step_m_;
+    cfg.rate_hz = rate_hz_;
+    return cfg;
+  }
+
+  std::string follower_algorithm_;
   std::string world_frame_, odom_topic_, target_topic_, out_topic_;
   double safe_min_{8.0}, safe_max_{15.0}, height_m_{2.5}, hysteresis_m_{1.0};
   double max_step_m_{0.1}, rate_hz_{20.0}, ref_max_age_s_{0.5}, confidence_min_{0.5};
+  agc_air::IAirFollower::Ptr follower_;
 
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
@@ -201,14 +198,15 @@ private:
   rclcpp::TimerBase::SharedPtr timer_;
 
   agc_air::Vector3 drone_pos_{agc_air::Vector3::Zero()};
+  agc_air::Vector3 drone_vel_{agc_air::Vector3::Zero()};
   agc_air::Vector3 target_pos_{agc_air::Vector3::Zero()};
+  agc_air::Vector3 target_vel_{agc_air::Vector3::Zero()};
   double target_conf_{0.0};
   rclcpp::Time target_stamp_{0, 0, RCL_ROS_TIME};
   bool have_odom_{false};
   bool have_target_{false};
   bool acquired_{false};   // 是否曾获取过目标（决定是否占用跟踪参考）
   bool frozen_{false};
-  bool approaching_{false};
   // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
   unsigned long long diag_empty_{0};
   agc_control::Reference last_ref_;

@@ -75,6 +75,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_tracker_reference_expiration test/test_tracker_reference_expiration.py)
   ament_add_gtest(test_px4_conversions test/test_px4_conversions.cpp)
   target_link_libraries(test_px4_conversions agc_air_lib)
+  ament_add_gtest(test_air_follower test/test_air_follower.cpp)
+  target_link_libraries(test_air_follower agc_air_lib)
   # 安全层障碍配置**失败型**验证（平行数组长度一致 / 几何合法性；不写镜像实现测试）
   ament_add_gtest(test_safety_shield_validation test/test_safety_shield_validation.cpp)
   target_link_libraries(test_safety_shield_validation agc_air_lib rclcpp::rclcpp)

@@ -183,9 +183,15 @@ def _generate(context, *args, **kwargs):
         Node(package='agc_air', executable='takeoff_controller',
              name='takeoff_controller', parameters=common, output='screen'),
         Node(package='agc_air', executable='trajectory_tracker',
-             name='trajectory_tracker', parameters=common + [safety_geometry], output='screen'),
+             name='trajectory_tracker',
+             parameters=common + [safety_geometry, {
+                 'controller_plugin': LaunchConfiguration('air_controller_plugin'),
+             }], output='screen'),
         Node(package='agc_air', executable='standoff_follower',
-             name='standoff_follower', parameters=common, output='screen'),
+             name='standoff_follower',
+             parameters=common + [{
+                 'follower_algorithm': LaunchConfiguration('air_follower_algorithm'),
+             }], output='screen'),
     ]
 
     # ADR-0038：manager 启动**前**预热被管节点的 lifecycle 服务连接，避免其阻塞式
@@ -274,6 +280,10 @@ def generate_launch_description():
         # 就绪即启动，不空等——本参数只表达"愿意等多久"。
         DeclareLaunchArgument('px4_ready_timeout_s', default_value='240.0',
                               description='PX4 就绪门墙钟上界（s；就绪即启动，不是等待时长）'),
+        DeclareLaunchArgument('air_follower_algorithm', default_value='radial_standoff',
+                              description='空中目标跟随参考算法标识（ADR-0031）'),
+        DeclareLaunchArgument('air_controller_plugin', default_value='agc_control/LqrController',
+                              description='空中位置环控制器插件名（agc_control，ADR-0004）'),
     ]
 
     ld = LaunchDescription()
