@@ -595,7 +595,8 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
                 own_px4_delay_s=None, px4_warmup=None, target_px4_delay_s=None,
                 worker_id=None, start_timeout_s=20.0, px4_run_root=None,
                 gui_render_backend='auto', px4_sim_model='', world_map='', target_motion='',
-                planner='', trajectory_tracker='', air_follower='', air_controller=''):
+                planner='', trajectory_tracker='', air_follower='', air_controller='',
+                safety_enforce=True):
     if target_motion:
         declared = registry[scene]
         registry = dict(registry)
@@ -638,6 +639,8 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         launch_args.append('target_source:=%s' % target_source)
     if research_arm:
         launch_args.append('research_arm:=%s' % research_arm)
+    if not safety_enforce:
+        launch_args.append('safety_enforce:=false')
     # P2 v3（ADR-0022）：任务目标是否跟随**感知目标**——两臂同源，避免 A 拿真值固定目标。
     if goal_follow_target:
         launch_args.append('goal_follow_target:=%s' % goal_follow_target)
@@ -703,6 +706,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
 
     result = {'scene': scene, 'seed': seed, 'scenario': scenario,
               'command_source': command_source, 'shield': shield,
+              'ground_safety_enforce': safety_enforce,
               'backend': backend, 'target_source': target_source or None,
               # 视觉定位路径已于 2026-11-04 退役：report 两键**保留、值固定**（schema 不漂移）。
               'perception_path': 'truth',
@@ -897,7 +901,8 @@ def main():
     # 命令源单一选择——`rl`（RL 主控）默认 / `baseline`（Navfn + 自研 LQR 离线对照基线）。
     # 由 main.launch.py 透传至 ground_bringup；缺省 `rl` → 既有 证据行为不变。
     # 2026-11-04 清退：`--command-source` 只剩 rl / baseline（train / rl_high 随 结档删除）；
-    # `--shield` 参数已删除——安全层恒定启用（见 docs/conventions/路线分支治理.md 5.3）。
+    ap.add_argument('--safety-enforce', choices=['on', 'off'], default='on',
+                    help='地面安全层执行模式，off=记录判定并透传命令（仅 full 纯仿真）')
     ap.add_argument('--command-source', default='rl', choices=['rl', 'baseline'])
     # （P1 / T6）：backend 与观测来源覆盖（缺省不变：lightweight / backend 能力表值）。
     ap.add_argument('--backend', default='lightweight', choices=['lightweight', 'full'])
@@ -921,6 +926,8 @@ def main():
     ap.add_argument('--target-px4-delay-s', type=float, default=None,
                     help='目标机 PX4 启动延迟（秒）；缺省用 launch 默认 35.0')
     args = ap.parse_args()
+    if args.safety_enforce == 'off' and args.backend != 'full':
+        ap.error('--safety-enforce off 需要 full 后端')
 
     wall_watchdog_s = args.wall_watchdog_s if args.wall_watchdog_s is not None else args.timeout
 
@@ -986,7 +993,8 @@ def main():
                             planner=args.planner,
                             trajectory_tracker=args.trajectory_tracker,
                             air_follower=args.air_follower,
-                            air_controller=args.air_controller)
+                            air_controller=args.air_controller,
+                            safety_enforce=args.safety_enforce == 'on')
             print('  terminal=%s reason=%s expected_match=%s pass=%s integrity=%s outcome_class=%s shield=%s reset=%s'
                   % (r.get('terminal_state'), r.get('reason_code'), r.get('expected_match'),
                      r.get('pass'), r.get('layer_integrity'), r.get('outcome_class'),
@@ -1005,7 +1013,8 @@ def main():
         'backend': args.backend, 'launch': LAUNCH,
         # 命令源（rl | baseline）——baseline = Navfn + 自研 LQR 离线对照基线。
         'command_source': args.command_source,
-        'shield': 'true',   # 2026-11-04：安全层恒定启用（--shield 已删；字段保留以保 schema 不漂移）
+        'shield': 'true',
+        'ground_safety_enforce': args.safety_enforce == 'on',
         'git_commit': next((e.get('git_commit') for e in episodes if e.get('git_commit')), 'unknown'),
         'n_episodes': len(episodes),
         # 两指标（均值仅基于**有效**样本；缺失 / not_applicable 如实标注，不以 0 冒充）

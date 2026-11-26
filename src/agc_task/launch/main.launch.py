@@ -157,8 +157,8 @@ def _resolve(context):
         air_follower=air_follower, air_controller=air_controller,
         task_share=task_share, own_present=own)
     if research_arm:
-        if not (ground and own and safety_enforce and target_source == 'gt_adapter'):
-            raise RuntimeError('P1 研究臂要求 full、entities:=all、启用安全层及 gt_adapter')
+        if not (ground and own and target_source == 'gt_adapter'):
+            raise RuntimeError('P1 研究臂要求 full、entities:=all 及 gt_adapter')
         if air_algos['air_follower_algorithm'] != 'radial_standoff':
             raise RuntimeError('P1 研究臂要求 radial_standoff 跟随器')
     info['runtime'] = {
@@ -335,9 +335,14 @@ def _full_params(ctx, agc_root):
         air_merged.setdefault(node_name, {}).update(overrides)
     arm = ctx['research_arm']
     if arm:
-        air_merged['trajectory_tracker'].update(observe_yaw_mode='track', hold_before_tracking=True)
+        tracker_params = air_merged['trajectory_tracker']
+        if not tracker_params.get('safety', {}).get('enabled', True):
+            raise RuntimeError('P1 研究臂要求启用空中自避障')
+        tracker_params.update(observe_yaw_mode='track', hold_before_tracking=True)
         air_merged['standoff_follower']['ground_approach_cue_enabled'] = arm == 'coop'
         info['research_arm'] = arm
+        info['runtime']['ground_safety_enforce'] = ctx['safety_enforce']
+        info['runtime']['air_safety_enforce'] = True
     if ctx['entities'] == 'air':
         air_merged['takeoff_controller']['release_at_hover'] = True
     air_tmp = write_air_params(air_merged, backend, scene, seed)
