@@ -22,9 +22,15 @@ from std_msgs.msg import String
 
 from agc_rl import interface
 from agc_rl import path_consumer
-from agc_rl import pursuit
 from agc_rl import recovery as recovery_fsm
 from agc_rl.policy import load_policy
+from agc_rl.trackers import (
+    DEFAULT_TRACKER_ID,
+    TrackerInput,
+    VehicleLimits,
+    create_tracker,
+    guard_tracker_output,
+)
 
 
 def _yaw_from_quat(q):
@@ -55,6 +61,8 @@ class GroundPolicyRL(Node):
         super().__init__('ground_policy_rl')
 
         self.base_frame = self.declare_parameter('base_frame', 'car/base_link').value
+        self.tracker_algorithm = str(
+            self.declare_parameter('tracker_algorithm', DEFAULT_TRACKER_ID).value or '').strip()
         self.rate_hz = self.declare_parameter('rate_hz', 20.0).value
 
         self.odom_topic = self.declare_parameter('odom_topic', '/agc/ground/odom').value
@@ -71,6 +79,8 @@ class GroundPolicyRL(Node):
 
         # 策略加载路径（config/*.yaml 单一注入；config 给文件名，节点在
         # `agc_rl/policies/` 下解析为绝对路径；空则用内置默认确定性策略。
+        self.policy_algorithm = str(
+            self.declare_parameter('policy_algorithm', '').value or '').strip()
         self.policy_file = self.declare_parameter('policy_file', '').value
 
         # action → cmd_vel 映射参数（`interface.action_to_twist`）
@@ -112,8 +122,15 @@ class GroundPolicyRL(Node):
             'k_theta': self.control['k_heading'],
             'k_lateral': self.control['k_lateral'],
         }
-        if not 0.0 < self.tracking['reacquire_heading_rad'] <= math.pi / 2.0:
-            raise ValueError('tracking.reacquire_heading_rad must be in (0, pi/2]')
+        self.vehicle_limits = VehicleLimits(
+            v_max=float(self.tracking['v_max']),
+            w_max=float(self.tracking['w_max']),
+            a_acc=float(self.tracking['a_acc']),
+            a_brake=float(self.tracking['a_brake']),
+            a_lat=float(self.tracking['a_lat']),
+            w_acc=float(self.tracking['w_acc']),
+        )
+        self.tracker = create_tracker(self.tracker_algorithm, self.tracking)
 
         # 四类必需输入的**独立寿命**（秒，由 config 单一注入）。到达时刻按
         # **单调时钟**记（与 同口径：不受 ROS 时钟冻结 / 回拨影响）。
@@ -216,10 +233,10 @@ class GroundPolicyRL(Node):
         if self.policy_file:
             policy_path = os.path.join(
                 get_package_share_directory('agc_rl'), 'policies', self.policy_file)
-        self.policy = load_policy(policy_path)
+        self.policy = load_policy(policy_path, algorithm=self.policy_algorithm)
         self.get_logger().info(
-            "agc_rl 推理节点：policy=%s path='%s' obs_dim=%d n_actions=%d"
-            % (self.policy.name, policy_path,
+            "agc_rl 推理节点：policy=%s tracker=%s path='%s' obs_dim=%d n_actions=%d"
+            % (self.policy.name, self.tracker.name, policy_path,
                interface.obs_dim(self.num_sectors), interface.N_ACTIONS))
 
         # 传感器数据用 SENSOR_DATA（best-effort）QoS（ROS 2 传感器约定；实现事实）
@@ -279,6 +296,8 @@ class GroundPolicyRL(Node):
 
         # 恢复 FSM 的观测：安全层档位（非命令输入）、odom 体速、episode 边界。
         self.odom_v = 0.0
+        self.odom_w = 0.0
+        self._last_tracker_fault = ''
         self._safety_state = None
         self._safety_v_out = None
         self._t_safety = None
@@ -297,6 +316,7 @@ class GroundPolicyRL(Node):
         self.y = msg.pose.pose.position.y
         self.yaw = _yaw_from_quat(msg.pose.pose.orientation)
         self.odom_v = float(msg.twist.twist.linear.x)   # 体速（差速车只有 x 有意义）
+        self.odom_w = float(msg.twist.twist.angular.z)
         self._t_odom = time.monotonic()
 
     def _on_scan(self, msg):
@@ -319,9 +339,10 @@ class GroundPolicyRL(Node):
         self._goal_rev = rev
 
     def _on_state(self, msg):
-        # 进入 `GROUND_APPROACH` 视为新 episode：恢复动作/锁存必须清空（不跨 episode 残留）。
+        # 进入 `GROUND_APPROACH` 视为新 episode：恢复动作/锁存与跟踪器内部状态必须清空。
         if msg.state == AgcTaskState.GROUND_APPROACH and self.state != AgcTaskState.GROUND_APPROACH:
             self._episode_changed = True
+            self.tracker.reset('episode')
         self.state = msg.state
         self._t_state = time.monotonic()
 
@@ -352,9 +373,11 @@ class GroundPolicyRL(Node):
             self._path_recv_rev = self._goal_rev
             self._path_recv_pilot = (self.goal_x, self.goal_y)
             self._path_progress_s = 0.0
+            self.tracker.on_path_changed(self._path_id(), msg)
         else:
             self.path = None
             self._path_reject_reason = gate.reason
+            self.tracker.reset('path_rejected')
         self._log_gate(gate.reason)
 
     def _path_age_s(self, msg):
@@ -412,12 +435,8 @@ class GroundPolicyRL(Node):
         self.last_action = 0
         self._publish(0.0, 0.0)
 
-    def _path_reference(self):
-        """路径参考：返回 dict（`aim` / `finished` / `track` / `age_s`）或 `None`。
-
-        路径可用性 = 质量门（含**逐拍重算的过期**，因为 age 随时间增长）通过
- **且**路径仍绑定**接收时**那个领航点版本。任一不满足返回 `None`，调用方据此零速。
-        """
+    def _path_ready(self):
+        """校验路径质量门与领航点绑定；通过返回 path_age_s，否则返回 None。"""
         if self.path is None:
             return None
         gate = self._gate()
@@ -425,43 +444,16 @@ class GroundPolicyRL(Node):
             # 过期是随时间演化的，故逐拍复查；失效即清缓存，不留旧路径。
             self.path = None
             self._path_reject_reason = gate.reason
+            self.tracker.reset('path_gate_failed')
             self._log_gate(gate.reason)
             return None
-        # 绑定校验：拿**接收时**的领航点版本，不用实时目标 XY（移动目标下后者每拍都变）。
         if not path_consumer.pilot_binding_ok(
                 self._path_recv_rev, self._path_recv_pilot, self.path,
                 self.path_goal_consistency_m, self.path_approach_allow_m):
             self._path_reject_reason = 'goal_mismatch'
             self._log_gate('goal_mismatch')
             return None
-
-        ref = path_consumer.tracking_reference(
-            self.path, (self.x, self.y),
-            {'search_dist_m': self.path_search_m,
-             'lookahead_m': self.path_lookahead_m,
-             'goal_tol_m': self.path_goal_tol_m})
-        ax, ay = ref['point']
-
-        # 跟踪参考（时间参数化的 v_ref / ω_ref + 车体系误差）。几何输入与上面同一条路径、
-        # 同一个限界窗口；剖面按本拍车速现算，故 `start_speed` 必须取当前体速。
-        track = pursuit.reference(
-            self.path, (self.x, self.y),
-            dict(self.tracking,
-                 search_dist_m=self.path_search_m,
-                 lookahead_m=self.path_lookahead_m,
-                 robot_yaw=self.yaw,
-                 start_speed=self.odom_v,
-                 progress_s=self._path_progress_s))
-        if track is not None:
-            # 进度只增不减：路径整体替换时已在 `_on_path` 清零；这里吸收折返误选。
-            self._path_progress_s = max(self._path_progress_s, track['s'])
-        return {
-            'aim': (ax, ay),
-            'aim_dist': math.hypot(ax - self.x, ay - self.y),
-            'finished': ref['finished'],
-            'track': track,
-            'age_s': self._path_age_s(self.path),
-        }
+        return self._path_age_s(self.path)
 
     # ------------------------------------------------------------ 恢复 FSM 接线
     def _sim_now(self):
@@ -519,7 +511,13 @@ class GroundPolicyRL(Node):
     def _publish_recovery_status(self, dec, inp):
         """恢复诊断：非命令型 JSON（transient_local）。限频但与状态变化同拍。"""
         now = self._sim_now()
-        payload = {'enabled': self._fsm is not None}
+        payload = {
+            'enabled': self._fsm is not None,
+            'tracker_algorithm': self.tracker.name,
+            'policy_algorithm': self.policy.name,
+        }
+        if self._last_tracker_fault:
+            payload['tracker_fault'] = self._last_tracker_fault
         if dec is not None:
             payload.update(dec.as_dict())
             payload.update({
@@ -589,25 +587,52 @@ class GroundPolicyRL(Node):
             self._stop()
             return
 
-        # obs 的"到目标距离"维**始终是 goal 距离**（`interface.py` 冻结语义，不得改成
-        # 到参考点的距离）。路径只影响 `heading_err`（参考/航向），不进 obs。
         dist = math.hypot(self.goal_x - self.x, self.goal_y - self.y)
         finished = False
-        track = None
         path_age_s = None
         if self.path_enabled:
-            ref = self._path_reference()
-            if ref is None:
+            path_age_s = self._path_ready()
+            if path_age_s is None:
                 # 路径不是必要输入之外的失效：按"输入不完整"处理，不发恢复动作。
                 self._fsm_step(trusted=False)
                 self._stop()
                 return
-            aim_x, aim_y = ref['aim']
-            finished = ref['finished']
-            track = ref['track']
-            path_age_s = ref['age_s']
-            heading_err = _wrap_pi(math.atan2(aim_y - self.y, aim_x - self.x) - self.yaw)
+
+        obs = interface.build_observation(
+            self.sectors, self.x, self.y, dist, self.last_action,
+            self.num_sectors, self.pose_norm_m, self.track_norm_m)
+        forward_clearance_m = interface.forward_clearance(
+            self.sectors, self.num_sectors, 1) * self.lidar_max_range
+
+        tracker_out = None
+        if self.path_enabled:
+            # 先算动作层横向偏置，再交由已注册跟踪器计算控制量（宿主统一守卫输出）。
+            action = self.policy.act(obs, self.num_sectors)
+            _v_bias, w_bias = interface.action_to_twist(
+                action, 0.0, forward_clearance_m, self.control)
+            lateral_bias = w_bias / max(self.control['k_lateral'], 1e-9)
+            tracker_out = self.tracker.compute(TrackerInput(
+                path=self.path,
+                path_id=self._path_id(),
+                robot_xy=(self.x, self.y),
+                robot_yaw=self.yaw,
+                odom_v=self.odom_v,
+                odom_w=self.odom_w,
+                progress_s=self._path_progress_s,
+                search_dist_m=self.path_search_m,
+                lookahead_m=self.path_lookahead_m,
+                goal_tol_m=self.path_goal_tol_m,
+                lateral_bias=lateral_bias,
+                settled=abs(self.odom_v) <= self.recovery_params.decay_speed_mps,
+                dt=1.0 / max(self.rate_hz, 1e-3),
+                limits=self.vehicle_limits,
+            ))
+            if tracker_out.valid:
+                self._path_progress_s = max(self._path_progress_s, tracker_out.progress_s)
+            finished = tracker_out.finished
+            heading_err = tracker_out.heading_err
         else:
+            action = self.policy.act(obs, self.num_sectors)
             heading_err = _wrap_pi(
                 math.atan2(self.goal_y - self.y, self.goal_x - self.x) - self.yaw)
 
@@ -620,36 +645,17 @@ class GroundPolicyRL(Node):
             self._stop()
             return
 
-        obs = interface.build_observation(
-            self.sectors, self.x, self.y, dist, self.last_action,
-            self.num_sectors, self.pose_norm_m, self.track_norm_m)
-        action = self.policy.act(obs, self.num_sectors)
         self.last_action = action
-
-        # 车前净空（米）：扇区为 range / lidar_max_range 的归一值，乘量程还原为米（量纲一致）。
-        forward_clearance_m = interface.forward_clearance(
-            self.sectors, self.num_sectors, 1) * self.lidar_max_range
-
-        if track is not None:
-            # 跟踪律（`pursuit.tracking_command`）：参考速度前馈 + 车体系误差反馈。
-            # 动作层的横向偏置仍保留语义（正 = 左），作为跨轨项的**叠加偏置**注入；
-            # 航向项由律本身按 `e_θ` 给出，不再重复计入 `heading_err` 的 P 项。
-            # 只取动作的**横向偏置**部分（航向误差 = 0 时 `ω` 只剩横向项），
-            # 航向修正交给律自己的 `e_θ` 项 —— 两者都加会重复计入。
-            _v_bias, w_bias = interface.action_to_twist(
-                action, 0.0, forward_clearance_m, self.control)
-            lateral_bias = w_bias / max(self.control['k_lateral'], 1e-9)
-            v, w = pursuit.tracking_command(
-                track, self.tracking, lateral_bias,
-                settled=abs(self.odom_v) <= self.recovery_params.decay_speed_mps)
-            # 逐拍寿命限速：剩余寿命不足以在该裕量下停住时先降速（见 `path_life_speed_limit`）。
-            # 它**不**替代安全层，也不放宽任何硬门 —— 只把"到期即零速"提前成"到期前减速"。
-            v_life = path_consumer.path_life_speed_limit(
-                path_age_s, self.path_max_age_s, v,
-                self.path_life_react_s, self.path_life_brake_accel, self.path_life_margin_m)
-            if v_life < v:
-                v = v_life
+        if tracker_out is not None and tracker_out.valid:
+            v, w, fault = guard_tracker_output(
+                tracker_out.v, tracker_out.w, self.vehicle_limits,
+                path_age_s=path_age_s, path_max_age_s=self.path_max_age_s,
+                life_react_s=self.path_life_react_s,
+                life_brake_accel=self.path_life_brake_accel,
+                life_margin_m=self.path_life_margin_m)
+            self._last_tracker_fault = fault
         else:
+            self._last_tracker_fault = ''
             v, w = interface.action_to_twist(
                 action, heading_err, forward_clearance_m, self.control)
 

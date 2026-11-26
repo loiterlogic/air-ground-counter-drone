@@ -20,8 +20,8 @@ def _nodes(context, *args, **kwargs):
     share = get_package_share_directory('agc_rl')
     params_file = os.path.join(share, 'config', 'rl.yaml')
     use_sim_time = LaunchConfiguration('use_sim_time')
-    # （P2 臂 B）：`mode=high_level` 起**高层决策节点**（只出目标点，低层另起）；
-    # 缺省 / `mode=low_level` 起既有 RL 主控（写 cmd_vel_raw）。
+    tracker_algorithm = LaunchConfiguration('tracker_algorithm').perform(context).strip()
+    tracker_extra = LaunchConfiguration('tracker_params_file').perform(context).strip()
     mode = LaunchConfiguration('mode').perform(context)
     if mode == 'high_level':
         return [Node(
@@ -30,10 +30,17 @@ def _nodes(context, *args, **kwargs):
             parameters=[params_file, {'use_sim_time': use_sim_time}],
             output='screen',
         )]
+    node_params = [params_file]
+    if tracker_extra:
+        node_params.append(tracker_extra)
+    overrides = {'use_sim_time': use_sim_time}
+    if tracker_algorithm:
+        overrides['tracker_algorithm'] = tracker_algorithm
+    node_params.append(overrides)
     return [Node(
         package='agc_rl', executable='ground_policy_rl',
         name='ground_policy_rl',
-        parameters=[params_file, {'use_sim_time': use_sim_time}],
+        parameters=node_params,
         output='screen',
     )]
 
@@ -43,5 +50,9 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('mode', default_value='low_level',
                               description='low_level（RL 主控写 cmd_vel_raw）| high_level（只出目标点）'),
+        DeclareLaunchArgument('tracker_algorithm', default_value='samson',
+                              description='地面轨迹跟踪算法标识（ADR-0056）'),
+        DeclareLaunchArgument('tracker_params_file', default_value='',
+                              description='轨迹跟踪器额外参数文件路径（可选）'),
         OpaqueFunction(function=_nodes),
     ])
