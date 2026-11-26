@@ -131,8 +131,9 @@ def _sign(v):
 class RecoveryFsm:
     """状态机本体。确定性：同样的输入序列给出同样的状态与计数（可单测、可回放）。"""
 
-    def __init__(self, params):
+    def __init__(self, params, *, safety_enforce=True):
         self.params = params
+        self._safety_enforce = safety_enforce
         self.reset()
 
     # ------------------------------------------------------------ 生命周期
@@ -241,11 +242,11 @@ class RecoveryFsm:
         return abs(float(inp.cmd_v)) >= p.cmd_v_eps or abs(float(inp.cmd_w)) >= p.cmd_w_eps
 
     def _safety_non_driving(self, inp):
-        return inp.safety_state in _SAFETY_NON_DRIVING
+        return self._safety_enforce and inp.safety_state in _SAFETY_NON_DRIVING
 
-    def _safety_driving(self, inp):
-        """只有明确的 PASS/SLOW 才能证明"安全层允许本拍运动"；未知一律不算。"""
-        return inp.safety_state in ('PASS', 'SLOW')
+    def _alignment_allowed(self, inp):
+        """执行模式下由 PASS/SLOW 授权对准，观察模式无此门控。"""
+        return not self._safety_enforce or inp.safety_state in ('PASS', 'SLOW')
 
     def _stall_s(self, inp):
         if self._win_start_s is None:
@@ -496,7 +497,7 @@ class RecoveryFsm:
     def _escalate(self, inp):
         """重算等待期满仍未推进：考虑一次受限原地对准，否则失败锁存。"""
         p = self.params
-        if (p.align_enabled and self._safety_driving(inp)
+        if (p.align_enabled and self._alignment_allowed(inp)
                 and abs(float(inp.heading_err)) >= p.align_deadband_rad
                 and self._attempts < p.max_attempts):
             self._attempts += 1
@@ -512,8 +513,8 @@ class RecoveryFsm:
     def _step_align(self, inp):
         p = self.params
         now = float(inp.now_s)
-        # 安全层未证明"允许运动"（含未知/过期）→ 本次尝试立即结束（不得强行放行）。
-        if not self._safety_driving(inp):
+        # 执行模式下，安全层未证明允许运动（含未知/过期）即结束尝试。
+        if not self._alignment_allowed(inp):
             self._enter_failed(inp, CLS_SAFETY_STOP)
             return self._decision(inp, ACTION_STOP, reason='safety_reject')
         # 先等已有速度衰减，再开始转动。

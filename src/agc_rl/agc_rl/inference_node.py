@@ -182,6 +182,8 @@ class GroundPolicyRL(Node):
         # 卡死检测 / 恢复 FSM（ADR-0054）：纯逻辑在 `recovery.py`，这里只注入数值与接线。
         # 恢复动作仍只经既有 `cmd_vel_raw → safety → 唯一执行口`，不新增第二速度发布者。
         self.recovery_enabled = bool(self.declare_parameter('recovery.enabled', True).value)
+        self.recovery_safety_enforce = self.declare_parameter(
+            'recovery.safety_enforce', True).value
         # 与 `path.goal_tol_m` 同量级：早先在这里取 1.0 m 会让车比原行为早停 0.7 m。
         self.recovery_goal_reach_m = float(
             self.declare_parameter('recovery.goal_reach_m', 0.3).value)
@@ -253,10 +255,9 @@ class GroundPolicyRL(Node):
         # 非命令型请求：当前位姿重算（planner 只把它当成一次重规划触发，不承载速度语义）。
         self.replan_request_pub = self.create_publisher(
             String, self.replan_request_topic, 1)
-        safety_qos = QoSProfile(depth=1)
-        safety_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
-        self.create_subscription(
-            String, self.safety_topic, self._on_safety_status, safety_qos)
+        if self.recovery_safety_enforce:
+            self.create_subscription(
+                String, self.safety_topic, self._on_safety_status, status_qos)
         self.create_subscription(Odometry, self.odom_topic, self._on_odom, 20)
         self.create_subscription(LaserScan, self.scan_topic, self._on_scan, sensor_qos)
         self.create_subscription(PoseStamped, self.goal_topic, self._on_goal, 20)
@@ -299,13 +300,14 @@ class GroundPolicyRL(Node):
         self.odom_w = 0.0
         self._last_tracker_fault = ''
         self._safety_state = None
-        self._safety_v_out = None
         self._t_safety = None
         self._episode_changed = False
         self._last_status_s = None
         self._last_status_key = ''
-        self._fsm = (recovery_fsm.RecoveryFsm(self.recovery_params)
-                     if self.recovery_enabled else None)
+        self._fsm = None
+        if self.recovery_enabled:
+            self._fsm = recovery_fsm.RecoveryFsm(
+                self.recovery_params, safety_enforce=self.recovery_safety_enforce)
         if self._fsm is None:
             self._publish_recovery_status(None, None)
 
@@ -347,14 +349,13 @@ class GroundPolicyRL(Node):
         self._t_state = time.monotonic()
 
     def _on_safety_status(self, msg):
-        """安全层诊断（非命令输入）：只取本拍档位与输出速度，用于**归因**。"""
+        """读取执行模式的安全档位，用于恢复归因与对准门控。"""
         try:
             data = json.loads(msg.data)
         except (TypeError, ValueError):
             return
         if isinstance(data, dict):
             self._safety_state = data.get('state')
-            self._safety_v_out = data.get('v_out')
             self._t_safety = time.monotonic()
 
     def _on_path(self, msg):
@@ -472,7 +473,7 @@ class GroundPolicyRL(Node):
         return '%d.%09d' % (stamp.sec, stamp.nanosec)
 
     def _fresh_safety_state(self):
-        """安全层档位（在寿命内才采信；超时按「未知」处理，不据此阻断恢复判定）。"""
+        """安全档位只在执行模式且消息新鲜时可用。"""
         if self._t_safety is None or not self._fresh(self._t_safety, self.timeouts['safety']):
             return None
         return self._safety_state
@@ -513,6 +514,7 @@ class GroundPolicyRL(Node):
         now = self._sim_now()
         payload = {
             'enabled': self._fsm is not None,
+            'safety_enforce': self.recovery_safety_enforce,
             'tracker_algorithm': self.tracker.name,
             'policy_algorithm': self.policy.name,
         }
