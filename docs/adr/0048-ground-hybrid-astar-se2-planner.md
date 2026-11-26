@@ -209,14 +209,14 @@ resampleByArcLengthGuarded → smoothPathMovingAverageGuarded → resampleByArcL
 与本条并列但**不是失败**：(u) 的部分路径是**成功**结果（`outcome = kBestApproach`，
 `failure = none`），照常发布并绑定地图签名；只有搜索/复核真的失败时才走本条的"不发布"。
 
-### (l) 接口抽象但**不用 pluginlib**
+### (l) 接口抽象、按名注册工厂与双层插拔（不用 pluginlib）
 
-`IPlanner` 纯虚基类 + **无参** `createPlanner()` 固定工厂，`PlannerSnapshot` / `PathResult`
-算法无关。
+`IPlanner` 纯虚基类（`name()` / `validateConfig()` / `plan()`）+ 包内线程安全 `PlannerRegistry` + `createPlanner(id)`，保持 `PlannerSnapshot` / `PathResult` 算法无关且零 ROS 依赖。
 
-用户裁定「现在就抽可替换接口」，但[路线分支治理](../conventions/路线分支治理.md#rule)把「同一功能位置 ≥2 个实现由参数选择」定义为路线分支，其四条准入当前满足不了。共享控制库用 pluginlib 是因为它**真的**要在运行期按名字加载不同实现；本规划器只有一个实现，pluginlib 就是一个未被使用的选择机制。
-
-工厂**无参**是关键：有参数就是「按名字选实现」，就是路线分支。
+- **用户裁定（2026-11-26）**：地面路径规划开放按启动参数可插拔切换，统一由 `src/agc_task/config/ground_algorithms.yaml` 登记；支持两种接入形态：
+  1. `host_plugin`（默认）：宿主节点通过参数 `planner_algorithm` 按名从 `PlannerRegistry` 构造 `IPlanner`，自动继承输入门、墙钟预算、目标投影、连续锚点拼接与提交复核；离线回放 `planner_replay --planner <id>` 复用同一注册表。未知算法名在 launch 与节点启动期均显式拒绝，禁止静默回退。
+  2. `standalone_node`（跨语言/异构逃生口）：登记表提供 `package` + `executable` 时，`ground_bringup` 互斥启动独立规划节点替换宿主，保证 `/agc/ground/path` 单发布者。
+- **仍不用 `pluginlib`**：包内静态注册表零 ament/XML 依赖，使节点、离线回放与 gtest 共用同一工厂；未来若需跨包 C++ 动态加载，可在 `PlannerRegistry` 外叠一层薄适配器而不改 `IPlanner`。
 
 ### (m) 执行器与输入快照：多线程执行，快照按轮持有
 
@@ -417,6 +417,10 @@ curvature 4.2044`）：
 
 **被否方案**：
 
+<a id="multichannel-admission"></a>
+
+- **多通道引导与固定路径参考项接入生产链** —— 暂缓。当前生产默认使用 `ground_algorithms.yaml` 登记的单次 Hybrid A*。多通道缩短了双门离线回放的规划总时延，但最优观测的 48/48 在冻结基线 40/48 下仍无法通过预登记的成功率区间门。净空筛选只改善部分布局，固定路径参考项在单候选上未显示增量。原型留在离线回放和固定夹具验证中，生产准入需有独立布局的收益、安全和节点提交证据。见 [等预算验收证据](../../experiments/ground-dual-channel-search/README.md#adaptation-completion) 与 [固定路径引导复验](../../experiments/ground-path-guidance/README.md#top)。
+
 - **沿用 `placeholder_path_planner` 的名字只换实现** —— 被否：名字撒谎，ADR-0013 的
   「占位阶段」表述会永久错，且防复活闸门无法区分新旧。
 - **`ground_path_planner` 这类通用名** —— 被否（用户原话）：会让它成为「主方案」。
@@ -489,11 +493,12 @@ curvature 4.2044`）：
 | 4 | 是否支持倒车 | 后续独立决策 |
 | 5 | 速度剖面是否进入 Path 消息 | 后续独立决策（立项时即列为明确不做） |
 | 6 | 密图的档位语义或间距是否调整（使本车可通行） | 新决策；会动[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top) |
-| 7 | 多算法共存时如何选择 | 需用户明确允许 + 四项准入（路线分支治理 2.2） |
+| 7 | 多算法共存时如何选择 | 已解决（2026-11-26 用户裁定）：由 `ground_algorithms.yaml` 单一登记，支持 `host_plugin`（`PlannerRegistry`）与 `standalone_node` 双层插拔，每项登记退役规则 |
 
 ## 代码位置
 
-- 节点与算法：`src/agc_ground/src/hybrid_astar_se2_planner.cpp`、`src/agc_ground/include/agc_ground/` 下 10 个纯头文件（搜索 / 基元 / Dubins / 弧长重采样 / 平滑 / 时间参数化 / 校验 / 工厂 / 目标改选 `goal_projection.hpp`）
+- 节点与算法：`src/agc_ground/src/hybrid_astar_se2_planner.cpp`、`src/agc_ground/include/agc_ground/` 下纯头文件（含 `planner_interface.hpp` 的 `IPlanner` / `PlannerRegistry`、`planner_engine.hpp`、`goal_projection.hpp`）
+- 算法登记与透传：`src/agc_task/config/ground_algorithms.yaml`、`src/agc_task/launch/scene_algorithms.py`、`src/agc_ground/launch/ground_bringup.launch.py`
 - 参数：`src/agc_ground/config/ground.yaml`（规划器节点本地段，单一注入；映射由
   `scripts/checks/self/test_planner_param_mapping.py` 静态核对）
 - 诊断：`/agc/ground/planner_status`（字符串 JSON，transient_local；含失败枚举、
