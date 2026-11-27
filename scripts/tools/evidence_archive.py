@@ -37,7 +37,7 @@ import sys
 import tarfile
 import tempfile
 
-ROOT = '/home/chen/AGC'
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 EXPERIMENTS = os.path.join(ROOT, 'experiments')
 ARCHIVE_ROOT = os.path.join(EXPERIMENTS, '_archive')
 
@@ -224,13 +224,13 @@ def list_runs(campaign_filter=None, run_filter=None):
         return runs
     for campaign in sorted(os.listdir(EXPERIMENTS)):
         cdir = os.path.join(EXPERIMENTS, campaign)
-        if campaign == '_archive' or not os.path.isdir(cdir):
+        if campaign == '_archive' or os.path.islink(cdir) or not os.path.isdir(cdir):
             continue
         if campaign_filter and campaign != campaign_filter:
             continue
         for run_id in sorted(os.listdir(cdir)):
             rdir = os.path.join(cdir, run_id)
-            if not os.path.isdir(rdir):
+            if os.path.islink(rdir) or not os.path.isdir(rdir):
                 continue
             if run_filter and run_id != run_filter:
                 continue
@@ -241,6 +241,9 @@ def list_runs(campaign_filter=None, run_filter=None):
 def process_run(campaign, run_id, run_dir, force=False, verify=True):
     manifest_path = os.path.join(run_dir, MANIFEST_REL)
     tar_path = os.path.join(ARCHIVE_ROOT, campaign, run_id + '.tar')
+    for path in (manifest_path, tar_path, tar_path + '.sha256', tar_path + '.retrieval.json'):
+        if os.path.realpath(path) != path:
+            raise ValueError(f'归档写入路径包含符号链接：{path}')
     already = os.path.exists(manifest_path) and os.path.exists(tar_path)
     if already and not force:
         return {'run_id': run_id, 'campaign': campaign, 'status': 'skipped_existing'}
