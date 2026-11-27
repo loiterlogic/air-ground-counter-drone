@@ -149,6 +149,13 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - GUI infra 3/24（12.5%），headless 0/24。223 和 228 的 Gazebo GUI 日志没有世界加载，`/world/agc_world/create` 一直不可用。229 的任务明确报 `clock_not_progressing`，Agent 退出在收尾信号之后。冻结文本声明 infra 率超 10% 时立即停报，整批实际执行了 48 次。保留全部尝试，gate 为 `not_evaluable_as_specified`，headless 规模统计暂停。
 - 221–232 已用，下一批新统计种子从 **233** 起。48 次私有 `/dev/shm` 起始均为空。
 
+<a id="yard-gui-startup-check"></a>
+## 带障碍 yard 的 Gazebo 启动探针
+
+- 基线 `d786b8c`，入口 `ros2 launch agc_sim world_bringup.launch.py world_map:=yard`，源码与安装文件哈希一致，使用私有空 `/dev/shm`，未传 seed。
+- 服务端直接加载派生 SDF。创建门报告就绪后启动独立 GUI，该客户端订阅 `/world/agc_world/stats`。场景包含 `agc_car`、`target_uav` 和全部 42 个障碍。OGRE 显卡记录先于 GUI 进程，GUI 接入与渲染由客户端日志、Gazebo 窗口截图及相机回读验证。证据于 30.7 s 齐全，进程组正常退出。
+- 范围限于世界、实体创建与 GUI 接入。两台实体的首次创建请求均未在期限内应答，重试时名称已存在，最终按场景服务查验实体。证据已归档，跨路径取回复核 10 个文件、0 差异。[`20261127-yard-gui-startup-check/`](20261127-yard-gui-startup-check/)
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
