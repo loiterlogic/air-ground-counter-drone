@@ -470,20 +470,21 @@ private:
 
     // 3) 再校验门禁（reset 之后；= 五门 + 相位复位完成 + 新鲜度/epoch + 时钟进展）——
     // 任一不过 → INFRA_FAILURE。各门数据须为**复位完成后**收到且未超龄（不用阻塞前缓存）。
-    // 先**有界等待**复位后新鲜样本到达（订阅在其它线程持续接收）：复位完成瞬间适配器尚未
-    // 发布下一帧，若不等待会把正常启动误判为 stale；超时仍无新样本 → 判 stale。
-    auto freshNow = [this, &reset_done_time = reset_done_time_]() {
+    // 在同一墙钟预算内等复位后的新鲜数据与下一拍仿真时钟。
+    const auto clock_probe_start = now();
+    auto gatesReady = [this, &clock_probe_start]() {
       const auto t = now();
-      return have_odom_valid_ && last_odom_valid_rx_ >= reset_done_time &&
+      return t.nanoseconds() > 0 && t > clock_probe_start && t > reset_done_time_ &&
+             have_odom_valid_ && last_odom_valid_rx_ >= reset_done_time_ &&
              (t - last_odom_valid_rx_).seconds() <= odom_valid_max_age_s_ &&
-             have_car_ && last_car_odom_rx_ >= reset_done_time &&
+             have_car_ && last_car_odom_rx_ >= reset_done_time_ &&
              (t - last_car_odom_rx_).seconds() <= odom_valid_max_age_s_ &&
-             have_cmd_ && last_cmd_rx_ >= reset_done_time &&
+             have_cmd_ && last_cmd_rx_ >= reset_done_time_ &&
              (t - last_cmd_rx_).seconds() <= 0.5;
     };
     const auto wait_deadline =
       std::chrono::steady_clock::now() + std::chrono::duration<double>(odom_valid_max_age_s_);
-    while (!freshNow() && std::chrono::steady_clock::now() < wait_deadline) {
+    while (!gatesReady() && std::chrono::steady_clock::now() < wait_deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
@@ -496,9 +497,8 @@ private:
     const bool car_fresh =
       have_car_ && last_car_odom_rx_ >= reset_done_time_ && age_car <= odom_valid_max_age_s_;
     const bool cmd_fresh = have_cmd_ && last_cmd_rx_ >= reset_done_time_ && age_cmd <= 0.5;
-    // 时钟门 = 进展校验：now>0 且相对上一采样严格推进（冻结时钟 → 相等 → 不过）
-    const bool clock_synced = t_now.seconds() > 0.0;
-    const bool clock_advancing = clock_synced && t_now > prev_clock_;
+    const bool clock_synced = t_now.nanoseconds() > 0;
+    const bool clock_advancing = t_now > clock_probe_start && t_now > reset_done_time_;
 
     std::string reason;
     if (!clock_synced) {reason = "clock_not_synced";}
@@ -509,7 +509,7 @@ private:
     else if (!car_fresh) {reason = "ground_odom_stale";}
     else if (!cmd_fresh) {reason = "cmd_vel_loopback_missing";}
 
-    const std::string evid = evidenceSummary(t_now, age_ov, age_car, age_cmd);
+    const std::string evid = evidenceSummary(clock_probe_start, t_now, age_ov, age_car, age_cmd);
     if (!reason.empty()) {
       RCLCPP_INFO(get_logger(), "起始门禁证据(失败=%s): %s", reason.c_str(), evid.c_str());
       fail(res, reason, evid);
@@ -630,26 +630,26 @@ private:
 
   // 门禁证据摘要（epoch / 各门到达时刻 / 时钟采样），随 Trigger 应答回传并可关联 run 记录。
   std::string evidenceSummary(
-    const rclcpp::Time & t_now, double age_ov, double age_car, double age_cmd) const
+    const rclcpp::Time & clock_probe_start, const rclcpp::Time & t_now,
+    double age_ov, double age_car, double age_cmd) const
   {
     char buf[512];
     std::snprintf(
       buf, sizeof(buf),
-      "[evid] reset_done=%.3f now=%.3f prev_clock=%.3f world=%s "
+      "[evid] reset_done=%.9f now=%.9f clock_probe_start=%.9f world=%s "
       "odom_valid_rx=%.3f(age=%.3f,val=%d) ground_odom_rx=%.3f(age=%.3f) "
       "cmd_rx=%.3f(age=%.3f)",
-      reset_done_time_.seconds(), t_now.seconds(), prev_clock_.seconds(), world_name_.c_str(),
+      reset_done_time_.seconds(), t_now.seconds(), clock_probe_start.seconds(), world_name_.c_str(),
       last_odom_valid_rx_.seconds(), age_ov, odom_valid_ ? 1 : 0,
       last_car_odom_rx_.seconds(), age_car,
       last_cmd_rx_.seconds(), age_cmd);
     return std::string(buf);
   }
 
-  // 1 Hz 状态发布 + 时钟进展采样（默认回调组；服务阻塞期间仍持续采样，供时钟门比对）
+  // 1 Hz 状态发布及诊断。
   void onStateTimer()
   {
     publishState();
-    prev_clock_ = now();
     // 诊断（「失败模式可解释」）：每秒打印目标门的**各分项**，使
     // "卡在 AIR_SEARCH 却不知道是哪一项不过"不再靠猜。
     // 分项：have_target / age / age<=max / conf / conf>=min / 空数组拍数。
@@ -964,7 +964,6 @@ private:
   rclcpp::Time last_car_odom_rx_{0, 0, RCL_ROS_TIME};     // 地面 odom 到达时刻（ADR-0014）
   rclcpp::Time last_cmd_rx_{0, 0, RCL_ROS_TIME};
   rclcpp::Time reset_done_time_{0, 0, RCL_ROS_TIME};      // 复位完成 epoch（新鲜度基准）（ADR-0014）
-  rclcpp::Time prev_clock_{0, 0, RCL_ROS_TIME};           // 时钟进展门的上一次采样（ADR-0014）
   rclcpp::Time start_time_{0, 0, RCL_ROS_TIME};
   // dwell 逐拍判据状态（dwell 起停 / 分段起点 / 所属 target_id 与 epoch）
   // **唯一实现在 `agc_task::TaskFsm`**（见 task_fsm.hpp）——节点不再自持一份，
