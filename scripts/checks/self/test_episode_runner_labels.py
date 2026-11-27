@@ -72,29 +72,34 @@ def test_runner_rejects_duplicate_episode_keys(monkeypatch, capsys, options):
     assert '场景和种子各自必须唯一' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('start_reply', [False, None, True])
-def test_runner_waits_only_when_a_start_may_have_succeeded(monkeypatch, tmp_path, start_reply):
+@pytest.mark.parametrize(('start_reply', 'launch_exit'), [
+    (False, None), (None, None), (True, None), (False, 0), (False, 1),
+])
+def test_runner_waits_only_when_a_start_may_have_succeeded(
+        monkeypatch, tmp_path, start_reply, launch_exit):
     waited = []
     reaped = []
     launches = []
     stopped = []
+    start_calls = []
     message = 'phase_reset_indeterminate' if start_reply is False else 'start response'
     ready = lambda: True
     monitor = SimpleNamespace(
         cli=SimpleNamespace(service_is_ready=ready), gt_fresh=ready, cmd_fresh=ready,
-        odom_valid_ok=ready, map_valid_ok=ready, start=lambda **_: (start_reply, message),
+        odom_valid_ok=ready, map_valid_ok=ready,
+        start=lambda **kwargs: start_calls.append(kwargs) or (start_reply, message),
         wait_terminal=lambda budget: waited.append(budget) or False, terminal_wall=None,
         state_name='IDLE', reason='', sim_at_start=0.0, sim=60.0,
         sim_span=lambda: (0.0, 60.0), destroy_node=lambda: stopped.append('monitor'),
     )
     monkeypatch.setattr(er, 'ROOT', str(tmp_path))
     monkeypatch.setattr(er, 'Monitor', lambda: monitor)
-    monkeypatch.setattr(er, 'wait_ready', lambda *_args, **_kwargs: True)
     monkeypatch.setattr(er, 'sweep_stale_processes', lambda *_args, **_kwargs: [])
     monkeypatch.setattr(er, 'time', SimpleNamespace(monotonic=iter(range(100)).__next__, time=lambda: 0))
     monkeypatch.setattr(er.rclpy, 'spin_once', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(er.subprocess, 'Popen',
-                        lambda args, **_: launches.append(args) or SimpleNamespace(pid=123))
+                        lambda args, **_: launches.append(args) or
+                        SimpleNamespace(pid=123, poll=lambda: launch_exit))
     monkeypatch.setattr(er.os, 'getpgid', lambda pid: pid)
     monkeypatch.setattr(er, '_reap_process_group',
                         lambda _proc, pgid: (not reaped.append(pgid), 0))
@@ -105,13 +110,16 @@ def test_runner_waits_only_when_a_start_may_have_succeeded(monkeypatch, tmp_path
     assert f'agc_root:={tmp_path}' in launches[0]
     assert stopped == ['monitor']
     assert reaped == [123]
+    assert result['ready'] is (launch_exit is None)
+    assert bool(start_calls) is (launch_exit is None)
     if start_reply is False:
         assert not waited
         assert 'obs_horizon_reached' not in result
         assert result['terminal_state'] == 'IDLE'
         assert result['outcome_class'] == 'start_failed'
         assert result['classification'] == 'infra'
-        assert result['reason'] == message
+        assert result['reason'] == (message if launch_exit is None else
+                                    f'launch exited before start (returncode={launch_exit})')
     else:
         assert len(waited) == 1
         assert result['obs_horizon_reached']

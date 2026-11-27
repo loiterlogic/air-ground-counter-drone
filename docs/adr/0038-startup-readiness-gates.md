@@ -60,6 +60,10 @@ create 服务被发现
 
 失败路径：任一步超时 / 被拒 → 发布 `false` + **非零退出**。
 初始场景与 create、时钟共用启动预算，GUI 与 headless 都等同一个服务应答再创建首个实体。
+两种模式均由 `world_bringup.launch.py` 将派生 SDF 直接交给 `gz sim -s`。GUI 模式在创建门成功退出后另起 `gz sim -g` 接入同一世界，保留 SDF 中的 GUI 配置。Gazebo 联合启动需要 GUI 经 `/gazebo/starting_world` 交接世界路径，在交接丢失时服务端会一直等待。直接加载取消了这个启动依赖。[Gazebo Harmonic 服务端源码](https://github.com/gazebosim/gz-sim/blob/gz-sim8/src/gz.cc)
+
+创建门失败会记录退出原因并关闭运行栈。Gazebo 服务端或 GUI 进程退出也结束 launch。评估 runner 在等待就绪时监测 launch 退出，记录为起始基础设施失败，跳过任务启动服务调用及 episode 等待。
+
 `allow_renaming=False` 是**语义要求**而非偏好：允许改名时"创建成功"与"我们看到的那个实体"
 会分叉，事务就不再可判定。
 

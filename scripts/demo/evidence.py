@@ -361,9 +361,10 @@ def collect_final(run_dir, result, pre, renderer_snapshot):
         gz_gui = list(proc_ev.get('gz_gui') or [])
         gz_headless = list(proc_ev.get('gz_headless') or [])
         gazebo_non_headless = bool(gz_gui) or (
-            bool(log_ev.get('gazebo_started')) and not gz_headless)
+            bool(log_ev.get('gazebo_started')) and not gz_headless
+            and (out.get('x11') or {}).get('gazebo_window'))
         checks = {
-            'gazebo_non_headless': bool(gazebo_non_headless and not gz_headless),
+            'gazebo_non_headless': bool(gazebo_non_headless),
             'renderer_identified': out['renderer'].get('status') in ('ok', 'ok_at_startup'),
             'x11_windows': (out.get('x11') or {}).get('status') == OK,
             'single_rviz_overlay': out['rviz_singletons']['status'] == OK,

@@ -683,16 +683,18 @@ def test_gui_claim_fails_on_duplicate_rviz_overlay(tmp_path):
     assert out['gui_claim']['checks']['single_rviz_overlay'] is False
 
 
-def test_gazebo_headless_never_counts_as_gui(tmp_path):
-    """`gz -s` 必须被识别为 headless —— 否则 GUI 证据会被伪造式通过。"""
-    pre = {'proc': {'gz_gui': [], 'gz_headless': [{'pid': 1, 'cmd': 'gz sim -s -r /tmp/agc_world.sdf'}],
+@pytest.mark.parametrize('client_running', [False, True])
+def test_gazebo_server_counts_as_gui_only_with_client(tmp_path, client_running):
+    client = [{'pid': 2, 'cmd': 'gz sim -g /tmp/agc_world.sdf'}] if client_running else []
+    pre = {'proc': {'gz_gui': client,
+                    'gz_headless': [{'pid': 1, 'cmd': 'gz sim -s -r /tmp/agc_world.sdf'}],
                     'rviz2': [], 'viz_markers': [], 'world_frame_tf': []},
            'launch_log': {'status': 'ok', 'gazebo_started': True, 'rviz2_started': [],
                           'viz_markers_started': [], 'static_tf_started_count': 0},
            'x11': {'status': 'ok'}, 'renderer_startup': {'status': 'ok'}}
     out = evidence.collect_final(str(tmp_path), {'mode': 'gui', 'launch_pgid': None},
                                  pre, None)
-    assert out['gui_claim']['checks']['gazebo_non_headless'] is False
+    assert out['gui_claim']['checks']['gazebo_non_headless'] is client_running
 
 
 def test_launch_log_evidence_counts_each_node():
