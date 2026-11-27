@@ -99,8 +99,11 @@ def test_first_tracking_reference_freezes_when_target_expires(tmp_path, hold_bef
             # Refresh the input reference, but age out the target. The hold must use x=4.
             wait_for(lambda: statuses[-1]['ref_fresh'] and not statuses[-1]['target_fresh'],
                      drive=drive, timeout=2.0)
-            assert statuses[-1]['source'] == 'hold'
-            assert statuses[-1]['frozen'] and statuses[-1]['acquired']
+            hold = statuses[-1]
+            assert hold['source'] == 'hold'
+            assert hold['frozen'] and hold['acquired']
+            assert 0 <= hold['freshness_time_ns'] - hold['ref_stamp_ns'] < 500_000_000
+            assert hold['freshness_time_ns'] - hold['target_stamp_ns'] >= 500_000_000
             wait_for(lambda: setpoints and setpoints[-1].velocity[1] == 0.0,
                      drive=lambda: drive(9.0))
             assert setpoints[-1].position[1] == pytest.approx(4.0, abs=0.02)
