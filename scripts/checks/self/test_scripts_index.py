@@ -112,6 +112,7 @@ ROLE_DIRS = {
         'test_demo_entry.py',
         'test_demo_observability.py',
         'test_episode_runner_labels.py',
+        'test_evidence_archive.py',
         'test_full_chain_seed_protocol.py',
         'test_gui_render_backend.py',
         'test_gui_renderer_evidence.py',
