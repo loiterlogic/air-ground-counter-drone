@@ -156,6 +156,16 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - 服务端直接加载派生 SDF。创建门报告就绪后启动独立 GUI，该客户端订阅 `/world/agc_world/stats`。场景包含 `agc_car`、`target_uav` 和全部 42 个障碍。OGRE 显卡记录先于 GUI 进程，GUI 接入与渲染由客户端日志、Gazebo 窗口截图及相机回读验证。证据于 30.7 s 齐全，进程组正常退出。
 - 范围限于世界、实体创建与 GUI 接入。两台实体的首次创建请求均未在期限内应答，重试时名称已存在，最终按场景服务查验实体。证据已归档，跨路径取回复核 10 个文件、0 差异。[`20261127-yard-gui-startup-check/`](20261127-yard-gui-startup-check/)
 
+<a id="shortchain-229"></a>
+## seed 229 短整链核验（基线 `4ba00bb`，2026-11-27）
+
+- 范围：已曝光 seed 229 的单 seed 四组合（GUI coop → GUI noncoop → headless coop → headless noncoop），每组合一次尝试、独立 `run_id`、严格串行、每回合私有空 `/dev/shm`、LTTng 关闭。只验取数与完整性，**不是**等价检验，样本不进入正式统计。
+- 结果：四次尝试全部 `mission_terminal / TRACKING_SUCCESS`；`obs_horizon_reached=true` 且 logger `sim_end_s ≥ window_start_s + window_s`（余量 +0.012…+0.036 s）；`air_tracking_dv.applicable=true`、`ref_source=gt_adapter`、60 s 窗、样本 4740–4856；`hold.events=0`、`ticks_triggered=0`、`shield_infeasible_rate=0`、`reset_failed=false`。
+- 旧失败复核：GUI coop 在旧基线 `2ec933e` 上于 `clock_not_progressing` 处 infra 失败；本轮同组合首次尝试即通过时钟门（`reset_done=11.352 now=11.392`），`gz sim -s` 先起、`scene_spawn_gate READY(ok)` 后才接入 `gz sim -g`，GUI 窗口与逐 run renderer 均有证据。
+- 两臂唯一差异仍是 `standoff_follower.ground_approach_cue_enabled`（coop `true` / noncoop `false`）；同模式两臂 air 参数快照其余逐字节相同，GUI 与 headless 的 coop 快照 `diff` 为空。地面安全层 observe-only（`shield_layer_enabled=false`、`safety_enforce_observed=false`），空中自避障保持执行。
+- 单 seed 自检数字：`delta = RMSE(noncoop) − RMSE(coop)`，GUI −0.001687 m、headless +0.000933 m，`delta_headless − delta_gui = +0.002621 m`。n=1，无 CI，**不**可读作等价结论。
+- 墙钟 85.9–90.5 s/次；四回合均无 infra、身份、窗口、硬约束或清场问题，无首次确定阻塞。产物：[`20261127-shortchain-229-probe/`](20261127-shortchain-229-probe/)（计划、air 参数快照、`metrics/attempts.json`、`metrics/window-check.json`、`metrics/isolation.json`、报告），回合目录与 episode 目录均已归档并跨路径取回验证。
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
