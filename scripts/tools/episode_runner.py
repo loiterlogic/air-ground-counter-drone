@@ -62,7 +62,7 @@ from agc_rl.termination import (  # noqa: E402
     build_time_evidence,
 )
 
-ROOT = '/home/chen/AGC'
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 # 就绪门槛用到的真值旁路话题（与 scenario_reset 默认一致）与新鲜窗口。
 GT_CAR_TOPIC = '/agc/gt/agc_car'
@@ -412,7 +412,10 @@ class Monitor(Node):
         fut = self.cli.call_async(Trigger.Request())
         rclpy.spin_until_future_complete(self, fut, timeout_sec=timeout)
         self.sim_at_start = self.sim   # ADR-0022：固定观测时长基准（start 时刻的仿真钟）
-        return (fut.result().success, fut.result().message) if fut.done() else (False, 'timeout')
+        if not fut.done():
+            return None, 'timeout'  # 服务端可能仍在完成已发出的事务。
+        response = fut.result()
+        return response.success, response.message
 
     def wait_terminal(self, timeout):
         t0 = time.monotonic()
@@ -621,6 +624,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     # 另记 epoch 起点专供「本 run 的 summary 归属」过滤，避免静默挂到同场景同 seed 的**旧** summary。
     wall_start_unix_s = time.time()
     launch_args = ['ros2', 'launch', 'agc_task', 'main.launch.py',
+                   'agc_root:=%s' % ROOT,
                    'backend:=%s' % backend, 'scene:=%s' % scene, 'seed:=%d' % seed,
                    'gz_args:=%s' % gz, 'command_source:=%s' % command_source,
                    'gui_render_backend:=%s' % gui_render_backend]
@@ -747,12 +751,16 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         ok, msg = mon.start(timeout=start_timeout_s)
         result['started'] = bool(ok)
         result['start_message'] = msg
-        remaining = max(wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
-        reached = mon.wait_terminal(remaining)
+        if ok is False:
+            reached = mon.terminal_wall is not None and mon.terminal_wall >= t_start_wall
+            result['start_failure'] = msg or 'start rejected'
+        else:
+            remaining = max(wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
+            reached = mon.wait_terminal(remaining)
         # ADR-0022：终态后**不立即拆除**——继续采到**固定观测时长**（自 start 起、按仿真钟），使
         # `visibility_metrics`（window_fixed_v1）的分母不随"早成功"截断（消除饱和 / 选择效应）。
         # 上限仍受墙钟看门狗约束（仿真不推进时如实早停）。
-        if obs_horizon_s > 0 and mon.sim_at_start is not None:
+        if ok is not False and obs_horizon_s > 0 and mon.sim_at_start is not None:
             t_lim = time.monotonic() + max(
                 wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
             while time.monotonic() < t_lim:
@@ -763,7 +771,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             result['obs_horizon_reached'] = bool(
                 mon.sim is not None and (mon.sim - mon.sim_at_start) >= obs_horizon_s)
         wall_end_s = time.monotonic()
-        result['terminal_state'] = mon.state_name if reached else 'ACTIVE'
+        result['terminal_state'] = mon.state_name if reached or ok is False else 'ACTIVE'
         result['reason_code'] = mon.reason
         result['terminal_reached'] = reached
     finally:
@@ -826,7 +834,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     exp_t, exp_r = result['expected_terminal'], result['expected_reason']
     result.update(classify_episode_outcome(
         result['terminal_state'], result['reason_code'], exp_t, exp_r,
-        result['wall_elapsed_s'], wall_watchdog_s))
+        result['wall_elapsed_s'], wall_watchdog_s, start_failure=result.get('start_failure')))
     # backend/launch 标注 + 明确验收命题
     # ⚠ 修正（2026-10-20 自查）：原实现硬写常量 `BACKEND`（= 'lightweight'）→ 经本函数跑的
     # **full 链** episode 其 `backend` 与验收命题被标成"轻量栈"（证据标注错误；不影响判定门，
