@@ -663,6 +663,25 @@ def test_gui_claim_requires_all_four_evidence_kinds(tmp_path):
     assert out['gui_claim']['checks']['single_rviz_overlay'] is True
 
 
+@pytest.mark.parametrize('window_seen', [False, True])
+def test_gui_claim_requires_gazebo_window_on_reachable_display(
+        tmp_path, monkeypatch, window_seen):
+    monkeypatch.setattr(evidence, 'renderer_combine', lambda *_: {'status': 'ok'})
+    pre = {
+        'proc': {
+            'gz_gui': [{'pid': 1, 'cmd': 'gz sim -g /tmp/agc_world.sdf'}],
+            'gz_headless': [{'pid': 2, 'cmd': 'gz sim -s -r /tmp/agc_world.sdf'}],
+            'rviz2': [{'pid': 3}],
+            'viz_markers': [{'pid': 4}],
+            'world_frame_tf': [{'pid': 5}],
+        },
+        'x11': {'status': 'ok', 'gazebo_window': window_seen, 'rviz_window': True},
+    }
+    out = evidence.collect_final(str(tmp_path), {'mode': 'gui', 'launch_pgid': None}, pre, None)
+    assert out['gui_claim']['checks']['x11_windows'] is window_seen
+    assert out['gui_claim']['verdict'] == (evidence.OK if window_seen else evidence.MISSING)
+
+
 def test_gui_claim_fails_on_duplicate_rviz_overlay(tmp_path):
     pre = {
         'proc': {'gz_gui': [{'pid': 1, 'cmd': 'gz sim -r -v 3 /tmp/agc_world.sdf'}],
