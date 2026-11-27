@@ -12,6 +12,7 @@
 
 import math
 import os
+import shlex
 import sys
 import tempfile
 from xml.etree import ElementTree
@@ -44,13 +45,16 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    EmitEvent,
     ExecuteProcess,
+    GroupAction,
     IncludeLaunchDescription,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
 )
-from launch.event_handlers import OnShutdown
+from launch.event_handlers import OnProcessExit, OnShutdown
+from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, EnvironmentVariable, FindExecutable, LaunchConfiguration
 from launch_ros.actions import Node
@@ -231,7 +235,7 @@ def _inject_static_obstacles(src_path, dst_path, geometry):
     return dst_path
 
 
-def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
+def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share, make_spawn_gate):
     """按运行参数选择世界，生成的静态世界在本次 launch 内独享。"""
     def _opaque(context, *args, **kwargs):
         gz_args = LaunchConfiguration('gz_args').perform(context)
@@ -255,11 +259,10 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
         else:
             world = world_file
         base = os.path.basename(world_file)
-        tokens = gz_args.split()
+        tokens = shlex.split(gz_args)
         replaced = [world if os.path.basename(t) == base else t for t in tokens]
         if not any(os.path.basename(t) == base for t in tokens):
             replaced.append(world)
-        gz_args = ' '.join(replaced)
         backend = LaunchConfiguration('gui_render_backend').perform(context)
         render_env = select_gui_render_env(backend)
         print('[world_bringup] world_map=%s world_obstacles=%s geometry=%s'
@@ -267,9 +270,31 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
         print('[world_bringup] world_sdf=%s' % world)
         print('[world_bringup] %s' % describe(backend, render_env))
         actions.extend(SetEnvironmentVariable(k, v) for k, v in sorted(render_env.items()))
-        actions.append(IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(ros_gz_sim_launch),
-            launch_arguments={'gz_args': gz_args}.items()))
+
+        def gazebo(args):
+            return GroupAction([IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(ros_gz_sim_launch),
+                launch_arguments={
+                    'gz_args': shlex.join(args), 'on_exit_shutdown': 'true',
+                }.items(),
+            )])
+
+        # Bind the SDF directly to the server. The optional GUI attaches only after spawn.
+        split_gui = '-s' not in tokens and '-g' not in tokens
+        actions.append(gazebo(['-s', *replaced] if split_gui else replaced))
+        gate = make_spawn_gate(context)
+
+        def spawn_finished(event, context):
+            if context.is_shutdown:
+                return []
+            if event.returncode != 0:
+                return [EmitEvent(event=Shutdown(
+                    reason=f'scene_spawn_gate failed (returncode={event.returncode})'))]
+            return [gazebo(['-g', *replaced])] if split_gui else []
+
+        actions.append(RegisterEventHandler(OnProcessExit(
+            target_action=gate, on_exit=spawn_finished)))
+        actions.append(gate)
         return actions
     return OpaqueFunction(function=_opaque)
 
@@ -410,9 +435,6 @@ def generate_launch_description():
                         '就绪即继续、不空等'),
     ]
 
-    # gz sim 世界由 `world_map` 的几何配置生成。
-    gz_sim = _make_gz_sim(world_file, ros_gz_sim_launch, share)
-
     # ros_gz 桥（话题，声明式 YAML）
     bridge = Node(
         package='ros_gz_bridge',
@@ -462,7 +484,7 @@ def generate_launch_description():
     # `scene_spawn_gate` 核对 create、时钟与初始场景，再逐个创建并校验实体。
     # 失败有界重试并**非零退出**；成功后发布 `/agc/sim/entities_ready`（latched），
     # 供上层（PX4 / 复位 / 感知）作为**真实就绪信号**依赖。
-    def _spawn_actions(context, *args, **kwargs):
+    def _spawn_gate(context):
         kw = _spawn_kwargs(context)
         entities = []
         if LaunchConfiguration('spawn_car').perform(context) == 'true':
@@ -474,7 +496,7 @@ def generate_launch_description():
             print(f'[world_bringup] spawn {key}={pose}')
             spawn.extend([entity_arg, '--pose=%s,%s,%s,0,0,%s' % tuple(pose),
                           ['--sdf=', description]])
-        gate = ExecuteProcess(
+        return ExecuteProcess(
             cmd=[FindExecutable(name='python3'),
                  os.path.join(share, 'scripts', 'scene_spawn_gate.py'),
                  '--world', 'agc_world',
@@ -482,7 +504,6 @@ def generate_launch_description():
                  '--verify-timeout-s', LaunchConfiguration('spawn_verify_timeout_s'),
                  *spawn],
             output='screen')
-        return [gate]
 
     # spawn 目标（与车同一条 OpaqueFunction，见上；此处只构造模型描述串）
     target_desc = Command([
@@ -510,9 +531,7 @@ def generate_launch_description():
     ld.add_action(SetEnvironmentVariable(
         'GZ_SIM_SYSTEM_PLUGIN_PATH',
         [plugin_dir, ':', EnvironmentVariable('GZ_SIM_SYSTEM_PLUGIN_PATH')]))
-    ld.add_action(gz_sim)
     ld.add_action(bridge)
     ld.add_action(set_pose_bridge)
-    # spawn 动作在 OpaqueFunction 内按**解析后**坐标生成（`auto` → config 缺省）。
-    ld.add_action(OpaqueFunction(function=_spawn_actions))
+    ld.add_action(_make_gz_sim(world_file, ros_gz_sim_launch, share, _spawn_gate))
     return ld

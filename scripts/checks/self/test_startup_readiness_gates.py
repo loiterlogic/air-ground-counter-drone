@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shlex
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -81,9 +83,7 @@ def test_world_spawn_action_resolves_ground_height(world_map, height, monkeypatc
     pytest.importorskip('launch_ros.actions')
     module = _load_module(WORLD_BRINGUP, 'world_bringup_height_test')
     sim = ROOT / 'src' / 'agc_sim'
-    monkeypatch.setattr(
-        module, 'get_package_share_directory', lambda package: str(sim / package)
-        if package != 'agc_sim' else str(sim))
+    monkeypatch.setattr(module, 'get_package_share_directory', lambda _: str(sim))
 
     description = module.generate_launch_description()
     context = launch.LaunchContext()
@@ -93,8 +93,51 @@ def test_world_spawn_action_resolves_ground_height(world_map, height, monkeypatc
             entity.execute(context)
     assert isinstance(description.entities[-1], actions.OpaqueFunction)
     spawn_actions = description.entities[-1].execute(context)
-    assert len(spawn_actions) == 1
+    assert isinstance(spawn_actions[-1], actions.ExecuteProcess)
     assert str(height) in capsys.readouterr().out.partition('spawn car=')[2].splitlines()[0]
+
+
+@pytest.mark.parametrize('gz_args', ['-r -v 3', '-s -r -v 3'])
+def test_world_server_gets_sdf_and_gui_waits_for_spawn(gz_args, monkeypatch):
+    launch = pytest.importorskip('launch')
+    actions = pytest.importorskip('launch.actions')
+    events = pytest.importorskip('launch.events')
+    pytest.importorskip('launch_ros.actions')
+    module = _load_module(WORLD_BRINGUP, 'world_bringup_gz_test')
+    sim = ROOT / 'src' / 'agc_sim'
+    monkeypatch.setattr(module, 'get_package_share_directory', lambda _: str(sim))
+    ctx = launch.LaunchContext()
+    for entity in module.generate_launch_description().entities:
+        if isinstance(entity, actions.DeclareLaunchArgument):
+            entity.execute(ctx)
+    ctx.launch_configurations['gz_args'] = gz_args
+    ctx.launch_configurations['world_map'] = 'yard'
+    gate = actions.ExecuteProcess(cmd=['scene_spawn_gate.py'])
+    spawn = module._make_gz_sim(
+        str(sim / 'worlds' / 'agc_world.sdf'), '/unused/gz_sim.launch.py', str(sim),
+        lambda _: gate,
+    ).execute(ctx)
+
+    def command(group):
+        include = next(x for x in group.get_sub_entities()
+                       if isinstance(x, actions.IncludeLaunchDescription))
+        return shlex.split(dict(include.launch_arguments)['gz_args'])
+
+    server = command(spawn[-3])
+    assert server[:4] == ['-s', '-r', '-v', '3']
+    assert server[-1].endswith('agc_world_static_obstacles_yard.sdf')
+    assert spawn[-1] is gate
+    handler = spawn[-2].event_handler
+    event = SimpleNamespace(action=gate, returncode=0)
+    after_spawn = handler.handle(event, ctx)
+    if gz_args.startswith('-s'):
+        assert after_spawn == []
+    else:
+        assert command(after_spawn[0]) == ['-g', *server[1:]]
+
+    event.returncode = 1
+    failure = handler.handle(event, ctx)
+    assert isinstance(failure[0].event, events.Shutdown)
 
 
 def test_world_spawn_gate_waits_for_real_signals():

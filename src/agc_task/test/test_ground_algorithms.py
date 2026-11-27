@@ -30,7 +30,8 @@ def test_world_launch_rejects_obstacle_mode_that_conflicts_with_map(map_name, wr
     context = LaunchContext()
     context.launch_configurations.update(
         dict(gz_args='', world_map=map_name, world_obstacles=wrong_mode))
-    action = world._make_gz_sim('', '', str(sim_share))
+    action = world._make_gz_sim(
+        '', '', str(sim_share), lambda _: pytest.fail('invalid obstacle mode reached spawn'))
     with pytest.raises(RuntimeError, match=f'地图 {map_name} 的障碍模式'):
         action.execute(context)
 
