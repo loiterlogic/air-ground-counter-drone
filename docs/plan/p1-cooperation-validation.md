@@ -36,3 +36,4 @@
 - 敏感性验算中，`σ=0.005 m` 需 13 个完整四元组。旧 9 组估计的 σ 双侧 95% 区间上限约 0.00710 m，按这一上限需 24 个完整四元组，在 40 次/模式上限外。候选网格的功效依赖规划假设。短整链核验仅检验路径和数据完整性，样本不进入正式统计。
 - 按旧 48 条尝试日志回查，45 条任务尝试都达到 runner 的观测时长，logger 的 `sim_end_s` 比主窗口终点晚 0.004–0.036 s。23 条的可见率 `truncated=true` 与末拍离终点至多 0.024 s 一致。正式核验逐条读取 runner 的 `summary_path`、该记录器的主指标及场景 manifest，使用[停跑条件](../adr/0021-gui-headless-equivalence.md#p1-mode-stop)区分主窗不足、末拍离散误差和 infra。
 - 短整链使用已曝光的 seed 229，现场仅核验同 seed 的两臂和两模式，从先前失败的 GUI coop 组合开始。每次以独立 `run_id` 调用一次 runner，严格串行，使用私有空 `/dev/shm`。看到首个阻塞就留证并停止。短核验通过并验算预算后，再按冻结的完整性与统计规则提交新预注册、派发正式等价。
+- 该短整链核验已于基线 `4ba00bb` 完成：seed 229 的四组合各一次尝试全部 `TRACKING_SUCCESS`，主窗完整（余量 +0.012…+0.036 s）、主指标 applicable、清场干净，无首个确定阻塞；旧 GUI coop 的 `clock_not_progressing` 未复现。单 seed 数字只作取数自检，n=1 无 CI，不构成等价结论。证据见[带障碍证据](../../experiments/cooperative-air-tracking/README.md#shortchain-229)。
