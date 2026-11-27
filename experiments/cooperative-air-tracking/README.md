@@ -136,6 +136,9 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 
 - 旧 GUI noncoop 记录中，探针全部话题最长同时空档为 0.3355 s（31.6273–31.9628 s）。空中里程计随后集中到达，20 ms 内的 48 条样本跨越 0.683 s 源时间。首个目标超龄 hold 簇附近贡献了约 85–86% 的平方误差，取决于诊断配对方向。单拍参考失效约占 0.5%。具体的交付阻塞位置未定位。[原始时间线](20261127-cooperative-air-tracking-162711-8822/probes/noncoop_216.jsonl) · [诊断指标](20261127-cooperative-air-tracking-162711-8822/metrics/findings.json)
 - 串行诊断的 3 次 GUI 和 2 次 headless 均成功且无 hold，未形成完整的两臂模式对照。另有 2 次并发 GUI 尝试共用 Gazebo 分区并发生串场，均为基础设施事故，原始产物已在交接前删除。此次共已知 7 次尝试。继续保留原先的 seed 216 异常配对，模式等价仍未通过。[串行试次](20261127-cooperative-air-tracking-162711-8822/metrics/trials.json)
+- 跨进程取证使用基线 `600018a`。LTTng UST 与探针同轴后逐进程标定残差 ≤72 µs，暂停消费者 0.6 s 的正对照仍见 12 次源发布、0 次回调。4 次串行 GUI（216/217 × coop/noncoop）全部 `TRACKING_SUCCESS`，窗口内 hold 和负参考年龄均为 0，最大接收空档 0.019–0.054 s，旧交付异常 0/4 复现。[诊断](hold216-delivery-trace/metrics/diagnosis.md) · [逐试次](hold216-delivery-trace/metrics/trace/trials.json)
+- 旧 216 的 14 拍目标超龄与里程计集中交付、连续 5 条空目标数组同期。另有 30 个参考失效单拍，参考源戳相对同刻里程计源戳相差 −1.2 至 +8.1 ms。旧记录缺跟踪器本地时钟，参考负年龄仍是待核实的解释。交付停顿的具体阻塞层待定位，模式等价仍未通过，seed ≥221 未用。
+- 1 次 headless 启动失败单列为基础设施尝试。Fast DDS 无法初始化共享内存段，目标驱动和空中 lifecycle manager 随后退出。任务未启动，runner 等至墙钟看门狗超时。另有会话中断和探针覆盖事故，已保留残件及可恢复的 trace。[启动日志](hold216-delivery-trace/log/ep_custom_216.log) · [runner 报告](hold216-delivery-trace/metrics/runner_report_headless_attempt5.json) · [覆盖记录](hold216-delivery-trace/probes/recovered-171205/DAMAGE_NOTE.md)
 
 ## 保留理由
 
