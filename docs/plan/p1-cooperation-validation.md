@@ -20,7 +20,8 @@
 - 既有无障碍批次沿用派发时的代码基线，数据用于链路诊断。主实验使用 `--scenes custom --world-map yard --target-motion irregular --backend full --safety-enforce off --research-arm coop|noncoop --obs-horizon-s 60`。两臂地面安全层记录判定、透传命令，恢复逻辑按自身进展与预算运行，空中自避障保留。核对 `world_obstacles=static`、地面 `enforce=false`、空中 `shield_enforced=true` 与两臂唯一的提示开关差异。
 - 在带障碍条件下确认 `tracking`、`hold`、提示实际影响过参考、两臂观测窗完整及限幅贡献，再估计正式 σ。先用必要的 GUI 配对证据核验[模式等价](../adr/0021-gui-headless-equivalence.md#p1-mode-equivalence)，通过后用 `--mode headless` 执行批跑，确证种子与模式诊断及预实验隔离。
 - 带障碍模式可行性核验未过。串行四次跨进程 trace 未复现 seed 216 的目标超龄簇。保持 0.5 s 新鲜度和负年龄拒绝。再现多话题交付停顿时保存异常前后的发布、回调和 `/clock`；参考单拍失效按跟踪器记录的本地时钟与源时戳复核。串场、探针覆盖、会话中断、启动失败都逐次记账。
-- 正式等价前先在一致的源码和安装基线上复核 headless 启动。现有日志显示 Fast DDS 共享内存初始化失败导致目标驱动和空中 lifecycle manager 退出，根因待核实。取证外层可用同一父目录，每个 mode/arm/seed/attempt 使用独占 runner 目录。正式等价与 σ 继续暂停，新的统计样本从未使用的 seed 221 起。[带障碍证据](../../experiments/cooperative-air-tracking/README.md)
+- 使用原 DDS 策略在私有 tmpfs 复现同一条 Fast DDS 报错。空余 48 MiB 时创建成功，空余 1 MiB 时 17,564,192 字节的 `fallocate` 返回 `ENOSPC`。旧 LTTng 配置每进程实测额外占用约 282 MiB 的 `/dev/shm`，旧试次缺现场容量采样。正式等价关闭 LTTng，诊断若需 trace，将缓冲移至独立有余量的路径并记录容量。证据见带障碍实验目录。
+- runner 对已明确拒绝的启动立即关闭进程组并保留基础设施记录。已发出请求但没收到回执时继续有界观察。等价使用干净源码与对应安装的串行整链，每个 mode/arm/seed/attempt 使用独占 runner 目录。正式等价前冻结样本设计，统计种子从未使用的 seed 221 起。等价通过后才启动 σ。[带障碍证据](../../experiments/cooperative-air-tracking/README.md)
 - 确证仍按各臂首个 active 拍起 60 仿真秒估计整链跟随误差。以 `target_driver` 实际轨迹起点做相位敏感性分析，要求两臂平移窗均完整。
 - [单臂限幅证据](../../experiments/air-tracking-metrics/README.md) 用于设计第二步诊断。现行 MME 为 0.02 m，任何口径调整依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (e)、(h) 管理。
 - 每个实验阶段按 [交接流程](../adr/0059-codex-dsh-handoff.md#flow) 给出基线、固定条件、验收和证据要求，由 dsh 决定具体采样、运行和重试。定量批跑依赖相同配置的 GUI 与 headless 等价证据，产物依 [实验产物规范](../conventions/实验产物规范.md#top) 归档，确证前完成预注册。
