@@ -15,6 +15,7 @@ DV 缺值口径（失败/缺值记 0 并计入分母）的现行实现与判据�
 
 import importlib.util
 import os
+import socket
 import sys
 
 import pytest
@@ -23,6 +24,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'tools'))
 
 import episode_runner as er  # noqa: E402
+
+
+def test_second_runner_is_rejected_before_campaign(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['episode_runner.py', '--scenes', 'custom'])
+    launched = []
+    monkeypatch.setattr(er, 'run_campaign', lambda *args: launched.append(args) or 0)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as active:
+        active.bind('\0agc_episode_runner')
+        with pytest.raises(SystemExit) as exc:
+            er.main()
+        assert exc.value.code == 2
+        assert '请串行运行' in capsys.readouterr().err
+        assert not launched
+
+    assert er.main() == 0
+    assert len(launched) == 1
 
 
 @pytest.mark.parametrize('invalid_rate', [None, True, float('nan'), float('inf'), -0.1, 1.1])

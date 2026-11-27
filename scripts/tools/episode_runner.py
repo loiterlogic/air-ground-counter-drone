@@ -19,11 +19,13 @@ process_wall_duration（run_logger 进程时长）；并以 RTF（仿真增量 /
 """
 
 import argparse
+import errno
 import glob
 import json
 import os
 import random
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -940,8 +942,6 @@ def main():
     if args.safety_enforce == 'off' and args.backend != 'full':
         ap.error('--safety-enforce off 需要 full 后端')
 
-    wall_watchdog_s = args.wall_watchdog_s if args.wall_watchdog_s is not None else args.timeout
-
     registry = _registry()
     carriers = _carriers()
     if args.all:
@@ -958,6 +958,19 @@ def main():
         ap.error('目标运动需要 full 后端和已登记规则：%s' % args.target_motion)
     seeds = [int(s) for s in args.seeds.split(',')]
 
+    # Linux abstract sockets are scoped to the network namespace (ADR-0020).
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as guard:
+        try:
+            guard.bind('\0agc_episode_runner')
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            ap.error('当前网络命名空间已有 episode_runner，请串行运行')
+        return run_campaign(args, scenes, seeds, registry, carriers)
+
+
+def run_campaign(args, scenes, seeds, registry, carriers):
+    wall_watchdog_s = args.wall_watchdog_s if args.wall_watchdog_s is not None else args.timeout
     run_id = args.run_id or ('%s-%s-%s-%04d' % (
         datetime.now().strftime('%Y%m%d'), args.campaign,
         datetime.now().strftime('%H%M%S'), random.randint(0, 9999)))
