@@ -140,6 +140,14 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - 旧 216 的 14 拍目标超龄与里程计集中交付、连续 5 条空目标数组同期。另有 30 个参考失效单拍，参考源戳相对同刻里程计源戳相差 −1.2 至 +8.1 ms。旧记录缺跟踪器本地时钟，参考负年龄仍是待核实的解释。交付停顿的具体阻塞层待定位，模式等价仍未通过，seed ≥221 未用。
 - 1 次 headless 启动失败单列为基础设施尝试。Fast DDS 无法初始化共享内存段，目标驱动和空中 lifecycle manager 随后退出。任务未启动，runner 等至墙钟看门狗超时。另有会话中断和探针覆盖事故，已保留残件及可恢复的 trace。[启动日志](hold216-delivery-trace/log/ep_custom_216.log) · [runner 报告](hold216-delivery-trace/metrics/runner_report_headless_attempt5.json) · [覆盖记录](hold216-delivery-trace/probes/recovered-171205/DAMAGE_NOTE.md)
 
+## 串行私有 shm 正式等价（基线 `e1061ea`，2026-11-27）
+
+- 入口：每回合 `unshare -Urm --propagation private` + ns 内空 `tmpfs /dev/shm`，其余同 yard 复核；预注册 `experiments/cooperative-air-tracking/20261127-cooperative-air-tracking-serial-equiv-185434/config/preregistration.json`（sha256 `25e22e7b…16ac`，提交 `2ec933e`，早于正式首跑）。
+- 产物：[`20261127-cooperative-air-tracking-serial-equiv-185434/`](20261127-cooperative-air-tracking-serial-equiv-185434/)（预注册、48 次尝试 ledger、逐 run SHM 取证、逐 seed 四元组、`metrics/verdict.json`；已归档）。
+- 结果：主量 `delta_gui − delta_headless` 9 对均值 **+0.000247 m**、95% CI **[−0.002603, +0.003096]**，落入 ±0.005 m（剔除任一 seed 仍成立）。
+- **未通过**：率类 9 对全零 discord，达到 95% 覆盖率需 59 对，超每模式 40 attempts 成本上限；GUI 侧 3 次启动事故使 infra 率 12.5% > 10% 阈值。⇒ gate 记为 `not_evaluable_as_specified`，headless 规模统计**不授权**。
+- 种子：221–232 已用于本轮（9 个完整四元组 + 223/228/229 的 infra 缺臂），下一阶段从 **233** 起。宿主 `/dev/shm` 未写入，48 次起始卷恒空。
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
