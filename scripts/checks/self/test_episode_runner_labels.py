@@ -17,6 +17,7 @@ import importlib.util
 import os
 import socket
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +42,34 @@ def test_second_runner_is_rejected_before_campaign(monkeypatch, capsys):
 
     assert er.main() == 0
     assert len(launched) == 1
+
+
+def test_campaign_refuses_to_reuse_an_existing_run_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(er, 'ROOT', str(tmp_path))
+    args = SimpleNamespace(wall_watchdog_s=None, timeout=150, campaign='p1', run_id='run-1')
+    report = tmp_path / 'experiments' / 'p1' / 'run-1' / 'metrics' / 'report.json'
+    report.parent.mkdir(parents=True)
+    report.write_text('{"original": true}')
+
+    with pytest.raises(SystemExit, match='证据目录已存在'):
+        er.run_campaign(args, [], [], {}, {})
+
+    assert report.read_text() == '{"original": true}'
+    assert not (report.parent.parent / 'log').exists()
+
+
+@pytest.mark.parametrize('options', [
+    ['--scenes', 'custom,custom'],
+    ['--scenes', 'custom', '--seeds', '216,216'],
+])
+def test_runner_rejects_duplicate_episode_keys(monkeypatch, capsys, options):
+    monkeypatch.setattr(sys, 'argv', ['episode_runner.py', *options])
+
+    with pytest.raises(SystemExit) as exc:
+        er.main()
+
+    assert exc.value.code == 2
+    assert '场景和种子各自必须唯一' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('invalid_rate', [None, True, float('nan'), float('inf'), -0.1, 1.1])

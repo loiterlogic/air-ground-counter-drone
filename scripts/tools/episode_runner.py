@@ -957,6 +957,8 @@ def main():
                                args.target_motion not in carriers['target_motion']):
         ap.error('目标运动需要 full 后端和已登记规则：%s' % args.target_motion)
     seeds = [int(s) for s in args.seeds.split(',')]
+    if len(set(scenes)) != len(scenes) or len(set(seeds)) != len(seeds):
+        ap.error('同次运行中的场景和种子各自必须唯一')
 
     # Linux abstract sockets are scoped to the network namespace (ADR-0020).
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as guard:
@@ -975,8 +977,12 @@ def run_campaign(args, scenes, seeds, registry, carriers):
         datetime.now().strftime('%Y%m%d'), args.campaign,
         datetime.now().strftime('%H%M%S'), random.randint(0, 9999)))
     out_dir = os.path.join(ROOT, 'experiments', args.campaign, run_id)
-    os.makedirs(os.path.join(out_dir, 'log'), exist_ok=True)
-    os.makedirs(os.path.join(out_dir, 'metrics'), exist_ok=True)
+    try:
+        os.makedirs(out_dir)
+    except FileExistsError as exc:
+        raise SystemExit(f'[episode_runner] 证据目录已存在，请使用新的 run-id：{out_dir}') from exc
+    os.mkdir(os.path.join(out_dir, 'log'))
+    os.mkdir(os.path.join(out_dir, 'metrics'))
 
     # DDS 策略必须作用于**本进程自己的** rclpy 上下文：本 runner 自己也要订阅
     # `/agc/task/state`、`/agc/air/odom`、gt 等做就绪门与终态判定。若只把策略写进
