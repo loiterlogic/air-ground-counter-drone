@@ -311,11 +311,26 @@ def test_custom_loads_selected_map_and_motion(map_name):
     mod.apply_target_motion_override(info, info['carriers'], 'linear', 'full')
     merged = mod.compose_params(info['base'], info['sc'], 'full', 0)
     assert info['world_map'] == map_name and info['world_map_source'] == 'launch'
-    assert info['world_obstacles'] == 'static'
+    assert info['world_obstacles'] == ('none' if map_name == 'empty_field' else 'static')
+    assert info['derived_obstacles_ids'] == [item['id'] for item in info['geometry']['obstacles']]
     assert info['axes']['target_motion'] == merged['target_driver']['motion'] == 'linear'
     assert merged['target_driver']['speed_mps'] == 0.5
     assert merged['task_manager']['goal_follow_target'] is True
     assert merged['run_logger']['scenario'] == 'custom'
+
+
+@pytest.mark.parametrize('scene', ['irregular_track', 'timeout_check'])
+def test_blank_presets_use_empty_field_and_keep_obstacles_on_yard_override(scene):
+    mod = _composition_module('map_obstacles')
+    task_share, sim_share = os.path.dirname(CONFIG_DIR), os.path.dirname(SIM_CONFIG_DIR)
+    empty = mod.load_scene(task_share, sim_share, scene, 0)
+    assert empty['world_map'] == 'empty_field' and empty['axes']['obstacle'] == 'none'
+    assert empty['derived_obstacles_ids'] == []
+
+    yard = mod.load_scene(task_share, sim_share, scene, 0, world_map='yard')
+    assert yard['world_obstacles'] == yard['axes']['obstacle'] == 'static'
+    assert yard['derived_obstacles_ids'] == [item['id'] for item in yard['geometry']['obstacles']]
+    assert yard['derived_obstacles_ids']
 
 
 def test_survey_motion_override_discards_preset_envelope():

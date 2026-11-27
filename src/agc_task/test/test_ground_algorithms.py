@@ -23,6 +23,18 @@ def _load_module(name, path):
     return mod
 
 
+@pytest.mark.parametrize('map_name,wrong_mode', [('yard', 'none'), ('empty_field', 'static')])
+def test_world_launch_rejects_obstacle_mode_that_conflicts_with_map(map_name, wrong_mode):
+    sim_share = ROOT / 'src' / 'agc_sim'
+    world = _load_module('world_bringup_test', sim_share / 'launch' / 'world_bringup.launch.py')
+    context = LaunchContext()
+    context.launch_configurations.update(
+        dict(gz_args='', world_map=map_name, world_obstacles=wrong_mode))
+    action = world._make_gz_sim('', '', str(sim_share))
+    with pytest.raises(RuntimeError, match=f'地图 {map_name} 的障碍模式'):
+        action.execute(context)
+
+
 def test_research_arms_share_tracking_and_only_switch_ground_cue(tmp_path, monkeypatch):
     import tempfile
 

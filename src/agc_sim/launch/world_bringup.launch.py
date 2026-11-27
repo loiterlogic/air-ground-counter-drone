@@ -6,7 +6,7 @@
  * 车 / 目标模型与 spawn 位默认值取自 config/car.yaml、config/target.yaml；
  * 桥配置取自 config/bridge.yaml；
  * 作业区与障碍按 `world_map` 解析到地图文件（ADR-0007）。
- * Gazebo 以 `agc_world.sdf` 为底板派生地表，可按 `world_obstacles` 注入静态障碍；
+ * Gazebo 以 `agc_world.sdf` 为底板，按地图配置派生地表与静态障碍；
  * 全部经 launch 单一设置（../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#params），节点不得覆写。
 """
 
@@ -30,6 +30,7 @@ from world_map import (  # noqa: E402
     is_composite,
     obstacle_finish,
     obstacle_geometry_sdf,
+    obstacle_mode,
     obstacle_part_geometry_sdf,
     obstacle_parts,
     part_finish,
@@ -203,8 +204,8 @@ def _strip_ground_decor(text):
     return '\n'.join(out), removed
 
 
-def _inject_static_obstacles(src_path, dst_path, geometry, *, include_obstacles=True):
-    """按地图派生地表与可选的静态障碍，并生成独立的运行期世界。"""
+def _inject_static_obstacles(src_path, dst_path, geometry):
+    """按地图派生地表与完整的静态障碍，并生成独立的运行期世界。"""
     with open(src_path, 'r') as f:
         text = f.read()
     if '</world>' not in text:
@@ -222,7 +223,7 @@ def _inject_static_obstacles(src_path, dst_path, geometry, *, include_obstacles=
             material.remove(layer)
         text = ElementTree.tostring(root, encoding='unicode')
     obstacles = geometry.get('obstacles') or []
-    injected = ''.join(map(_obstacle_model_sdf, obstacles)) if include_obstacles else ''
+    injected = ''.join(map(_obstacle_model_sdf, obstacles))
     idx = text.rfind('</world>')
     out = text[:idx] + injected + '\n\n  ' + text[idx:]
     with open(dst_path, 'w') as f:
@@ -234,20 +235,20 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share):
     """按运行参数选择世界，生成的静态世界在本次 launch 内独享。"""
     def _opaque(context, *args, **kwargs):
         gz_args = LaunchConfiguration('gz_args').perform(context)
-        world_obstacles = LaunchConfiguration('world_obstacles').perform(context)
+        requested_obstacles = LaunchConfiguration('world_obstacles').perform(context)
         world_map = LaunchConfiguration('world_map').perform(context)
         map_name, geom_path = geometry_file_for_map(sim_share, world_map)
         geometry = _load_geometry(geom_path)
+        world_obstacles = obstacle_mode(map_name, geometry)
+        if requested_obstacles not in ('auto', world_obstacles):
+            raise RuntimeError('地图 %s 的障碍模式为 %s，收到 %s' % (
+                map_name, world_obstacles, requested_obstacles))
         actions = []
-        if world_obstacles not in ('static', 'none'):
-            raise RuntimeError(
-                '未知 world_obstacles=%s（可用：static | none）→ 拒绝运行' % world_obstacles)
         if world_obstacles == 'static' or _ground_style(geometry) != 'layered':
             suffix = '' if map_name == DEFAULT_WORLD_MAP else '_' + map_name
             staging = tempfile.TemporaryDirectory(prefix='agc-world-')
             world = os.path.join(staging.name, 'agc_world_static_obstacles%s.sdf' % suffix)
-            _inject_static_obstacles(world_file, world, geometry,
-                                     include_obstacles=world_obstacles == 'static')
+            _inject_static_obstacles(world_file, world, geometry)
             actions.append(RegisterEventHandler(OnShutdown(on_shutdown=[
                 OpaqueFunction(function=lambda _context: staging.cleanup()),
             ])))
@@ -379,8 +380,8 @@ def generate_launch_description():
             description='目标模型模式：false=被动失重；'
                         'true=PX4 可控机型（merge x500，由第二 PX4 实例控制）'),
         DeclareLaunchArgument(
-            'world_obstacles', default_value='static',
-            description='静态障碍：static（注入地图障碍）| none（无障碍）'),
+            'world_obstacles', default_value='auto',
+            description='地图障碍一致性检查：auto | static | none'),
         DeclareLaunchArgument(
             'world_map', default_value=DEFAULT_WORLD_MAP,
             description='地图几何：' + ' | '.join(WORLD_MAPS)),
@@ -409,7 +410,7 @@ def generate_launch_description():
                         '就绪即继续、不空等'),
     ]
 
-    # gz sim（世界）：按 `world_map` × `world_obstacles` 由**单一配置文件**注入 / 不注入生成
+    # gz sim 世界由 `world_map` 的几何配置生成。
     gz_sim = _make_gz_sim(world_file, ros_gz_sim_launch, share)
 
     # ros_gz 桥（话题，声明式 YAML）

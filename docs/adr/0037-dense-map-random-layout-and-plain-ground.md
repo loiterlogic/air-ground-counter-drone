@@ -28,7 +28,7 @@ accepted（2026-11-10）
 
 ### (c) 地表按地图派生
 
-地图字段 `ground_style` 取值为 `layered`（默认）、`plain` 或 `untextured`，非法值拒绝运行。`layered` 保留基础世界地表，`plain` 按模型名前缀剥离地表装饰族并保留 `ground_plane` 的基层材质。`untextured` 进一步移除基层贴图，供 [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) 的 `empty_field` 使用。地表选择独立于静态障碍开关。
+地图字段 `ground_style` 取值为 `layered`（默认）、`plain` 或 `untextured`，非法值拒绝运行。`layered` 保留基础世界地表，`plain` 按模型名前缀剥离地表装饰族并保留 `ground_plane` 的基层材质。`untextured` 进一步移除基层贴图，供 [ADR-0007](0007-scene-geometry-single-source-and-layout.md#top) 的 `empty_field` 使用。
 
 ### (d) 出生位是地图属性
 

@@ -2,10 +2,7 @@
 <!--
   agc_world —— AGC 空地协同的唯一世界（GZ Sim / Harmonic，-min）
 
-  **base world**（ADR-0007）：本文件**不含**静态障碍 `pole_*` 块，是
-  障碍生成所依据的 base。静态障碍几何的唯一来源为 `config/world_geometry.yaml`，
-  由 `world_bringup.launch.py` 按 `world_obstacles`（`static`/`none`）**注入 / 不注入**
-  障碍模型生成运行期世界（`none` 直接用本 base；`static` 生成 base + pole 临时世界）。
+  `world_bringup.launch.py` 以此文件为底板，按 `config/maps/<map>.yaml` 派生地表和静态障碍（ADR-0007）。
 
   设计要点（对齐旧树行为事实，WHAT；实现为 GZ Sim 全新重写，HOW 不继承）：
     * 单一世界：障碍在运行期由场景复位 spawn / toggle，不维护"静态/动态"两份 world。
@@ -627,7 +624,7 @@
     </gui>
 
     <!-- 静态障碍 pole_1 / pole_2 **不**在本 base world 内：几何来源见 config/world_geometry.yaml，
-         由 world_bringup.launch.py 生成运行期世界时按 world_obstacles 注入（ADR-0007）。 -->
+         运行期由 world_bringup.launch.py 按地图注入（ADR-0007）。 -->
 
     <!-- WGS84 / ENU 基准（打补丁）：PX4 NavSat 等所需，与 agc_world 的 ENU 基准一致。 -->
     <spherical_coordinates>

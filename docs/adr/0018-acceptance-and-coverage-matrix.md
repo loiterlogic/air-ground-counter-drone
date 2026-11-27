@@ -61,11 +61,11 @@ accepted（2026-11-02）
 新增承载者登记文件，逐轴值映射到承载它的**节点 / 参数 / 文件**，并标 `supported` 与 `requires_air_link`：
 
 - **目标运动** `static|linear|maneuver` → 目标机驱动（需空中链路）；
-- **障碍** `none|static` → 世界障碍生成 + 障碍配置文件；`dynamic` → `supported: false`（**无承载者**）；
+- **障碍** `none|static` → 按所选地图的几何派生，只用于运行覆盖登记；`dynamic` → `supported: false`；
 - **感知** 三档 → 曾由融合节点 + 传感器通道文件承载；该节点与整条轴**已删除**（档位行为本就相同），登记一并移除（台账见[路线分支治理](../conventions/路线分支治理.md#rule)、[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）；
 - **结局** → 任务层（+ 链路中断监测节点）。
 
-各场景增 `support_status`（`supported` / `unsupported:<axis>`）；无障碍驱动的场景标 `unsupported:obstacle`。
+场景以 `support_status`（`supported` / `unsupported:<axis>`）登记完整配置是否有承载者。
 
 **启动时校验 + 显式拒绝运行**：顶层 launch 对每个声明轴值查承载者登记；**无登记 / `supported:false` / `unsupported:<axis>` → 拒绝运行**并给出显式原因。**SHALL NOT** 以命名当执行。
 
@@ -86,7 +86,7 @@ accepted（2026-11-02）
 
 ### (h) 正负对照的承载实现
 
-- **障碍**：世界启动增障碍选择参数——`static` 用原世界；`none` 由**单一真源**按域派生成运行期世界（**不**手写第二份完整世界、**不**改世界物理）；对应障碍配置文件为空 / 有内容。
+- **障碍**：选 `empty_field` 得到无障碍对照，选 `yard` 等带障碍地图得到完整障碍。Gazebo、感知、复位与空中自避障共用所选地图的几何。[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)
 - **目标运动**：整链由目标机驱动承载；空中节点参数改为「基参 + 场景覆盖**合并后注入**」（不再是独立配置文件）。
 
 ### (i) 运行时证据与「实际 == 声明」

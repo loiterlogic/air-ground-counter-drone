@@ -27,9 +27,10 @@ accepted（2026-11-02）
 
 `agc_sim/config/maps/<地图 ID>.yaml` 保存 `work_area`（`resolution/size_x/size_y/origin_x/origin_y`）与静态障碍集合。障碍由 `id/x/y/z/yaw` 和形状、尺寸描述，`color` 与 `finish` 负责表面呈现。
 `agc_sim/launch/world_map.py` 登记地图 ID 与分组。省略地图且预设无地图时使用 `empty_field`。运行归档包含地图 ID、几何版本和生效参数。
+`yard` 始终含静态障碍，`empty_field` 用于无障碍运行。预设和命令行覆盖均通过选择地图改变障碍条件。
 
 ### (c) 按域派生（派生链集中，不内联重复）
-- **物理世界**：`world_bringup.launch.py` 从 `agc_world.sdf` 派生地图地表。`world_obstacles: static` 注入该地图的障碍，`none` 保持空障碍集合。每个障碍的视觉与碰撞几何取自同一片段。
+- **物理世界**：`world_bringup.launch.py` 从 `agc_world.sdf` 派生地图地表并注入所选地图的完整障碍。每个障碍的视觉与碰撞几何取自同一片段。`world_obstacles` 记录派生值 `static` 或 `none`。底层入口接受 `auto` 或与地图一致的值，冲突时拒绝运行。
 - **composition 集中派生**：`composition.py` 读真源（`load_geometry`）并派生—— 感知障碍先验
   （`write_derived_obstacles`）、感知地图几何（`write_derived_map`）、`scenario_reset` 障碍 / 边界
   （`compose_params` 注入）、空中安全列表（`apply_air_geometry` 注入

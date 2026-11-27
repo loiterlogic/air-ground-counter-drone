@@ -29,6 +29,7 @@ from scene_geometry import (
     obstacle_shape,
     resolve_world_map,
     work_area_bounds,
+    world_map_module,
 )
 
 
@@ -142,27 +143,18 @@ def apply_target_motion_override(info, carriers, motion, backend):
     return info
 
 
-def write_derived_obstacles(geometry, mode, scene, seed, token=None, sim_share=None):
+def write_derived_obstacles(geometry, scene, seed, token=None, sim_share=None):
     """由几何源文件派生**感知障碍先验文件**（`obstacles.yaml` 形态），返回 (路径, id 列表)。
 
- `static` → 配置文件障碍实体（`id/x/y/z/yaw/size`）；`none` → 空数组（与「无障碍世界」一致）。
- w6 路径**不再**读 agc_perception 包内副本（副本仅作 standalone 回退）。
 `size` 取**感知可表达尺寸**——box 原值、cylinder 降级为外接矩形
  （`obstacle_bbox_size`；感知障碍模型是 OBB，无圆柱分支，降级为保守外扩）。
     """
     token = token or new_run_token()
-    if mode == 'static':
-        obstacles = [{
-            'id': ob['id'], 'x': float(ob['x']), 'y': float(ob['y']), 'z': float(ob['z']),
-            'yaw': float(ob.get('yaw', 0.0)), 'size': obstacle_bbox_size(ob, sim_share),
-            # 形状透传（消费方当前只吃 box 尺寸，此处如实登记源形状以便审计；
-            # 不新增感知语义、不改既有字段顺序）
-            'shape': obstacle_shape(ob, sim_share),
-        } for ob in (geometry.get('obstacles') or [])]
-    elif mode == 'none':
-        obstacles = []
-    else:
-        raise RuntimeError('未知障碍模式 %s（可用：static | none）→ 拒绝运行' % mode)
+    obstacles = [{
+        'id': ob['id'], 'x': float(ob['x']), 'y': float(ob['y']), 'z': float(ob['z']),
+        'yaw': float(ob.get('yaw', 0.0)), 'size': obstacle_bbox_size(ob, sim_share),
+        'shape': obstacle_shape(ob, sim_share),
+    } for ob in (geometry.get('obstacles') or [])]
     path = os.path.join(tempfile.gettempdir(), 'w6_derived_obstacles_%s_%d_%s.yaml' % (scene, seed, token))
     with open(path, 'w') as f:
         yaml.safe_dump({'obstacles': obstacles}, f, allow_unicode=True, sort_keys=True)
@@ -204,7 +196,9 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
     if scene not in scenes:
         raise RuntimeError('unknown scene: %s; available=%s' % (scene, list(scenes)))
     sc = scenes[scene] or {}
-    axes = sc.get('axes') or {}
+    axes = dict(sc.get('axes') or {})
+    if 'obstacle' in axes:
+        raise RuntimeError('场景 %s 的障碍由地图派生，请移除 axes.obstacle' % scene)
     support_status = sc.get('support_status', 'supported')
 
     # 地图选择（launch 覆盖 > 场景登记 > 缺省）；未知值一律拒绝运行。
@@ -216,7 +210,10 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
     else:
         map_name, map_source = DEFAULT_WORLD_MAP, 'default'
 
-    # 启动时校验：每个声明轴值必须有承载者（obstacle=dynamic → 拒绝运行）
+    _, geom_source = geometry_path(sim_share, map_name)
+    geometry = load_geometry(sim_share, map_name)
+    world_obstacles = world_map_module(sim_share).obstacle_mode(map_name, geometry)
+    axes['obstacle'] = world_obstacles
     entries = {ax: carrier_entry(carriers, ax, val, scene) for ax, val in axes.items()}
     if str(support_status).startswith('unsupported'):
         raise RuntimeError(
@@ -229,17 +226,10 @@ def load_scene(task_share, sim_share, scene, seed, token=None,
     params['target_driver'] = driver
     params.setdefault('run_logger', {})['scenario'] = scene
 
-    # 按轴选择承载者文件（`perception` 轴已于 退役，不再有 sensors_file）
     obstacles_file_name = entries['obstacle']['obstacles_file']
-    world_obstacles = entries['obstacle']['world_obstacles']
-
-    # 配置文件 + 按域派生（感知障碍先验 / 感知地图）。障碍文件改由配置文件派生，
-    # 不再读 agc_perception 包内副本。：配置文件文件由 `world_map` 决定。
-    _, geom_source = geometry_path(sim_share, map_name)
-    geometry = load_geometry(sim_share, map_name)
     geometry_hash = geometry_sha256(sim_share, map_name)
     derived_obstacles_file, derived_obstacles_ids = write_derived_obstacles(
-        geometry, world_obstacles, scene, seed, token, sim_share=sim_share)
+        geometry, scene, seed, token, sim_share=sim_share)
     derived_map_file = write_derived_map(geometry, scene, seed, token)
     world_file = os.path.join(sim_share, 'worlds', 'agc_world.sdf')
 

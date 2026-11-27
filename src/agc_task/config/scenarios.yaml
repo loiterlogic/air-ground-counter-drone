@@ -3,7 +3,7 @@ scenes:
   custom:
     label: 自定义运行
     kind: main
-    axes: {target_motion: static, obstacle: static, outcome: tracking}
+    axes: {target_motion: static, outcome: tracking}
     expected_terminal: TRACKING_SUCCESS
     world_map: yard
     params:
@@ -12,16 +12,16 @@ scenes:
   irregular_track:
     label: 不规则运动跟踪
     kind: validation
-    axes: {target_motion: irregular, obstacle: none, outcome: tracking}
+    axes: {target_motion: irregular, outcome: tracking}
     expected_terminal: TRACKING_SUCCESS
-    world_map: yard
+    world_map: empty_field
     params:
       task_manager: {goal_follow_target: true, goal_x: 12.5, goal_y: -2.0}
 
   safety_tiers:
     label: 地面安全档位
     kind: validation
-    axes: {target_motion: static, obstacle: static, outcome: unreachable}
+    axes: {target_motion: static, outcome: unreachable}
     expected_terminal: MISSION_FAILED
     expected_reason: TIMEOUT
     world_map: yard
@@ -33,7 +33,7 @@ scenes:
   sparse_scene:
     label: 稀疏障碍绕行
     kind: validation
-    axes: {target_motion: static, obstacle: static, outcome: tracking}
+    axes: {target_motion: static, outcome: tracking}
     expected_terminal: MISSION_FAILED
     expected_reason: TIMEOUT
     world_map: sparse_map
@@ -41,7 +41,7 @@ scenes:
   dense_scene:
     label: 密集障碍压力验证
     kind: validation
-    axes: {target_motion: static, obstacle: static, outcome: timeout}
+    axes: {target_motion: static, outcome: timeout}
     expected_terminal: MISSION_FAILED
     expected_reason: TIMEOUT
     world_map: dense_map
@@ -49,7 +49,7 @@ scenes:
   sparse_survey:
     label: 稀疏地图巡游
     kind: validation
-    axes: {target_motion: epicycle, obstacle: static, outcome: tracking}
+    axes: {target_motion: epicycle, outcome: tracking}
     expected_terminal: TRACKING_SUCCESS
     world_map: sparse_map
     params:
@@ -60,7 +60,7 @@ scenes:
   timeout_check:
     label: 超时判定
     kind: validation
-    axes: {target_motion: maneuver, obstacle: none, outcome: timeout}
+    axes: {target_motion: maneuver, outcome: timeout}
     expected_terminal: MISSION_FAILED
     expected_reason: TIMEOUT
     world_map: empty_field
