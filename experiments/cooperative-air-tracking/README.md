@@ -121,6 +121,17 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 清单与逐条 run 见 [`used_seeds.json`](20261127-cooperative-air-tracking-093900-2765/metrics/used_seeds.json)；
 下一个未用种子 213。确证预注册**不得**复用上述任何种子（[ADR-0022 (h)](../../docs/adr/0022-research-propositions-and-decision-rule.md#h) 种子隔离）。
 
+## 带障碍 yard 复核（基线 `67de0851`，2026-11-27）
+
+上一节是无障碍批次的结论，本节是带静态障碍 `yard` 上的独立复核；两者数值**不可逐值对照**。
+
+- 入口：`--scenes custom --world-map yard --target-motion irregular --backend full --safety-enforce off --obs-horizon-s 60 --campaign cooperative-air-tracking --research-arm coop|noncoop --mode headless|gui --seeds <213-220>`。
+- 产物：[`20261127-cooperative-air-tracking-analysis/`](20261127-cooperative-air-tracking-analysis/)（`config/pairs_spec.json` 16 对配对、`config/scripts/` 探针与分析脚本、`metrics/` 汇总；已归档）。
+- 通过项：`world_obstacles=static`（42 个障碍 ID 与 `yard.yaml` 逐值同序）、`ground_safety_enforce=false` 且运行期 `enforce/enforced` 全 false、`v_raw==v_out` 55 928/55 928、恢复 `safety_enforce=false`、空中 `shield_enforced=true`；两臂 `TRACKING_SUCCESS`、`ref_source=gt_adapter`、窗内样本 4586–4877、`base` 0 次；提示切向比 coop 中位 1.000 / noncoop 0.000；限幅层占 16.1% 拍、贡献 79.6% 平方误差。
+- **未通过项：GUI/headless 模式等价。** 8 对同 seed 的 `delta_gui − delta_headless` 均值 +0.00710 m、95% CI [−0.01280, +0.02699]，未落入 ±0.005 m 界限（单点 seed 216 的 GUI noncoop 有 31 次 hold 冻结，主导该结果；事后剔除后 CI [−0.004913, +0.002491]，但不得当作等价证据）。⇒ headless 规模批跑不授权，σ 与确证 N 未锁定。
+- 相位锚点：DV 窗起点相对同钟 `episode t=0` 偏移 −0.62…−2.33 s（27/32 run 有锚点，5 个缺测）；起步闸门超时 0 次。平移敏感性只在两臂都有完整 60 s 原始覆盖的 7 对上成立，`delta_k` sd 0.00690 m，与 |delta| 同量级——窗口放置口径仍须预注册前裁定。
+- 种子：213–220 已用于本批复核，下一阶段从 **221** 起；历史 101–105、201–212 仍隔离。
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
