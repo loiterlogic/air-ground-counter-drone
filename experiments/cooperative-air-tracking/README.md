@@ -166,6 +166,14 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - 单 seed 自检数字：`delta = RMSE(noncoop) − RMSE(coop)`，GUI −0.001687 m、headless +0.000933 m，`delta_headless − delta_gui = +0.002621 m`。n=1，无 CI，**不**可读作等价结论。
 - 墙钟 85.9–90.5 s/次；四回合均无 infra、身份、窗口、硬约束或清场问题，无首次确定阻塞。产物：[`20261127-shortchain-229-probe/`](20261127-shortchain-229-probe/)（计划、air 参数快照、`metrics/attempts.json`、`metrics/window-check.json`、`metrics/isolation.json`、报告），回合目录与 episode 目录均已归档并跨路径取回验证。
 
+<a id="p1-rmse-mode-equivalence"></a>
+## P1 专用 RMSE 模式等价（基线 `fd1af69`）
+
+- [冻结预注册](20261127-p1-rmse-mode-equivalence/config/preregistration.json) SHA256 `730d42d6…88b1b0`，早于首跑。seed 233–242 各预排四组合，按序尝试 40 次，GUI 与 headless 各 20 次。未替换失败或补抽。证据归档跨路径取回复核 199 个文件，0 差异。
+- **`equivalent`**。从逐回合 summary 复算，9 个完整四元组的 `delta_headless − delta_gui` 均值 −0.000442 m，SD 0.003704 m，95% 配对 t 区间 [−0.003289, +0.002404] m，完全位于 ±0.005 m 内。单侧 p 分别为 0.003057 和 0.001131。[逐种子差值与判定](20261127-p1-rmse-mode-equivalence/metrics/verdict.json)
+- 39 次任务尝试均完成 60 s 主窗。240 headless coop 的 `scene_spawn_gate` 创建请求未收到应答，启动失败且无主窗。该回合属 infra，GUI 0/20、headless 1/20。236 headless noncoop 为一次任务超时，主窗及 RMSE 有效，保留在主量和任务分母。逐臂成功率为 coop GUI 10/10、headless 9/9，noncoop GUI 10/10、headless 9/10。其余三组超时均为 0，headless noncoop 为 1/10。
+- 首回合采集脚本将查询进度的 shell 计为残留，按 runner 的进程组回收证据和私有共享内存记录更正 `cleanup_ok` 与 `hard_failure`。保留原行、两行规范化哈希与初次停跑输出。档案报告中「40 次均达到观测时长」以原始账本为准，实际为 39 次。P1 授权范围见 [ADR-0021](../../docs/adr/0021-gui-headless-equivalence.md#p1-mode-equivalence)。233–242 与后续 σ、确证种子隔离。
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
