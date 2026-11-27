@@ -10,7 +10,7 @@
 # 约定：
 # * `obstacles_file` 为 **agc_perception/config 下的文件名**，由上层 launch 解析为绝对路径
 # 经 perception_bringup 单一注入（ADR-0020 的 #params）。
-# * `world_obstacles` 传给 world_bringup：`static` 用含 pole_* 的世界，`none` 用去除 pole_* 的世界。
+# * `obstacle` 是运行账本的派生项，按所选地图是否含静态障碍记录 `static` 或 `none`。
 # * `perception` 轴已于 2026-11-06 退役（用户裁定「彻底删」）：`sensors_file` 通道变体在
 # `air_fusion` 退役后无消费者，四档运行期行为完全相同。场景定义不得再声明该轴；
 # 防复活闸门见 scripts/checks/self/test_retirement_ledger.py。
@@ -50,12 +50,10 @@ axes:
     none:
       supported: true
       carrier: "world_bringup 世界生成 + obstacles_file"
-      world_obstacles: none
       obstacles_file: obstacles_none.yaml
     static:
       supported: true
       carrier: "world_bringup 世界生成 + obstacles_file"
-      world_obstacles: static
       obstacles_file: obstacles.yaml
     dynamic:
       supported: false

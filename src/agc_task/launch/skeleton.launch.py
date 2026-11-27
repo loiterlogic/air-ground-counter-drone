@@ -52,7 +52,6 @@ def generate_launch_description():
         launch_arguments={
             'gz_args': LaunchConfiguration('gz_args'),
             'use_sim_time': LaunchConfiguration('use_sim_time'),
-            # 按障碍轴选择世界（none 生成不含任何障碍的世界）
             'world_obstacles': LaunchConfiguration('world_obstacles'),
             # 按地图选择配置文件。
             'world_map': LaunchConfiguration('world_map'),
@@ -182,10 +181,9 @@ def generate_launch_description():
     # 本入口不再声明、也不再向 perception_bringup 透传（见 docs/conventions/路线分支治理.md）。
     # 清退：`shield` 开关已删除——安全层恒定启用
     # （见 docs/conventions/路线分支治理.md 5.3）。
-    # 场景轴承载者接线（缺省 = 既有行为：static 世界 + 默认障碍 + 无 manifest）
     ld.add_action(DeclareLaunchArgument(
-        'world_obstacles', default_value='static',
-        description='障碍轴世界生成：static | none（由上层按场景轴传入）'))
+        'world_obstacles', default_value='auto',
+        description='地图障碍一致性检查：auto | static | none'))
     # 地图（配置文件选择）；缺省 minimal = 既有行为。
     ld.add_action(DeclareLaunchArgument(
         'world_map', default_value='',

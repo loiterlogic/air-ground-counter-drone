@@ -779,6 +779,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
                        '*-%s-%d*/metrics/summary.json' % (scenario, seed))
     cands = [p for p in glob.glob(pat) if os.path.getmtime(p) >= wall_start_unix_s - 1.0]
     result['summary_present'] = False
+    run_carriers = None
     if cands:
         pat = max(cands, key=os.path.getmtime)
         with open(pat) as f:
@@ -795,6 +796,16 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         # 同一 run 关联校验：run_id 含 `-<scenario>-<seed>-` 且创建时间落在本 episode 窗口内
         result['same_run_verified'] = bool(
             result.get('run_id') and ('-%s-%d-' % (scenario, seed)) in result['run_id'])
+        if result['same_run_verified']:
+            manifest_path = os.path.join(os.path.dirname(os.path.dirname(pat)),
+                                         'config', 'scene_manifest.json')
+            try:
+                with open(manifest_path) as f:
+                    manifest = json.load(f)
+                if (manifest['scene'], manifest['seed'], manifest['backend']) == (scene, seed, backend):
+                    run_carriers = manifest['carriers']
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
     else:
         result['summary_missing'] = pat
         result['same_run_verified'] = False
@@ -835,8 +846,8 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         result['gui_renderer_evidence'] = None
     result['target_motion'] = (registry[scene].get('axes') or {}).get('target_motion')
     # 逐轴覆盖账本（如实标注 not_carried / unsupported / covered）
-    result['support_status'], result['axis_coverage'] = axis_coverage(
-        scene, registry, carriers, backend)
+    result['support_status'], registry_coverage = axis_coverage(scene, registry, carriers, backend)
+    result['axis_coverage'] = run_carriers or registry_coverage
     result['proposition'] = build_proposition(backend, mode, scene, exp_t, exp_r)
     # 三层验收判定（完整性 + 命题 + 指标有效性全必过）
     result.update(classify_acceptance_layers(result))
