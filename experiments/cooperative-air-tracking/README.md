@@ -109,8 +109,8 @@ P1「地面抵近侧提示」对照：两臂能否在同一口径下稳定产出
 
 - 提示的**收益**（是否改善跟随误差）不可从本 pilot 判定：效应点估计 +0.0001 m，绝对值远小于
   窗口放置带来的不确定度，且未做确证。本报告只给"提示生效"与"限幅不主导配对差"两条。
-- GUI 渲染后端 3 个 run 记为 `ambiguous`（`gui_renderer_status`），其余 33 个为 `ok`
-  （NVIDIA RTX 4060 / llvmpipe 各 1）。GUI/headless 等价未在本 campaign 重做，沿用 ADR-0021 的既有结论。
+- GUI 渲染后端 37 次 episode 中 3 个记为 `ambiguous`（`gui_renderer_status`），其余 34 个为 `ok`
+  （NVIDIA RTX 4060 / llvmpipe 各 1）；3 个 ambiguous 全在 coop 侧（种子 203/204/205）。GUI/headless 等价未在本 campaign 重做，沿用 ADR-0021 的既有结论。
 
 
 ### 7. 已用种子（确证隔离用）
