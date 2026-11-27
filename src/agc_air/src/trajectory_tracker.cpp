@@ -318,46 +318,42 @@ private:
   }
 
   /// ：参考新鲜度以**源时间**计（旧 ref 重放 → 源 stamp 为过去 → 过期即拒）。
-  bool trackingRefFresh() const
+  bool trackingRefFresh(const rclcpp::Time & tick_time) const
   {
     if (!have_tracking_ref_) {return false;}
-    const double age = (now() - tracking_ref_stamp_).seconds();
+    const double age = (tick_time - tracking_ref_stamp_).seconds();
     return age >= 0.0 && age < tracking_ref_timeout_s_;
   }
 
   /// （ADR-0009）：`track` 模式的指向新鲜门。
-  /// 与 `targetFresh` **同语义**（源时间窗 + confidence），但**必须独立存在**：
-  /// * 它是"感知航迹可用"的唯一判据，审计时能一眼看出 `track` 分支没有读 GT；
-  /// * 另加非有限值保护（NaN/Inf 航迹视为不可用）。
-  bool track_aim_fresh() const
+  /// 复用本拍感知航迹新鲜度，并排除非有限坐标。
+  bool track_aim_fresh(bool target_fresh) const
   {
-    if (!have_target_) {return false;}
-    if (!std::isfinite(target_pos_.x()) || !std::isfinite(target_pos_.y())) {return false;}
-    return targetFresh();
+    return target_fresh && std::isfinite(target_pos_.x()) && std::isfinite(target_pos_.y());
   }
 
   /// ：目标新鲜度 = **源时间窗内** **且** `confidence >= confidence_min`（对齐契约）。
-  bool targetFresh() const
+  bool targetFresh(const rclcpp::Time & tick_time) const
   {
     if (!have_target_) {return false;}
-    const double age = (now() - target_stamp_).seconds();
+    const double age = (tick_time - target_stamp_).seconds();
     return age >= 0.0 && age < target_max_age_s_ && target_confidence_ >= confidence_min_;
   }
 
   /// （P1 甲）：**指向源**（真值方位）新鲜度——仅 `observe_yaw_mode=target` 时使用；
   /// 复用 `target_max_age_s_` 作年龄界（与契约 目标窗口同量级），超龄即**不指向**（不凭陈旧方位转机头）。
-  bool yawAimFresh() const
+  bool yawAimFresh(const rclcpp::Time & tick_time) const
   {
     if (!have_yaw_aim_) {return false;}
-    const double age = (now() - yaw_aim_stamp_).seconds();
+    const double age = (tick_time - yaw_aim_stamp_).seconds();
     return age >= 0.0 && age < target_max_age_s_;
   }
 
   /// ：RL offset 的**寿命 / 生效窗口**（源时间 + 超时归零）。
-  bool rlOffsetFresh() const
+  bool rlOffsetFresh(const rclcpp::Time & tick_time) const
   {
     if (!have_rl_offset_) {return false;}
-    const double age = (now() - rl_offset_stamp_).seconds();
+    const double age = (tick_time - rl_offset_stamp_).seconds();
     return age >= 0.0 && age < rl_offset_timeout_s_;
   }
 
@@ -426,6 +422,7 @@ private:
       ref_pub_->publish(agc_air::toMsg(base_ref_out, world_frame_, now()));
     }
 
+    const auto freshness_time = now();
     // ⑧ 无许可 → relinquish（**已定义安全状态**）：置位后**本拍不发** OCM / setpoint（复用 hold
     // 内部状态：冲突期已置 frozen_=true）→ PX4 自身 failsafe 保持/降落。
     if (!permit) {
@@ -436,14 +433,15 @@ private:
           static_cast<int>(is_authorized_), static_cast<int>(conflict_));
       }
       publishClaim(permit);
-      publishTrackStatus(permit, "no_permit", false, false, false, false, false, false, "", "",
+      publishTrackStatus(freshness_time, permit, "no_permit", false, false, false, false,
+        false, false, "", "",
         0, 0, 0, 0.0, false);
       return;   // **本拍不发 OCM / setpoint**（不继续争夺）
     }
 
     // ⑨ 许可路径：参考 / 目标新鲜度（以**源 header.stamp**计，目标门并检 confidence）。
-    const bool ref_fresh = trackingRefFresh();
-    const bool tgt_fresh = targetFresh();
+    const bool ref_fresh = trackingRefFresh(freshness_time);
+    const bool tgt_fresh = targetFresh(freshness_time);
 
     // ADR-0016：首次采用有效参考即建立跟踪，失效时保持最后有效参考。
     agc_control::Reference effective;
@@ -479,7 +477,7 @@ private:
     // RL 局部偏移：**仅正常跟踪模式**生效（hold / 基础模式不叠加）；寿命 / 生效窗口 + 能力限幅。
     bool offset_applied = false;
     bool offset_clamped = false;
-    if (std::string(source) == "tracking" && rlOffsetFresh()) {
+    if (std::string(source) == "tracking" && rlOffsetFresh(freshness_time)) {
       agc_air::Vector3 off = rl_offset_;
       const double n = off.norm();
       if (rl_offset_max_m_ > 0.0 && n > rl_offset_max_m_) {
@@ -513,10 +511,10 @@ private:
     // 不过门则**退回随速度**（不凭陈旧方位转机头）。
     double yaw = last_yaw_;
     double desired_yaw = std::numeric_limits<double>::quiet_NaN();
-    const bool aim_fresh = yawAimFresh();
+    const bool aim_fresh = yawAimFresh(freshness_time);
     // （ADR-0009）：`track` 模式的指向源是**感知航迹**（`/agc/targets`），不是真值。
     // 与 `target` 分支互斥：本分支**不读** `yaw_aim_pos_`（那是 GT），只用 `target_pos_`。
-    if (observe_yaw_mode_ == "track" && track_aim_fresh()) {
+    if (observe_yaw_mode_ == "track" && track_aim_fresh(tgt_fresh)) {
       const double dx = target_pos_.x() - state.pos.x();
       const double dy = target_pos_.y() - state.pos.y();
       // 非有限值保护：NaN/Inf 航迹不得进入 atan2（否则偏航被污染）。
@@ -593,7 +591,8 @@ private:
     // /：配套诊断（std_msgs/String，非 ABI、非命令者）——许可 / 冲突 / 参考来源 /
     // 安全层介入 / offset / 实际写入者与频率（claim 另发 control_permit）。
     publishClaim(permit);
-    publishTrackStatus(permit, source, ref_fresh, tgt_fresh, offset_applied, offset_clamped,
+    publishTrackStatus(freshness_time, permit, source, ref_fresh, tgt_fresh,
+      offset_applied, offset_clamped,
       shield_active, shield_infeasible, shield_res.reason, shield_res.action,
       shield_res.rings_obstacles, shield_res.rings_gated_off, shield_res.rings_target,
       shield_res.gate_height_m, shield_res.enforced);
@@ -726,7 +725,8 @@ private:
   /// `shield_rings_target` / `shield_gate_height_m`——**归因可观测**：任何一次介入都能分辨
   /// 「障碍盘」还是「目标间距盘」，以及本拍有多少障碍圆盘被垂直门控移除。
   void publishTrackStatus(
-    bool permit, const char * source, bool ref_fresh, bool tgt_fresh,
+    const rclcpp::Time & freshness_time, bool permit, const char * source,
+    bool ref_fresh, bool tgt_fresh,
     bool offset_applied, bool offset_clamped, bool shield_active,
     bool shield_infeasible, const std::string & shield_reason,
     const std::string & shield_action, std::int32_t rings_obstacles, std::int32_t rings_gated_off,
@@ -734,7 +734,10 @@ private:
   {
     if (!track_status_pub_ || !track_status_pub_->is_activated()) {return;}
     std_msgs::msg::String msg;
-    char buf[1100];
+    // -1 denotes an input whose source stamp is unavailable.
+    const auto ref_stamp_ns = have_tracking_ref_ ? tracking_ref_stamp_.nanoseconds() : -1;
+    const auto target_stamp_ns = have_target_ ? target_stamp_.nanoseconds() : -1;
+    char buf[1280];
     std::snprintf(buf, sizeof(buf),
       "{\"acquired\": %s, \"frozen\": %s, \"source\": \"%s\", \"ref_fresh\": %s, "
       "\"target_fresh\": %s, \"offset_applied\": %s, \"offset_clamped\": %s, "
@@ -744,7 +747,8 @@ private:
       "\"z_offset\": %.4f, \"height_datum\": \"%s\", \"empty_pubs\": %llu, "
       "\"shield_rings_obstacles\": %d, \"shield_rings_gated_off\": %d, "
       "\"shield_rings_target\": %d, \"shield_gate_height_m\": %.3f, "
-      "\"shield_enforced\": %s}",
+      "\"shield_enforced\": %s, \"freshness_time_ns\": %lld, "
+      "\"ref_stamp_ns\": %lld, \"target_stamp_ns\": %lld}",
       acquired_ ? "true" : "false", frozen_ ? "true" : "false", source,
       ref_fresh ? "true" : "false", tgt_fresh ? "true" : "false",
       offset_applied ? "true" : "false", offset_clamped ? "true" : "false",
@@ -756,7 +760,9 @@ private:
       z_offset_, "world_enu",
       static_cast<unsigned long long>(diag_empty_),
       static_cast<int>(rings_obstacles), static_cast<int>(rings_gated_off),
-      static_cast<int>(rings_target), gate_height_m, shield_enforced ? "true" : "false");
+      static_cast<int>(rings_target), gate_height_m, shield_enforced ? "true" : "false",
+      static_cast<long long>(freshness_time.nanoseconds()), static_cast<long long>(ref_stamp_ns),
+      static_cast<long long>(target_stamp_ns));
     msg.data = buf;
     track_status_pub_->publish(msg);
   }
