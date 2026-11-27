@@ -16,6 +16,7 @@
 |---|---|---|---|---|
 | [air-tracking-metrics](air-tracking-metrics/README.md#top) | 空中跟踪误差怎么度量、判据怎么定 | closed | [ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#top) | [README](air-tracking-metrics/README.md#top) |
 | [camera-ownership](camera-ownership/README.md#top) | 相机话题归属与「话题存在 ≠ 有帧」 | closed | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) | [README](camera-ownership/README.md#top) |
+| [cooperative-air-tracking](cooperative-air-tracking/README.md#top) | P1 地面抵近侧提示：两臂可比性、提示实效、限幅诊断与 σ 预实验 | active | [ADR-0022](../docs/adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv) | [README](cooperative-air-tracking/README.md#top) |
 | [double-channel-gui-tracking](double-channel-gui-tracking/README.md#top) | GUI 整链在双通道夹具上卡在哪一层（场景派生 / 规划 / 跟踪） | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](double-channel-gui-tracking/README.md#top) |
 | [ground-dual-channel-search](ground-dual-channel-search/README.md#top) | 双通道引导在等预算下的搜索收益、路径质量与生产准入 | closed | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#multichannel-admission) | [验收收口](ground-dual-channel-search/README.md#adaptation-completion) |
 | [ground-path-guidance](ground-path-guidance/README.md#top) | 单候选构造失败能否由二阶差分平滑救回，固定路径引导是否带来增量 | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](ground-path-guidance/README.md#top) |

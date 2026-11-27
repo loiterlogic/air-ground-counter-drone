@@ -1,0 +1,125 @@
+# cooperative-air-tracking
+
+## 问题
+
+P1「地面抵近侧提示」对照：两臂能否在同一口径下稳定产出 `air_tracking_dv`（空中跟踪参考误差 RMSE）、
+该提示是否真的改变了参考、以及 0.1 m/拍步长限幅对配对差的影响。通过前不估计 σ、不作确证判定。
+
+## 相关决策
+
+[ADR-0022](../../docs/adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv)（P1 primary DV、MME=0.02 m、[地面抵近侧提示](../../docs/adr/0022-research-propositions-and-decision-rule.md#ground-approach-cue)、[(g) 样本量](../../docs/adr/0022-research-propositions-and-decision-rule.md#g)）、[ADR-0020](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)（硬约束）、[ADR-0021](../../docs/adr/0021-gui-headless-equivalence.md#top)（GUI/headless）、[ADR-0059](../../docs/adr/0059-codex-dsh-handoff.md#flow)（交接）、[实验产物规范](../../docs/conventions/实验产物规范.md#top)。
+
+## 运行
+
+- 基线 `84894cec165035e140f9d502d9a13dc023473af0`；`colcon build --symlink-install -DCMAKE_BUILD_TYPE=Release` 9 包成功。
+- 入口（两臂同参，仅 `--research-arm` 不同）：
+  ```bash
+  source /opt/ros/jazzy/setup.bash && source install/setup.bash
+  python3 scripts/tools/episode_runner.py --scenes irregular_track --backend full --mode gui \
+    --obs-horizon-s 60 --campaign cooperative-air-tracking \
+    --research-arm coop|noncoop --seeds <SEED> \
+    --timeout 420 --wall-watchdog-s 900 --ready-timeout-s 180 --start-timeout-s 180
+  ```
+- 37 个 episode run 全部 `TRACKING_SUCCESS`（0 超时、0 infra、0 缺测）；34 个进入配对分析，3 个是探针脚本调试期重跑（[`attempts.json`](20261127-cooperative-air-tracking-093900-2765/metrics/attempts.json) 逐条列出）。
+- 原始 run 落在各自的 logger 目录 `experiments/mission-eval/<run_id>/`（未搬迁）；逐对 `run_id` 见 [`pairs.csv`](20261127-cooperative-air-tracking-093900-2765/metrics/pairs.csv)。
+- 关键 run 目录：[`20261127-cooperative-air-tracking-093900-2765`](20261127-cooperative-air-tracking-093900-2765/)（诊断与汇总产物、脚本副本、参数快照）。
+
+## 结论
+
+### 1. 可比性门：通过
+
+5 对 gate 种子（101–105）与 12 对独立 pilot 种子（201–212）全部满足：两臂 `TRACKING_SUCCESS`、
+`obs_horizon_reached=true`、`air_tracking_dv.applicable=true`、`ref_source=gt_adapter`、
+窗口 60 s、窗内样本 4646–4875、`hold.events=0`、可见率 0.9967–1.0000、`shield_infeasible_rate=0`。
+126 817 条 `tracking_status` 里 `source` 只有 `tracking`（104 696）与 `no_permit`（22 121），**`base` 出现 0 次**；
+`frozen` 为真 0 拍（无 hold，故「必要时 hold」本 pilot 未触发，能力由既有回归覆盖）。
+参数差异只有 `standoff_follower.ground_approach_cue_enabled`（见 [`air_param_diff_210.txt`](20261127-cooperative-air-tracking-093900-2765/metrics/air_param_diff_210.txt)：
+`diff` 只有该行，`true` → `false`）；`scene_manifest` 的 nodes / geometry / spawn / assertions / seed_protocol 两臂逐值相同。
+
+### 2. 提示实效：可重建信号，成立
+
+用 `ref.vel / rate_hz` 与 `ref.pos − ref.vel/rate` 精确反解每拍机体位置与步长（不依赖时间戳配对），
+再按 ADR-0022 的 `τ = 0.5·proj_tangent` 算期望切向修正：
+
+- 提示可用拍（`r > safe_max` 且 `/agc/ground/odom` 年龄 < 0.5 s）两臂各 ≈7 650 拍；
+- 在 `|τ| ≥ 0.10` 的方向可分拍上（coop 57 / noncoop 71），实测切向修正 / 期望切向修正
+  **coop 中位数 1.000（各 run 均 ≥ 0.5）**，**noncoop 中位数 0.000**——两臂在方向可分的拍上完全分开；
+- 逐拍径向分量中位数两臂均为 1.0（保留向内分量），与 ADR 的 `atan(0.5)` 上限一致：
+  实测最大转向 23.75°（coop）/ 26.46°（noncoop 的同口径期望值，说明机会本身存在）。
+
+这证明**提示确实作用到了参考**；SR 的另一面（noncoop 不吃提示）也在同一批拍上得到证实。
+
+### 3. 限幅诊断：RMSE 由限幅层支配，但配对差不是
+
+两套分层（口径见 [`p1_layers.py`](20261127-cooperative-air-tracking-093900-2765/config/p1_layers.py)）：
+
+| 层 | 口径 | 样本占比 coop/noncoop | 平方误差贡献 coop/noncoop | 层内 RMSE coop/noncoop |
+|---|---|---|---|---|
+| design_clip（**可重建**） | `\|clamp(r,8,11.2)−r\| > 0.1`，由站距律+限幅常量判定 | 0.1615 / 0.1593 | **0.889 / 0.883** | 0.0916 / 0.0911 |
+| design_other | 其余 | 0.8385 / 0.8407 | 0.111 / 0.117 | 0.0141 / 0.0143 |
+| near_limit（**近限幅代理**） | 输出步长 ≥ 0.0995 m（= 1.99 m/s） | 0.1599 / 0.1586 | 0.959 / 0.956 | 0.0956 / 0.0950 |
+| near_limit_other | 其余 | 0.8401 / 0.8414 | 0.041 / 0.044 | 0.0085 / 0.0088 |
+
+- **可重建结论**：限幅层占窗内约 16% 的拍、近 89% 的平方误差；**两臂的限幅占比与层内 RMSE 无实质差别**
+  （配对差 +0.0023 share，sd 0.0076）。剔除限幅层后两臂 RMSE 都降到 ≈0.014 m，
+  配对差年均 +0.0003 m——**配对差不是限幅造成的组间差**。
+- **只是代理**：`near_limit` 只看输出贴近 2 m/s，无法区分「按设计必须限幅」与「正常抵近恰好取满」；
+  两者对 3921/163200 拍（2.4%）分类不同。凡引用"限幅率"的地方须标明用的是哪一套。
+
+### 4. 配对差与 σ（pilot）
+
+12 对独立 pilot 种子：`delta = RMSE(noncoop) − RMSE(coop)`，单位 m。
+
+- 均值 **+0.000086 m**，样本标准差 **σ = 0.002648 m**（95% CI `[0.001876, 0.004495]`），
+  范围 `[−0.004689, +0.005016]`。gate 5 对：均值 −0.001517、sd 0.001566。
+- 全部 17 对合起来 sd 0.002449；剔除限幅层重算 sd 0.001814——σ 的量级在两种口径下稳定在 mm 级。
+- **N 规划曲线**（[ADR-0022 (g)](../../docs/adr/0022-research-propositions-and-decision-rule.md#g)，α=0.05、power=0.80、
+  `z=2.801585`、MME 固定 0.02 m、`n = ⌈(z·σ/(Δ_true−MME))²⌉`）：
+
+| σ 来源 | σ (m) | 余量 0.005（Δ_true=0.025） | 余量 0.01（Δ_true=0.03） | 余量 0.02（Δ_true=0.04） |
+|---|---|---|---|---|
+| pilot 点估计 | 0.002648 | 3 | 1 | 1 |
+| pilot CI 下限 | 0.001876 | 2 | 1 | 1 |
+| pilot CI 上限 | 0.004495 | 7 | 2 | 1 |
+
+  N 全在个位数：以 mm 级 σ 计，只要真实效应真的超过 0.02 m，几十对都用不上。**这个 N 只有在
+  「独立设计效应已锁定、且两臂差值的方差结构就是这个量级」时才成立**——见下节的可比性保留。
+
+### 5. 未解决的可比性保留（需 Codex 裁定）
+
+**固定窗起点两臂不同步**。ADR-0022 定义窗口自**各臂首个 active 拍**起 60 s；实测两臂该拍相差
+
+- 平均 3.59 s、最大 10.46 s（17 对）；窗内目标相位因此系统性错位。
+
+配套诊断（[`window_curve.json`](20261127-cooperative-air-tracking-093900-2765/metrics/window_curve.json)、
+[`phase_match.json`](20261127-cooperative-air-tracking-093900-2765/metrics/phase_match.json)）：
+
+- 两臂**同步**平移窗口 ±10 s，每对 `delta` 的变动范围中位数 0.00223 m、sd 0.00058 m——
+  与观测到的 `|delta|` 中位数 0.00153 m 同量级；
+- 单 run 内滑窗 RMSE 的 sd 中位数 0.00702 m（远大于配对差本身），说明 60 s 窗对目标相位的采样
+  噪声是主方差来源，而不是臂间差；
+- 按目标相位对齐后重算，`delta` 的 sd 升到 0.01168 m（17 对），已不再支持"mm 级 σ"的结论。
+
+⇒ **σ=0.002648 m 是"各臂自有窗"口径下的数**；换成任何跨臂可比的相位对齐口径，σ 会大一个量级。
+是否接受现行 per-arm 窗口作为确证口径，属于口径裁定，不由本 pilot 自定。
+凡在此之前给出的 N 都只能当"若沿用现行窗口口径"的规划量。
+
+### 6. 不可重建的部分
+
+- 提示的**收益**（是否改善跟随误差）不可从本 pilot 判定：效应点估计 +0.0001 m，绝对值远小于
+  窗口放置带来的不确定度，且未做确证。本报告只给"提示生效"与"限幅不主导配对差"两条。
+- GUI 渲染后端 3 个 run 记为 `ambiguous`（`gui_renderer_status`），其余 33 个为 `ok`
+  （NVIDIA RTX 4060 / llvmpipe 各 1）。GUI/headless 等价未在本 campaign 重做，沿用 ADR-0021 的既有结论。
+
+
+### 7. 已用种子（确证隔离用）
+
+gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），共 17 个种子、37 次 episode。
+清单与逐条 run 见 [`used_seeds.json`](20261127-cooperative-air-tracking-093900-2765/metrics/used_seeds.json)；
+下一个未用种子 213。确证预注册**不得**复用上述任何种子（[ADR-0022 (h)](../../docs/adr/0022-research-propositions-and-decision-rule.md#h) 种子隔离）。
+
+## 保留理由
+
+满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
+参数快照 + 37 个真实 run_id 可复现；结论带数字；`metrics/summary_stats.json` + `pairs.csv` + 逐 run
+`summary.json` 为结构化指标。
