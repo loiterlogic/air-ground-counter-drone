@@ -52,7 +52,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
         'target_motion_effective_equals_declared':
             merged.get('target_driver', {}).get('motion') == axes.get('target_motion'),
         'obstacle_world_effective_matches':
-            info['world_obstacles'] == entries['obstacle']['world_obstacles'],
+            info['world_obstacles'] == axes['obstacle'] == ('static' if gids else 'none'),
         'obstacles_file_effective_matches':
             info['obstacles_file_name'] == entries['obstacle']['obstacles_file'],
         # 派生几何 == 配置文件（scenario_reset 障碍清单 / 作业区边界）。
@@ -63,9 +63,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
         'scenario_reset_bounds_match_work_area':
             all(k in sr for k in bounds)
             and all(float(sr[k]) == v for k, v in bounds.items()),
-        # 感知障碍先验按轴派生（static=配置文件；none=空），无第二份几何。
-        'derived_obstacles_match_axis':
-            (obs_ids == gids) if info['world_obstacles'] == 'static' else (obs_ids == []),
+        'derived_obstacles_match_axis': obs_ids == gids,
     }
     if effective_spawn is not None and entities == 'all':
         car, tgt = effective_spawn['car'], effective_spawn['target']
@@ -120,7 +118,7 @@ def assertions(scene, merged, info, air_merged=None, sim_share=None, layout=None
             active['own_uav'] = effective_own
         uav_radius = float(sr['clearance_radius_uav_m'])
         obstacle_min = float(sr['clearance_min_target_obstacle_m'])
-        obstacles = geometry.get('obstacles', []) if info['world_obstacles'] == 'static' else []
+        obstacles = geometry.get('obstacles', [])
         for name, pose in active.items():
             x, y = pose['x'], pose['y']
             res[f'spawn_{name}_within_work_area'] = (

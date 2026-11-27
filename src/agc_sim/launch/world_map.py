@@ -167,6 +167,16 @@ def geometry_path(sim_share, world_map=DEFAULT_WORLD_MAP):
     return name, os.path.join(sim_share, 'config', MAP_GEOMETRY_FILES[name])
 
 
+def obstacle_mode(map_name, geometry):
+    """报告地图的障碍模式，并校验场站与空地的用途。"""
+    has_obstacles = bool(geometry.get('obstacles'))
+    if map_name == 'yard' and not has_obstacles:
+        raise RuntimeError('yard 地图必须配置静态障碍')
+    if map_name == 'empty_field' and has_obstacles:
+        raise RuntimeError('empty_field 地图必须保持无障碍')
+    return 'static' if has_obstacles else 'none'
+
+
 def obstacle_shape(ob):
     """单图元形状（缺省 box）；非法值抛 `RuntimeError`。"""
     shape = str(ob.get('shape') or 'box').strip().lower()

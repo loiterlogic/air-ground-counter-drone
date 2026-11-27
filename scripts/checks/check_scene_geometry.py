@@ -8,9 +8,9 @@
 单图断言（per map）：
  (a) 配置文件 schema 合法（work_area 五键；障碍 id/x/y/z/yaw/size；`shape ∈ {box, cylinder}`；
  cylinder `size[0] == size[1]`；`safety_radius` 有限且 > 0）；
- (b) `world_bringup`「static 世界」中每个障碍的 pose / 几何 == 配置文件（box 比 `<box><size>`、
+ (b) `world_bringup` 生成的世界中每个障碍的 pose / 几何 == 配置文件（box 比 `<box><size>`、
  cylinder 比 `<cylinder><radius><length>`），且**视觉 == 碰撞**（同片段）；
- `none` 世界无障碍，空地另核查地面尺寸和纯色材质；
+ `empty_field` 另核查仅有地面、尺寸和纯色材质；
  (c) `agc_perception/config/{obstacles,map}.yaml` 的独立启动副本与空地几何一致；
  (d) `agc_air/config/air.yaml` 已**无**任何硬编码障碍几何 **与半径列表**（定长列表已消除）；
  (e) `agc_task/config/base.yaml` 已去硬编码几何（派生入口），且 `composition` 派生注入 == 配置文件；
@@ -93,7 +93,7 @@ def _load_module(path, name):
     return mod
 
 
-def _generate_world(wb_path, src, dst, geometry, *, include_obstacles):
+def _generate_world(wb_path, src, dst, geometry):
     """调用 world_bringup 派生运行期世界。
 
  经子进程加载 launch 模块：独立把 ROS lib 目录并入 LD_LIBRARY_PATH，使未 `source` ROS 环境
@@ -107,11 +107,9 @@ def _generate_world(wb_path, src, dst, geometry, *, include_obstacles):
         "spec = importlib.util.spec_from_file_location('wb_launch', sys.argv[1])\n"
         "m = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(m)\n"
-        "m._inject_static_obstacles(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]), "
-        "include_obstacles=json.loads(sys.argv[5]))\n"
+        "m._inject_static_obstacles(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))\n"
     )
-    subprocess.run([sys.executable, '-c', code, wb_path, src, dst, json.dumps(geometry),
-                    json.dumps(include_obstacles)],
+    subprocess.run([sys.executable, '-c', code, wb_path, src, dst, json.dumps(geometry)],
                    check=True, env=env, capture_output=True)
     return dst
 
@@ -401,11 +399,8 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     # ---- (b) 物理世界派生 ----
     tmp_world = os.path.join(tempfile.gettempdir(),
                              'w6_geometry_check_static_%s.sdf' % map_name)
-    _generate_world(wb_path, world_path, tmp_world, geometry, include_obstacles=True)
+    _generate_world(wb_path, world_path, tmp_world, geometry)
     static_models = _sdf_models(tmp_world)
-    tmp_none = os.path.join(tempfile.gettempdir(), 'agc_geometry_none_%s.sdf' % map_name)
-    _generate_world(wb_path, world_path, tmp_none, geometry, include_obstacles=False)
-    none_models = _sdf_models(tmp_none)
     # 复合模型的 link 几何（按 model/link 取）
     comp_ok = True
     comp_detail = {}
@@ -489,8 +484,6 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
         'visual_equals_collision': all(
             static_models[i]['visual_geometry'] == static_models[i]['geometry']
             for i in src_geom if i in static_models),
-        'none_world_has_no_obstacles': not any(n in none_models for n in src_ids) and not any(
-            str(n).startswith('pole') for n in none_models),
         'static_world_wellformed': True,
         # 精致化：复合模型逐 part 的几何 / 视觉==碰撞
         'composite_parts_match': comp_ok,
@@ -505,22 +498,18 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     # **显式列出**参与判定的布尔键：其余是细节（文本 / 计数），计数为 0 不代表失败
     _b_keys = ('static_has_all_ids', 'static_pose_match',
                'static_geometry_match', 'visual_equals_collision',
-               'none_world_has_no_obstacles', 'static_world_wellformed',
+               'static_world_wellformed',
                'composite_parts_match', 'material_finish_match')
     b['pass'] = all(b[k] for k in _b_keys)
     if map_name == 'empty_field':
-        b['empty_field_has_only_ground'] = (
-            list(static_models) == list(none_models) == ['ground_plane'])
+        b['empty_field_has_only_ground'] = list(static_models) == ['ground_plane']
         expected_size = [wa['size_x'], wa['size_y']]
-        b['empty_field_plane_matches_work_area'] = True
-        b['empty_field_ground_untextured'] = True
-        for path in (tmp_world, tmp_none):
-            root = ET.parse(path).getroot()
-            sizes = root.findall('./world/model/link/*/geometry/plane/size')
-            b['empty_field_plane_matches_work_area'] &= len(sizes) == 2 and all(
-                _close([float(v) for v in s.text.split()], expected_size) for s in sizes)
-            b['empty_field_ground_untextured'] &= not any(
-                root.findall(f'.//{tag}') for tag in ('pbr', 'albedo_map', 'script'))
+        root = ET.parse(tmp_world).getroot()
+        sizes = root.findall('./world/model/link/*/geometry/plane/size')
+        b['empty_field_plane_matches_work_area'] = len(sizes) == 2 and all(
+            _close([float(v) for v in s.text.split()], expected_size) for s in sizes)
+        b['empty_field_ground_untextured'] = not any(
+            root.findall(f'.//{tag}') for tag in ('pbr', 'albedo_map', 'script'))
         b['pass'] = b['pass'] and all(v for k, v in b.items() if k.startswith('empty_field_'))
     out['b_world_generation'] = b
 
