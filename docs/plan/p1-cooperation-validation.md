@@ -38,3 +38,5 @@
 - 短整链使用已曝光的 seed 229，现场仅核验同 seed 的两臂和两模式，从先前失败的 GUI coop 组合开始。每次以独立 `run_id` 调用一次 runner，严格串行，使用私有空 `/dev/shm`。看到首个阻塞就留证并停止。短核验通过并验算预算后，再按冻结的完整性与统计规则提交新预注册、派发正式等价。
 - 该短整链核验已于基线 `4ba00bb` 完成：seed 229 的四组合各一次尝试全部 `TRACKING_SUCCESS`，主窗完整（余量 +0.012…+0.036 s）、主指标 applicable、清场干净，无首个确定阻塞；旧 GUI coop 的 `clock_not_progressing` 未复现。单 seed 数字只作取数自检，n=1 无 CI，不构成等价结论。证据见[带障碍证据](../../experiments/cooperative-air-tracking/README.md#shortchain-229)。
 - 正式等价采用 [seed 233–242 的预注册](../../experiments/cooperative-air-tracking/20261127-p1-rmse-mode-equivalence/config/preregistration.json)，每模式 20 次，至少 9 个完整四元组，外层预算 2 小时。[账本检查器](../../scripts/tools/p1_mode_equivalence.py)逐回合给出下一个冻结组合或停止原因，结批时计算一次配对区间。旧账本的回放在第二个无法闭合的 seed 228 处停止。
+- [P1 专用模式等价已通过](../../experiments/cooperative-air-tracking/README.md#p1-rmse-mode-equivalence)。9 个完整四元组的模式差 95% CI 为 [−0.003289, +0.002404] m。按同一配置进入 headless σ 预实验。233–242 已用，后续从未使用的 243 起隔离 σ 和确证种子。
+- σ 预实验以 `RMSE(noncoop) − RMSE(coop)` 的样本 SD 为目标。既有合规模式等价的 9 个 headless 配对，诊断 SD 为 0.002381 m，在配对正态假设下单侧 95% 上界为 0.004074 m。新预实验以单侧 95% 上界不宽于估计值的 1.8 倍为采样精度目标，对应至少 8 个完整配对。预先记录种子、尝试及停止规则。两臂和观测窗口保持等价配置，完整主窗的任务失败或超时照常纳入。依据点估计及保守上界报告多种规划余量对应的 N，正式 N 和确证种子随后独立登记。
