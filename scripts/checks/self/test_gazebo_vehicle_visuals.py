@@ -48,6 +48,12 @@ def test_car_has_visible_roof_mesh_and_preserves_physics(tmp_path):
     assert current.findtext(roof + '/geometry/mesh/uri') == 'model://agc_car/meshes/top_plate.stl'
     assert (ROOT / MODELS / 'agc_car/meshes/top_plate.stl').is_file()
     assert current.find(roof + '/material/emissive') is not None
+    lidar = current.find("link[@name='car/lidar_link']/sensor[@name='lidar3d']/lidar")
+    noise = lidar.find('noise')
+    assert noise is not None and noise.findtext('type') == 'gaussian'
+    assert float(noise.findtext('mean')) == 0.0
+    assert float(noise.findtext('stddev')) == pytest.approx(0.015)
+    lidar.remove(noise)
     for model in (original, current):
         visual = model.find(roof)
         visual.remove(visual.find('material'))
@@ -80,3 +86,17 @@ def test_controlled_target_resolves_px4_model(tmp_path):
     assert parsed.attrib['name'] == 'target_uav'
     assert parsed.find("link[@name='base_link']/visual") is not None
     assert parsed.find("link[@name='target_highlight']/visual") is None
+
+
+def test_dual_source_mount_and_height_are_injected_from_model():
+    car = expand(ROOT / CAR)
+    mount = car.findtext("link[@name='car/lidar_link']/pose").split()
+    assert len(mount) == 6 and all(float(mount[i]) == 0.0 for i in (0, 1, 3, 4, 5))
+    for pkg in ('agc_ground', 'agc_perception'):
+        launch = ROOT / 'src' / pkg / 'launch' / (pkg.removeprefix('agc_') + '_bringup.launch.py')
+        text = launch.read_text()
+        assert ".//link[@name='car/lidar_link']/pose" in text
+        assert "'lidar_mount_z_m': mount[2]" in text
+        assert "'lidar_h_top_m': roof_height" in text
+        assert "car['perception']['min_obstacle_height_m']" in text
+        assert 'parameters=common + [lidar_params,' in text

@@ -58,7 +58,7 @@ link `car/lidar_link`，`<topic>/agc/car_lidar</topic>`（点云发布于 `/agc/
 
 | 数据 | 类型 | frame | 用途 |
 |---|---|---|---|
-| 3D 点云 | `sensor_msgs/PointCloud2`（ROS 侧 `/agc/sim/car_points`） | `world` | 障碍层 / voxel 层 / collision_monitor 输入 |
+| 3D 点云 | `sensor_msgs/PointCloud2`（ROS 侧 `/agc/car_lidar/points`） | `world` | 障碍层 / voxel 层 / collision_monitor 输入 |
 | 占据栅格 | `nav_msgs/OccupancyGrid` | `world` | static / inflation 层（由生成） |
 
 **sensor QoS 标定**：点云与 sensor 类话题使用 `SENSOR_DATA`（best-effort、KeepLast）profile；
@@ -70,7 +70,7 @@ SceneBroadcaster → Sensors`），与 Nav2 官方 `tb3_sandbox` 写法一致。
 误判为"渲染不可用"，实为顺序问题）。sensor 的 `<topic>` 取绝对名 `/agc/car_lidar` → gz 点云话题
 `/agc/car_lidar/points`（另有 `/agc/car_lidar` 的 `LaserScan`，未桥）。
 
-**实测**：`/agc/sim/car_points`（`sensor_msgs/PointCloud2`）@ **~10 Hz**，GUI 与无头均正常；最小闭环不受影响。
+**实测**：`/agc/car_lidar/points`（`sensor_msgs/PointCloud2`）@ **~10 Hz**，GUI 与无头均正常；最小闭环不受影响。
 
 ## 目标与载荷模型
 

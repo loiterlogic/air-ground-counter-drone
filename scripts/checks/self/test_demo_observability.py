@@ -639,3 +639,85 @@ def test_timeline_state_accepts_at_kwarg(tmp_path):
     line = tl.state('AIR_SEARCH', 'ok', 11.9, at=3.2)
     assert '[00:03.2]' in line
     tl.close()
+
+
+def test_resource_metrics_persisted_in_report_and_timeline(tmp_path):
+    """每回合的 CPU / GPU / 各节点 CPU / 感知单帧耗时随 result.md 与 timeline.txt 呈现。"""
+    import report as demo_report
+    import start as demo_start
+
+    assert 'resource_metrics' in demo_start.SUMMARY_KEYS
+    rm = {
+        'definition_version': 'resource_headroom_v1',
+        'sample_period_s': 1.0,
+        'samples': 60,
+        'host': {
+            'cpu_cores': 32,
+            'cpu_pct': {'n': 60, 'mean': 18.4, 'p50': 17.5, 'p95': 26.2, 'max': 31.0},
+            'mem_used_mb': {'n': 60, 'mean': 5400.0, 'max': 5900.0},
+            'mem_total_mb': 15600.0,
+        },
+        'gpu': {
+            'available': True,
+            'source': 'nvidia-smi',
+            'name': 'NVIDIA GeForce RTX 4060 Laptop GPU',
+            'samples': 60,
+            'util_pct': {'n': 60, 'mean': 24.5, 'p50': 23.0, 'p95': 35.0, 'max': 41.0},
+            'mem_util_pct': {'n': 60, 'mean': 8.0, 'p50': 8.0, 'p95': 10.0, 'max': 12.0},
+            'mem_used_mb': {'n': 60, 'mean': 1024.0, 'max': 1150.0},
+            'mem_total_mb': 8188.0,
+        },
+        'sim_pgid': {
+            'pgid': 12345,
+            'cpu_pct_1core': {'n': 60, 'mean': 410.0, 'p50': 405.0, 'p95': 470.0, 'max': 520.0},
+            'cpu_pct_host': {'n': 60, 'mean': 12.8, 'p50': 12.7, 'p95': 14.7, 'max': 16.3},
+            'rss_mb_max': 1820.5,
+        },
+        'nodes': [
+            {'name': 'gz_sim', 'samples': 60, 'cpu_pct_mean': 240.0,
+             'cpu_pct_p95': 280.0, 'cpu_pct_max': 310.0, 'rss_mb_max': 980.0},
+            {'name': 'nadir_projection', 'samples': 60, 'cpu_pct_mean': 22.5,
+             'cpu_pct_p95': 28.0, 'cpu_pct_max': 35.0, 'rss_mb_max': 145.2},
+        ],
+        'perception_timing': {
+            'nadir_projection': {
+                'frames': 600,
+                'budget_ms': 100.0,
+                'over_budget_frames': 0,
+                'headroom_pct_at_p95': 81.5,
+                'frame_wall_ms': {'n': 600, 'mean': 14.2, 'p50': 13.8,
+                                  'p95': 18.5, 'p99': 21.0, 'max': 24.7},
+            },
+            'map_adapter': {
+                'ticks': 120,
+                'rebuild_ms': {'n': 120, 'mean': 3.2, 'p50': 3.0, 'p95': 5.1, 'max': 7.4},
+                'publish_ms': {'n': 120, 'mean': 0.8, 'p50': 0.7, 'p95': 1.2, 'max': 1.9},
+                'total_ms': {'n': 120, 'mean': 4.0, 'p50': 3.7, 'p95': 6.3, 'max': 9.3},
+            },
+        },
+    }
+    doc = {'run_id': 'r-test', 'terminal_state': 'TRACKING_SUCCESS', 'rtf': 0.96,
+           'resource_metrics': rm}
+    sliced = demo_start.summary_slice(doc)
+    assert sliced['resource_metrics'] == rm
+
+    notes = timeline_mod.summary_notes(doc)
+    assert any('算力余量' in n and 'nadir 单帧' in n and 'gz_sim' in n for n in notes), notes
+
+    res = {
+        'stamp': '20261127-170000',
+        'run_dir': str(tmp_path),
+        'mode': 'headless',
+        'backend': 'full',
+        'scene': 'custom',
+        'world_map': 'sparse_map',
+        'seed': 0,
+        'terminal_state': 'TRACKING_SUCCESS',
+        'expected_terminal': 'TRACKING_SUCCESS',
+        'summary': sliced,
+    }
+    md_path = demo_report.write_report(res, 0)
+    md = open(md_path, encoding='utf-8').read()
+    for needle in ('## 算力余量与感知耗时', 'RTX 4060', 'nadir_projection',
+                   'map_adapter', '### 各节点 CPU 占用', '`gz_sim`', '18.50 ms'):
+        assert needle in md, f'result.md 缺少 {needle!r}'

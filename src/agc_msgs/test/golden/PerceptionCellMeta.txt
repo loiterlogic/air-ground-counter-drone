@@ -83,3 +83,6 @@ uint8[] fully_visible
 # 与实例层同口径：本拍被观测到的已确认实例 id 列表。
 # 消费者据此判断"这个实例现在还在被看着，还是只是历史残留"。
 int32[] visible_instance_id
+
+# 证据源位图：bit 0 = 下视深度，bit 1 = 车体激光；0 = 无传感器证据。
+uint8[] evidence_sources

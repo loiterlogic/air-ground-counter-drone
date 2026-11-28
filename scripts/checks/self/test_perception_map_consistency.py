@@ -102,16 +102,8 @@ def test_projection_geometry_is_calibrated_not_guessed():
     assert 'shape_window_n' in node and 'shape_mad_k' in node, (
         '窗口长度与 MAD 倍数必须是可配参数')
     assert 'minAreaRect' in _text(NADIR_GEOM), '障碍 footprint 应来自连通域外接 OBB'
-    # 无深度时必须**跳过**，不得退回地面投影（错误地图比暂时无地图更危险）
-    assert 'depth_tol_s_' in node, (
-        '必须校验深度存在性与时间对齐：错位会把墙深套到别的像素上')
-    # 2026-11-09：深度不再"只存最新一张"，而是环形缓冲 + 按标签时间戳选最近一帧
-    assert 'depth_buf_' in node and 'depth_buffer_n' in node, (
-        '深度必须按**标签时间戳**从环形缓冲里选最近一帧；'
-        '只存最新一张时标签帧落后半帧就会配错帧')
-    # 位姿必须按同一时间戳查询/插值，不得用"最新 odom"
-    assert 'poseAtTime' in node and 'odom_buf_' in node, (
-        '位姿必须按标签时间戳插值（poseAtTime）；用最新 odom 会偏 0.2–0.4 m')
+    assert 'onDepth(m)' in node and 'poseAtTime' in node and 'odom_buf_' in node
+    assert not any(name in node for name in ('labels_map', 'sub_labels_', 'depth_pair_tolerance_s'))
     assert 'quatUnit' in node, '姿态必须校验单位四元数（投影公式默认归一化）'
     assert 'min_obstacle_side_m_' in node, (
         '最小可测尺寸须为物理量 min_obstacle_side_m（Q26 判据反转）')
@@ -134,13 +126,13 @@ def test_intrinsics_and_extrinsics_are_not_hardcoded():
     assert info_sub, (
         'info_topic_ 的订阅必须用 SensorDataQoS；不得改 reliable/transient_local'
         '（与 ros_gz_bridge 的 best-effort 发布不兼容，实链取证）')
-    assert 'poseFrom(*m)' in node, '外参须从 /agc/air/odom 读取'
+    assert 'poseFrom(msg)' in node, '外参须从 /agc/air/odom 读取'
     assert 'PoseSample' in node, 'odom 必须以带时间戳的样本存缓冲（按图像时间戳查询）'
     assert 'create_subscription<nav_msgs::msg::Odometry>' in node, (
         '机体位姿必须订阅 odom（相机→机体固定变换 + 机体→world 动态姿态）')
     # 内参话题是分割相机自己的 camera_info（gz 实测发布），且由 config 注入
     cfg = _text(PERC_CFG)
-    assert 'camera_info_topic: "/agc/air/nadir/seg/camera_info"' in cfg
+    assert 'camera_info_topic: "/agc/air/nadir/camera_info"' in cfg
     # 安装高只有一个常量来源（2026-11-09 移到 camera_geometry.hpp）
     h = _text(CAM_GEOM)
     assert h.count('kCamMountZ') >= 2, '相机安装高应为单一常量（声明 + 使用）'
@@ -151,18 +143,11 @@ def test_intrinsics_and_extrinsics_are_not_hardcoded():
 def test_map_validity_depends_on_perception_freshness():
     """/agc/map/valid 不得恒 true；必须依赖感知源时效。"""
     code = _code(MAP_ADAPTER)
-    assert 'return true;' not in code.split('bool knowledge_current()')[1].split('}')[0], (
-        'knowledge_current 不得恒 true（改造前旧口径）')
-    kc = code.split('bool knowledge_current()')[1].split('}')[0]
-    assert 'have_source_' in kc and 'source_max_age_s_' in kc, (
-        '知识时效须由「收到过感知源 + 源静默不超过上限」共同决定')
-    assert 'last_source_s_ = now().seconds()' in code, '收到 /agc/obstacles 须刷新源时效'
-    assert 'valid_pub_' in code and 'knowledge_current()' in code
-    # 完全替代：不再加载静态先验
-    assert 'loadStaticObstacles();' not in code, (
-        '感知地图模式下不得加载静态先验（完全替代，无两源回退）')
-    assert 'create_subscription<agc_msgs::msg::ObstacleTrackArray>' in code, (
-        '必须恢复 /agc/obstacles 订阅（/agc/map 的唯一障碍来源）')
+    assert 'return cameraCurrent(time) || lidarCurrent(time);' in code
+    assert 'last_source_s_ = frame_stamp_s' in code
+    assert 'last_lidar_s_ = stamp' in code
+    assert 'age >= 0.0' in code and 'valid_pub_' in code
+
 
 
 # ---------------------------------------------------------------- ④ 规划与安全层同源
@@ -190,7 +175,7 @@ def test_planner_and_safety_share_one_map_source():
     ld = _text(BRINGUP)
     assert "DeclareLaunchArgument('obstacles_source'" not in ld, (
         '不得把 obstacles_source 复活成 launch 分支参数（路线分支治理）')
-    assert "'obstacles_source': 'nadir_segmentation'" in ld, (
+    assert "'obstacles_source': 'nadir_depth_car_lidar'" in ld, (
         'obstacles_source 应作为节点参数值只折入内容身份 hash')
 
 
@@ -357,9 +342,9 @@ def test_footprints_replace_boxes_as_the_map_input():
     # 0.5 m 只是规划消费格式，证据累积在 0.25 m 上。因此这里断言**意图**
     # （逐点 floor 取整）而不是某个变量名：变量名会随分层调整而变，
     # "不得先求包络再栅格化"才是要守的性质。
-    assert 'worldToGrid(p.x, ox_, fres)' in adapter, (
+    assert 'worldToGridChecked(p.x, ox_, fres, ix)' in adapter, (
         '足迹点必须逐点落格，并使用统一 worldToGrid 几何函数')
-    assert 'worldToGrid(p.y, oy_, fres)' in adapter, (
+    assert 'worldToGridChecked(p.y, oy_, fres, iy)' in adapter, (
         'y 方向同样必须逐点使用统一落格函数')
     # 落格用的格宽必须是**证据层**分辨率（ADR-0035）：若仍是规划层的 res_，
     # 说明证据层没有真的变细，0.5 m 的分辨率上限原样回来了。
@@ -783,8 +768,8 @@ def test_quality_script_keeps_layered_metrics_and_signed_int8():
     assert 'inline int worldToGrid(double world, double origin, double resolution)' in cam
     assert 'std::floor((world - origin) / resolution)' in cam
     adapter = _code(MAP_ADAPTER)
-    assert 'worldToGrid(p.x, ox_, fres)' in adapter
-    assert 'worldToGrid(p.y, oy_, fres)' in adapter
+    assert 'worldToGridChecked(p.x, ox_, fres, ix)' in adapter
+    assert 'worldToGridChecked(p.y, oy_, fres, iy)' in adapter
     assert 'worldToGrid(ex, ox_, fres)' in adapter
     assert 'worldToGrid(ey, oy_, fres)' in adapter
     assert 'std::floor((p.x - ox_) / fres)' not in adapter

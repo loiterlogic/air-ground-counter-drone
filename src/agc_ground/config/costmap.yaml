@@ -9,7 +9,7 @@
 # 分层语义（离线基线自持；实现口径见 ADR-0004 / ADR-0013）：
 # static ← `/agc/map`（OccupancyGrid，latched）
 # obstacle← `/agc/ground/scan_filtered`（2D LaserScan，车顶水平扫描， 自滤后）
-# voxel ← `/agc/sim/car_points`（3D PointCloud2）
+# voxel ← `/agc/car_lidar/points`（3D PointCloud2）
 # inflation ← 本层本地膨胀（无外部输入）
 # 坐标：`global_frame=world`、`robot_base_frame=car/base_link`（ADR-0020 的 #namespace）；
 # **全域（非滚动）**：`static` 层接入 `/agc/map` 后，Nav2 static 层把栅格重设为
@@ -57,7 +57,7 @@ costmap:
       enabled: True
       observation_sources: scan
       scan:
-        # 消费 scan_self_filter 自滤后的扫描（与安全层同一口径）
+        # 消费 scan_self_filter 自滤后的扫描（仅供对照链）
         topic: /agc/ground/scan_filtered
         max_obstacle_height: 2.5
         clearing: True
@@ -81,7 +81,7 @@ costmap:
       mark_threshold: 0
       observation_sources: pointcloud
       pointcloud:
-        topic: /agc/sim/car_points
+        topic: /agc/car_lidar/points
         data_type: "PointCloud2"
         max_obstacle_height: 2.5
         min_obstacle_height: 0.30

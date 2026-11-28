@@ -187,4 +187,31 @@ def summary_notes(doc):
             detail = '；' + '、'.join('%s@t=%.2fs' % (e.get('other', '?'),
                                                       float(e.get('t_sim') or 0.0)) for e in ev)
         out.append('接触事件 %d 次%s' % (n, detail))
+    rm = doc.get('resource_metrics') or {}
+    if rm:
+        parts = []
+        host_cpu = ((rm.get('host') or {}).get('cpu_pct') or {})
+        if host_cpu.get('mean') is not None:
+            parts.append('整机 CPU %.1f%%（p95 %.1f%%）' % (
+                float(host_cpu['mean']), float(host_cpu.get('p95') or host_cpu['mean'])))
+        gpu = rm.get('gpu') or {}
+        gpu_util = gpu.get('util_pct') or {}
+        if gpu.get('available') and gpu_util.get('mean') is not None:
+            parts.append('GPU %.1f%%（p95 %.1f%%）' % (
+                float(gpu_util['mean']), float(gpu_util.get('p95') or gpu_util['mean'])))
+        nadir = ((rm.get('perception_timing') or {}).get('nadir_projection') or {})
+        nadir_ms = nadir.get('frame_wall_ms') or {}
+        if nadir.get('frames') and nadir_ms.get('p95') is not None:
+            parts.append('nadir 单帧 p95 %.1f ms / max %.1f ms（%d 帧）' % (
+                float(nadir_ms['p95']), float(nadir_ms.get('max') or nadir_ms['p95']),
+                int(nadir['frames'])))
+        top_nodes = [
+            '%s %.1f%%' % (n.get('name', '?'), float(n['cpu_pct_mean']))
+            for n in (rm.get('nodes') or [])[:3]
+            if n.get('cpu_pct_mean') is not None
+        ]
+        if top_nodes:
+            parts.append('Top 节点：%s' % '、'.join(top_nodes))
+        if parts:
+            out.append('算力余量：' + '；'.join(parts))
     return out

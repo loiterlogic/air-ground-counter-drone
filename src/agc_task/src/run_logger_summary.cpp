@@ -51,6 +51,7 @@ using agc_task::jsonString;
 
 void RunLogger::finalize()
   {
+    stopResourceSampler();
     const double dur = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_wall_).count();
     wall_end_unix_s_ = std::chrono::duration<double>(
       std::chrono::system_clock::now().time_since_epoch()).count();
@@ -427,6 +428,10 @@ void RunLogger::finalize()
         << ", \"last_flip_s\": "
         << (map_valid_last_flip_s_ >= 0.0 ? jsonNumber(map_valid_last_flip_s_) : std::string("null"))
         << "},\n"
+        << "    \"map_source_samples\": {\"INVALID\":" << map_source_samples_[0]
+        << ",\"CAM_ONLY\":" << map_source_samples_[1]
+        << ",\"LIDAR_ONLY\":" << map_source_samples_[2]
+        << ",\"FULL\":" << map_source_samples_[3] << "},\n"
         << "    \"obstacles\": {\"msgs\": " << obstacles_msgs_
         << ", \"gaps\": " << obstacles_gaps_s_.size()
         << ", \"source_max_age_s\": " << jsonNumber(obstacles_source_max_age_s_)
@@ -479,6 +484,7 @@ void RunLogger::finalize()
         << "  },\n"
         << "  \"tracking_error_metrics\": " << air_.json() << ",\n"
         << "  \"air_tracking_dv\": " << air_.dvJson() << ",\n"
+        << "  \"resource_metrics\": " << resource_metrics_.json() << ",\n"
         << "  \"process_metrics_note\": \"duration_s / odom_valid_ratio / cmd_vel_rate_hz / ticks_* / "
            "shield_infeasible_rate 为**进程全时长**口径（含预热 / 关闭），与 episode_window_metrics 的 "
            "episode 窗口口径互不冒充。\"\n"

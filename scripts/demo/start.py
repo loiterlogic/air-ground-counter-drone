@@ -556,8 +556,8 @@ SUMMARY_KEYS = (
     'odom_valid_ratio', 'cmd_vel_rate_hz', 'reset_retries', 'reset_failed', 'startup_reset',
     'shield_infeasible_rate', 'reset_failure_rate', 'ticks_total', 'ticks_triggered',
     'collision_count', 'contact_msgs_received', 'visibility_metrics', 'episode_window_metrics',
-    'command_attribution', 'ground_motion_metrics', 'git_commit', 'not_applicable',
-    'evaluation_applicable',
+    'command_attribution', 'ground_motion_metrics', 'resource_metrics',
+    'git_commit', 'not_applicable', 'evaluation_applicable',
 )
 
 

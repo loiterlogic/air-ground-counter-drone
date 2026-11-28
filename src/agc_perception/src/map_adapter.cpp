@@ -26,13 +26,18 @@
 #include <std_msgs/msg/u_int64.hpp>
 
 #include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 
-#include <agc_msgs/msg/obstacle_track_array.hpp>
+#include <iterator>
+#include <optional>
+
+#include <agc_msgs/msg/map_source_status.hpp>
 #include <agc_msgs/msg/obstacle_footprint_array.hpp>
 #include <agc_msgs/msg/ground_map_snapshot.hpp>
 #include <agc_msgs/msg/perception_cell_meta.hpp>
 
 #include "agc_perception/camera_geometry.hpp"
+#include "agc_perception/car_lidar_geometry.hpp"
 #include "agc_perception/log_odds_grid.hpp"
 #include "agc_perception/footprint_geometry.hpp"
 #include "agc_perception/multi_res_grid.hpp"
@@ -89,6 +94,7 @@ public:
     hash_pub_ = create_publisher<std_msgs::msg::String>("/agc/map/version_hash", latched);
     seq_pub_ = create_publisher<std_msgs::msg::UInt64>(update_seq_topic_, latched);
     valid_pub_ = create_publisher<std_msgs::msg::Bool>("/agc/map/valid", latched);
+    source_pub_ = create_publisher<agc_msgs::msg::MapSourceStatus>(map_topic_ + "/source_status", latched);
     // 证据层地图（ADR-0035）：与 `/agc/map`（规划层）**并行**发布。
     //
     // **为什么必须发出来**：改造前证据层（0.25 m）只存在于节点内部，外部能看到的
@@ -221,7 +227,10 @@ public:
     unknown_floor_p_ = declare_parameter<double>("unknown_floor_p", 0.22);
     // ---- 小障碍的空间/时间支持门槛（，ADR-0035）----
     // 单帧内一个格至少要有这么多独立足迹点，才允许进 hit 证据（1 = 关闭）。
-    min_hit_points_per_cell_ = declare_parameter<int>("min_hit_points_per_cell", 3);
+    min_hit_area_m2_ = declare_parameter<double>("min_hit_area_m2", 0.0084);
+    if (!(min_hit_area_m2_ > 0.0 && min_hit_area_m2_ <= 1.0)) {
+      throw std::invalid_argument("invalid camera minimum hit area");
+    }
     // 单格内足迹点 z 极差上限（m）：超过即判"混了两种表面"，整格不进 hit 证据。0 = 关闭。
     max_hit_z_spread_m_ = declare_parameter<double>("max_hit_z_spread_m", 1.5);
     // 深度一致性（中位数 + MAD）：稳健判"同格是不是同一个平面"（ADR-0035 补正）
@@ -278,7 +287,7 @@ public:
     // 不能写死 hfov —— 写死会与 SDF 静默漂移（地图边界悄悄变错，没人发现）。
     // 内参是相机自己报的，换机型/改分辨率自动跟随。
     cam_info_topic_ = declare_parameter<std::string>(
-      "cam_info_topic", "/agc/air/nadir/seg/camera_info");
+      "cam_info_topic", "/agc/air/nadir/camera_info");
     // 本车位姿用于核验语义自车观测是否落在当前车体内（ADR-0063）。
     if (self_filter_enabled_) {
       ground_map_pub_ = create_publisher<agc_msgs::msg::GroundMapSnapshot>(
@@ -293,14 +302,22 @@ public:
           self_yaw_ = std::atan2(
             2.0 * (q.w * q.z + q.x * q.y),
             1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+            if (m->header.stamp.sec < 0 || m->header.stamp.nanosec >= 1000000000u) {
+              have_self_ = false;
+              return;
+            }
           self_stamp_ = rclcpp::Time(m->header.stamp);
           have_self_ = m->header.frame_id == world_frame_ && self_stamp_.nanoseconds() > 0 &&
             std::isfinite(self_x_) && std::isfinite(self_y_) && std::isfinite(self_yaw_) &&
             std::fabs(q_norm - 1.0) <= 1e-2;
           // 帧时刻样本（ADR-0063）：自车点归属必须用与点同一时刻的车位姿。
           if (have_self_) {
+            if (!self_odom_buf_.empty() && self_stamp_.seconds() < self_odom_buf_.back().stamp_s) {
+              self_odom_buf_.clear();
+            }
             self_odom_buf_.push_back(
-              SelfPoseSample{self_stamp_.seconds(), self_x_, self_y_, self_yaw_});
+              SelfPoseSample{self_stamp_.seconds(), self_x_, self_y_, self_yaw_,
+                 m->pose.pose.position.z, agc_perception::normalizeQuat({q.x, q.y, q.z, q.w})});
             while (self_odom_buf_.size() > static_cast<size_t>(std::max(2, odom_buffer_n_))) {
               self_odom_buf_.pop_front();
             }
@@ -326,9 +343,6 @@ public:
     // 用户裁定：`/agc/map/obstacles`（合并后的障碍框）已退役。
     // 障碍表示改为足迹点，viz 直接显示 `/agc/map` 栅格 —— "看到的"就是"车看到的"，
     // 不再有第二份表示需要保持同源。
-    sub_obstacles_ = create_subscription<agc_msgs::msg::ObstacleTrackArray>(
-      "/agc/obstacles", rclcpp::QoS(10),
-      std::bind(&MapAdapter::onObstacles, this, std::placeholders::_1));
     // ---- 足迹点订阅（用户裁定）----
     // **为什么需要它**：`/agc/obstacles` 传的是"连通域 → 旋转外接矩形"，
     // 地面侧再把框栅格化 = 用更差的表示覆盖更好的表示（框面积/真实足迹 1.65×）。
@@ -339,9 +353,29 @@ public:
     // （同一格被两路观测到只是多一次 hit，不会产生两倍障碍）。
     footprint_topic_ = declare_parameter<std::string>(
       "footprint_topic", "/agc/obstacle_footprints");
+    lidar_topic_ = declare_parameter<std::string>(
+      "lidar_topic", "/agc/car_lidar/points");
+    lidar_source_max_age_s_ = declare_parameter<double>("lidar_source_max_age_s", 0.5);
+    lidar_height_m_ = declare_parameter<double>("lidar_mount_z_m", 0.48);
+    lidar_h_min_m_ = declare_parameter<double>("lidar_h_min_m", 0.15);
+    lidar_h_top_m_ = declare_parameter<double>("lidar_h_top_m", 0.623);
+    lidar_min_hits_for_occupied_ = declare_parameter<int>("lidar_min_hits_for_occupied", 2);
+    if (!(lidar_height_m_ > 0.0 && lidar_height_m_ <= 1.0 &&
+      lidar_h_min_m_ > 0.0 && lidar_h_min_m_ < 0.30 &&
+      lidar_h_top_m_ >= lidar_h_min_m_ && lidar_h_top_m_ <= 1.0 &&
+      lidar_source_max_age_s_ > 0.0 && lidar_source_max_age_s_ <= 1.0 &&
+      lidar_min_hits_for_occupied_ >= 2))
+    {throw std::invalid_argument("invalid lidar map parameters");}
+    timing_topic_ = declare_parameter<std::string>(
+      "timing_topic", "/agc/perception/map_timing");
+    timing_pub_ = create_publisher<std_msgs::msg::String>(
+      timing_topic_, rclcpp::SensorDataQoS());
     sub_footprints_ = create_subscription<agc_msgs::msg::ObstacleFootprintArray>(
       footprint_topic_, rclcpp::QoS(10),
       std::bind(&MapAdapter::onFootprints, this, std::placeholders::_1));
+    sub_lidar_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+      lidar_topic_, rclcpp::SensorDataQoS(),
+      std::bind(&MapAdapter::onLidar, this, std::placeholders::_1));
     RCLCPP_INFO(get_logger(),
       "map_adapter：感知地图模式，障碍唯一来源 /agc/obstacles（静态先验已停用，源时效 %.2fs）",
       source_max_age_s_);
@@ -412,21 +446,29 @@ private:
   // 不给"哪里确定是空的"；负证据仍来自射线穿透。
   void onFootprints(const agc_msgs::msg::ObstacleFootprintArray & msg)
   {
+    if (msg.header.frame_id != world_frame_ || msg.header.stamp.sec < 0 ||
+      msg.header.stamp.nanosec >= 1000000000u) {return;}
+    const bool depth_source = msg.source == "nadir_depth";
+    if (depth_source && (msg.point_class.size() != msg.points.size() ||
+      msg.point_instance_id.size() != msg.points.size())) {return;}
     self_observed_cells_.clear();
     self_rejected_ = 0;
     self_observation_stamp_ = rclcpp::Time(msg.header.stamp);
-    have_source_ = true;
-    last_source_s_ = now().seconds();
+    const double arrival_s = now().seconds();
+    const double frame_stamp_s = self_observation_stamp_.seconds();
+    if (!(frame_stamp_s > 0.0 && (!have_source_ || frame_stamp_s > last_source_s_) &&
+      arrival_s >= frame_stamp_s &&
+      arrival_s - frame_stamp_s <= source_max_age_s_)) {return;}
     // 帧率（指数滑动平均）：供"空窗 3 秒"换算成帧数用。
     // 不写死帧数 —— 帧率随分辨率/负载在 8.9–10.3 Hz 之间变。
     if (last_fp_arrival_s_ > 0.0) {
-      const double dt = last_source_s_ - last_fp_arrival_s_;
+      const double dt = arrival_s - last_fp_arrival_s_;
       if (dt > 1e-3 && dt < 1.0) {
         const double inst = 1.0 / dt;
         observed_frame_hz_ = 0.9 * observed_frame_hz_ + 0.1 * inst;
       }
     }
-    last_fp_arrival_s_ = last_source_s_;
+    last_fp_arrival_s_ = arrival_s;
     ensureAccum();
     if (accum_.empty() || res_ <= 0.0) {return;}
     // **帧号先推进，再记账**：hit / carve / 空窗衰减必须落在**同一个**帧号上，
@@ -556,6 +598,16 @@ private:
     const double trusted_r = agc_perception::trustedRadius(
       cam_world.z, cam_intrinsics_.fx, cam_w_);
     last_trusted_r_ = trusted_r;
+    if (depth_source && (!have_cam_info_ || frame_uncertain || !(trusted_r > 0.0) ||
+      !agc_perception::footprintPlausible(
+        agc_perception::footprintFromCamera(pose, cam_intrinsics_, cam_w_, cam_h_),
+        cam_world.z, cam_intrinsics_.fx, cam_w_))) {return;}
+    if (have_source_ && frame_stamp_s - last_source_s_ > 30.0) {instances_.clear();}
+    if (!cameraCurrent(arrival_s) || arrival_s - last_source_s_ > 0.5) {
+      cam_contiguous_s_ = arrival_s;
+    }
+    have_source_ = true;
+    last_source_s_ = frame_stamp_s;
 
     // 逐点 → 格索引（点落在哪个格就 hit 哪个格）。
     // 越界点直接丢弃（视野边缘/数值噪声），不裁剪到边界——裁剪会在边界堆出一圈假障碍。
@@ -611,9 +663,10 @@ private:
         ++hit_rejected;
         return;
       }
-      const int ix = agc_perception::worldToGrid(p.x, ox_, fres);
-      const int iy = agc_perception::worldToGrid(p.y, oy_, fres);
-      if (ix < 0 || iy < 0 || ix >= width || iy >= height) {return;}
+      int ix, iy;
+      if (!agc_perception::worldToGridChecked(p.x, ox_, fres, ix) ||
+        !agc_perception::worldToGridChecked(p.y, oy_, fres, iy) ||
+        ix < 0 || iy < 0 || ix >= width || iy >= height) {return;}
       const size_t idx = static_cast<size_t>(iy) * width + ix;
       if (self && self_filter_enabled_) {
         // ADR-0063：自车点只用于车体格标记。车顶像素在斜视下水线落点会偏到车体外
@@ -650,12 +703,15 @@ private:
         c.yy = static_cast<double>(msg.point_cov_yy[pi]);
         sigma_m = c.sigmaMajor();
       }
+      if (depth_source && msg.point_class[pi] >= 4) {continue;}
       add_point(msg.points[pi], sigma_m, false);
     }
     for (const auto & point : msg.self_occlusion_points) {
       add_point(point, -1.0, true);
     }
     // 第二段：对**本帧被碰过的格**判一次空间支持（每格每帧只判一次）。
+    const double pixels_m2 = cam_world.z * cam_world.z /
+      (cam_intrinsics_.fx * cam_intrinsics_.fy);
     for (size_t idx : candidate_cells_) {
       // **错位不确定度超过半格 ⇒ 本帧整帧不给正证据**（ADR-0035 补正）。
       // 错位是帧内**相关**误差（整帧一起平移），帧内点数再多也抵不掉 ——
@@ -665,6 +721,17 @@ private:
         continue;
       }
       const int n_pts = accum_.framePoints(idx);
+      const int x = static_cast<int>(idx % width), y = static_cast<int>(idx / width);
+      int support = 0;
+      for (int ny = std::max(0, y - 1); ny <= std::min(height - 1, y + 1); ++ny) {
+        for (int nx = std::max(0, x - 1); nx <= std::min(width - 1, x + 1); ++nx) {
+          support += accum_.framePoints(static_cast<size_t>(ny) * width + nx);
+        }
+      }
+      if (depth_source && !(n_pts > 0 && support * pixels_m2 >= min_hit_area_m2_)) {
+        ++hit_weak;
+        continue;
+      }
       const double z_spread = accum_.frameZSpread(idx);
       // **深度一致性**（ADR-0035 补正，temp.md 点名的"深度中位数/MAD"）：
       // 极差只能抓"混了两种表面"，抓不到"整片偏移但局部连续"。这里再判一次
@@ -719,7 +786,24 @@ private:
     if (!visible_mask_.empty()) {
       std::fill(visible_mask_.begin(), visible_mask_.end(), static_cast<char>(0));
     }
-    if (carve_enabled_) {
+    if (carve_enabled_ && depth_source) {
+      // Only an observed ground endpoint can clear its cell; masked/invalid rays cannot.
+      for (size_t pi = 0; pi < msg.points.size(); ++pi) {
+        if (msg.point_class[pi] != 5) {continue;}
+        const auto & p = msg.points[pi];
+        if (!std::isfinite(p.z) || std::abs(p.z) > 0.6 || frame_uncertain ||
+          !(trusted_r > 0.0) || std::hypot(p.x - cam_origin.x, p.y - cam_origin.y) > trusted_r)
+        {
+          continue;
+        }
+        int ix, iy;
+        if (!agc_perception::worldToGridChecked(p.x, ox_, fres, ix) ||
+          !agc_perception::worldToGridChecked(p.y, oy_, fres, iy) ||
+          ix < 0 || iy < 0 || ix >= width || iy >= height) {continue;}
+        const size_t idx = static_cast<size_t>(iy) * width + ix;
+        if (!obstacle_mask_[idx]) {accum_.observeMiss(idx);}
+      }
+    } else if (carve_enabled_ && !depth_source) {
       carveNegativeEvidence(msg.points, msg.self_occlusion_points, pose);
     }
     accum_.markStale(frame_idx_, stale_after_frames());
@@ -1358,7 +1442,7 @@ private:
     lp.p_miss = log_odds_p_miss_;
     lp.p_decay = log_odds_p_decay_;
     lp.occupied_threshold = log_odds_occ_thr_;
-    lp.min_hit_points_per_cell = min_hit_points_per_cell_;
+    lp.min_hit_points_per_cell = 1;
     lp.max_hit_z_spread_m = max_hit_z_spread_m_;
     lp.depth_mad_k = depth_mad_k_;
     lp.depth_consistency_floor_m = depth_consistency_floor_m_;
@@ -1370,30 +1454,155 @@ private:
     lp.cell_size_m = perception_resolution_;
     lp.sigma_reject_ratio = sigma_reject_ratio_;
     accum_.reset(gw, gh, lp);
+    agc_perception::LogOddsParams lidar_params;
+    lidar_params.cell_size_m = perception_resolution_;
+    lidar_params.min_hits_for_occupied = lidar_min_hits_for_occupied_;
+    lidar_accum_.reset(gw, gh, lidar_params);
+    lidar_last_hit_s_.assign(lidar_accum_.size(), -1.0);
+    lidar_last_clear_s_.assign(lidar_accum_.size(), -1.0);
   }
 
-  // 旧 OBB 通道（/agc/obstacles）：**只刷新源时效，不再产生任何地图内容**。
-  //
-  // 用户裁定：障碍表示已由"连通域 → 外接框"改为"足迹点"。
-  // 保留本订阅的唯一理由是**兼容性诊断**：`/agc/map/valid` 的时效判据仍看
-  // "感知源是否活着"，而两条通道来自同一节点、同频发布，任一条到达即证明链路新鲜。
-  //
-  // 为什么不再用 OBB 栅格化：框对 L 形/多栋/斜置实体必然包大（ 1.65×，
-  // 最差 14×35.5 m、fill=0.30），且框边界随"连通域恰好切在哪"跳变。
-  // 保留它同时栅格化等于**用更差的表示覆盖更好的表示**。
-  void onObstacles(const agc_msgs::msg::ObstacleTrackArray & msg)
+  void onLidar(const sensor_msgs::msg::PointCloud2 & msg)
   {
-    (void)msg;
-    have_source_ = true;
-    last_source_s_ = now().seconds();
+    constexpr uint64_t kMaxPoints = 5760;
+    if (msg.header.frame_id != "agc_car/car/lidar_link/lidar3d" ||
+      msg.is_bigendian || msg.width == 0 || msg.height == 0 ||
+      static_cast<uint64_t>(msg.width) * msg.height > kMaxPoints ||
+      msg.point_step < 3 * sizeof(float) || msg.point_step > 128 ||
+      static_cast<uint64_t>(msg.point_step) * msg.width > msg.row_step ||
+      static_cast<uint64_t>(msg.row_step) * msg.height != msg.data.size())
+    {
+      return;
+    }
+    std::array<uint32_t, 3> offsets{};
+    const std::array<std::string, 3> names{"x", "y", "z"};
+    for (size_t i = 0; i < names.size(); ++i) {
+      const auto field = std::find_if(msg.fields.begin(), msg.fields.end(),
+        [&](const auto & f) {return f.name == names[i];});
+      if (field == msg.fields.end() || field->count != 1 ||
+        field->datatype != sensor_msgs::msg::PointField::FLOAT32 ||
+        field->offset > msg.point_step - sizeof(float) || field->offset % sizeof(float) != 0)
+      {
+        return;
+      }
+      offsets[i] = field->offset;
+    }
+    if (offsets[0] == offsets[1] || offsets[0] == offsets[2] || offsets[1] == offsets[2] ||
+      !have_self_ || self_odom_buf_.empty() || msg.header.stamp.sec < 0 ||
+      msg.header.stamp.nanosec >= 1000000000u)
+    {
+      return;
+    }
+    const double stamp = rclcpp::Time(msg.header.stamp).seconds();
+    const double age = now().seconds() - stamp;
+    if (stamp <= last_lidar_s_ || !(age >= 0.0 && age <= lidar_source_max_age_s_)) {return;}
+    const auto hi = std::lower_bound(self_odom_buf_.begin(), self_odom_buf_.end(), stamp,
+      [](const auto & pose, double t) {return pose.stamp_s < t;});
+    const auto & b = hi == self_odom_buf_.end() ? self_odom_buf_.back() : *hi;
+    const auto & a = (hi == self_odom_buf_.begin() || hi == self_odom_buf_.end() ||
+      b.stamp_s == stamp) ? b : *std::prev(hi);
+    if (std::max(std::abs(a.stamp_s - stamp), std::abs(b.stamp_s - stamp)) > odom_tol_s_) {return;}
+    const double fraction = b.stamp_s > a.stamp_s ?
+      std::clamp((stamp - a.stamp_s) / (b.stamp_s - a.stamp_s), 0.0, 1.0) : 0.0;
+    const double x = a.x + fraction * (b.x - a.x);
+    const double y = a.y + fraction * (b.y - a.y);
+    const double base_z = a.z + fraction * (b.z - a.z);
+    if (!std::isfinite(base_z) || base_z < 0.0 || base_z > 0.25) {return;}
+    const auto q = agc_perception::slerpQuat(a.q, b.q, fraction);
+    const auto mount = agc_perception::rotateByQuat(q, {0.0, 0.0, lidar_height_m_});
+    const agc_perception::Vec3 lidar_origin{x + mount.x, y + mount.y, base_z + mount.z};
+    const double fres = perception_resolution_;
+    ensureAccum();
+    if (lidar_accum_.empty()) {return;}
+    agc_perception::CarLidarParams params;
+    params.h_min_m = lidar_h_min_m_;
+    params.h_top_m = lidar_h_top_m_;
+    params.self_half_length_m = self_filter_half_length_m_;
+    params.self_half_width_m = self_filter_half_width_m_;
+    std::set<size_t> hits, clears;
+    const auto cell = [&](double px, double py) -> std::optional<size_t> {
+      int gx, gy;
+      if (!agc_perception::worldToGridChecked(lidar_origin.x + px, ox_, fres, gx) ||
+        !agc_perception::worldToGridChecked(lidar_origin.y + py, oy_, fres, gy) ||
+        gx < 0 || gy < 0 || gx >= perception_geo_.fine_width || gy >= perception_geo_.fine_height)
+      {return std::nullopt;}
+      return static_cast<size_t>(gy) * perception_geo_.fine_width + gx;
+    };
+    bool have_finite_return = false;
+    for (uint32_t row = 0; row < msg.height; ++row) {
+      for (uint32_t col = 0; col < msg.width; ++col) {
+        const auto * bytes = msg.data.data() + static_cast<size_t>(row) * msg.row_step +
+          static_cast<size_t>(col) * msg.point_step;
+        std::array<float, 3> xyz{};
+        for (size_t i = 0; i < xyz.size(); ++i) {
+          std::memcpy(&xyz[i], bytes + offsets[i], sizeof(float));
+        }
+        const double range = std::hypot(xyz[0], xyz[1], xyz[2]);
+        if (!(range >= 0.2 && range <= 20.0)) {continue;}
+        have_finite_return = true;
+        const agc_perception::LidarPoint p{xyz[0], xyz[1], xyz[2] + lidar_height_m_};
+        if (agc_perception::insideSelfEnvelope(p, params)) {continue;}
+        const auto ray = agc_perception::rotateByQuat(q, {xyz[0], xyz[1], xyz[2]});
+        const double endpoint_h = lidar_origin.z + ray.z;
+        const agc_perception::LidarPoint world_return{ray.x, ray.y, endpoint_h};
+        if (agc_perception::inObstacleHeightBand(world_return, params)) {
+          if (const auto idx = cell(ray.x, ray.y)) {hits.insert(*idx);}
+          continue;
+        }
+        const double horizontal = std::hypot(ray.x, ray.y);
+        if (!(horizontal > 0.0) || ray.z >= 0.0 || std::abs(endpoint_h) > params.ground_tol_m) {
+          continue;
+        }
+        const auto segment = agc_perception::freeSegmentFromGroundReturn(
+          lidar_origin.z, std::atan2(-ray.z, horizontal), endpoint_h,
+          std::max(0.0, params.h_min_m - endpoint_h), horizontal + 1e-6);
+        if (!segment) {continue;}
+        for (double d = segment->start_m; d < horizontal; d += 0.25 * fres) {
+          if (const auto idx = cell(d / horizontal * ray.x, d / horizontal * ray.y)) {
+            clears.insert(*idx);
+          }
+        }
+      }
+    }
+    if (!have_finite_return) {return;}
+    last_lidar_s_ = stamp;
+    lidar_accum_.beginFrame(++lidar_frame_idx_);
+    for (size_t idx : hits) {
+      lidar_accum_.observeHit(idx);
+      lidar_last_hit_s_[idx] = stamp;
+      const size_t width = perception_geo_.fine_width, factor = perception_geo_.factor;
+      const size_t cx = idx % width / factor, cy = idx / width / factor;
+      if (cx < static_cast<size_t>(perception_geo_.coarseWidth()) &&
+        cy < static_cast<size_t>(perception_geo_.coarseHeight()))
+      {
+        const size_t coarse = cy * perception_geo_.coarseWidth() + cx;
+        if (coarse < pending_external_.size()) {pending_external_[coarse] = true;}
+      }
+    }
+    for (const auto idx : clears) {
+      if (hits.count(idx)) {continue;}
+      lidar_accum_.observeMiss(idx);
+      lidar_last_clear_s_[idx] = stamp;
+    }
+    if (!hits.empty()) {refreshGroundSnapshot();}
   }
 
-  // 知识时效：感知源是否仍支撑当前障碍内容。
-  // 完全替代静态先验后，只有「收到过 /agc/obstacles 且源静默不超过 source_max_age_s_」才算新鲜；
-  // 链路断供时 /agc/map/valid=false（不恒 true），地图开洞为已登记边界而非静默陈旧。
+  bool cameraCurrent(double time) const
+  {
+    const double age = time - last_source_s_;
+    return have_source_ && age >= 0.0 && age <= source_max_age_s_;
+  }
+
+  bool lidarCurrent(double time) const
+  {
+    const double age = time - last_lidar_s_;
+    return last_lidar_s_ >= 0.0 && age >= 0.0 && age <= lidar_source_max_age_s_;
+  }
+
   bool knowledge_current()
   {
-    return have_source_ && (now().seconds() - last_source_s_) <= source_max_age_s_;
+    const double time = now().seconds();
+    return cameraCurrent(time) || lidarCurrent(time);
   }
 
   // ---- 证据更新 → 状态快照 → 发布快照（用户裁定：职责分离）----
@@ -1444,6 +1653,7 @@ private:
       // 不是感知帧。这里（`rebuild` = 发布拍）与 `occupied_now_` 是同一个时钟，
       // 确认门槛的语义因此与对外 `/agc/map` 一致（2 Hz 下的"K 帧"真的是 K 次发布）。
       accum_.beginMapFrame(++map_frame_idx_);
+      lidar_accum_.beginMapFrame(map_frame_idx_);
       auto & fine = evidence_msg_.data;
       // ---- 实例层：**注入观测，不直写 100**（ADR-0035 (z) 补正）----
       //
@@ -1454,12 +1664,38 @@ private:
       // 顺序不能反：先写 100 再快照等于又回到直写（快照会把 instance 的 100 原样带出，
       // 且 `occupied_now_` 迟滞被绕过）。
       long inst_added_n = 0;
-      if (instances_enabled_) {
+      if (instances_enabled_ && cameraCurrent(now().seconds())) {
         stampConfirmedInstances();
         inst_added_n = static_cast<long>(instance_cells_.size());
         for (size_t idx : instance_cells_) {accum_.observeInstanceHit(idx);}
       }
       accum_.writeSnapshot(fine);
+      lidar_accum_.writeSnapshot(lidar_fine_);
+      const double snapshot_s = now().seconds();
+      const double cam_age = snapshot_s - last_source_s_;
+      evidence_sources_.assign(fine.size(), 0);
+      for (size_t i = 0; i < fine.size(); ++i) {
+        if (fine[i] >= 0 && (!have_source_ || cam_age < 0.0 ||
+          cam_age > (fine[i] == 100 ? 30.0 : 5.0)))
+        {
+          accum_.forgetCell(i);
+          fine[i] = -1;
+        }
+        if (fine[i] >= 0) {evidence_sources_[i] |= 1;}
+        const bool free = lidar_fine_[i] == 0;
+        const double observed = free ? lidar_last_clear_s_[i] : lidar_last_hit_s_[i];
+        const double age = snapshot_s - observed;
+        if (lidar_fine_[i] < 0) {continue;}
+        if (observed >= 0.0 && age >= 0.0 && age <= (free ? 2.0 : 30.0) &&
+          (!free || lidarCurrent(snapshot_s)))
+        {
+          evidence_sources_[i] |= 2;
+          fine[i] = agc_perception::mergeEvidenceCell(fine[i], lidar_fine_[i]);
+        } else {
+          lidar_accum_.forgetCell(i);
+          lidar_last_hit_s_[i] = lidar_last_clear_s_[i] = -1.0;
+        }
+      }
       // **发布值量化（deadband）**（用户裁定）：中间概率按 `publish_deadband`
       // 的步长量化后再比较/发布。否则任一格从 48 变 47 就让整图"变化"并重新发布。
       // 两端语义不受影响：0 / 100 / -1 原样保留（量化只作用于 1–99）。
@@ -1541,6 +1777,7 @@ private:
         for (size_t i = 0; i < data.size(); ++i) {
           const int8_t geom = data[i];
           if (geom < 0) {data[i] = -1; continue;}   // 未知保持未知
+          if (geom > 0 && geom < 100) {data[i] = -1; continue;}
           const float distance = risk_distances_[i];
           const agc_perception::PlanRisk r =
             agc_perception::classifyRisk(distance, ip);
@@ -1739,7 +1976,19 @@ private:
     std_msgs::msg::UInt64 seq;
     seq.data = update_seq_;
     seq_pub_->publish(seq);
-    publishValid(geometry_ok_ && knowledge_current());   // valid = 几何 && 知识时效（ADR-0007）
+    agc_msgs::msg::MapSourceStatus src;
+    src.header.stamp = stamp;
+    src.header.frame_id = world_frame_;
+    const double time = stamp.seconds();
+    src.cam_valid = geometry_ok_ && cameraCurrent(time);
+    src.lidar_valid = geometry_ok_ && lidarCurrent(time);
+    src.cam_age_s = have_source_ && time >= last_source_s_ ? time - last_source_s_ : -1.0;
+    src.lidar_age_s = last_lidar_s_ >= 0.0 && time >= last_lidar_s_ ? time - last_lidar_s_ : -1.0;
+    const bool recovered = !src.lidar_valid || (time - cam_contiguous_s_ >= 1.0);
+    src.mode = (src.cam_valid && recovered ? src.CAM_ONLY : src.INVALID) |
+      (src.lidar_valid ? src.LIDAR_ONLY : src.INVALID);
+    source_pub_->publish(src);
+    publishValid(geometry_ok_ && knowledge_current());
   }
 
   // 证据层地图（ADR-0035）：几何重建的权威表达，分辨率 = `perception_resolution`。
@@ -1797,6 +2046,7 @@ private:
     msg.last_seen_s.resize(n);
     msg.source_instance_id.resize(n);
     msg.fully_visible.resize(n);
+    msg.evidence_sources = evidence_sources_;
     msg.visible_instance_id.clear();
 
     // ---- A. 几何占据率：粗格内被占细格比例 ----
@@ -1830,10 +2080,12 @@ private:
         // 取最大而不是相加：两者是**同一个量的两条证据路径**，
         // 相加会让"既有逐点命中、又有实例覆盖"的格得到 >1 的置信度。
         // 任一来源足够可信时，这一格的判断就是可信的。
-        const double conf_lodds = accum_.confidenceAt(idx);
+        const auto sources = evidence_sources_[idx];
+        const double conf_lodds = sources & 1 ? accum_.confidenceAt(idx) : 0.0;
+        const double conf_lidar = sources & 2 ? lidar_accum_.confidenceAt(idx) : 0.0;
         const double conf_inst = (idx < instance_cell_confidence_.size())
           ? static_cast<double>(instance_cell_confidence_[idx]) : 0.0;
-        msg.confidence[idx] = static_cast<float>(std::max(conf_lodds, conf_inst));
+        msg.confidence[idx] = static_cast<float>(std::max({conf_lodds, conf_lidar, sources & 1 ? conf_inst : 0.0}));
         // ---- 最近观测（帧号 → 秒，用帧率换算）----
         const long lf = accum_.lastSeenFrameAt(idx);
         if (lf >= 0 && observed_frame_hz_ > 0.0) {
@@ -1846,7 +2098,7 @@ private:
         const bool vis = (visible_mask_.size() == n) && (visible_mask_[idx] != 0);
         msg.fully_visible[idx] = vis ? 1 : 0;
         // ---- 来源实例：该格若被某个已确认实例覆盖，记它的 id ----
-        msg.source_instance_id[idx] = instance_cell_owner_[idx];
+        msg.source_instance_id[idx] = idx < instance_cell_owner_.size() ? instance_cell_owner_[idx] : -1;
       }
     }
     // ---- 实例可见性（temp.md 方向三）----
@@ -1880,18 +2132,54 @@ private:
     // `rebuild` 内含 `snapshot`，而 `snapshot` 推进 `occupied_now_`（迟滞记忆）。
     // 因此**迟滞状态按地图帧推进**：与 `perception_quality.py` 按 `/agc/map` 帧
     // 统计稳定性的口径一致，不会出现"内部 10 Hz 翻转、对外 2 Hz 只留一个状态"。
+    const double time_s = now().seconds();
+    if (time_s < previous_tick_s_) {
+      have_source_ = false;
+      last_source_s_ = last_lidar_s_ = last_fp_arrival_s_ = -1.0;
+      accum_ = {};
+      lidar_accum_ = {};
+      instances_.clear();
+      instance_cells_.clear();
+      instance_cell_owner_.clear();
+      instance_cell_confidence_.clear();
+      self_odom_buf_.clear();
+      odom_buf_.clear();
+      have_odom_ = have_self_ = false;
+      evidence_msg_.data.clear();
+      ground_base_fine_.clear();
+      self_observed_cells_.clear();
+    }
+    previous_tick_s_ = time_s;
     const auto started = std::chrono::steady_clock::now();
     RiskRebuildStats risk;
     const bool changed = rebuild(&risk);
     const auto rebuilt = std::chrono::steady_clock::now();
     publishMap();
     const auto published = std::chrono::steady_clock::now();
+    const double rebuild_ms =
+      std::chrono::duration<double, std::milli>(rebuilt - started).count();
+    const double publish_ms =
+      std::chrono::duration<double, std::milli>(published - rebuilt).count();
     RCLCPP_DEBUG(get_logger(),
       "map timing rebuild_ms=%.3f publish_ms=%.3f changed=%d risk_evaluated=%d "
       "risk_initialized=%d distance_field_rebuilt=%d occupied_added=%zu occupied_removed=%zu",
-      (std::chrono::duration<double, std::milli>(rebuilt - started).count()),
-      (std::chrono::duration<double, std::milli>(published - rebuilt).count()), changed ? 1 : 0,
+      rebuild_ms, publish_ms, changed ? 1 : 0,
       risk.evaluated, risk.initialized, risk.field_rebuilt, risk.occupied_added, risk.occupied_removed);
+    if (timing_pub_ &&
+      (timing_pub_->get_subscription_count() > 0 ||
+      timing_pub_->get_intra_process_subscription_count() > 0))
+    {
+      char buf[256];
+      std::snprintf(
+        buf, sizeof(buf),
+        "{\"rebuild_ms\":%.3f,\"publish_ms\":%.3f,\"total_ms\":%.3f,"
+        "\"changed\":%d,\"distance_field_rebuilt\":%d}",
+        rebuild_ms, publish_ms, rebuild_ms + publish_ms,
+        changed ? 1 : 0, risk.field_rebuilt ? 1 : 0);
+      std_msgs::msg::String timing_msg;
+      timing_msg.data = buf;
+      timing_pub_->publish(timing_msg);
+    }
     if (changed) {++published_changes_;}
   }
 
@@ -1909,7 +2197,17 @@ private:
   std::string evidence_topic_;
   std::string cell_meta_topic_;
   std::string scenario_version_, update_seq_topic_;   // 场景/源版本 与 单调更新序号话题（ADR-0007）
-  agc_perception::LogOddsGrid accum_;
+  agc_perception::LogOddsGrid accum_, lidar_accum_;
+  std::string lidar_topic_;
+  double lidar_source_max_age_s_{0.5};
+  double lidar_height_m_{0.48}, lidar_h_min_m_{0.15}, lidar_h_top_m_{0.623};
+  double last_lidar_s_{-1.0};
+  int lidar_min_hits_for_occupied_{2};
+  long lidar_frame_idx_{0};
+  std::vector<int8_t> lidar_fine_;
+  std::vector<uint8_t> evidence_sources_;
+  std::vector<double> lidar_last_hit_s_, lidar_last_clear_s_;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_lidar_;
   double log_odds_p_hit_{0.70};
   double log_odds_p_miss_{0.25};   // 与 LogOddsParams::p_miss 缺省同值（见 perception.yaml）
   double log_odds_occ_thr_{0.60};
@@ -1964,7 +2262,7 @@ private:
   double occupied_expire_s_{3.0};
   double unknown_floor_p_{0.22};
   // 空间/时间支持门槛（ADR-0035）
-  int min_hit_points_per_cell_{3};
+  double min_hit_area_m2_{0.0084};
   double max_hit_z_spread_m_{1.5};
   double depth_mad_k_{3.0};
   double depth_consistency_floor_m_{0.30};
@@ -1987,6 +2285,8 @@ private:
     double x{0.0};
     double y{0.0};
     double yaw{0.0};
+    double z{0.0};
+    agc_perception::Quat q;
   };
   std::deque<SelfPoseSample> self_odom_buf_;
   long self_rejected_{0};
@@ -2064,6 +2364,7 @@ private:
 
   bool built_{false};
   bool geometry_ok_{false};
+  double cam_contiguous_s_{0.0}, previous_tick_s_{-1.0};
   bool have_source_{false};                        // 是否收到过 /agc/obstacles
   double last_source_s_{0.0};                      // 最近一次收到感知源的时刻
   uint64_t update_seq_{0};                         // 单调更新序号（实质重建 +1；ADR-0007）
@@ -2092,9 +2393,11 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr hash_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr seq_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr valid_pub_;
+  rclcpp::Publisher<agc_msgs::msg::MapSourceStatus>::SharedPtr source_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr evidence_pub_;
   rclcpp::Publisher<agc_msgs::msg::PerceptionCellMeta>::SharedPtr cell_meta_pub_;
-  rclcpp::Subscription<agc_msgs::msg::ObstacleTrackArray>::SharedPtr sub_obstacles_;
+  std::string timing_topic_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 

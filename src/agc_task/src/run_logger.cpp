@@ -523,6 +523,11 @@ bool campaignNameOk(const std::string & name, std::string * why)
       [this](agc_msgs::msg::ObstacleTrackArray::SharedPtr m) {onObstacleTrack(*m);});
     // 停车快照需要"停车那一刻"的地图；只缓存最新一条，不参与任何判定。
     map_topic_ = declare_parameter<std::string>("map_topic", "/agc/map");
+    map_source_sub_ = create_subscription<agc_msgs::msg::MapSourceStatus>(
+      map_topic_ + "/source_status", rclcpp::QoS(1).transient_local(),
+      [this](agc_msgs::msg::MapSourceStatus::ConstSharedPtr msg) {
+        if (msg->mode < map_source_samples_.size()) {++map_source_samples_[msg->mode];}
+      });
     stop_snapshot_radius_cells_ = static_cast<int>(
       declare_parameter<std::int64_t>("stop_snapshot_radius_cells", 10));
     stop_snapshot_max_ = static_cast<size_t>(
@@ -531,10 +536,75 @@ bool campaignNameOk(const std::string & name, std::string * why)
       map_topic_, rclcpp::QoS(1).transient_local(),
       [this](nav_msgs::msg::OccupancyGrid::SharedPtr m) {latest_map_ = m;});
 
+    // 算力余量与感知单帧耗时采集：后台线程 1 Hz 采系统与进程组 CPU/GPU，订阅感知计时 JSON。
+    resource_sample_period_s_ = declare_parameter<double>("resource_sample_period_s", 1.0);
+    nadir_timing_topic_ = declare_parameter<std::string>(
+      "nadir_timing_topic", "/agc/perception/nadir_timing");
+    map_timing_topic_ = declare_parameter<std::string>(
+      "map_timing_topic", "/agc/perception/map_timing");
+    resource_metrics_.setSamplePeriodS(resource_sample_period_s_);
+    if (!nadir_timing_topic_.empty()) {
+      nadir_timing_sub_ = create_subscription<std_msgs::msg::String>(
+        nadir_timing_topic_, rclcpp::SensorDataQoS(),
+        [this](std_msgs::msg::String::SharedPtr m) {
+          resource_metrics_.recordNadirTimingJson(m->data);
+        });
+    }
+    if (!map_timing_topic_.empty()) {
+      map_timing_sub_ = create_subscription<std_msgs::msg::String>(
+        map_timing_topic_, rclcpp::SensorDataQoS(),
+        [this](std_msgs::msg::String::SharedPtr m) {
+          resource_metrics_.recordMapTimingJson(m->data);
+        });
+    }
+    startResourceSampler();
+
     start_wall_ = std::chrono::steady_clock::now();
     wall_start_unix_s_ = std::chrono::duration<double>(
       std::chrono::system_clock::now().time_since_epoch()).count();
     RCLCPP_INFO(get_logger(), "run dir: %s (git %s)", run_dir_.c_str(), git_commit_.substr(0, 8).c_str());
+  }
+
+RunLogger::~RunLogger()
+  {
+    stopResourceSampler();
+  }
+
+void RunLogger::startResourceSampler()
+  {
+    if (!std::isfinite(resource_sample_period_s_) || resource_sample_period_s_ <= 0.0) {return;}
+    const int pgid = static_cast<int>(::getpgrp());
+    resource_metrics_.setTargetPgid(pgid);
+    const auto period = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::duration<double>(std::max(0.2, resource_sample_period_s_)));
+    {
+      std::lock_guard<std::mutex> lk(sampler_mu_);
+      sampler_stop_ = false;
+    }
+    sampler_thread_ = std::thread([this, pgid, period]() {
+      resource_metrics_.sampleSystemOnce(pgid, true);
+      std::unique_lock<std::mutex> lk(sampler_mu_);
+      while (!sampler_stop_) {
+        if (sampler_cv_.wait_for(lk, period, [this]() {return sampler_stop_;})) {
+          break;
+        }
+        lk.unlock();
+        resource_metrics_.sampleSystemOnce(pgid, true);
+        lk.lock();
+      }
+    });
+  }
+
+void RunLogger::stopResourceSampler()
+  {
+    {
+      std::lock_guard<std::mutex> lk(sampler_mu_);
+      sampler_stop_ = true;
+    }
+    sampler_cv_.notify_all();
+    if (sampler_thread_.joinable()) {
+      sampler_thread_.join();
+    }
   }
 
 bool RunLogger::dirOk() const {return dir_ok_;}

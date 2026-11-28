@@ -49,6 +49,7 @@ from launch_ros.actions import Node
 _LAUNCH_DIR = os.path.dirname(os.path.realpath(__file__))
 if _LAUNCH_DIR not in sys.path:
     sys.path.insert(0, _LAUNCH_DIR)
+from scene_geometry import geometry_z_tops  # noqa: E402
 from composition import (  # noqa: E402
     BACKENDS,
     apply_flight_altitude_params,
@@ -462,6 +463,11 @@ def _compose_full(ctx, agc_root):
     tmp, air_tmp = p['tmp'], p['air_tmp']
     manifest_path = p['manifest_path']
     world_spawn_args = p['world_spawn_args']
+    target_cruise = float(info['flight_altitude']['target_cruise_m'])
+    highest_obstacle = max(geometry_z_tops(info['geometry'], sim_share), default=0.0)
+    target_floor = target_cruise - 0.8
+    if not highest_obstacle + 0.25 < target_floor:
+        raise RuntimeError('target occlusion fallback overlaps the obstacle height envelope')
 
     e = _px4_env(ctx, agc_root)
     px4_build, px4_root = e['px4_build'], e['px4_root']
@@ -566,6 +572,7 @@ def _compose_full(ctx, agc_root):
                 # 障碍先验 / 地图几何由**配置文件派生**（不再读 agc_perception 包内副本）
                 'obstacles_file': info['obstacles_file'],
                 'map_file': info['derived_map_file'],
+                'target_occlusion_floor_m': str(target_floor),
                 # 视觉定位路径已于 退役（`perception_path` / `target_plane_z_m` /
                 # `obstacles_source` 的 vision 特判一并删除）。`/agc/targets` 的发布者恒为 gt_adapter。
             }.items()),
