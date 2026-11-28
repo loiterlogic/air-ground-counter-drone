@@ -2,14 +2,17 @@
 
 ## 问题
 
-P1「地面抵近侧提示」对照：两臂能否在同一口径下稳定产出 `air_tracking_dv`（空中跟踪参考误差 RMSE）、
-该提示是否真的改变了参考、以及 0.1 m/拍步长限幅对配对差的影响。通过前不估计 σ、不作确证判定。
+P1「地面抵近侧提示」对照检验两臂的空中跟踪参考误差 RMSE，以及提示能否达到 0.02 m 的最小有意义收益。先导数据用于核对提示实效、测量可比性和步长限幅。[正式确证结果](#p1-cooperation-confirmatory)
 
 ## 相关决策
 
 [ADR-0022](../../docs/adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv)（P1 primary DV、MME=0.02 m、[地面抵近侧提示](../../docs/adr/0022-research-propositions-and-decision-rule.md#ground-approach-cue)、[(g) 样本量](../../docs/adr/0022-research-propositions-and-decision-rule.md#g)）、[ADR-0020](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)（硬约束）、[ADR-0021](../../docs/adr/0021-gui-headless-equivalence.md#top)（GUI/headless）、[ADR-0059](../../docs/adr/0059-codex-dsh-handoff.md#flow)（交接）、[实验产物规范](../../docs/conventions/实验产物规范.md#top)。
 
 ## 运行
+
+正式入口使用 `custom`、带障碍的 `yard`、`irregular`、`full`、headless 和 60 s 主窗。两臂均跟踪，仅切换地面抵近侧提示。[冻结命令、参数与种子](20261128-p1-cooperation-confirmatory/config/preregistration.json)
+
+### 无障碍先导诊断
 
 - 基线 `84894cec165035e140f9d502d9a13dc023473af0`；`colcon build --symlink-install -DCMAKE_BUILD_TYPE=Release` 9 包成功。
 - 入口（两臂同参，仅 `--research-arm` 不同）：
@@ -25,6 +28,8 @@ P1「地面抵近侧提示」对照：两臂能否在同一口径下稳定产出
 - 关键 run 目录：[`20261127-cooperative-air-tracking-093900-2765`](20261127-cooperative-air-tracking-093900-2765/)（诊断与汇总产物、脚本副本、参数快照）。
 
 ## 结论
+
+**正式 P1 判为 `falsified`**。9 个完整配对的 95% CI 上限为 +0.001196 m，低于 0.02 m。[确证与范围](#p1-cooperation-confirmatory)
 
 ### 1. 可比性门：通过
 
@@ -137,8 +142,60 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - 旧 GUI noncoop 记录中，探针全部话题最长同时空档为 0.3355 s（31.6273–31.9628 s）。空中里程计随后集中到达，20 ms 内的 48 条样本跨越 0.683 s 源时间。首个目标超龄 hold 簇附近贡献了约 85–86% 的平方误差，取决于诊断配对方向。单拍参考失效约占 0.5%。具体的交付阻塞位置未定位。[原始时间线](20261127-cooperative-air-tracking-162711-8822/probes/noncoop_216.jsonl) · [诊断指标](20261127-cooperative-air-tracking-162711-8822/metrics/findings.json)
 - 串行诊断的 3 次 GUI 和 2 次 headless 均成功且无 hold，未形成完整的两臂模式对照。另有 2 次并发 GUI 尝试共用 Gazebo 分区并发生串场，均为基础设施事故，原始产物已在交接前删除。此次共已知 7 次尝试。继续保留原先的 seed 216 异常配对，模式等价仍未通过。[串行试次](20261127-cooperative-air-tracking-162711-8822/metrics/trials.json)
 - 跨进程取证使用基线 `600018a`。LTTng UST 与探针同轴后逐进程标定残差 ≤72 µs，暂停消费者 0.6 s 的正对照仍见 12 次源发布、0 次回调。4 次串行 GUI（216/217 × coop/noncoop）全部 `TRACKING_SUCCESS`，窗口内 hold 和负参考年龄均为 0，最大接收空档 0.019–0.054 s，旧交付异常 0/4 复现。[诊断](hold216-delivery-trace/metrics/diagnosis.md) · [逐试次](hold216-delivery-trace/metrics/trace/trials.json)
-- 旧 216 的 14 拍目标超龄与里程计集中交付、连续 5 条空目标数组同期。另有 30 个参考失效单拍，参考源戳相对同刻里程计源戳相差 −1.2 至 +8.1 ms。旧记录缺跟踪器本地时钟，参考负年龄仍是待核实的解释。交付停顿的具体阻塞层待定位，模式等价仍未通过，seed ≥221 未用。
+- 旧 216 的 14 拍目标超龄与里程计集中交付、连续 5 条空目标数组同期。另有 30 个参考失效单拍，参考源戳相对同刻里程计源戳相差 −1.2 至 +8.1 ms。旧记录缺跟踪器本地时钟，参考负年龄仍是待核实的解释。交付停顿的具体阻塞层待定位，该诊断没有占用 221 起的正式种子。
 - 1 次 headless 启动失败单列为基础设施尝试。Fast DDS 无法初始化共享内存段，目标驱动和空中 lifecycle manager 随后退出。任务未启动，runner 等至墙钟看门狗超时。另有会话中断和探针覆盖事故，已保留残件及可恢复的 trace。[启动日志](hold216-delivery-trace/log/ep_custom_216.log) · [runner 报告](hold216-delivery-trace/metrics/runner_report_headless_attempt5.json) · [覆盖记录](hold216-delivery-trace/probes/recovered-171205/DAMAGE_NOTE.md)
+
+## 串行私有 shm 正式等价（基线 `e1061ea`，2026-11-27）
+
+- 入口：每回合 `unshare -Urm --propagation private` + ns 内空 `tmpfs /dev/shm`，其余同 yard 复核；预注册 `experiments/cooperative-air-tracking/20261127-cooperative-air-tracking-serial-equiv-185434/config/preregistration.json`（sha256 `25e22e7b…16ac`，提交 `2ec933e`，早于正式首跑）。
+- 产物：[`20261127-cooperative-air-tracking-serial-equiv-185434/`](20261127-cooperative-air-tracking-serial-equiv-185434/)（预注册、48 次尝试 ledger、逐 run SHM 取证、逐 seed 四元组、`metrics/verdict.json`；已归档）。
+- 9 个完整四元组提供描述性主量。换成 ADR 符号 `delta_headless − delta_gui` 后，均值 **−0.000247 m**，95% CI **[−0.003096, +0.002603] m**。冻结值为 12 个 seed。221 在冻结前有一次误启，中止于任务开始前。事后移除 221 的 8 个四元组给出 CI **[−0.003171, +0.003165] m**，作为敏感性记录。
+- 率类在四元组子集中使用了 Bonett–Price 及零 discord 精确上界，冻结文本指定 Newcombe method 10。按臂核对能获得 coop 10 对、noncoop 11 对的有效任务。两臂均零 discord，95% 精确上界分别为 25.9 pp 和 23.8 pp。零 discord 时 59 对才可低于 5 pp，即每模式 118 次有效回合。每模式 40 次只能提供每臂至多 20 对，同法上界仍为 13.9 pp。
+- GUI infra 3/24（12.5%），headless 0/24。223 和 228 的 Gazebo GUI 日志没有世界加载，`/world/agc_world/create` 一直不可用。229 的任务明确报 `clock_not_progressing`，Agent 退出在收尾信号之后。冻结文本声明 infra 率超 10% 时立即停报，整批实际执行了 48 次。保留全部尝试，gate 为 `not_evaluable_as_specified`，headless 规模统计暂停。
+- 221–232 已用，下一批新统计种子从 **233** 起。48 次私有 `/dev/shm` 起始均为空。
+
+<a id="yard-gui-startup-check"></a>
+## 带障碍 yard 的 Gazebo 启动探针
+
+- 基线 `d786b8c`，入口 `ros2 launch agc_sim world_bringup.launch.py world_map:=yard`，源码与安装文件哈希一致，使用私有空 `/dev/shm`，未传 seed。
+- 服务端直接加载派生 SDF。创建门报告就绪后启动独立 GUI，该客户端订阅 `/world/agc_world/stats`。场景包含 `agc_car`、`target_uav` 和全部 42 个障碍。OGRE 显卡记录先于 GUI 进程，GUI 接入与渲染由客户端日志、Gazebo 窗口截图及相机回读验证。证据于 30.7 s 齐全，进程组正常退出。
+- 范围限于世界、实体创建与 GUI 接入。两台实体的首次创建请求均未在期限内应答，重试时名称已存在，最终按场景服务查验实体。证据已归档，跨路径取回复核 10 个文件、0 差异。[`20261127-yard-gui-startup-check/`](20261127-yard-gui-startup-check/)
+
+<a id="shortchain-229"></a>
+## seed 229 短整链核验（基线 `4ba00bb`，2026-11-27）
+
+- 范围：已曝光 seed 229 的单 seed 四组合（GUI coop → GUI noncoop → headless coop → headless noncoop），每组合一次尝试、独立 `run_id`、严格串行、每回合私有空 `/dev/shm`、LTTng 关闭。只验取数与完整性，**不是**等价检验，样本不进入正式统计。
+- 结果：四次尝试全部 `mission_terminal / TRACKING_SUCCESS`；`obs_horizon_reached=true` 且 logger `sim_end_s ≥ window_start_s + window_s`（余量 +0.012…+0.036 s）；`air_tracking_dv.applicable=true`、`ref_source=gt_adapter`、60 s 窗、样本 4740–4856；`hold.events=0`、`ticks_triggered=0`、`shield_infeasible_rate=0`、`reset_failed=false`。
+- 旧失败复核：GUI coop 在旧基线 `2ec933e` 上于 `clock_not_progressing` 处 infra 失败；本轮同组合首次尝试即通过时钟门（`reset_done=11.352 now=11.392`），`gz sim -s` 先起、`scene_spawn_gate READY(ok)` 后才接入 `gz sim -g`，GUI 窗口与逐 run renderer 均有证据。
+- 两臂唯一差异仍是 `standoff_follower.ground_approach_cue_enabled`（coop `true` / noncoop `false`）；同模式两臂 air 参数快照其余逐字节相同，GUI 与 headless 的 coop 快照 `diff` 为空。地面安全层 observe-only（`shield_layer_enabled=false`、`safety_enforce_observed=false`），空中自避障保持执行。
+- 单 seed 自检数字：`delta = RMSE(noncoop) − RMSE(coop)`，GUI −0.001687 m、headless +0.000933 m，`delta_headless − delta_gui = +0.002621 m`。n=1，无 CI，**不**可读作等价结论。
+- 墙钟 85.9–90.5 s/次；四回合均无 infra、身份、窗口、硬约束或清场问题，无首次确定阻塞。产物：[`20261127-shortchain-229-probe/`](20261127-shortchain-229-probe/)（计划、air 参数快照、`metrics/attempts.json`、`metrics/window-check.json`、`metrics/isolation.json`、报告），回合目录与 episode 目录均已归档并跨路径取回验证。
+
+<a id="p1-rmse-mode-equivalence"></a>
+## P1 专用 RMSE 模式等价（基线 `fd1af69`）
+
+- [冻结预注册](20261127-p1-rmse-mode-equivalence/config/preregistration.json) SHA256 `730d42d6…88b1b0`，早于首跑。seed 233–242 各预排四组合，按序尝试 40 次，GUI 与 headless 各 20 次。未替换失败或补抽。证据归档跨路径取回复核 199 个文件，0 差异。
+- **`equivalent`**。从逐回合 summary 复算，9 个完整四元组的 `delta_headless − delta_gui` 均值 −0.000442 m，SD 0.003704 m，95% 配对 t 区间 [−0.003289, +0.002404] m，完全位于 ±0.005 m 内。单侧 p 分别为 0.003057 和 0.001131。[逐种子差值与判定](20261127-p1-rmse-mode-equivalence/metrics/verdict.json)
+- 39 次任务尝试均完成 60 s 主窗。240 headless coop 的 `scene_spawn_gate` 创建请求未收到应答，启动失败且无主窗。该回合属 infra，GUI 0/20、headless 1/20。236 headless noncoop 为一次任务超时，主窗及 RMSE 有效，保留在主量和任务分母。逐臂成功率为 coop GUI 10/10、headless 9/9，noncoop GUI 10/10、headless 9/10。其余三组超时均为 0，headless noncoop 为 1/10。
+- 首回合采集脚本将查询进度的 shell 计为残留，按 runner 的进程组回收证据和私有共享内存记录更正 `cleanup_ok` 与 `hard_failure`。保留原行、两行规范化哈希与初次停跑输出。档案报告中「40 次均达到观测时长」以原始账本为准，实际为 39 次。P1 授权范围见 [ADR-0021](../../docs/adr/0021-gui-headless-equivalence.md#p1-mode-equivalence)。233–242 与后续 σ、确证种子隔离。
+
+<a id="p1-headless-sigma"></a>
+## P1 headless σ 预实验（基线 `9984548`，2026-11-28）
+
+- [冻结预注册](20261127-p1-headless-sigma/config/preregistration.json) SHA256 `5b78cb59…2f17fd`，提交 `9984548` 早于首跑。只用未曝光的 seed 243–252，每 seed 两臂（coop/noncoop）各一次 headless，共 20 次尝试；单 worker 串行、每回合独占 run_id、私有挂载命名空间内空 `/dev/shm`、LTTng off。
+- 结论：20/20 任务成功、0 infra、0 超时，10 个完整配对。`delta = RMSE(noncoop) − RMSE(coop)` 的样本 SD **0.00124598 m**，χ² 双侧 95% CI **[0.00085703, 0.00227467] m**，单侧 95% 上界 **0.00204988 m**（上界/SD 1.645 ≤ 1.8）。仅估计 σ 与候选 N，未选定最终 N。
+- 主窗 20/20 完整（最小余量 +0.008 s），`ref_source=gt_adapter`、42 障碍、两臂生效值与隔离清场逐回合核对。宿主 `/dev/shm` 的两次瞬时变化分别归属 DSH Electron/Chromium 与 Sunlogin 远程桌面，非回合进程；原账本与更正留档。
+- 233–242 与本次及确证隔离；243–252 不进入确证，下一未用 seed **253**。[报告与候选 N](20261127-p1-headless-sigma/metrics/report.md)
+
+<a id="p1-cooperation-confirmatory"></a>
+## P1 地面抵近提示确证（基线 `fd4d248`，2026-11-28）
+
+- [冻结预注册](20261128-p1-cooperation-confirmatory/config/preregistration.json) SHA256 `49217559…9d76746`，提交 `fd4d248` 早于首跑。只用未曝光的 seed 253–261，每 seed 两臂（coop/noncoop）各一次 headless，最多 18 次尝试；单 worker 串行、独占 run_id、私有挂载命名空间内空 `/dev/shm`、LTTng off。
+- 结论：**falsified**。18/18 任务成功、0 infra、0 超时，9 个完整配对。`delta = RMSE(noncoop) − RMSE(coop)` 均值 **−0.000582 m**、样本 SD **0.002313 m**，双侧 95% 配对 t 区间 **[−0.002360, +0.001196] m**，上限严格小于 MME 0.02 m。单侧 p：支持 0.999999998、证伪 2.087e-09。不适用 `followup_planning`（非 inconclusive）。
+- 主窗 18/18 完整（`sim_end_s − (window_start_s + 60)` 余量 +0.008…+0.024 s，容差 1e-6 s），`ref_source=gt_adapter`、42 障碍、两臂生效值与身份逐回合核对；`min_clearance_m` 18/18 有有限值（3.652–12.479 m）。墙钟合计 1 684.2 s、批次单调 1 686.5 s。
+- 两臂固定窗可见率的逐回合均值为 99.759%（coop）和 99.796%（noncoop），active 窗逐回合均值为 99.679% 和 99.885%。保留原始分母与 18 个回合的终态。
+- 相位对齐敏感性**不可用**，本批留存聚合指标。复核 `air_tracking_dv.window_start_s` 和 `episode_windows[0].enter_s` 后，两臂首个 active 拍的最大差值更正为 10.684 s（seed 254）。判定使用各臂自身的预注册固定窗。
+- 233–242 模式等价、243–252 σ 预实验、本批 253–261 互不重叠，下一未用 seed **262**。[报告](20261128-p1-cooperation-confirmatory/metrics/report.md) · 归档 `experiments/_archive/cooperative-air-tracking/20261128-p1-cooperation-confirmatory.tar`（跨路径取回复核 86 个文件、0 差异）与 18 个 episode 归档。
 
 ## 保留理由
 

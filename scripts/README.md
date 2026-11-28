@@ -64,6 +64,9 @@ python3 -m pytest -q                                # 离线单测（testpaths �
 | [`gen_dense_map.py`](tools/gen_dense_map.py) | 高密度地图 `dense_map` 作者工具，默认拒绝覆盖 | ADR-0037 |
 | [`gui_renderer_evidence.py`](tools/gui_renderer_evidence.py) | GUI 渲染后端证据（snapshot + probe），**无 `__main__`** | ADR-0021 |
 | [`lock_px4_failsafe_params.sh`](tools/lock_px4_failsafe_params.sh) | 注入 PX4 失效安全参数锁定 | ADR-0015 |
+| [`p1_confirmation.py`](tools/p1_confirmation.py) | 逐次核对 P1 确证账本，结批以配对区间判定三态 | [ADR-0022](../docs/adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv) |
+| [`p1_mode_equivalence.py`](tools/p1_mode_equivalence.py) | 逐回合核对冻结序列和停跑条件，结批后计算 P1 模式等价及逐臂率 | [ADR-0021](../docs/adr/0021-gui-headless-equivalence.md#p1-mode-equivalence) |
+| [`p1_sigma_pilot.py`](tools/p1_sigma_pilot.py) | 逐回合核对 P1 headless σ 预实验冻结序列，结批报告配对 σ、χ² 区间与候选 N | [ADR-0022](../docs/adr/0022-research-propositions-and-decision-rule.md#top) |
 | [`planner_replay_grid.py`](tools/planner_replay_grid.py) | 生产地图几何 → `planner_replay` 输入栅格（按 ADR-0035 分档；离线回放取证） | ADR-0048、ADR-0035 |
 | [`planning_metrics_report.py`](tools/planning_metrics_report.py) | 汇总固定路点规划评测 JSON | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) |
 | [`reclaim_evidence.py`](tools/reclaim_evidence.py) | `experiments/` + `log/` 保留策略执行器（**dry-run 默认**，`--apply` 才删） | 实验产物规范 |

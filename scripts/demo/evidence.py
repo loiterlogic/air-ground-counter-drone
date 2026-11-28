@@ -5,9 +5,9 @@ GUI 形态须同时取得四类证据，通用桌面截图工具为可选：
 
  | # | 证据 | 本模块怎么取 |
  |---|---|---|
- | 1 | 本 run Gazebo GUI **非 headless** 的进程/launch 证据 | 本 run PGID 的进程成员 + `gz sim` 命令行**无 `-s`** + launch 日志 `gazebo` 行 |
+ | 1 | 本 run Gazebo GUI 进程证据 | 本 run PGID 内的 `gz sim -g` 客户端或联合启动进程 |
  | 2 | 本 run **OGRE renderer** 证据 | 复用 [`scripts/tools/gui_renderer_evidence.py`](../tools/gui_renderer_evidence.py) 的 `snapshot/probe/combine`（逐 run 有界） |
- | 3 | 本 run **X11 窗口**存在证据 | `xdpyinfo`（连通性）+ `xwininfo -root -tree`（窗口树），**原样保存**原始输出 |
+ | 3 | Gazebo **X11 窗口**存在证据 | `xdpyinfo`（连通性）+ `xwininfo -root -tree`（Gazebo 窗口），**原样保存**原始输出 |
  | 4 | **单个** RViz2 + viz_markers + world_frame_tf 的进程/launch 证据 | 进程组 + launch 日志双源计数，必须各**恰好 1** |
 
 **两段采集**（顺序是判定正确的前提）：
@@ -360,12 +360,14 @@ def collect_final(run_dir, result, pre, renderer_snapshot):
         }
         gz_gui = list(proc_ev.get('gz_gui') or [])
         gz_headless = list(proc_ev.get('gz_headless') or [])
+        x11 = out.get('x11') or {}
+        gazebo_window = x11.get('status') == OK and bool(x11.get('gazebo_window'))
         gazebo_non_headless = bool(gz_gui) or (
-            bool(log_ev.get('gazebo_started')) and not gz_headless)
+            bool(log_ev.get('gazebo_started')) and not gz_headless and gazebo_window)
         checks = {
-            'gazebo_non_headless': bool(gazebo_non_headless and not gz_headless),
+            'gazebo_non_headless': bool(gazebo_non_headless),
             'renderer_identified': out['renderer'].get('status') in ('ok', 'ok_at_startup'),
-            'x11_windows': (out.get('x11') or {}).get('status') == OK,
+            'x11_windows': gazebo_window,
             'single_rviz_overlay': out['rviz_singletons']['status'] == OK,
         }
         out['gui_claim'] = {

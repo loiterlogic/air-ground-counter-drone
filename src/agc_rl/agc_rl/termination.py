@@ -43,7 +43,7 @@ def episode_outcome_match(terminal_state, reason_code, expected_terminal, expect
 
 
 def classify_episode_outcome(terminal_state, reason_code, expected_terminal, expected_reason,
-                             wall_elapsed_s, wall_watchdog_s):
+                             wall_elapsed_s, wall_watchdog_s, *, start_failure=None):
     """episode 结束判定的**唯一来源**（eval adapter；train adapter 必须复用同一语义）。
 
  区分三类口径：mission_sim_budget（仿真时钟终态）/ episode_wall_watchdog（墙钟超时，
@@ -58,6 +58,10 @@ def classify_episode_outcome(terminal_state, reason_code, expected_terminal, exp
                 'counted_as_success': False, 'expected_match': bool(match),
                 'is_task_terminal': True, 'is_truncation': False,
                 'reason': reason_code or 'infra_failure'}
+    if start_failure is not None:
+        return {'outcome_class': 'start_failed', 'classification': 'infra', 'budget_kind': None,
+                'counted_as_success': False, 'expected_match': False,
+                'is_task_terminal': False, 'is_truncation': True, 'reason': start_failure}
     if terminal_state in SUCCESS_TERMINALS:
         return {'outcome_class': 'mission_terminal', 'classification': 'mission',
                 'budget_kind': 'mission_sim_budget', 'counted_as_success': bool(match),
