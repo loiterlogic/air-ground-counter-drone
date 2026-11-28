@@ -1,0 +1,117 @@
+{
+  "schema": "agc-p1-mode-equivalence-prereg-v1",
+  "status": "frozen_before_formal_runs",
+  "frozen_at": "2026-11-27T18:55:00+08:00",
+  "authority": {
+    "adr": "docs/adr/0021-gui-headless-equivalence.md#p1-mode-equivalence",
+    "plan": "docs/plan/p1-cooperation-validation.md",
+    "gate": "ADR-0021 (c)(j)(k)：等价 = 95% 双侧 CI 完全落入 ±δ；禁止以「差异不显著」代替"
+  },
+  "baseline": {
+    "worktree": "/home/chen/AGC/build/codex-p1-headless-startup",
+    "branch": "codex/p1-headless-startup",
+    "git_commit": "e1061ea2715a0e59d65a00d1e637dc165ed0091a",
+    "worktree_clean": true,
+    "install": "该 worktree 的 install/（colcon --symlink-install Release），与源码同源",
+    "note": "e1061ea 相对安装基线 fda6d5c 只改 docs/plan/p1-cooperation-validation.md"
+  },
+  "comparison_unit": {
+    "scene": "custom",
+    "world_map": "yard",
+    "target_motion": "irregular",
+    "backend": "full",
+    "safety_enforce": "off（地面 observe-only 透传；空中 shield 执行）",
+    "obs_horizon_s": 60,
+    "arms": ["coop", "noncoop"],
+    "modes": ["gui", "headless"],
+    "only_mode_difference": "--mode gui|headless（gz -r vs -s -r）；其余参数逐字相同",
+    "arm_difference": "仅 ground_approach_cue_enabled（coop=true / noncoop=false）"
+  },
+  "isolation_protocol": {
+    "per_episode_namespace": "unshare -Urm --propagation private（独立 user+mount ns，保留宿主网络与 DDS 策略）",
+    "dev_shm": "ns 内 mount -t tmpfs -o mode=1777 tmpfs /dev/shm；每次 run 前核对空卷（entries=0）",
+    "evidence": "每 run 记录 PRE/POST 的 /dev/shm 条目数与可用字节到 _shm-evidence/<run_id>.ns.txt",
+    "lttng": "关闭（ADR-0021 诊断结论：取证缓冲与 Fast DDS 争用同一 tmpfs 会致 ENOSPC）",
+    "serial": "严格串行，单 worker，不并发、不切 ROS_DOMAIN_ID",
+    "domain": "沿用现有 DDS 策略探测（subnet-shm），不改"
+  },
+  "design": {
+    "seeds": [221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232],
+    "seed_source": "从未使用；216–220 已用于历史复核与本次环境诊断，213–215 已用于 yard 可行性",
+    "n_pairs": 12,
+    "runs_per_seed": 4,
+    "total_planned_runs": 48,
+    "order": "每 seed 四跑串行；奇 seed 先 gui 后 headless，偶 seed 先 headless 后 gui；每种模式内两臂次序按 seed 奇偶交替（奇 coop 先，偶 noncoop 先）",
+    "attempt_policy": "每个 (mode, arm, seed) 一个独占 run_id；不重跑替代、不自动重试（infra_retries=0）；全部尝试保留并逐条记账"
+  },
+  "sample_size": {
+    "method": "ADR-0021 (g) 公式 n = ceil((z_{0.975}+z_{0.80})^2 (sigma_gui^2 + sigma_headless^2) / (δ − |Δ_pilot|)^2)，配对主量另按配对差 sd 校核",
+    "inputs": {
+      "delta_bound_m": 0.005,
+      "z_sum": 2.801621,
+      "sigma_delta_gui_m": 0.002555,
+      "sigma_delta_headless_m": 0.001572,
+      "sigma_paired_diff_m": 0.003530,
+      "delta_pilot_mean_m": -0.001295,
+      "pilot_pairs": "历史 7 对（213–215、217–220，剔除 216 的 31 次 hold 异常故障）+ 本次私有 shm 可行性 2 对（216、217），共 9 对"
+    },
+    "required_n_two_sample": 6,
+    "required_n_paired": 8,
+    "frozen_n": 12,
+    "rationale": "取 12 覆盖两种口径的最大需求并留 ~30% 余量；成本 12×4 次 ×≈95 s ≈ 1.5 h，远低于成本上限",
+    "no_post_hoc_change": "本 n 与 δ 在任何正式结果落盘后不得回填或放宽"
+  },
+  "primary_metric": {
+    "name": "delta_mode_diff",
+    "definition": "d_i = delta_gui_i − delta_headless_i，其中每模式 delta = RMSE(noncoop) − RMSE(coop)（同一 seed、同一模式内配对）",
+    "dv": "air_tracking_dv.rmse（各臂首个 active 拍起 60 仿真秒固定窗，GT adapter 参考）",
+    "bound_m": 0.005,
+    "bound_source": "ADR-0021 #p1-mode-equivalence：P1 MME 0.02 m 的四分之一",
+    "test": "95% 双侧配对 t 区间须完全落入 [−0.005, +0.005]；同时报 TOST 两个单侧 p",
+    "failure_if": "CI 未完全落入 ±0.005 m ⇒ 该配置不授权 headless 规模统计"
+  },
+  "secondary_metrics": {
+    "rates": {
+      "definition": "同一 seed 内各臂「模式差」：p_gui − p_headless（成功率、超时率分别计算）",
+      "bound_pp": 5.0,
+      "interval": "Newcombe 配对混合得分区间（method 10）；零 discord 时仍须给出非零宽度区间，禁止零宽 Wald",
+      "per_arm": ["coop", "noncoop"]
+    },
+    "reported_only": [
+      "逐 run RMSE、可见率、首次可见时刻、净空、hold 事件数、RTF、墙钟",
+      "实际 renderer（逐 run，来自 episode_runner 的 gui_renderer 证据）",
+      "SHM 私有卷 PRE/POST 条目数与可用字节"
+    ]
+  },
+  "hard_invariants": {
+    "world_obstacles": "static，42 个障碍 ID 与 yard.yaml 逐值同序",
+    "ground_safety": "enforce=false，运行期 raw==effective（本批无 intervention）",
+    "air_safety": "shield_enforced=true（runtime.air_safety_enforce）",
+    "reference": "air_tracking_dv.ref_source == gt_adapter，60 s 窗完整、无截断",
+    "terminal_bookkeeping": "attempted = valid_task + infra_failure + aborted；超时算 mission failure 且留在分母",
+    "stop_condition": "任一硬不变量缺陷、或主窗缺失、或 infra 率 >10% ⇒ 立即停报，不调整规则"
+  },
+  "infra_policy": {
+    "classification": "agc_rl.termination.classify_episode_outcome.classification",
+    "infra_attempts": "单列，不进入率类分母；其 run 目录与日志保留",
+    "mission_attempts": "全部 mission attempts 为率类分母（含超时失败）",
+    "no_substitution": "不得以重跑替换失败或超时回合"
+  },
+  "cost_estimate": {
+    "wall_per_run_s": 95,
+    "planned_wall_h": 1.5,
+    "gui_fraction": 0.5,
+    "gui_rationale": "GUI 只做等价对照所需的最小集：12 seed × 2 臂 = 24 次，不额外加场景"
+  },
+  "verdict_rule": {
+    "equivalent": "主量 CI 全在 ±0.005 m 内 且 四组率差 CI 全在 ±5 pp 内 且 硬不变量全过 且 infra 率 ≤10%",
+    "not_equivalent": "主量 CI 未完全落入 ±0.005 m",
+    "not_evaluable": "缺测 / 硬不变量缺陷 / infra 率 >10% ⇒ 不判定，不冒充通过"
+  },
+  "out_of_scope": [
+    "不启动 σ 预实验",
+    "不启动 P1 确证",
+    "不改 MME（0.02 m）、不改两臂定义、不改安全层口径",
+    "不触碰主工作区 /home/chen/AGC 的未提交改动"
+  ]
+}

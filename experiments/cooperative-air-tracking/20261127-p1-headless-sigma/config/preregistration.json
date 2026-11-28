@@ -1,0 +1,81 @@
+{
+  "status": "frozen_before_runs",
+  "scope": "P1 headless paired-delta sigma pilot",
+  "runtime_baseline": "4649604",
+  "baseline_commit": "6a66965",
+  "code": "scripts/tools/p1_sigma_pilot.py",
+  "campaign": "cooperative-air-tracking",
+  "batch": "20261127-p1-headless-sigma",
+  "run_id_template": "20261127-p1-sigma-{arm}-{seed}",
+  "design": {
+    "seeds": [243, 244, 245, 246, 247, 248, 249, 250, 251, 252],
+    "order_patterns": [
+      ["coop", "noncoop"],
+      ["noncoop", "coop"]
+    ],
+    "min_complete": 8,
+    "max_lost_seeds": 2,
+    "wall_cap_s": 3000,
+    "per_attempt_cap_s": 900,
+    "planned_attempts_total": 20,
+    "selection": "10 个固定 seed，容许 2 个 seed 因 infra 失去配对，保证至少 8 个完整对；只使用此前未曝光的 243–252，253 起留给后续确证。"
+  },
+  "runtime": {
+    "entry": "scripts/tools/episode_runner.py",
+    "common_args": [
+      "--scenes", "custom", "--world-map", "yard", "--target-motion", "irregular",
+      "--backend", "full", "--safety-enforce", "off", "--obs-horizon-s", "60",
+      "--campaign", "cooperative-air-tracking", "--timeout", "420",
+      "--wall-watchdog-s", "900", "--ready-timeout-s", "180", "--start-timeout-s", "180"
+    ],
+    "per_attempt_args": "--seeds <seed> --mode headless --research-arm <arm> --run-id <run_id>",
+    "cwd": "isolated codex/p1-headless-startup worktree with matching Release install and worktree PX4",
+    "isolation": "单 worker 串行。每回合独占 run_id、私有挂载命名空间内空 /dev/shm、LTTng off、DDS 策略与已通过的模式等价批次相同。",
+    "retries": 0,
+    "mode": "headless",
+    "arm_difference": "仅 standoff_follower.ground_approach_cue_enabled true/false（launch 由 research_arm 映射）"
+  },
+  "primary": {
+    "metric": "air_ref_tracking_error_xy_m",
+    "ref_source": "gt_adapter",
+    "definition": "air_tracking_dv_v1",
+    "window": "各臂首个 active 仿真拍起 60 s",
+    "paired_delta": "delta = RMSE(noncoop) - RMSE(coop)，同一 seed 的 headless 两臂",
+    "estimand": "配对差 delta 的样本标准差 sigma",
+    "precision_target": {
+      "one_sided_95_upper_over_sd_max": 1.8,
+      "min_complete": 8,
+      "assumption": "配对差正态；n=8 时 sqrt((n-1)/chi2_{0.05,n-1})=1.797"
+    }
+  },
+  "planning": {
+    "alpha": 0.05,
+    "target_power": 0.80,
+    "mme_m": 0.02,
+    "margins_m": [0.005, 0.010, 0.020],
+    "formula": "n ≈ ((z_{1-α/2} + z_{1-power}) * sigma / (delta_true - MME))^2",
+    "finite_sample_check": "配对 t / 非中心 t，df=N-1；双侧 95% CI 下限 > MME 的检验在 alpha=0.05 下用 t_{0.975,N-1}，功效按非中心 t 计算",
+    "prior_diagnostic": {
+      "source": "../20261127-p1-rmse-mode-equivalence",
+      "headless_pairs": 9,
+      "sd_m": 0.002381,
+      "one_sided_95_upper_m": 0.004074
+    },
+    "scope_note": "只报 sigma、其区间与候选 N；不选定最终 N，不启动 P1 确证。"
+  },
+  "seed_isolation": {
+    "used_formal_equivalence": [233, 234, 235, 236, 237, 238, 239, 240, 241, 242],
+    "pilot": [243, 244, 245, 246, 247, 248, 249, 250, 251, 252],
+    "next_unused": 253,
+    "rule": "233–242 只用于已通过的正式模式等价，不进入本 sigma 预实验和后续确证；本预实验的 243–252 不进入后续确证。"
+  },
+  "ledger": {
+    "path": "metrics/attempts.jsonl",
+    "format": "每个冻结组合一条 JSON：seed, arm, mode, classification (mission|infra), cleanup_ok, hard_failure, evidence, run_id, command, wall_s, exit_code, timed_out, elapsed_s, git_commit, summary_path, scene_manifest, params_check, arm_effective, scene_checks, ns, host_shm_pre, host_shm_post, pre/post_stale_procs, terminal, reason_code, obs_horizon_reached, sim_end_s, dv（原样 air_tracking_dv）, visibility（辅助诊断）。",
+    "attempt_scope": "从按冻结序列调用本回合包装入口开始计入尝试；命名空间或启动失败也保留证据并计 infra。派发前的纯静态检查不进入尝试。",
+    "procedure": "首个启动前以及每回合记账后调用 code，传预注册、ledger 与自首个尝试开始累计的单调墙钟秒数。只有 status=continue 可启动 next。外层看门狗取本回合墙钟预算与批次剩余时间中较短者，并受限回收本进程组。保留逐次判定、完整 ledger、结果 JSON。",
+    "mission_check": "主窗完整须 runner obs_horizon_reached=true 且 logger sim_end_s >= air_tracking_dv.window_start_s + 60（序列化精度容差 1e-6 s），并有有效 RMSE；可见率末拍 truncated 本身仅辅助诊断。",
+    "missing_and_stop": "硬约束、身份、清场或任务主窗口缺陷立即停报；infra 单列且缺对应配对，不重跑替换；一个 seed 失去配对只记缺失，若剩余 seed 已无法达到 8 个完整对则停报并保留数据；预算到期停报。按冻结序列执行，无中途加样，结批只计算一次 sigma。",
+    "observability": "每回合核对 runner report、summary、scene_manifest、臂生效值、私有命名空间空 /dev/shm、宿主共享内存与进程清场；保持 42 个静态障碍、地面 observe-only/透传与恢复独立、空中自避障、gt_adapter 常开跟踪。"
+  }
+}
