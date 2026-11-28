@@ -168,10 +168,11 @@ n ≈ ((z_{1−α/2} + z_{1−power}) · σ / (Δ_true − MME))² （双侧 CI 
 
 | 命题 | 现行结论 | 关键数字 |
 |---|---|---|
-| P1（地面抵近侧提示） | [模式等价与 σ 预实验完成](../../experiments/cooperative-air-tracking/README.md#p1-headless-sigma)，待独立确证 | MME **0.02 m** |
+| P1（地面抵近侧提示） | **`falsified`**。在已验证条件下，可排除提示使空中跟踪 RMSE 改善达到 **0.02 m**。[独立确证](../../experiments/cooperative-air-tracking/README.md#p1-cooperation-confirmatory) | 9 个 seed 配对，均值 **−0.000582 m**，95% CI **[−0.002360, +0.001196] m** |
 | P2（规则高层职责分层 vs c2） | **`falsified`，保留 c2**：方向为负且显著，效应量绝对值 < MDE 0.10 | 机会率 **−0.0561**，CI `[−0.0971, −0.0151]`，p=0.010 |
 
 - **读法**：CI 覆盖 MME ⇒ `inconclusive`，不得称「协同无效」，也不得称「收益达到门槛」；须并列报告点估计 + CI + 决断所需样本量。
+- **P1 结论域**：`yard` 静态障碍、`irregular` 目标、`gt_adapter` 参考、各臂首个 active 拍起 60 仿真秒。区间覆盖零，收益方向仍有不确定性。
 - **P1 历史证据**：旧 P1 协同观测按机会率裁定为 `inconclusive`，原登记与结果保留在冻结配置。新对照按本篇 (d)–(h) 判定。
 
 <a id="stability-p50"></a>

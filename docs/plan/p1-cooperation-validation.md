@@ -1,5 +1,9 @@
 # P1 协同收益确证计划
 
+## 状态
+
+P1 已完成并归档。seed 253–261 的 9 个独立配对给出 `falsified`。配对 RMSE 收益均值 −0.000582 m，95% CI [−0.002360, +0.001196] m，区间上限低于 0.02 m。全部 18 次任务成功且主窗完整。[正式裁定](../adr/0022-research-propositions-and-decision-rule.md#m) · [确证报告](../../experiments/cooperative-air-tracking/20261128-p1-cooperation-confirmatory/metrics/report.md)
+
 ## 目标与范围
 
 先收口地面规划工作区，固定通过回归的代码基线，再验证 P1 两臂的测量可比性、估计配对差标准差 σ，最后按预注册完成确证。地面规划以现行单次 Hybrid A* 和已完成的等预算消融为交接依据。[地面规划裁定](../adr/0048-ground-hybrid-astar-se2-planner.md) · [等预算收口](../../experiments/ground-dual-channel-search/README.md#adaptation-completion)
@@ -25,7 +29,7 @@
 - 旧正式等价批次记为 `not_evaluable_as_specified`。原率类门约需每模式 118 次有效回合，且本批 GUI 启动发生三次 infra。该批用于定位故障和规划新设计。221–232 已用，下一批新统计种子从 233 起。[带障碍证据](../../experiments/cooperative-air-tracking/README.md)
 - 直接复用既有逐回合 summary 作量级诊断。完整两臂配对中，GUI 9 对的差值均值、SD 分别为 +0.000733 m、0.001808 m，95% 配对 t 区间为 [−0.000657, +0.002122] m。Headless 12 对的对应量为 +0.000341 m、0.003030 m、[−0.001584, +0.002266] m。两组区间的上限均在 0.0023 m 以内。该批种子用于模式诊断，结果仅用于估计量级和规划，正式 P1 三态判定仍使用独立预注册与种子。
 - 把 headless 诊断 SD 的 95% 上界约 0.00515 m 代入配对正态模型的非中心 t 功效计算。真实收益分别为 0、0.010、0.015 m 时，要有至少 80% 概率使双侧 95% CI 上限低于 0.02 m，分别需 3、5、11 对。该敏感性量级用于估算确证成本，正式 N 依预注册规划效应与合规 σ 确定。
-- 确证仍按各臂首个 active 拍起 60 仿真秒估计整链跟随误差。以 `target_driver` 实际轨迹起点做相位敏感性分析，要求两臂平移窗均完整。
+- 确证采用各臂首个 active 拍起 60 仿真秒的整链跟随误差。相位对齐敏感性需要两臂完整的逐拍平移窗，本批仅有聚合记录。
 - [单臂限幅证据](../../experiments/air-tracking-metrics/README.md) 用于设计第二步诊断。现行 MME 为 0.02 m，任何口径调整依 [ADR-0022](../adr/0022-research-propositions-and-decision-rule.md) (e)、(h) 管理。
 - 每个实验阶段按 [交接流程](../adr/0059-codex-dsh-handoff.md#flow) 给出基线、固定条件、验收和证据要求，由 dsh 决定具体采样、运行和重试。定量批跑依赖相同配置的 GUI 与 headless 等价证据，产物依 [实验产物规范](../conventions/实验产物规范.md#top) 归档，确证前完成预注册。
 
@@ -42,4 +46,4 @@
 - σ 预实验以 `RMSE(noncoop) − RMSE(coop)` 的样本 SD 为目标。既有合规模式等价的 9 个 headless 配对，诊断 SD 为 0.002381 m，在配对正态假设下单侧 95% 上界为 0.004074 m。新预实验以单侧 95% 上界不宽于估计值的 1.8 倍为采样精度目标，对应至少 8 个完整配对。预先记录种子、尝试及停止规则。两臂和观测窗口保持等价配置，完整主窗的任务失败或超时照常纳入。依据点估计及保守上界报告多种规划余量对应的 N，正式 N 和确证种子随后独立登记。
 - [σ 预实验已完成](../../experiments/cooperative-air-tracking/README.md#p1-headless-sigma)。用 seed 243–252 的 10 个完整配对估得 SD 0.001246 m，单侧 95% 上界 0.002050 m。正式规划 SD 取该上界与等价批次 headless 诊断上界的较大者，并向上取整至 0.0041 m。以距 0.02 m 门槛 0.005 m 的对称规划余量计算，8 个完整配对的有限样本 t 功效为 83.9%。
 - [确证预注册](../../experiments/cooperative-air-tracking/20261128-p1-cooperation-confirmatory/config/preregistration.json)冻结 seed 253–261 的 9 对，至少保留 8 个完整对。按预声明顺序串行 headless，最多 18 次尝试。逐条核对窗口、身份、硬约束与进程清场，第二个种子无法配对即停。结批按配对区间判定三态并归档，规划样本量与实际收益门槛分别记录。
-- 2026-11-28 σ 预实验完成：seed 243–252、20 次 headless 尝试、10 个完整配对；配对差 SD 0.001246 m，χ² 双侧 95% CI [0.000857, 0.002275] m，单侧 95% 上界 0.002050 m（上界/SD 1.645）。候选 N 依余量 .005/.010/.020 m 报点估计与上界两列；最终 N 与确证种子仍待独立登记。[报告](../../experiments/cooperative-air-tracking/20261127-p1-headless-sigma/metrics/report.md)
+- 确证逐回合 summary 与冻结分析器的结果一致。预注册提交早于首跑约 167 秒，批次归档跨路径读取 86 个文件、0 差异。三阶段使用互斥种子，下一未用 seed 为 262。[证据和逐臂次指标](../../experiments/cooperative-air-tracking/README.md#p1-cooperation-confirmatory)
