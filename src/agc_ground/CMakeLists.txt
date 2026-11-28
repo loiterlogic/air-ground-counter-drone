@@ -38,7 +38,7 @@ ament_target_dependencies(scan_self_filter rclcpp sensor_msgs)
 add_executable(ground_safety_filter src/ground_safety_filter.cpp)
 target_include_directories(ground_safety_filter PRIVATE include)
 ament_target_dependencies(ground_safety_filter
-  rclcpp geometry_msgs nav_msgs std_msgs agc_msgs)
+  rclcpp geometry_msgs nav_msgs std_msgs agc_msgs sensor_msgs)
 
 # 离线对照基线（Nav2 planner 插件 + agc_control LQR 插件 + 内建 costmap）
 add_executable(ground_baseline src/ground_baseline.cpp)

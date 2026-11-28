@@ -45,6 +45,10 @@
 """
 
 import os
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import yaml
 
 from ament_index_python.packages import get_package_share_directory
 
@@ -58,8 +62,6 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-# 传感器几何（与 agc_sim/models/agc_car/agc_car.sdf.xacro 的 car/lidar_link pose 一致）
-LIDAR_X, LIDAR_Y, LIDAR_Z = 0.0, 0.0, 0.48
 # gz 点云/LaserScan 的 header.frame_id 为 gz 作用域名（`<model>/<link>/<sensor>`），非契约帧名；
 # 以单位静态 TF 将其接到契约帧 `car/lidar_link`（见 。
 GZ_LIDAR_FRAME = 'agc_car/car/lidar_link/lidar3d'
@@ -75,6 +77,17 @@ def _nodes(context, *args, **kwargs):
     costmap_file = os.path.join(ground_share, 'config', 'costmap.yaml')
     baseline_file = os.path.join(ground_share, 'config', 'baseline.yaml')
 
+    sim = Path(get_package_share_directory('agc_sim'))
+    car = yaml.safe_load((sim / 'config/car.yaml').read_text())['agc_sim']['car']
+    model = car['model']
+    sdf = ET.parse(sim / 'models/agc_car/agc_car.sdf.xacro')
+    mount = [float(x) for x in sdf.findtext(".//link[@name='car/lidar_link']/pose").split()]
+    if len(mount) != 6 or any(mount[i] != 0.0 for i in (0, 1, 3, 4, 5)):
+        raise RuntimeError('lidar consumers require a level, centered sensor mount')
+    roof_height = float(car['spawn']['z']) + mount[2]
+    lidar_params = {'lidar_mount_z_m': mount[2],
+                    'lidar_h_top_m': roof_height,
+                    'lidar_h_min_m': float(car['perception']['min_obstacle_height_m'])}
     common = [params_file, {'use_sim_time': use_sim_time}]
 
     actions = [
@@ -83,7 +96,7 @@ def _nodes(context, *args, **kwargs):
             package='tf2_ros', executable='static_transform_publisher',
             name='car_lidar_tf',
             arguments=[
-                '--x', str(LIDAR_X), '--y', str(LIDAR_Y), '--z', str(LIDAR_Z),
+                '--x', str(mount[0]), '--y', str(mount[1]), '--z', str(mount[2]),
                 '--roll', '0', '--pitch', '0', '--yaw', '0',
                 '--frame-id', 'car/base_link', '--child-frame-id', 'car/lidar_link',
             ],
@@ -99,16 +112,10 @@ def _nodes(context, *args, **kwargs):
             ],
             parameters=[{'use_sim_time': use_sim_time}], output='screen',
         ),
-        # 自体过滤（激光自返回置 inf）——消费者是 costmap 与 RL 策略，**不是**安全层
-        # （安全层的唯一障碍输入是 /agc/map，ADR-0045）。
-        Node(
-            package='agc_ground', executable='scan_self_filter',
-            name='scan_self_filter', parameters=common, output='screen',
-        ),
     ]
 
     # 安全层：**自研** `ground_safety_filter`（ADR-0045）。恒定启用、无 launch 开关。
-    # 它**不**是 Nav2 组件、**不**链接 nav2_*，唯一障碍输入是 `/agc/map`（与规划同源）。
+    # 它**不**是 Nav2 组件、**不**链接 nav2_*，放行只读 `/agc/map`；原始点云只用于否决。
     # 旧 `nav2_collision_monitor` 已随本改造退役：不保留"两套实现由开关选择"的路线分支
     # （[路线分支治理](../../../docs/conventions/路线分支治理.md#rule)）；
     # 防复活闸门见 scripts/checks/self/test_retirement_ledger.py。
@@ -119,7 +126,9 @@ def _nodes(context, *args, **kwargs):
     actions.append(Node(
         package='agc_ground', executable='ground_safety_filter',
         name='ground_safety_filter',
-        parameters=common + [{'enforce': safety_enforce}],
+        parameters=common + [lidar_params, {'enforce': safety_enforce,
+                              'footprint_half_length': model['body_length'] / 2,
+                              'footprint_half_width': model['body_width'] / 2}],
         output='screen',
     ))
     # 唯一执行口中继
@@ -129,6 +138,8 @@ def _nodes(context, *args, **kwargs):
     ))
 
     if command_source == 'baseline':
+        actions.append(Node(package='agc_ground', executable='scan_self_filter',
+                            name='scan_self_filter', parameters=common, output='screen'))
         # 离线对照基线；自持内建 costmap（参数取 costmap.yaml 的 `costmap:` 段）
         actions.append(Node(
             package='agc_ground', executable='ground_baseline',

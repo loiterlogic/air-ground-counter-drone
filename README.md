@@ -13,7 +13,7 @@
        alt="终态：TRACKING_SUCCESS（正俯视，橙色为目标、绿框为地面车）">
 </p>
 
-纯仿真项目：**ROS 2 Jazzy + Gazebo Harmonic (gz-sim 8) + PX4 SITL**，在 Ubuntu 24.04 / WSL2 上开发。
+纯仿真项目：**ROS 2 Jazzy + Gazebo Harmonic (gz-sim 8) + PX4 SITL**，在原生 Ubuntu 24.04（亦兼容 WSL2）上开发。
 不接实机（见 [已知边界](#已知边界当前能力范围)），全部动力学由 Gazebo 物理引擎计算。
 
 ## 这是什么
@@ -53,8 +53,9 @@
 > 演示入口按自身位置定位工作区，仓库可放在任意路径；评测产物与 Git 身份也跟随当前仓库。
 > 已实测克隆到 `/tmp/agc-r10-clone` 后从零构建并跑到终态。`toolchain/` 仍需按上条单独准备。
 
-> **默认演示要等 45–60 秒才开始动**：`backend:=full` 的 PX4 要等 ROS 发现图稳定、己方 odom 新鲜后才启动
-> （就绪门，[ADR-0027](docs/adr/0027-uxrce-startup-reproducibility.md#top) / ADR-0038）。脚本分段打印进度，
+> **默认演示需等就绪门通过后才开始动**：`backend:=full` 的 PX4 由就绪门驱动启动，需等实体、ROS 发现图与己方 odom 新鲜
+> （[ADR-0027](docs/adr/0027-uxrce-startup-reproducibility.md#top) / [ADR-0038](docs/adr/0038-startup-readiness-gates.md#top)）。
+> 原生 Linux 下实测运行就绪约 **12 s**、任务启动约 **25 s**（不同硬件与 GUI 负载下会有波动）。脚本分段打印进度，
 > 不是卡死。快速看效果用 `./run_demo.sh --backend lightweight`（几秒起，无空中链路）。
 
 ## 本地仿真工作台
@@ -223,8 +224,9 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
      而 10 Hz 的单帧预算是 100 ms。整链运行实测真实 C 为 **25.5 个均值 / 35 个峰值**
      —— 正好在临界点上。已改为**单趟聚合**（一次连通域分析 + 一次全图扫描，成本与 C 解耦）：
      同参数下 71 ms → 15 ms，实测帧率 **9.65 Hz 均值（8.91–10.14）**，10 Hz 余量从 29% 提到 85%。
-     `nadir_projection` 每 5 s 打一行 `帧统计`，直接给出实测帧率 / 连通域数 / 障碍像素数
+     `nadir_projection` 每 5 s 打一行 `帧统计`，直接给出实测帧率 / 单帧耗时 / 连通域数 / 障碍像素数
      —— 不再需要从日志疏密反推（`map_adapter` 的"map 重建"行是**内容变化率**、不是帧率）。
+     每回合的整机 CPU / GPU 占用、各节点 CPU 与感知单帧耗时由 `run_logger` 持久化到 `summary.json`（`resource_metrics`），并随 `result.md` 呈现。
    > **为什么不做**（判据本身不可用，不是没跑）：两臂 `err_eff` p95 为 `0.100946 m` / `0.100939 m`，
    > 相对差 −0.01%（预登记容差 20%）→ 表面 PASS，但 `standoff_follower.max_step_m=0.1` 把 p75–p95
    > 整段**饱和在 ≈0.1 m**，两臂 p95 必然相等，判据**没有判别力**；真正有区分力的是 p50（−42.41%）

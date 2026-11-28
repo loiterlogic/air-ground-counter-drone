@@ -86,6 +86,8 @@ if(BUILD_TESTING)
   # 自车遮挡的几何和观测来源判据（ADR-0063），不启动 ROS。
   ament_add_gtest(test_self_filter test/test_self_filter.cpp)
   target_include_directories(test_self_filter PRIVATE include)
+  ament_add_gtest(test_car_lidar_geometry test/test_car_lidar_geometry.cpp)
+  target_include_directories(test_car_lidar_geometry PRIVATE include)
 
   ament_add_gtest(test_nadir_geometry test/test_nadir_geometry.cpp)
   ament_target_dependencies(test_nadir_geometry sensor_msgs image_geometry)

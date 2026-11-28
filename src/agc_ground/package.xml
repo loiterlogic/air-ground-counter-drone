@@ -31,6 +31,8 @@
 
   <exec_depend>nav2_navfn_planner</exec_depend>
   <exec_depend>agc_rl</exec_depend>
+  <exec_depend>agc_sim</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>

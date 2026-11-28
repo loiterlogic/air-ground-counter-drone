@@ -279,7 +279,7 @@ def test_sdf_topics_match_bridge_verbatim():
         'bridge.yaml 缺少深度条目 (%s, %s) —— 没有深度就无法反投影，'
         '感知链会退化成"把侧墙糊成影子"' % (ROS_DEPTH_TOPIC, gz_depth))
     # nadir 的 /points 必须**不**桥（纯带宽浪费，本链不用）。
-    # 注意只看 nadir 前缀：车的激光点云 /agc/sim/car_points 是合法条目，不能误伤。
+    # 注意只看 nadir 前缀：车的激光点云 /agc/car_lidar/points 是合法条目，不能误伤。
     assert not any((r or '').startswith(GZ_RGBD_BASE + '/points') or
                    (g or '').startswith(GZ_RGBD_BASE + '/points')
                    for r, g in entries), (
@@ -297,24 +297,14 @@ def test_sdf_topics_match_bridge_verbatim():
             % ros_t)
 
 
-def test_bridge_comment_declares_no_consumer_and_topic_vs_frames():
-    """注释必须写清口径——这两句是历史踩坑的防复发标记。
-
-  感知地图链立项后：RGB 原图仍仅取证/测绘；**分割标签**由感知地图链消费。
-  故断言改为「RGB 仅取证 + 标签消费去向明确」，不再要求「整体无消费者」。
-    """
-    src = _read(BRIDGE)
-    assert ('取证' in src or '测绘' in src), (
-        'bridge.yaml 的 nadir 段注释必须写明 RGB 图像仅取证/测绘')
-    assert '分割标签' in src and '/agc/obstacles' in src, (
-        'bridge.yaml 的 nadir 段注释必须写明分割标签由感知地图链消费（→ /agc/obstacles → /agc/map）')
-    assert '话题存在 ≠ 有帧' in src, (
-        'bridge.yaml 的 nadir 段注释必须写明"话题存在 ≠ 有帧"的判据')
+def test_bridge_labels_are_evaluation_only():
+    assert '分割标签仅供离线评价' in _read(BRIDGE)
+    runtime = ROOT / 'src/agc_perception'
+    for path in (runtime / 'src').glob('*.cpp'):
+        assert '/seg/labels_map' not in _strip_comments(_read(path)), path
+    assert '/seg/labels_map' not in _read(runtime / 'config/perception.yaml')
 
 
-# --------------------------------------------------------------------------------------
-# 5. 机型解析不改工具链
-# --------------------------------------------------------------------------------------
 def test_own_px4_injects_sys_autostart_4001():
     for path in (W6_LAUNCH, AIR_LAUNCH):
         src = _read(path)
@@ -593,14 +583,13 @@ def test_obstacles_carry_segmentation_label():
     assert 'gz::sim::systems::Label' in src
 
 
-def test_self_occlusion_label_matches_projection():
-    """自车模型与投影节点共用独立的语义标签。"""
+def test_self_occlusion_label_is_offline_only():
+    """自车标签保留给离线真值，不参与在线分割。"""
     car = ROOT / 'src/agc_sim/models/agc_car/agc_car.sdf.xacro'
     projection = ROOT / 'src/agc_perception/src/nadir_projection.cpp'
     car_label = re.search(
         r'<plugin\b[^>]*filename="gz-sim-label-system"[^>]*>\s*<label>(\d+)</label>',
         _strip_comments(_read(car)),
     )
-    projection_label = re.search(r'kSelfOcclusionLabel\s*=\s*(\d+);', _read(projection))
-    assert car_label and projection_label, '自车模型和投影节点都须声明自车语义标签'
-    assert car_label.group(1) == projection_label.group(1), '自车标签在模型和投影端不匹配'
+    assert car_label and car_label.group(1) == '11'
+    assert 'kSelfOcclusionLabel' not in _read(projection)

@@ -21,6 +21,7 @@
 #include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "agc_msgs/msg/agc_task_state.hpp"
+#include "agc_msgs/msg/map_source_status.hpp"
 
 #include "agc_ground/goal_projection.hpp"
 #include "agc_ground/ground_map_snapshot.hpp"
@@ -260,6 +261,12 @@ public:
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       map_topic_, latched,
       [this](nav_msgs::msg::OccupancyGrid::SharedPtr msg) {onMap(msg);}, input_options);
+    map_source_sub_ = create_subscription<agc_msgs::msg::MapSourceStatus>(
+      map_topic_ + "/source_status", latched,
+      [this](agc_msgs::msg::MapSourceStatus::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> guard(input_mutex_);
+        map_source_ = std::move(msg);
+      }, input_options);
     ground_snapshot_sub_ = create_subscription<GroundMapSnapshotView::Snapshot>(
       map_topic_ + "/ground_snapshot", latched,
       [this](GroundMapSnapshotView::Snapshot::ConstSharedPtr msg) {
@@ -1312,6 +1319,12 @@ private:
     json += ",\"retryable_failure\":" +
       std::string(last_attempt_retryable_ ? "true" : "false");
     json += ",\"map_growth_free_delta\":" + std::to_string(map_growth_free_delta_);
+    {
+      std::lock_guard<std::mutex> guard(input_mutex_);
+      const int mode = map_source_ && map_source_->header.stamp == static_cast<builtin_interfaces::msg::Time>(map_stamp_tick_)
+        ? map_source_->mode : -1;
+      json += ",\"map_source_mode\":" + std::to_string(mode);
+    }
     json += ",\"planning_map_stamp_ns\":" + std::to_string(planning_map_stamp_ns_);
     json += ",\"planning_self_map_stamp_ns\":" + std::to_string(planning_self_map_stamp_ns_);
     json += ",\"planning_self_observation_stamp_ns\":" +
@@ -1492,6 +1505,8 @@ private:
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   rclcpp::Subscription<GroundMapSnapshotView::Snapshot>::SharedPtr ground_snapshot_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr map_valid_sub_;
+  rclcpp::Subscription<agc_msgs::msg::MapSourceStatus>::SharedPtr map_source_sub_;
+  agc_msgs::msg::MapSourceStatus::ConstSharedPtr map_source_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr odom_valid_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;

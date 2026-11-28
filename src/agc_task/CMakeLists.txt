@@ -67,6 +67,9 @@ if(BUILD_TESTING)
   # 证据 JSON 的标量序列化（转义 / 非有限 → null / 数值往返）；无 ROS 依赖
   ament_add_gtest(test_json_value test/test_json_value.cpp)
   target_include_directories(test_json_value PRIVATE include)
+  # 算力余量与感知耗时采集汇聚（纯 C++，无 ROS 依赖）
+  ament_add_gtest(test_resource_metrics test/test_resource_metrics.cpp)
+  target_include_directories(test_resource_metrics PRIVATE include)
   # P3 / ADR-0021：固定预算任务 CCO 积分器（手算确定性案例）
   # ADR-0014：任务 FSM 转移条件与 dwell 判据（纯判定类，无 ROS 依赖）
   # 这些判据原先只存在于 911 行的 task_manager 节点类里，零单元测试。

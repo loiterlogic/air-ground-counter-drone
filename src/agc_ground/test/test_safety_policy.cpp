@@ -1031,3 +1031,17 @@ TEST(SafetyPolicy, JsonReportsRawCommandNotZero)
 
 }  // namespace
 }  // namespace agc_ground
+
+#include "agc_ground/lidar_safety_filter.hpp"
+
+TEST(LidarSweep, NarrowObstacleVetoesOnlyIntersectingSweep)
+{
+  const auto hits = [](double x, double y, double v, double w) {
+      return agc_ground::lidarSweptPoint(x, y, v, w, 0.6, 0.8, 0.5037, 0.28545, 0.05, 24);
+    };
+  EXPECT_TRUE(hits(0.95, 0.15, 1.0, 0.0));
+  EXPECT_FALSE(hits(0.95, 0.8, 1.0, 0.0));
+  EXPECT_TRUE(hits(-0.95, 0.15, -1.0, 0.0));
+  EXPECT_FALSE(hits(-0.95, 0.15, 1.0, 0.0));
+  EXPECT_TRUE(hits(0.6, 0.7, 1.0, 1.0));
+}

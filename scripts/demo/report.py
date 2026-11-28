@@ -25,6 +25,95 @@ def workbench_metrics(result):
     )
 
 
+def _fmt_num(value, digits=1, unit=''):
+    if value is None:
+        return '未采集'
+    text = f'{float(value):.{digits}f}'
+    return f'{text} {unit}'.strip()
+
+
+def _fmt_stats(stats, digits=1, unit=''):
+    if not isinstance(stats, dict) or not stats.get('n'):
+        return '未采集'
+    parts = [f'mean {_fmt_num(stats.get("mean"), digits, unit)}']
+    if stats.get('p50') is not None:
+        parts.append(f'p50 {_fmt_num(stats.get("p50"), digits, unit)}')
+    if stats.get('p95') is not None:
+        parts.append(f'p95 {_fmt_num(stats.get("p95"), digits, unit)}')
+    if stats.get('p99') is not None:
+        parts.append(f'p99 {_fmt_num(stats.get("p99"), digits, unit)}')
+    if stats.get('max') is not None:
+        parts.append(f'max {_fmt_num(stats.get("max"), digits, unit)}')
+    return ' / '.join(parts)
+
+
+def _resource_lines(rm):
+    if not isinstance(rm, dict):
+        return []
+    host = rm.get('host') or {}
+    gpu = rm.get('gpu') or {}
+    pgid = rm.get('sim_pgid') or {}
+    perc = rm.get('perception_timing') or {}
+    nadir = perc.get('nadir_projection') or {}
+    map_t = perc.get('map_adapter') or {}
+    lines = ['', '## 算力余量与感知耗时', '', '| 指标 | 值 |', '|---|---|']
+    lines.append('| 采样数 / 周期 | `%s` 拍（`%s` s） |' % (
+        rm.get('samples', 0), rm.get('sample_period_s', '-')))
+    lines.append('| 整机 CPU（%s 逻辑核） | %s |' % (
+        host.get('cpu_cores', '-'), _fmt_stats(host.get('cpu_pct'), 1, '%')))
+    mem_used = host.get('mem_used_mb') or {}
+    mem_total = host.get('mem_total_mb')
+    if mem_used.get('n'):
+        lines.append('| 整机内存 | mean %s / max %s（总计 %s） |' % (
+            _fmt_num(mem_used.get('mean'), 0, 'MiB'),
+            _fmt_num(mem_used.get('max'), 0, 'MiB'),
+            _fmt_num(mem_total, 0, 'MiB')))
+    if gpu.get('available'):
+        g_mem = gpu.get('mem_used_mb') or {}
+        lines.append('| GPU（%s） | 利用率 %s；显存 mean %s / max %s（总计 %s） |' % (
+            gpu.get('name') or gpu.get('source') or 'GPU',
+            _fmt_stats(gpu.get('util_pct'), 1, '%'),
+            _fmt_num(g_mem.get('mean'), 0, 'MiB'),
+            _fmt_num(g_mem.get('max'), 0, 'MiB'),
+            _fmt_num(gpu.get('mem_total_mb'), 0, 'MiB')))
+    else:
+        lines.append('| GPU | 不可用（`%s`） |' % (gpu.get('source') or 'unavailable'))
+    lines.append('| 仿真进程组总 CPU（100%%=1核） | %s（占整机 %s） |' % (
+        _fmt_stats(pgid.get('cpu_pct_1core'), 1, '%'),
+        _fmt_stats(pgid.get('cpu_pct_host'), 1, '%')))
+    lines.append('| 仿真进程组峰值 RSS | %s |' % _fmt_num(pgid.get('rss_mb_max'), 1, 'MiB'))
+    if nadir.get('frames'):
+        lines.append(
+            '| `nadir_projection` 单帧耗时（%d 帧，预算 %s） | %s；超预算 `%d` 帧；p95 余量 %s |' % (
+                int(nadir['frames']),
+                _fmt_num(nadir.get('budget_ms'), 0, 'ms'),
+                _fmt_stats(nadir.get('frame_wall_ms'), 2, 'ms'),
+                int(nadir.get('over_budget_frames') or 0),
+                _fmt_num(nadir.get('headroom_pct_at_p95'), 1, '%')))
+    else:
+        lines.append('| `nadir_projection` 单帧耗时 | 未采集（0 帧） |')
+    if map_t.get('ticks'):
+        lines.append('| `map_adapter` 单拍耗时（%d 拍） | total %s（rebuild %s / publish %s） |' % (
+            int(map_t['ticks']),
+            _fmt_stats(map_t.get('total_ms'), 2, 'ms'),
+            _fmt_stats(map_t.get('rebuild_ms'), 2, 'ms'),
+            _fmt_stats(map_t.get('publish_ms'), 2, 'ms')))
+    nodes = rm.get('nodes') or []
+    if nodes:
+        lines += ['', '### 各节点 CPU 占用（100% = 1 核，按均值降序）', '',
+                  '| 节点 / 进程 | CPU mean | CPU p95 | CPU max | 峰值 RSS | 采样拍数 |',
+                  '|---|---:|---:|---:|---:|---:|']
+        for n in nodes:
+            lines.append('| `%s` | %s | %s | %s | %s | %s |' % (
+                n.get('name', '?'),
+                _fmt_num(n.get('cpu_pct_mean'), 1, '%'),
+                _fmt_num(n.get('cpu_pct_p95'), 1, '%'),
+                _fmt_num(n.get('cpu_pct_max'), 1, '%'),
+                _fmt_num(n.get('rss_mb_max'), 1, 'MiB'),
+                n.get('samples', 0)))
+    return lines
+
+
 def write_report(r, code):
     subset = r.get('task_applicable') is False
     runtime = r.get('runtime') or {}
@@ -59,6 +148,7 @@ def write_report(r, code):
         if vis:
             lines.append('| `visibility_rate` | `%s`（%s/%s tick） |' % (
                 vis.get('visibility_rate'), vis.get('ticks_visible'), vis.get('ticks_total')))
+        lines += _resource_lines(s.get('resource_metrics'))
     if 'workbench_modules' in r or subset:
         lines += ['', '## 本次模块指标', '', '| 指标 | 值 |', '|---|---|']
         for name, value, unit in workbench_metrics(r):

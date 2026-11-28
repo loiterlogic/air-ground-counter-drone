@@ -1,10 +1,10 @@
-// nadir_projection —— 机载正下视语义分割 → 地面 2D 占据观测。
-// 职责：把 `/agc/air/nadir/seg/labels_map`（3 通道 8bit，B 通道 = label id）中。
-// 见 ADR-0035。
+// 正下视深度几何（ADR-0064）。
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <deque>
 #include <limits>
@@ -26,7 +26,10 @@
 #include <cv_bridge/cv_bridge.hpp>
 #include <agc_perception/nadir_geometry.hpp>
 #include <agc_perception/point_uncertainty.hpp>
-#include <agc_perception/self_projection_diagnostics.hpp>
+#include <agc_perception/depth_ground.hpp>
+#include <agc_perception/footprint_geometry.hpp>
+#include <agc_msgs/msg/target_track_array.hpp>
+#include <random>
 
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/quaternion.hpp>
@@ -44,7 +47,6 @@ namespace
 using agc_perception::aggregateObbs;
 using agc_perception::CamIntrinsics;
 using agc_perception::CamPose;
-using agc_perception::kObstacleLabel;
 using agc_perception::Obb;
 using agc_perception::pixelDepthToWorld;
 using agc_perception::TrackState;
@@ -52,7 +54,6 @@ using agc_perception::ShapeWindow;
 using agc_perception::Quat;
 using agc_perception::Vec3;
 
-constexpr int kSelfOcclusionLabel = 11;
 
 // 从 sensor_msgs/CameraInfo 的 k 矩阵直接取 fx/fy/cx/cy。
 // 不经过 PinholeCameraModel：分割图是已渲染、无畸变图像，只需原始针孔内参；
@@ -92,30 +93,23 @@ public:
   NadirProjection()
   : rclcpp::Node("nadir_projection")
   {
-    labels_topic_ = declare_parameter<std::string>(
-      "labels_topic", "/agc/air/nadir/seg/labels_map");
-    depth_topic_ = declare_parameter<std::string>(
-      "depth_topic", "/agc/air/nadir/depth");
-    info_topic_ = declare_parameter<std::string>(
-      "camera_info_topic", "/agc/air/nadir/seg/camera_info");
-    // 标签与深度来自**两个不同传感器**（segmentation 与 rgbd），靠时间戳配对。
-    // ⚠ 更正：**不是**"同一次渲染就自动对齐"——rgbd 只保证它自己的
-    // color 与 depth 对齐；segmentation 是另一个传感器，两者时间戳偏差
-    // p50=32 ms、p95=196 ms、最大 364 ms，只有约 51% 的帧能精确同戳。
-    //
-    // 容差由**几何判据**定，不靠感觉：错位造成的地面位移须 < 半个地图格（0.25 m）。
-    // 地面 GSD = H/f = 14.242/268.6 = 5.30 cm/px；UAV 最大 2.0 m/s（air.yaml max_speed_mps）
-    //   ⇒ dt ≤ 0.25/2.0 = 0.125 s
-    // 取 0.10 s：配对覆盖率 100%（p95=196 ms 的尾部也被覆盖），
-    // 最坏错位 0.20 m = 3.8 px，仍在半格内。
-    depth_tol_s_ = declare_parameter<double>("depth_pair_tolerance_s", 0.10);
-    // odom 查询容差：按**标签时间戳**取相机位姿，超出此时间差即丢帧。
-    // 取 0.15 s 与深度配对同量级 —— 位姿错位与深度错位是同一类误差。
+    depth_topic_ = declare_parameter<std::string>("depth_topic", "/agc/air/nadir/depth");
+    info_topic_ = declare_parameter<std::string>("camera_info_topic", "/agc/air/nadir/camera_info");
     odom_tol_s_ = declare_parameter<double>("odom_pair_tolerance_s", 0.15);
-    // odom 环形缓冲长度（条）：30 Hz × 2 s = 60；留一倍余量给突发抖动。
     odom_buffer_n_ = declare_parameter<int>("odom_buffer_n", 120);
-    // 深度环形缓冲长度（帧）：用于"按标签时间戳选最近的深度"，而不是"用最新一张"。
-    depth_buffer_n_ = declare_parameter<int>("depth_buffer_n", 8);
+    h_min_ = declare_parameter<double>("h_min_m", 0.15);
+    noise_base_ = declare_parameter<double>("depth_noise_base_m", 0.01);
+    noise_ratio_ = declare_parameter<double>("depth_noise_ratio", 0.005);
+    noise_seed_ = declare_parameter<int>("depth_noise_seed", 0);
+    target_occlusion_floor_m_ = declare_parameter<double>("target_occlusion_floor_m", 0.0);
+    car_box_ = declare_parameter<std::vector<double>>("car_body_box", {0.5037, 0.28545, -0.034, 0.48});
+    if (!(h_min_ > 0.0 && h_min_ < 0.30 && noise_base_ >= 0.0 && noise_base_ <= 0.1 &&
+      noise_ratio_ >= 0.0 && noise_ratio_ <= 0.02 && car_box_.size() == 4 &&
+      std::all_of(car_box_.begin(), car_box_.end(), [](double v) {return std::isfinite(v);}) &&
+      car_box_[0] > 0.0 && car_box_[1] > 0.0 && car_box_[2] < car_box_[3]))
+    {
+      throw std::invalid_argument("invalid depth geometry parameters");
+    }
     // 四元数范数容差：偏离单位四元数超过此值即判 odom 非法、丢帧。
     quat_norm_tol_ = declare_parameter<double>("quat_norm_tolerance", 0.01);
     // 深度空间一致性门限（m）：0 = 关闭。与相邻像素轴向深度差超过它即判边缘。
@@ -132,11 +126,10 @@ public:
     // 等框层删掉之后，OBB 话题再一并退役（届时本话题成为唯一障碍输出）。
     footprint_topic_ = declare_parameter<std::string>(
       "footprint_topic", "/agc/obstacle_footprints");
+    timing_topic_ = declare_parameter<std::string>(
+      "timing_topic", "/agc/perception/nadir_timing");
+    frame_budget_ms_ = declare_parameter<double>("frame_budget_ms", 100.0);
     world_frame_ = declare_parameter<std::string>("world_frame", "world");
-    label_id_ = declare_parameter<int>("obstacle_label", kObstacleLabel);
-    if (label_id_ == kSelfOcclusionLabel) {
-      throw std::invalid_argument("obstacle_label conflicts with the reserved self-occlusion label");
-    }
     // 连通域最小尺寸（用户裁定 ：像素 → **物理量**）。
     // **判据**：横截面小于 `min_obstacle_side_m` 的碎片不进地图。
     // 为什么改成物理量：固定像素数会让判据**随飞行高度漂移** —— 飞低了 GSD 变小，
@@ -170,24 +163,19 @@ public:
     // 这是**新增**的第 10 个消息，不改动契约里 9 个既有消息的字段与顺序。
     footprint_pub_ = create_publisher<agc_msgs::msg::ObstacleFootprintArray>(
       footprint_topic_, rclcpp::QoS(1).transient_local().reliable());
-    self_diagnostics_pub_ = create_publisher<std_msgs::msg::String>(
-      "/agc/air/nadir/self_projection_diagnostics", rclcpp::SensorDataQoS());
+    timing_pub_ = create_publisher<std_msgs::msg::String>(
+      timing_topic_, rclcpp::SensorDataQoS());
 
-    sub_labels_ = create_subscription<sensor_msgs::msg::Image>(
-      labels_topic_, rclcpp::SensorDataQoS(),
-      [this](const sensor_msgs::msg::Image::SharedPtr m) {onLabels(m);});
-    // 深度图（rgbd 的 depth_image）：R_FLOAT32，值 = 沿光轴的**轴向深度**（米）。
-    // ** 修正**：改成**环形缓冲**而不是"只存最新一张"。
-    // 只存最新一张时，标签帧落后深度半帧（10 Hz 下 50 ms）就配错帧；
-    // 现在按标签时间戳选最近的一张，配对误差从"最多一整帧"降到"两帧中较近者"。
     sub_depth_ = create_subscription<sensor_msgs::msg::Image>(
       depth_topic_, rclcpp::SensorDataQoS(),
-      [this](const sensor_msgs::msg::Image::SharedPtr m) {
-        std::lock_guard<std::mutex> lk(mu_);
-        depth_buf_.push_back(m);   // 存 SharedPtr：cv_bridge::toCvShare 要求共享指针（零拷贝）
-        while (depth_buf_.size() > static_cast<size_t>(std::max(1, depth_buffer_n_))) {
-          depth_buf_.pop_front();
-        }
+      [this](const sensor_msgs::msg::Image::SharedPtr m) {onDepth(m);});
+    sub_ground_ = create_subscription<nav_msgs::msg::Odometry>(
+      "/agc/ground/odom", 20, [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+        appendPose(*m, ground_buf_);
+      });
+    sub_targets_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
+      "/agc/targets", 10, [this](agc_msgs::msg::TargetTrackArray::ConstSharedPtr m) {
+        targets_ = std::move(m);
       });
     // camera_info 由 ros_gz_bridge 以 SENSOR_DATA（best-effort）发布；订阅必须同为
     // best-effort，否则 RELIABILITY_QOS_POLICY 不兼容、一条都收不到（实链取证）。
@@ -195,7 +183,6 @@ public:
     sub_info_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       info_topic_, rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::CameraInfo::SharedPtr m) {
-        std::lock_guard<std::mutex> lk(mu_);
         CamIntrinsics k;
         if (!intrinsicsFrom(*m, k)) {
           RCLCPP_WARN_THROTTLE(
@@ -211,312 +198,131 @@ public:
         info_h_ = static_cast<int>(m->height);
         have_intrinsics_ = true;
       });
-    // 机体位姿：**按时间戳存环形缓冲**，而不是"只存最新一条"。
-    // 图像 10 Hz、odom 30 Hz，拿"最新 odom"服务一张落后 100–200 ms 的标签帧
-    // 会产生 0.2–0.4 m 的系统性偏移 —— 接近一个地图格。
     sub_odom_ = create_subscription<nav_msgs::msg::Odometry>(
-      odom_topic_, rclcpp::QoS(10),
-      [this](const nav_msgs::msg::Odometry::SharedPtr m) {
-        std::lock_guard<std::mutex> lk(mu_);
-        agc_perception::PoseSample s;
-        s.stamp_s = stampSeconds(m->header.stamp);
-        s.pose = poseFrom(*m);
-        // 非法姿态**不进缓冲**（NaN 会污染插值，比丢一帧危险得多）。
-        if (!agc_perception::quatFinite(s.pose.body_q)) {return;}
-        if (!std::isfinite(s.pose.body_pos.x) || !std::isfinite(s.pose.body_pos.y) ||
-          !std::isfinite(s.pose.body_pos.z))
-        {
-          return;
-        }
-        odom_buf_.push_back(s);
-        while (odom_buf_.size() > static_cast<size_t>(std::max(2, odom_buffer_n_))) {
-          odom_buf_.pop_front();
-        }
+      odom_topic_, 10, [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+        appendPose(*m, odom_buf_);
       });
-
-    RCLCPP_INFO(
-      get_logger(),
-      "nadir_projection 就绪：labels=%s depth=%s info=%s odom=%s out=%s label=%d "
-      "assoc_gate=%.2fm depth_tol=%.3fs",
-      labels_topic_.c_str(), depth_topic_.c_str(), info_topic_.c_str(),
-      odom_topic_.c_str(), out_topic_.c_str(), label_id_, gate_m_, depth_tol_s_);
   }
 
 private:
-  void onLabels(const sensor_msgs::msg::Image::SharedPtr msg)
+  void appendPose(const nav_msgs::msg::Odometry & msg,
+    std::deque<agc_perception::PoseSample> & buffer)
   {
-    // ---- 严格时间同步（用户裁定 P0）----
-    // 标签、深度、odom 是三个独立流。此前只存"最新一条深度"和"最新一条 odom"，
-    // 收到标签帧就直接拿缓存 —— 三者可能来自三个不同时刻，最终点不对应任何真实时刻。
-    // 现在：深度按**标签时间戳**从环形缓冲里选最近一帧；位姿按**同一时间戳**插值。
-    const double t_label = stampSeconds(msg->header.stamp);
-    const bool collect_self = self_diagnostics_pub_->get_subscription_count() != 0 ||
-      self_diagnostics_pub_->get_intra_process_subscription_count() != 0;
-    const auto stamp_ns = [](const builtin_interfaces::msg::Time & stamp) {
-        return static_cast<int64_t>(stamp.sec) * 1000000000 + stamp.nanosec;
-      };
-    agc_perception::SelfProjectionDiagnostics diagnostics{
-      stamp_ns(msg->header.stamp), std::nullopt, msg->width, msg->height, {}};
-    const auto publish_diagnostics = [&](const std::string & frame_rejection) {
-        if (!collect_self) {return;}
-        std_msgs::msg::String output;
-        output.data = diagnostics.json(frame_rejection);
-        self_diagnostics_pub_->publish(output);
-      };
+    if (msg.header.frame_id != world_frame_ || msg.header.stamp.sec < 0 ||
+      msg.header.stamp.nanosec >= 1000000000u) {return;}
+    auto pose = poseFrom(msg);
+    const auto & p = pose.body_pos;
+    if (!agc_perception::quatUnit(pose.body_q, quat_norm_tol_) ||
+      !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {return;}
+    pose.body_q = agc_perception::normalizeQuat(pose.body_q);
+    const double stamp = stampSeconds(msg.header.stamp);
+    if (!buffer.empty() && buffer.back().stamp_s > stamp) {buffer.clear();}
+    buffer.push_back({stamp, pose});
+    if (buffer.size() > static_cast<size_t>(std::max(2, odom_buffer_n_))) {buffer.pop_front();}
+  }
 
-    CamIntrinsics k;
-    int info_w = 0, info_h = 0;
-    sensor_msgs::msg::Image::ConstSharedPtr depth_msg;
-    std::vector<agc_perception::PoseSample> odom_samples;
-    bool have_intrinsics = false;
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      k = intrinsics_;
-      info_w = info_w_;
-      info_h = info_h_;
-      have_intrinsics = have_intrinsics_;
-      // 选**时间上最近**的深度帧（不是最新一帧）
-      double best_dt = std::numeric_limits<double>::infinity();
-      for (const auto & d : depth_buf_) {
-        const double dt = std::fabs(stampSeconds(d->header.stamp) - t_label);
-        if (dt < best_dt) {
-          best_dt = dt;
-          depth_msg = d;
+  void onDepth(const sensor_msgs::msg::Image::SharedPtr msg)
+  {
+    const auto frame_t0 = std::chrono::steady_clock::now();
+    if (!have_intrinsics_ || msg->header.stamp.sec < 0 || msg->header.stamp.nanosec >= 1000000000u ||
+      msg->width == 0 || msg->height == 0 || msg->width > 4096 || msg->height > 4096 ||
+      msg->width != static_cast<uint32_t>(info_w_) || msg->height != static_cast<uint32_t>(info_h_) ||
+      msg->encoding != sensor_msgs::image_encodings::TYPE_32FC1 ||
+      msg->step < msg->width * sizeof(float) ||
+      static_cast<uint64_t>(msg->step) * msg->height != msg->data.size()) {return;}
+    const auto k = intrinsics_;
+    const double stamp = stampSeconds(msg->header.stamp);
+    CamPose pose, car;
+    if (!agc_perception::poseAtTime({odom_buf_.begin(), odom_buf_.end()}, stamp,
+      odom_tol_s_, pose, &last_odom_dt_s_)) {return;}
+    const auto axis = agc_perception::rotateByQuat(pose.body_q, {0.0, 0.0, -1.0});
+    if (axis.z > -0.90) {return;}
+    const bool have_car = agc_perception::poseAtTime({ground_buf_.begin(), ground_buf_.end()},
+      stamp, odom_tol_s_, car);
+    const Quat to_car{-car.body_q.x, -car.body_q.y, -car.body_q.z, car.body_q.w};
+    std::optional<Vec3> target;
+    double target_radius = 0.35;
+    if (targets_) {
+      for (const auto & track : targets_->tracks) {
+        const double age = stamp - stampSeconds(track.header.stamp);
+        const auto & p = track.pose.pose.position;
+        if (track.header.frame_id != world_frame_ || !(age >= 0.0 && age < 0.5) ||
+          !(track.confidence >= 0.5) || !std::isfinite(p.x) || !std::isfinite(p.y) ||
+          !std::isfinite(p.z)) {continue;}
+        constexpr std::array<size_t, 3> diagonal{0, 7, 14};
+        double variance = 0.0;
+        bool finite_cov = true;
+        for (size_t i : diagonal) {
+          const double v = track.pose.covariance[i];
+          if (!std::isfinite(v) || v < 0.0) {finite_cov = false; break;}
+          variance += v;
         }
-      }
-      odom_samples.assign(odom_buf_.begin(), odom_buf_.end());
-    }
-    if (collect_self && depth_msg) {
-      diagnostics.depth_stamp_ns = stamp_ns(depth_msg->header.stamp);
-    }
-    if (!have_intrinsics) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "缺少有效 camera_info，跳过本帧（不发布空观测掩盖失效）");
-      publish_diagnostics("missing_camera_info");
-      return;
-    }
-    // **没有深度就不发观测**：退回"投到地面平面"会让高层建筑的侧墙
-    // 糊成影子（ IoU 0.363、面积膨胀 2.17×），那是**错误的地图**，
-    // 比"暂时没有地图"更危险——规划会以为障碍真的伸出去那么远。
-    // 故这里如实失败：跳过本帧 + 告警，让 map_adapter 的 source_max_age 判失效。
-    if (!depth_msg) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "缺少深度图 %s，跳过本帧（无深度时不做地面平面投影——那会把侧墙糊成影子）",
-        depth_topic_.c_str());
-      publish_diagnostics("missing_depth");
-      return;
-    }
-    // 标签与深度来自两个传感器，必须时间对齐才能逐像素查深度。
-    const double dt = std::fabs(t_label - stampSeconds(depth_msg->header.stamp));
-    if (dt > depth_tol_s_) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "标签与深度时间差 %.3fs > 容差 %.3fs，跳过本帧（错位会把墙深套到别的像素上）",
-        dt, depth_tol_s_);
-      publish_diagnostics("depth_outside_pair_tolerance");
-      return;
-    }
-    // 位姿按**标签时间戳**查询/插值；超时即丢帧（不拿最近的位姿凑）。
-    CamPose pose;
-    double odom_dt = 0.0;
-    if (!agc_perception::poseAtTime(odom_samples, t_label, odom_tol_s_, pose, &odom_dt)) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "标签时刻 %.3f 无可用 odom（容差 %.3fs），跳过本帧", t_label, odom_tol_s_);
-      publish_diagnostics("missing_camera_pose");
-      return;
-    }
-    // 姿态合法性：范数偏离单位四元数即丢帧（投影公式默认单位四元数）。
-    if (!agc_perception::quatUnit(pose.body_q, quat_norm_tol_)) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "odom 姿态非法（|q|=%.4f，容差 %.3f），跳过本帧",
-        agc_perception::quatNorm(pose.body_q), quat_norm_tol_);
-      publish_diagnostics("invalid_camera_orientation");
-      return;
-    }
-    last_depth_dt_s_ = dt;
-    last_odom_dt_s_ = odom_dt;
-
-    // ---- 标签↔深度时间错位的**空间补偿**（ADR-0035）----
-    //
-    // 标签像素来自「标签时刻」，而它的深度值来自**另一帧**（最近深度帧，可能早/晚
-    // ≤`depth_pair_tolerance_s`）。直接反投影等于假设"两帧之间相机没动" —— 2 m/s
-    // 时那是 0.30 m 的系统性错位，而 dense_map 的障碍只有 0.6–1.2 m 宽、栅格 0.5 m。
-    //
-    // 补偿方式：查出**深度时刻**的机体位置，把点从"深度时刻的相机系"平移到
-    // "标签时刻的世界系"。两帧只差一个平移（同一台相机、≤0.15 s，姿态变化对
-    // 地面点的贡献远小于平移，且姿态已按标签时刻 slerp 插值）。
-    //
-    // 深度时刻查不到 odom 时**不补偿**（旧行为）并计数 —— 不拿猜的位置去平移，
-    // 那会把一个已知的小错位换成未知的大错位。
-    agc_perception::Vec3 depth_body_shift;
-    {
-      const double t_depth = stampSeconds(depth_msg->header.stamp);
-      CamPose pose_at_depth;
-      double depth_odom_dt = 0.0;
-      if (std::fabs(t_depth - t_label) <= 1e-6) {
-        // 标签与深度**同戳**（gz 同一次渲染）：不存在错位，无需补偿。
-        // 这是的常见情形（`dt_depth=0.000s`），**不能**算作"缺位姿" ——
-        // 否则诊断会把"不需要补"和"补不了"混成一个数，掩盖真实缺口。
-        last_depth_shift_m_ = 0.0;
-        ++depth_shift_not_needed_frames_;
-      } else if (agc_perception::poseAtTime(
-          odom_samples, t_depth, odom_tol_s_, pose_at_depth, &depth_odom_dt))
-      {
-        depth_body_shift.x = pose_at_depth.body_pos.x - pose.body_pos.x;
-        depth_body_shift.y = pose_at_depth.body_pos.y - pose.body_pos.y;
-        depth_body_shift.z = pose_at_depth.body_pos.z - pose.body_pos.z;
-        last_depth_shift_m_ = std::hypot(depth_body_shift.x, depth_body_shift.y);
-        ++depth_shifted_frames_;
-      } else {
-        // 有时间差但查不到位姿 ⇒ 确实补不了，计数（诊断要能区分这两种情况）
-        last_depth_shift_m_ = 0.0;
-        ++depth_shift_missing_frames_;
+        if (!finite_cov || !std::isfinite(variance)) {continue;}
+        target = Vec3{p.x, p.y, p.z};
+        target_radius += 3.0 * std::sqrt(variance) + 1.5 * age;
+        break;
       }
     }
-
-    cv_bridge::CvImageConstPtr cv_ptr;
-    try {
-      cv_ptr = cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::BGR8);
-    } catch (const cv_bridge::Exception & e) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000, "labels_map cv_bridge 失败：%s", e.what());
-      publish_diagnostics("invalid_label_encoding");
-      return;
-    }
-    const cv::Mat & img = cv_ptr->image;
-    if (img.channels() < 3) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "labels_map 需为 3 通道（B=label id），实际 %d 通道", img.channels());
-      publish_diagnostics("invalid_label_channels");
-      return;
-    }
-    // 深度图：gz rgbd 发布 R_FLOAT32（桥后 32FC1），值是**轴向深度**（米）。
-    cv_bridge::CvImageConstPtr depth_ptr;
-    try {
-      depth_ptr = cv_bridge::toCvShare(depth_msg, sensor_msgs::image_encodings::TYPE_32FC1);
-    } catch (const cv_bridge::Exception & e) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "depth cv_bridge 失败（期望 32FC1）：%s", e.what());
-      publish_diagnostics("invalid_depth_encoding");
-      return;
-    }
-    const cv::Mat & depth = depth_ptr->image;
-    if (depth.size() != img.size()) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "深度图尺寸 %dx%d 与标签图 %dx%d 不一致，跳过本帧",
-        depth.cols, depth.rows, img.cols, img.rows);
-      publish_diagnostics("image_size_mismatch");
-      return;
-    }
-
-    // **内参必须与图像同分辨率**：只比深度/标签尺寸还不够 ——
-    // 若 camera_info 是另一档分辨率（gz 换档、桥缓存旧值），fx 与像素坐标就不配套，
-    // 点会**系统性**偏移（不是随机噪声）。宁可丢帧，也不要发布系统性错误的地图。
-    if (info_w > 0 && info_h > 0 && (info_w != img.cols || info_h != img.rows)) {
-      RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "camera_info 尺寸 %dx%d 与图像 %dx%d 不一致，跳过本帧"
-        "（内参与像素不配套会让点系统性偏移）",
-        info_w, info_h, img.cols, img.rows);
-      publish_diagnostics("camera_info_size_mismatch");
-      return;
-    }
-
-    cv::Mat mask(img.size(), CV_8UC1, cv::Scalar(0));
-    cv::Mat xs(img.size(), CV_32FC1, cv::Scalar(NAN));
-    cv::Mat ys(img.size(), CV_32FC1, cv::Scalar(NAN));
-    cv::Mat zs(img.size(), CV_32FC1, cv::Scalar(NAN));
-    std::vector<geometry_msgs::msg::Point> self_occlusion_points;
-    using SelfStage = agc_perception::SelfProjectionStage;
-    const auto record_self = [&](int u, int v, SelfStage stage, const Vec3 * world = nullptr) {
-        if (!collect_self) {return;}
-        agc_perception::SelfProjectionPixel pixel{u, v, stage, std::nullopt};
-        if (world) {pixel.world = std::array{world->x, world->y, world->z};}
-        diagnostics.pixels.push_back(pixel);
-      };
-    // 自车可能在两次曝光之间移动，机载相机平移补偿不能修复其标签归属。
-    const bool synchronized_self_frame = depth_msg->header.stamp == msg->header.stamp;
-    // 深度空间一致性：与右/下邻像素的**轴向深度**跳变超过门限即判边缘，
-    // 该像素不进点池。深度边缘是"墙深被套到地面像素"的主要来源，其投影点会外扩很远。
-    const double depth_edge_m = depth_edge_m_;
-    const int step = 1;  // 全分辨率；1152² 在 Jazzy 实机足够
+    cv_bridge::CvImageConstPtr input;
+    try {input = cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::TYPE_32FC1);}
+    catch (const cv_bridge::Exception &) {return;}
+    const auto & raw = input->image;
+    cv::Mat depth = raw.clone();
+    cv::Mat mask(raw.size(), CV_8UC1, cv::Scalar(0));
+    cv::Mat xs(raw.size(), CV_32FC1, cv::Scalar(NAN));
+    cv::Mat ys(raw.size(), CV_32FC1, cv::Scalar(NAN));
+    cv::Mat zs(raw.size(), CV_32FC1, cv::Scalar(NAN));
+    agc_perception::DepthGroundHistogram histogram;
+    std::seed_seq seed{static_cast<uint32_t>(noise_seed_), static_cast<uint32_t>(msg->header.stamp.sec),
+      msg->header.stamp.nanosec};
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> noise;
     long edge_rejected = 0;
-    for (int v = 0; v < img.rows; v += step) {
-      for (int u = 0; u < img.cols; u += step) {
-        const cv::Vec3b & px = img.at<cv::Vec3b>(v, u);
-        const int label = px[0];
-        const bool is_self_occlusion = label == kSelfOcclusionLabel && synchronized_self_frame;
-        if (label == kSelfOcclusionLabel && !synchronized_self_frame) {
-          record_self(u, v, SelfStage::kDepthStampMismatch);
-        }
-        if (label != label_id_ && !is_self_occlusion) {continue;}
-        // **主路径**：查该像素的深度 → 反投影出真实 3D 点。
-        const float d = depth.at<float>(v, u);
-        if (!std::isfinite(d) || d <= 0.0f) {
-          if (is_self_occlusion) {record_self(u, v, SelfStage::kInvalidDepth);}
-          continue;
-        }
-        if (depth_edge_m > 0.0) {
-          bool on_edge = false;
-          const float dr = (u + 1 < img.cols) ? depth.at<float>(v, u + 1) : d;
-          const float dd = (v + 1 < img.rows) ? depth.at<float>(v + 1, u) : d;
-          if (std::isfinite(dr) && dr > 0.0f && std::fabs(dr - d) > depth_edge_m) {
-            on_edge = true;
-          }
-          if (std::isfinite(dd) && dd > 0.0f && std::fabs(dd - d) > depth_edge_m) {
-            on_edge = true;
-          }
-          if (on_edge) {
-            ++edge_rejected;
-            if (is_self_occlusion && collect_self) {
-              // 深度边缘试投坐标仅用于离线定位。
-              Vec3 rejected;
-              if (pixelDepthToWorld(k, u, v, static_cast<double>(d), pose, rejected)) {
-                rejected = agc_perception::shiftPointByBodyMotion(rejected, depth_body_shift);
-                record_self(u, v, SelfStage::kDepthEdge, &rejected);
-              } else {
-                record_self(u, v, SelfStage::kDepthEdge);
-              }
-            }
-            continue;
-          }
-        }
+    for (int v = 0; v < raw.rows; ++v) {
+      for (int u = 0; u < raw.cols; ++u) {
+        const double d = raw.at<float>(v, u);
+        if (!(d >= 0.10 && d <= 100.0)) {continue;}
+        const double dr = raw.at<float>(v, std::min(u + 1, raw.cols - 1));
+        const double dd = raw.at<float>(std::min(v + 1, raw.rows - 1), u);
+        if (depth_edge_m_ > 0.0 && (std::abs(d - dr) > depth_edge_m_ ||
+          std::abs(d - dd) > depth_edge_m_)) {++edge_rejected; continue;}
+        const double sigma = noise_base_ + noise_ratio_ * d;
+        const double sample = d + (sigma > 0.0 ? sigma * noise(rng) : 0.0);
         Vec3 p;
-        if (!pixelDepthToWorld(k, u, v, static_cast<double>(d), pose, p)) {
-          if (is_self_occlusion) {record_self(u, v, SelfStage::kInvalidProjection);}
-          continue;
-        }
-        // **时间错位补偿**（ADR-0035）：把点从"深度时刻的相机系"平移到标签时刻。
-        p = agc_perception::shiftPointByBodyMotion(p, depth_body_shift);
-        // 只保留地面以上的点：地面本身不是障碍（分割已排除，但深度噪点可能落到 z<0）。
-        if (p.z < -0.5) {
-          if (is_self_occlusion) {record_self(u, v, SelfStage::kBelowHeight, &p);}
-          continue;
-        }
-        if (is_self_occlusion) {
-          if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
-            geometry_msgs::msg::Point point;
-            point.x = p.x;
-            point.y = p.y;
-            point.z = p.z;
-            self_occlusion_points.push_back(point);
-            record_self(u, v, SelfStage::kPublished, &p);
-          } else {
-            record_self(u, v, SelfStage::kInvalidProjection);
-          }
-          continue;
-        }
-        mask.at<uint8_t>(v, u) = 255;
+        if (!pixelDepthToWorld(k, u, v, sample, pose, p)) {continue;}
+        depth.at<float>(v, u) = static_cast<float>(sample);
         xs.at<float>(v, u) = static_cast<float>(p.x);
         ys.at<float>(v, u) = static_cast<float>(p.y);
         zs.at<float>(v, u) = static_cast<float>(p.z);
+        histogram.add(v, u, raw.rows, raw.cols, p.z);
+      }
+    }
+    const auto ground = histogram.estimate();
+    if (!ground) {return;}
+    std::vector<geometry_msgs::msg::Point> free_points, occluded_points;
+    for (int v = 0; v < raw.rows; ++v) {
+      for (int u = 0; u < raw.cols; ++u) {
+        const Vec3 p{xs.at<float>(v, u), ys.at<float>(v, u), zs.at<float>(v, u)};
+        if (!std::isfinite(p.z)) {continue;}
+        const Vec3 local = agc_perception::rotateByQuat(to_car,
+          {p.x - car.body_pos.x, p.y - car.body_pos.y, p.z - car.body_pos.z});
+        const bool self = have_car && std::abs(local.x) <= car_box_[0] &&
+          std::abs(local.y) <= car_box_[1] && local.z >= car_box_[2] && local.z <= car_box_[3];
+        const bool moving_target = target && std::hypot(p.x - target->x, p.y - target->y,
+          p.z - target->z) <= target_radius;
+        const bool stale_target_candidate = !target && target_occlusion_floor_m_ > 0.0 &&
+          p.z - *ground >= target_occlusion_floor_m_ && depth.at<float>(v, u) < 6.0f;
+        if (self || moving_target || stale_target_candidate) {
+          geometry_msgs::msg::Point point;
+          point.x = p.x; point.y = p.y; point.z = p.z;
+          occluded_points.push_back(point);
+        } else if (p.z - *ground > h_min_) {
+          mask.at<uint8_t>(v, u) = 255;
+        } else if (u % 2 == 0 && v % 2 == 0 && std::abs(p.z - *ground) <= h_min_ * 0.5) {
+          geometry_msgs::msg::Point point;
+          point.x = p.x; point.y = p.y; point.z = p.z;
+          free_points.push_back(point);
+        }
       }
     }
     depth_edge_rejected_ = edge_rejected;
@@ -525,7 +331,7 @@ private:
     // GSD = H/f，H = 相机相对地面的高度（机体 z + 相机安装高），f 来自 camera_info。
     // 高度无效（odom 未就绪）时退回"1 像素"——即不额外过滤，让下游按 OBB 尺寸兜底；
     // **不**退回一个猜的高度（那会让门限静默变成另一个物理含义）。
-    const double cam_h = pose.body_pos.z + agc_perception::kCamMountZ;
+    const double cam_h = agc_perception::cameraWorldOrigin(pose).z - *ground;
     const double gsd = agc_perception::gsdFromHeightAndFocal(cam_h, k.fx);
     min_area_px_ = (gsd > 0.0)
       ? agc_perception::minAreaPxForPhysicalSize(min_obstacle_side_m_, gsd)
@@ -550,14 +356,7 @@ private:
     auto obbs = agc_perception::aggregateObbs(comp_points, min_area_px_, &obb_labels);
 
     // **足迹点发布移到跨帧关联之后**（ADR-0035）：点要带实例 id，而 id 由下面的
-    // `associateNearest` 分配。改造前这里先发点、后关联，于是点永远拿不到实例归属 ——
-    // 这正是"几何层不是第一等公民"的具体表现。
-
-    // ---- 每帧诊断：把「真实连通域数 / 实际帧率」变成可观测数字 ----
-    // 性能临界点是 C ≈ 30（1152²），而 C 由场景决定、不由代码决定。没有这条日志时
-    // 只能靠 launch.log 里 map 重建行的疏密去反推，而那个数字是**内容变化率**、
-    // 不是帧率（内容收敛后自然掉下来），我据此做过错误推断。这里如实上报。
-    reportFrameStats(comp_points, obbs);
+    // `associateNearest` 分配。帧统计与单帧耗时放在发布完成后上报。
 
     // ---- 跨帧 id 关联 + 尺寸平滑（修「地图一直跳变」）----
     // 旧做法 id = 质心量化格，质心一抖 id 就翻格 → 下游同一障碍反复画/擦。
@@ -678,7 +477,7 @@ private:
       // 写 z 不改变现有地图行为；它是给将来 3D 消费者（低空避让 / 垂直门控）留的接口。
       t.size.z = st.sz;
       t.confidence = 1.0f;
-      t.source = "nadir_segmentation";
+      t.source = "nadir_depth";
       arr.tracks.push_back(t);
     }
 
@@ -714,13 +513,15 @@ private:
     // 与 OBB 并行发：OBB 供 viz 与跨帧关联用。
     // 只发**属于有效连通域**的点：孤立噪点（不达物理门限）不得进地图，
     // 否则"最小可测尺寸"的判据在点层就被绕过了。
-    publishFootprints(
-      msg->header.stamp, comp_points, label_to_id, pose, k,
-      stampSeconds(depth_msg->header.stamp) - t_label, std::move(self_occlusion_points));
-    publish_diagnostics("");
+    publishFootprints(msg->header.stamp, comp_points, label_to_id, pose, k,
+      free_points, occluded_points);
 
-    RCLCPP_DEBUG(
-      get_logger(), "labels_map → %zu 个 OBB（label=%d）", arr.tracks.size(), label_id_);
+    const double frame_wall_ms =
+      std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - frame_t0).count();
+    publishFrameTiming(frame_wall_ms, comp_points, obbs);
+    reportFrameStats(comp_points, obbs, frame_wall_ms);
+
   }
 
   // 发布足迹点（用户裁定）。
@@ -742,7 +543,8 @@ private:
     const std::unordered_map<int, std::string> & label_to_id,
     const agc_perception::CamPose & pose,
     const agc_perception::CamIntrinsics & intr,
-    double depth_time_offset_s, std::vector<geometry_msgs::msg::Point> self_occlusion_points)
+    const std::vector<geometry_msgs::msg::Point> & free_points,
+    const std::vector<geometry_msgs::msg::Point> & occluded_points)
   {
     // 空数组 = 本拍无新观测（契约语义），不是"障碍消失"。
     agc_msgs::msg::ObstacleFootprintArray out;
@@ -750,8 +552,7 @@ private:
     out.header.frame_id = world_frame_;
     out.obstacle_id = "nadir_frame";
     out.confidence = 1.0f;
-    out.source = "nadir_segmentation";
-    out.self_occlusion_points = std::move(self_occlusion_points);
+    out.source = "nadir_depth";
     // 预分配：点池点数已知，直接按它 reserve（不再按画幅面积猜）。
     out.points.reserve(comp_points.points.size());
     // ** 修复（ bug）**：只发**通过屋顶带门限**的点。
@@ -782,7 +583,6 @@ private:
     const agc_perception::PointUncertaintyParams up;
     double max_sigma = 0.0;
     // 批次级元数据（ADR-0035）：一次曝光共享，故不逐点存。
-    out.depth_time_offset_s = static_cast<float>(depth_time_offset_s);
     const agc_perception::Vec3 cam_world = agc_perception::cameraWorldOrigin(pose);
     out.observer_origin.x = cam_world.x;
     out.observer_origin.y = cam_world.y;
@@ -839,23 +639,61 @@ private:
         max_sigma = std::max(max_sigma, cov.sigmaMajor());
       }
     }
+    const auto append = [&](const auto & points, uint8_t cls) {
+      for (const auto & p : points) {
+        out.points.push_back(p);
+        out.point_class.push_back(cls);
+        out.point_instance_id.emplace_back();
+        if (have_uncertainty) {
+          out.point_cov_xx.push_back(0.0f); out.point_cov_xy.push_back(0.0f);
+          out.point_cov_yy.push_back(0.0f); out.point_view_cos.push_back(0.0f);
+        }
+      }
+    };
+    append(occluded_points, agc_perception::kPointOccluded);
+    append(free_points, agc_perception::kPointGround);
     footprint_pub_->publish(out);
     footprint_points_ = static_cast<long>(out.points.size());
     footprint_with_id_ = with_id;
     footprint_max_sigma_ = max_sigma;
   }
 
-  // 每帧诊断：把「真实连通域数 / 实际帧率 / 单帧耗时」变成可观测数字。
-  //
-  // **为什么必须有**：1152² 的聚合成本与连通域个数 C 成正比（改造前 O(C·N²)），
-  // 而 C 由场景决定。没有这条日志时，只能拿 launch.log 里 map 重建行的疏密去反推，
-  // 而那个数是**地图内容变化率**、不是帧率（内容收敛后自然掉下来）—— 我据此做过错误推断。
-  // 现在直接上报值，C 一旦接近临界点会立刻在日志里看到，不必再猜。
-  void reportFrameStats(
+  void publishFrameTiming(
+    double frame_wall_ms,
     const agc_perception::ComponentPoints & comp_points,
     const std::vector<Obb> & obbs)
   {
+    if (!timing_pub_ ||
+      (timing_pub_->get_subscription_count() == 0 &&
+      timing_pub_->get_intra_process_subscription_count() == 0))
+    {
+      return;
+    }
+    char buf[320];
+    const double safe_ms = std::isfinite(frame_wall_ms) ? frame_wall_ms : 0.0;
+    const double safe_budget = std::isfinite(frame_budget_ms_) && frame_budget_ms_ > 0.0
+      ? frame_budget_ms_ : 100.0;
+    std::snprintf(
+      buf, sizeof(buf),
+      "{\"frame_wall_ms\":%.3f,\"budget_ms\":%.3f,\"components\":%d,\"obbs\":%zu,"
+      "\"raw_pixels\":%ld,\"footprint_points\":%ld,\"min_area_px\":%d}",
+      safe_ms, safe_budget, std::max(0, comp_points.labels_n - 1), obbs.size(),
+      comp_points.raw_pixels, footprint_points_, min_area_px_);
+    std_msgs::msg::String msg;
+    msg.data = buf;
+    timing_pub_->publish(msg);
+  }
+
+  // 每帧诊断：把「真实连通域数 / 实际帧率 / 单帧耗时」变成可观测数字。
+  void reportFrameStats(
+    const agc_perception::ComponentPoints & comp_points,
+    const std::vector<Obb> & obbs,
+    double frame_wall_ms)
+  {
     ++frame_count_;
+    if (std::isfinite(frame_wall_ms)) {
+      frame_wall_ms_window_.push_back(frame_wall_ms);
+    }
     const rclcpp::Time now_t = now();
     if (last_frame_t_.nanoseconds() == 0) {
       last_frame_t_ = now_t;
@@ -864,62 +702,72 @@ private:
     const double dt = (now_t - last_frame_t_).seconds();
     if (dt < kStatsPeriodS) {return;}
     const double fps = static_cast<double>(frame_count_) / dt;
-    // 同步质量必须可见：实际使用的标签↔深度、标签↔odom 时间差，
-    // 以及被深度边缘判据剔除的像素数。没有这些数字就只能靠猜。
+    double mean_ms = 0.0, p95_ms = 0.0, max_ms = 0.0;
+    if (!frame_wall_ms_window_.empty()) {
+      double sum = 0.0;
+      for (double v : frame_wall_ms_window_) {sum += v;}
+      mean_ms = sum / static_cast<double>(frame_wall_ms_window_.size());
+      std::sort(frame_wall_ms_window_.begin(), frame_wall_ms_window_.end());
+      const size_t p95_idx = std::min(
+        frame_wall_ms_window_.size() - 1,
+        static_cast<size_t>(0.95 * static_cast<double>(frame_wall_ms_window_.size())));
+      p95_ms = frame_wall_ms_window_[p95_idx];
+      max_ms = frame_wall_ms_window_.back();
+    }
     RCLCPP_INFO(
       get_logger(),
-      "帧统计：%.2f Hz（%d 帧 / %.1fs）| 连通域 %d 个（保留 %zu，碎片并入 %ld）| "
+      "帧统计：%.2f Hz（%d 帧 / %.1fs）| 单帧耗时 mean=%.1fms p95=%.1fms max=%.1fms | "
+      "连通域 %d 个（保留 %zu，碎片并入 %ld）| "
       "障碍像素 %ld | OBB %zu | 足迹点 %ld（带实例 id %ld，最大 1σ=%.2fm）| min_area_px=%d | "
-      "同步 dt_depth=%.3fs dt_odom=%.3fs 补偿位移=%.3fm（已补 %ld / 同戳无需补 %ld / 缺位姿 %ld）| "
+      "位姿 dt=%.3fs | "
       "深度边缘剔除 %ld px",
-      fps, frame_count_, dt, std::max(0, comp_points.labels_n - 1), obbs.size(),
+      fps, frame_count_, dt, mean_ms, p95_ms, max_ms,
+      std::max(0, comp_points.labels_n - 1), obbs.size(),
       comp_points.merged_components, comp_points.raw_pixels, obbs.size(),
       footprint_points_, footprint_with_id_, footprint_max_sigma_, min_area_px_,
-      last_depth_dt_s_, last_odom_dt_s_,
-      last_depth_shift_m_, depth_shifted_frames_, depth_shift_not_needed_frames_,
-      depth_shift_missing_frames_, depth_edge_rejected_);
+      last_odom_dt_s_, depth_edge_rejected_);
     frame_count_ = 0;
+    frame_wall_ms_window_.clear();
     last_frame_t_ = now_t;
   }
 
   rclcpp::Publisher<agc_msgs::msg::ObstacleTrackArray>::SharedPtr pub_;
   rclcpp::Publisher<agc_msgs::msg::ObstacleFootprintArray>::SharedPtr footprint_pub_;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr self_diagnostics_pub_;
-  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_labels_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_pub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_depth_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr sub_info_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
 
-  std::mutex mu_;
   CamIntrinsics intrinsics_;
   bool have_intrinsics_{false};
   int info_w_{0}, info_h_{0};                  // camera_info 声明的图像尺寸
   // 位姿与深度都是**环形缓冲**（严格同步）：按标签时间戳取用，
   // 不再"只存最新一条"（那会让三者对应三个不同时刻）。
-  std::deque<agc_perception::PoseSample> odom_buf_;
-  std::deque<sensor_msgs::msg::Image::ConstSharedPtr> depth_buf_;
+  std::deque<agc_perception::PoseSample> odom_buf_, ground_buf_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_ground_;
+  rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr sub_targets_;
+  agc_msgs::msg::TargetTrackArray::ConstSharedPtr targets_;
+  std::vector<double> car_box_;
+  double h_min_{0.15}, noise_base_{0.01}, noise_ratio_{0.005};
+  int noise_seed_{0};
+  double target_occlusion_floor_m_{0.0};
   // 同步质量（诊断，每帧刷新）
-  double last_depth_dt_s_{0.0};
   double last_odom_dt_s_{0.0};
   long depth_edge_rejected_{0};
   // 标签↔深度时间错位补偿（ADR-0035）：补偿量与被跳过次数
-  double last_depth_shift_m_{0.0};
-  long depth_shifted_frames_{0};
-  long depth_shift_missing_frames_{0};
-  long depth_shift_not_needed_frames_{0};
 
-  std::string labels_topic_, depth_topic_, info_topic_, odom_topic_, out_topic_, world_frame_;
-  int label_id_{kObstacleLabel};
+  std::string depth_topic_, info_topic_, odom_topic_, out_topic_, world_frame_;
   std::string footprint_topic_;
+  std::string timing_topic_;
+  double frame_budget_ms_{100.0};
+  std::vector<double> frame_wall_ms_window_;
   long footprint_points_{0};          // 上一帧发布的足迹点数（诊断）
   long footprint_with_id_{0};         // 其中带实例 id 的点数（ADR-0035 诊断）
   double footprint_max_sigma_{0.0};   // 本帧最大主方向 1σ（m，ADR-0035 诊断）
   double min_obstacle_side_m_{0.24};   // 物理门限（m）；像素门限由 GSD 实时换算
   int min_area_px_{20};               // 本帧换算结果（诊断 / 内部用）
-  double depth_tol_s_{0.05};
   double odom_tol_s_{0.15};
   int odom_buffer_n_{120};
-  int depth_buffer_n_{8};
   double quat_norm_tol_{0.01};
   // 深度边缘门限（m）：与相邻像素轴向深度差超过它即视为边缘像素、不进点池。
   // 0.5 m 是"半个地图格"的同量级 —— 深度台阶小于它不会显著改变落点。

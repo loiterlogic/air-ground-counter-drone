@@ -12,6 +12,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/AgcTaskState.msg"
   "msg/AirObservationArray.msg"
   "msg/GroundMapSnapshot.msg"
+  "msg/MapSourceStatus.msg"
   "msg/ObstacleObservation.msg"
   "msg/ObstacleFootprintArray.msg"
   "msg/ObstacleTrack.msg"

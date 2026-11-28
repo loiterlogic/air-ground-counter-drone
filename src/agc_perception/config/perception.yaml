@@ -99,7 +99,9 @@ map_adapter:
     self_filter_odom_max_age_s: 0.5
     # `dynamic_max_age_s` / `obstacles_file` 已随静态先验与动态轨集合退役（ADR-0035 (b)）：
     # 栅格内容只来自 log-odds 累积层，这两个参数不再有消费者，节点也不再声明它们。
-    source_max_age_s: 1.0        # /agc/obstacles 源静默超过此值 → /agc/map/valid=false（知识时效）
+    source_max_age_s: 1.0        # 相机足迹的源时戳寿命（仿真秒）
+    lidar_source_max_age_s: 0.5
+    lidar_min_hits_for_occupied: 2
     # （ADR-0007）：场景/源版本（折入内容身份 hash / 由 launch 按场景派生注入）；单调更新序号诊断话题
     scenario_version: ""
     update_seq_topic: "/agc/map/update_seq"
@@ -235,10 +237,8 @@ map_adapter:
     # 时间衰减不得把格子推成 free，free 只能由真实射线穿过给出。
     unknown_floor_p: 0.22
     # ---- 小障碍的空间/时间支持门槛（2026-11-10，ADR-0035）----
-    # 单帧内一个格至少有这么多独立足迹点才进 hit 证据（1 = 关闭）。
-    # dense_map 的障碍 0.6–1.2 m 宽，0.5 m 格下只有 1–3 格；单个错位点跨两帧就能
-    # 建成 occupied，而大建筑同格内有成百上千点 —— 旧判据无法区分两者。
-    min_hit_points_per_cell: 3
+    # 本格至少一个点；用 3×3 邻域累计物理面积支持（m²，未标定）。
+    min_hit_area_m2: 0.0084
     # 单格足迹点 z 极差上限（m）：超过即判"混了两种表面"（屋顶+侧墙、障碍+地面）。
     # 0.5 m 格内的 XY 散布天然被格宽限住、判不出东西；z 才反映"是不是同一平面"。
     max_hit_z_spread_m: 1.5
@@ -284,19 +284,11 @@ map_adapter:
     # 不会产生两倍障碍。
     footprint_topic: "/agc/obstacle_footprints"
 
-# ---- 正下视语义分割 + 深度 → 障碍 3D 点 → 2D 占据观测 ----
-# 相机与机体外参来自 /agc/air/odom（world 系位姿）+ 已知固定安装，不依赖 TF 树；
-# 内参来自分割相机自身的 /agc/air/nadir/seg/camera_info（gz 实测发布，与 RGBD 共位姿共内参）。
-#
-# 2026-11-08：**必须**有深度图才能出观测。原因：分割标签只说"这个像素是障碍"，
-# 不说"多高"；把标签像素投到地面平面 z=0 会把高层建筑的**侧墙**当成地面点，
-# 按 H/(H−h) 向外放大（yard 实测整图 IoU 0.363、面积膨胀 2.17×，视觉上就是"影子"）。
-# 无深度时本节点**跳过**该帧并告警，不退回地面投影——错误的地图比暂时没有地图更危险。
+# ---- 正下视深度几何（ADR-0064） ----
 nadir_projection:
   ros__parameters:
-    labels_topic: "/agc/air/nadir/seg/labels_map"
     depth_topic: "/agc/air/nadir/depth"          # rgbd 的 depth_image（32FC1，轴向深度）
-    camera_info_topic: "/agc/air/nadir/seg/camera_info"
+    camera_info_topic: "/agc/air/nadir/camera_info"
     odom_topic: "/agc/air/odom"
     obstacles_topic: "/agc/obstacles"
     # 足迹点话题（2026-11-08 用户裁定 Q7/Q28）：**逐点**而非外接框。
@@ -306,7 +298,6 @@ nadir_projection:
     # 与 /agc/obstacles **并行**发布：批次 3 删框之后，本话题成为唯一障碍输出。
     footprint_topic: "/agc/obstacle_footprints"
     world_frame: "world"
-    obstacle_label: 10            # 与 world_bringup.OBSTACLE_SEG_LABEL 一致
     # 连通域最小尺寸（2026-11-08 用户裁定 Q26：像素 → **物理量**）。
     # 判据：横截面小于 min_obstacle_side_m 的碎片不进地图。
     # 为什么改成物理量：固定像素数会让判据**随飞行高度漂移** —— 飞低了 GSD 变小，
@@ -337,30 +328,11 @@ nadir_projection:
     # window_n=10（30 Hz 下 0.33 s）；mad_k=3.0（|x−中位| > 3·MAD 判离群，取 3 避免误杀渐变）。
     shape_window_n: 10
     shape_mad_k: 3.0
-    # 标签（segmentation）与深度（rgbd）来自**两个传感器**，靠时间戳配对。
-    # 实测偏差 p50=32 ms / p95=196 ms / max=364 ms（只有 ~51% 精确同戳），
-    # 故**不能**按"同一次渲染"假设设成毫秒级。
-    # 取值由几何判据定：错位造成的地面位移须 < 半格 0.25 m，
-    # 地面 GSD=5.30 cm/px、UAV 最大 2.0 m/s ⇒ dt ≤ 0.125 s；取 0.10 s（实测覆盖率 100%，
-    # 最坏错位 0.20 m = 3.8 px）。
-    # 2026-11-09：相机降到 10 Hz（带宽约束，见 model.sdf），一个帧间隔就是 0.10 s，
-    # 原容差 0.10 s 正好卡在边界（实测 0.132 s 的 WARN 会常态化）。放宽到 0.15 s。
-    # 几何判据仍成立：UAV 最大 2.0 m/s ⇒ 错位 0.15×2.0 = 0.30 m ≈ 半格 0.25 m（略超，
-    # 但地图格 0.5 m、且深度图本身有噪声；这是"可接受的最坏错位"，不是精确保证）。
-    depth_pair_tolerance_s: 0.15
-    # ---- 时间错位补偿（2026-11-10，ADR-0035）----
-    # 容差只是"允许配对"，**不等于"错位无害"**：0.15 s × 2 m/s = 0.30 m，
-    # 而 dense_map 的障碍只有 0.6–1.2 m 宽、栅格 0.5 m —— 足以把点推到相邻格。
-    # 现在按**深度时刻与标签时刻的机体位移**平移补偿（同一台相机、≤0.15 s，
-    # 两帧只差一个平移）；深度时刻查不到 odom 时不补偿并计数（不拿猜的位置平移）。
-    # 实测补偿量见 `帧统计` 日志的「补偿位移」字段。
-    # ---- 严格时间同步（2026-11-09）----
-    # odom 按**标签时间戳**查询/插值（不再拿"最新一条"）：图像 10 Hz、odom 30 Hz，
-    # 拿最新 odom 服务一张落后 100–200 ms 的标签帧会偏 0.2–0.4 m（接近一个地图格）。
+    h_min_m: 0.15
+    depth_noise_base_m: 0.01
+    depth_noise_ratio: 0.005
     odom_pair_tolerance_s: 0.15
     odom_buffer_n: 120
-    # 深度按标签时间戳从环形缓冲里选**最近**一帧，而不是用"最新一张"。
-    depth_buffer_n: 8
     # 四元数范数容差：偏离单位四元数超过此值即判姿态非法、丢帧
     # （投影公式默认单位四元数，范数错会让整帧点系统性偏移）。
     quat_norm_tolerance: 0.01

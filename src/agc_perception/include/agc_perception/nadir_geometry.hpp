@@ -168,6 +168,7 @@ enum PointClass : uint8_t
   kPointWall = 2,           // 墙 / 侧墙 —— 投影外扩，不应作为地面足迹
   kPointEdge = 3,           // 边缘 —— 落位不可信
   kPointOccluded = 4,       // 遮挡区 —— 既非占据也非自由
+  kPointGround = 5,          // 实测地面端点，不是障碍
 };
 
 struct ComponentPoints

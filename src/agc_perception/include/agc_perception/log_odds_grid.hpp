@@ -284,6 +284,18 @@ public:
 
   bool inRange(size_t idx) const {return idx < logodds_.size();}
 
+  // Expiration is loss of evidence, never a free observation.
+  void forgetCell(size_t idx)
+  {
+    if (!inRange(idx)) {return;}
+    logodds_[idx] = init_lo_;
+    hit_count_[idx] = map_frame_hits_[idx] = 0;
+    last_seen_frame_[idx] = last_hit_frame_[idx] = 0;
+    map_hit_frame_[idx] = instance_map_frame_[idx] = -1;
+    hit_frame_[idx] = neg_frame_[idx] = -1;
+    occupied_now_[idx] = 0;
+  }
+
   // 观测到占据：log-odds 加 hit，clamp 上界。
   //
   // **同一格同一帧只记账一次**（用户裁定）：重复调用是幂等的。

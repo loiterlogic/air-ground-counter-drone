@@ -14,6 +14,7 @@ MESSAGES = [
     "AgcTaskState",
     "AirObservationArray",
     "GroundMapSnapshot",
+    "MapSourceStatus",
     "ObstacleObservation",
     "ObstacleFootprintArray",
     "ObstacleTrack",

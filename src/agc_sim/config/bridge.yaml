@@ -25,10 +25,8 @@
 # （发布 `/agc/gt/<entity>`）。故本桥不再桥接逐实体 PosePublisher 话题
 # （原 `/agc/sim/{car,target}_pose` 已在 退役）。
 
-# 车体 3D 激光点云（-full）
-# sensor 的 <topic>/agc/car_lidar</topic> → gz 点云发布在 /agc/car_lidar/points
-# （另有一条 /agc/car_lidar 的 LaserScan，本 workstream 不桥）
-- ros_topic_name: "/agc/sim/car_points"
+# 车体 3D 激光点云；2D 扫描是独立桥接条目。
+- ros_topic_name: "/agc/car_lidar/points"
   gz_topic_name: "/agc/car_lidar/points"
   ros_type_name: "sensor_msgs/msg/PointCloud2"
   gz_type_name: "gz.msgs.PointCloudPacked"
@@ -93,13 +91,7 @@
 #
 # ⚠ **RGB 图像仅取证/测绘**：`/agc/targets` 的发布者仍是 `gt_adapter`（真值），
 # 目标识别不依赖相机。视觉定位路径已于 2026-11-04 退役。
-# 正下视**分割标签**（下方 /seg/labels_map 条目）+ **深度图**（下方 /depth 条目）由感知地图链消费：
-# 标签像素 → 查该像素的深度 → 反投影出真实 3D 点 → XY 包络 + 高度 → `/agc/obstacles` → `/agc/map`。
-# RGB 原图本身仍不进识别/定位链。
-#
-# **为什么需要深度**（2026-11-08）：纯 RGB 只有标签，没有高度。把标签像素投到地面平面 z=0 时，
-# 高层建筑的**侧墙**会被当成地面点，按 H/(H−h) 向外放大——yard 的 admin_block（10.55 m / H=14.24 m）
-# 糊成 3.86 倍面积，整图 IoU 仅 0.363（实测）。有深度就无此问题。
+# 深度图和 RGBD 内参供在线几何；分割标签仅供离线评价。
 #
 # **gz 侧话题名**（由模型 SDF 决定，见 src/agc_sim/models/agc_x500_nadir/model.sdf）：
 # 机型用 `rgbd_camera`，它**在 <topic> 后加后缀**（实测，与旧 `camera` 直接用 <topic> 不同）：
@@ -143,7 +135,7 @@
 
 # 语义分割标签图：gz 由 <topic>agc/air/nadir/seg</topic> 派生
 # /agc/air/nadir/seg/labels_map（B 通道 = label id；障碍统一 label=10，地面/背景不显影）。
-# 分割相机自身发布 camera_info（gz 实测），与 RGBD 相机共位姿共内参；显式桥内参供投影节点用。
+# 分割内参仅供离线评价；在线链独立使用 RGBD 内参。
 - ros_topic_name: "/agc/air/nadir/seg/labels_map"
   gz_topic_name: "/agc/air/nadir/seg/labels_map"
   ros_type_name: "sensor_msgs/msg/Image"

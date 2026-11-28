@@ -786,9 +786,9 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         pat = max(cands, key=os.path.getmtime)
         with open(pat) as f:
             sm = json.load(f)
-        for k in ('run_id', 'episode_id', 'shield_infeasible_rate', 'reset_failure_rate',
+        for k in ('run_id', 'episode_id', 'rtf', 'shield_infeasible_rate', 'reset_failure_rate',
                   'reset_retries', 'reset_failed', 'startup_reset', 'duration_s', 'odom_valid_ratio',
-                  'cmd_vel_rate_hz', 'git_commit', 'command_attribution'):
+                  'cmd_vel_rate_hz', 'git_commit', 'command_attribution', 'resource_metrics'):
             result[k] = sm.get(k)
         result['summary_path'] = pat
         result['summary_present'] = True
@@ -1152,6 +1152,33 @@ def run_campaign(args, scenes, seeds, registry, carriers):
             e['scene'], e['seed'], e.get('terminal_state'), e.get('reason_code'),
             e.get('layer_integrity'), e.get('layer_proposition'), e.get('layer_metrics'),
             e.get('pass'), e.get('outcome_class', 'n/a'), e.get('proposition', 'n/a')))
+    rm_episodes = [e for e in episodes if isinstance(e.get('resource_metrics'), dict)]
+    if rm_episodes:
+        md += ['', '## 算力余量与感知耗时',
+               '| scene | seed | RTF | 整机 CPU mean/p95 | GPU mean/p95 | nadir 单帧 p95/max (ms) | Top 节点 CPU (1核=100%) |',
+               '|---|---|---|---|---|---|---|']
+        for e in rm_episodes:
+            rm = e['resource_metrics']
+            h_cpu = ((rm.get('host') or {}).get('cpu_pct') or {})
+            g = rm.get('gpu') or {}
+            g_util = g.get('util_pct') or {}
+            nadir = ((rm.get('perception_timing') or {}).get('nadir_projection') or {})
+            n_ms = nadir.get('frame_wall_ms') or {}
+            top = (rm.get('nodes') or [None])[0]
+            h_txt = ('%.1f%% / %.1f%%' % (h_cpu['mean'], h_cpu.get('p95', h_cpu['mean']))
+                     if h_cpu.get('mean') is not None else 'n/a')
+            g_txt = ('%.1f%% / %.1f%%' % (g_util['mean'], g_util.get('p95', g_util['mean']))
+                     if g.get('available') and g_util.get('mean') is not None else 'n/a')
+            n_txt = ('%.1f / %.1f (%d 帧)' % (
+                     n_ms['p95'], n_ms.get('max', n_ms['p95']), int(nadir.get('frames') or 0))
+                     if nadir.get('frames') and n_ms.get('p95') is not None else 'n/a')
+            t_txt = ('`%s` %.1f%%' % (top.get('name', '?'), top['cpu_pct_mean'])
+                     if isinstance(top, dict) and top.get('cpu_pct_mean') is not None else 'n/a')
+            rtf_v = e.get('rtf')
+            md.append('| %s | %d | %s | %s | %s | %s | %s |' % (
+                e['scene'], e['seed'],
+                ('%.3f' % rtf_v) if isinstance(rtf_v, (int, float)) else 'n/a',
+                h_txt, g_txt, n_txt, t_txt))
     with open(os.path.join(out_dir, 'metrics', 'report.md'), 'w') as f:
         f.write('\n'.join(md) + '\n')
 

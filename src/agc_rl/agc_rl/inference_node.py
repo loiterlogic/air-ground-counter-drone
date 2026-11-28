@@ -14,7 +14,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
 from ament_index_python.packages import get_package_share_directory
 
-from agc_msgs.msg import AgcTaskState
+from agc_msgs.msg import AgcTaskState, MapSourceStatus
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import Odometry, Path
 from sensor_msgs.msg import LaserScan
@@ -262,10 +262,15 @@ class GroundPolicyRL(Node):
         self.create_subscription(LaserScan, self.scan_topic, self._on_scan, sensor_qos)
         self.create_subscription(PoseStamped, self.goal_topic, self._on_goal, 20)
         # 领航点伴随诊断（transient_local）：只取 `rev=` 作为**路径绑定**的版本号。
+        self._map_source_status = None
+        self._goal_info_valid = False
+        self._goal_info_rx = None
         goal_info_qos = QoSProfile(depth=1)
         goal_info_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
         self.create_subscription(
             String, self.goal_info_topic, self._on_goal_info, goal_info_qos)
+        self.create_subscription(MapSourceStatus, '/agc/map/source_status',
+                                 self._on_map_source_status, goal_info_qos)
         self.create_subscription(AgcTaskState, self.state_topic, self._on_state, 20)
         if self.path_enabled:
             # QoS depth=1 + VOLATILE：路径是"最新整体替换"语义，不排队重放旧路径。
@@ -337,8 +342,21 @@ class GroundPolicyRL(Node):
 
     def _on_goal_info(self, msg):
         """领航点伴随诊断：只解析 `rev=`，用于**路径绑定**（不改 goal 语义）。"""
-        rev = _parse_kv(msg.data).get('rev')
-        self._goal_rev = rev
+        fields = _parse_kv(msg.data)
+        self._goal_rev = fields.get('rev')
+        self._goal_info_valid = fields.get('valid') == '1'
+        self._goal_info_rx = time.monotonic()
+
+    def _on_map_source_status(self, msg):
+        self._map_source_status = msg
+
+    def _lidar_only(self):
+        status = self._map_source_status
+        if status is None or status.mode != MapSourceStatus.LIDAR_ONLY or not status.lidar_valid:
+            return False
+        stamp = status.header.stamp
+        age = self.get_clock().now().nanoseconds * 1e-9 - (stamp.sec + stamp.nanosec * 1e-9)
+        return status.header.frame_id == 'world' and 0.0 <= age <= 1.0
 
     def _on_state(self, msg):
         # 进入 `GROUND_APPROACH` 视为新 episode：恢复动作/锁存与跟踪器内部状态必须清空。
@@ -448,9 +466,16 @@ class GroundPolicyRL(Node):
             self.tracker.reset('path_gate_failed')
             self._log_gate(gate.reason)
             return None
+        lidar_only = self._lidar_only()
+        if lidar_only and (not self._goal_info_valid or self._goal_info_rx is None or
+                           time.monotonic() - self._goal_info_rx > 3.0 or
+                           self._path_recv_rev is None or self._path_recv_pilot is None):
+            self._path_reject_reason = 'goal_info_invalid'
+            return None
+        allow = float('inf') if lidar_only else self.path_approach_allow_m
         if not path_consumer.pilot_binding_ok(
                 self._path_recv_rev, self._path_recv_pilot, self.path,
-                self.path_goal_consistency_m, self.path_approach_allow_m):
+                self.path_goal_consistency_m, allow):
             self._path_reject_reason = 'goal_mismatch'
             self._log_gate('goal_mismatch')
             return None

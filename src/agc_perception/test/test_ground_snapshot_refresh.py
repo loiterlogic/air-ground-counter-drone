@@ -171,3 +171,80 @@ def test_self_points_outside_body_are_not_self_evidence(tmp_path):
             executor.shutdown()
             node.destroy_node()
             context.shutdown()
+
+
+def test_lidar_source_rejects_bad_cloud_and_expires(tmp_path):
+    from array import array
+    import struct
+
+    from agc_msgs.msg import MapSourceStatus
+    from sensor_msgs.msg import PointCloud2, PointField
+    from std_msgs.msg import Header
+
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node('map_lidar_test', context=context)
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(node)
+    prefix = f'/test_map_lidar_{os.getpid()}'
+    odom = node.create_publisher(Odometry, f'{prefix}/odom', 20)
+    cloud = node.create_publisher(PointCloud2, f'{prefix}/cloud', 10)
+    statuses = []
+    qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(MapSourceStatus, f'{prefix}/map/source_status', statuses.append, qos)
+    map_file = tmp_path / 'map.yaml'
+    map_file.write_text('resolution: 0.5\nsize_x: 8.0\nsize_y: 8.0\norigin_x: -4.0\norigin_y: -4.0\n')
+    binary = Path(get_package_prefix('agc_perception')) / 'lib/agc_perception/map_adapter'
+    log = tmp_path / 'lidar.log'
+
+    def spin(seconds, predicate):
+        deadline = time.monotonic() + seconds
+        while not predicate() and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.01)
+        assert predicate(), log.read_text()
+
+    with log.open('w') as output:
+        proc = subprocess.Popen([str(binary), '--ros-args',
+                                 '-r', f'/agc/map/valid:={prefix}/valid',
+                                 '-p', f'map_file:={map_file}', '-p', f'map_topic:={prefix}/map',
+                                 '-p', f'lidar_topic:={prefix}/cloud',
+                                 '-p', f'self_filter_odom_topic:={prefix}/odom'],
+                                stdout=output, stderr=subprocess.STDOUT)
+        try:
+            spin(4, lambda: bool(statuses) and odom.get_subscription_count()
+                 and cloud.get_subscription_count())
+            assert statuses[-1].mode == MapSourceStatus.INVALID
+            pose = Odometry(header=Header(frame_id='world'))
+            pose.pose.pose.orientation.w = 1.0
+            pose.pose.pose.position.z = 0.143
+            packet = PointCloud2(header=Header(frame_id='wrong'), height=1, width=2,
+                                 fields=[PointField(name=k, offset=i*4, datatype=PointField.FLOAT32,
+                                                    count=1) for i, k in enumerate('xyz')],
+                                 point_step=12, row_step=24,
+                                 data=array('B', struct.pack('<6f', 1.0, 0.0, -0.32, 2.5, 0.0, -0.623)))
+            for _ in range(26):
+                stamp = node.get_clock().now().to_msg()
+                pose.header.stamp = packet.header.stamp = stamp
+                odom.publish(pose)
+                executor.spin_once(timeout_sec=0.01)
+                cloud.publish(packet)
+                executor.spin_once(timeout_sec=0.02)
+            assert all(s.mode == MapSourceStatus.INVALID for s in statuses)
+            packet.header.frame_id = 'agc_car/car/lidar_link/lidar3d'
+            deadline = time.monotonic() + 4.0
+            while statuses[-1].mode != MapSourceStatus.LIDAR_ONLY and time.monotonic() < deadline:
+                stamp = node.get_clock().now().to_msg()
+                pose.header.stamp = packet.header.stamp = stamp
+                odom.publish(pose)
+                executor.spin_once(timeout_sec=0.01)
+                cloud.publish(packet)
+                executor.spin_once(timeout_sec=0.04)
+            assert statuses[-1].mode == MapSourceStatus.LIDAR_ONLY, log.read_text()
+            assert statuses[-1].lidar_valid and not statuses[-1].cam_valid
+            spin(2, lambda: statuses[-1].mode == MapSourceStatus.INVALID)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            executor.shutdown()
+            node.destroy_node()
+            context.shutdown()

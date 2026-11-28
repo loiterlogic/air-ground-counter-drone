@@ -36,6 +36,10 @@
 
 
 import os
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import yaml
 
 from ament_index_python.packages import get_package_share_directory
 
@@ -44,6 +48,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import LaunchConfigurationEquals, LaunchConfigurationNotEquals
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 FALLBACK_WORLD_MAP = 'empty_field'
@@ -82,6 +87,7 @@ def generate_launch_description():
 
     declared = [
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('target_occlusion_floor_m', default_value='0.0'),
         DeclareLaunchArgument('entities', default_value='all', choices=['target', 'air', 'all']),
         # `target_source` 保留：gt_adapter 用它决定自己是否发布 `/agc/targets`。
         # air_fusion 已退役，故**唯一有效值**是 `gt_adapter`（其它值 = gt_adapter 不发布 → 无目标源）。
@@ -100,6 +106,17 @@ def generate_launch_description():
                               description='场景 / 源版本（由上层按场景轴选择；折入地图内容身份 hash）'),
     ]
 
+    sim = Path(get_package_share_directory('agc_sim'))
+    car = yaml.safe_load((sim / 'config/car.yaml').read_text())['agc_sim']['car']
+    model = car['model']
+    sdf = ET.parse(sim / 'models/agc_car/agc_car.sdf.xacro')
+    mount = [float(x) for x in sdf.findtext(".//link[@name='car/lidar_link']/pose").split()]
+    if len(mount) != 6 or any(mount[i] != 0.0 for i in (0, 1, 3, 4, 5)):
+        raise RuntimeError('lidar consumers require a level, centered sensor mount')
+    roof_height = float(car['spawn']['z']) + mount[2]
+    lidar_params = {'lidar_mount_z_m': mount[2],
+                    'lidar_h_top_m': roof_height,
+                    'lidar_h_min_m': float(car['perception']['min_obstacle_height_m'])}
     common = [params_file, {'use_sim_time': use_sim_time}]
 
     # ---- · 适配层（gt_bypass / ground_odom_adapter）----
@@ -115,21 +132,27 @@ def generate_launch_description():
     map_node = Node(package='agc_perception', executable='map_adapter',
                     name='map_adapter',
                     condition=LaunchConfigurationNotEquals('entities', 'target'),
-                    parameters=common + [{'map_file': map_file,
+                    parameters=common + [lidar_params, {'map_file': map_file,
+                                           'self_filter_half_length_m': model['body_length'] / 2,
+                                           'self_filter_half_width_m': model['body_width'] / 2,
                                           'obstacles_file': obstacles_file,
                                           # 障碍唯一来源 = 感知观测；该值只折入内容身份 hash，
                                           # 不控制任何加载分支（无路线分支）。
-                                          'obstacles_source': 'nadir_segmentation',
+                                          'obstacles_source': 'nadir_depth_car_lidar',
                                           'scenario_version': scenario_version}],
                     output='screen')
 
-    # ---- 正下视语义分割 → 地面 2D 占据观测 ----
-    # 节点常驻；opt-in nadir 机型下才有 labels_map 帧，有帧才出 /agc/obstacles。
-    # 默认机型无帧 → map_adapter 收不到感知源 → /agc/map/valid=false（知识不新鲜），
-    # 栅格在无障碍场景下仍为全 free；这是「完全替代静态先验」的既定行为，非静默回退。
-    # 不新增 launch 参数、不由参数在「感知 / 静态先验」间二选一（无路线分支）。
+    # 正下视只读 RGBD 深度；语义标签不参与在线感知。
+    body_z = float(sdf.findtext(".//collision[@name='base_collision']/pose").split()[2])
+    half_h = model['body_height'] / 2
+    car_box = [model['body_length'] / 2, model['body_width'] / 2,
+               body_z - half_h, max(body_z + half_h, mount[2])]
     nadir_node = Node(package='agc_perception', executable='nadir_projection',
-                      name='nadir_projection', parameters=common, output='screen',
+                      name='nadir_projection', parameters=common + [{
+                          'car_body_box': car_box, 'h_min_m': lidar_params['lidar_h_min_m'],
+                          'target_occlusion_floor_m': ParameterValue(
+                              LaunchConfiguration('target_occlusion_floor_m'), value_type=float),
+                      }], output='screen',
                       condition=LaunchConfigurationNotEquals('entities', 'target'))
 
     # ---- 真值链：唯一发布者 gt_adapter ----

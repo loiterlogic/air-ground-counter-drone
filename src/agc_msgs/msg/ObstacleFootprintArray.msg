@@ -26,7 +26,7 @@ std_msgs/Header header       # 观测时刻（传感器时间）；frame_id=worl
 string obstacle_id           # 所属观测批次的标识（跨帧关联前的临时 id，仅供诊断）
 geometry_msgs/Point[] points # world 系足迹点（x/y=平面位置，z=该点高度）
 float32 confidence           # 本批次观测的声明置信度（当前恒 1.0，无消费者）
-string source                # 来源标识（当前恒 "nadir_segmentation"）
+string source                # 来源标识（在线深度为 "nadir_depth"）
 
 # 每个点所属的**障碍实例 id**（与 /agc/obstacles 的 obstacle_id 同一命名空间，
 # 形如 "nadir_7"）。空串 = 该点尚未归属任何实例（跨帧关联失败 / 被面积门限滤掉）。
@@ -36,7 +36,8 @@ string[] point_instance_id
 #   1 = 屋顶（顶面 —— 这就是障碍的足迹，应当进地图）
 #   2 = 墙 / 侧墙（投影到地面会外扩 H/(H−h) 倍，**不该**当地面足迹）
 #   3 = 边缘（深度/分割边界，落位不可信）
-#   4 = 遮挡区（被其他障碍挡住，不能当作"看到是空的"）
+#   4 = 遮挡（既不是占据也不是自由）
+#   5 = 实测地面端点（不是障碍）
 uint8[] point_class
 
 # ---- 逐点不确定度与观测视角（ADR-0035，2026-11-11）----
@@ -68,11 +69,11 @@ float32[] point_view_cos
 # 逐点存 176k 份相同时间戳是纯浪费。真正缺失的是"标签帧与深度帧差了多少" ——
 # 那是批次级量，决定本帧是否存在系统性整体位移（补偿量见 ADR-0035）。
 #
-# 标签帧与深度帧的时间差（s）。非 0 表示投影端做过空间补偿。
+# 保留历史字段；在线深度链为 0。
 float32 depth_time_offset_s
 # 相机世界位置（观测视角起点）。下游可用它算每点的实际入射几何，
 # 也可用于判断"这帧是不是正下视"。
 geometry_msgs/Point observer_origin
 
-# 同一观测帧中由独立标签识别的自车遮挡点（world，ADR-0063）。
+# 保留历史字段；在线深度链不使用标签或此字段。
 geometry_msgs/Point[] self_occlusion_points

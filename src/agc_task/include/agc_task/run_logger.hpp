@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -17,10 +18,12 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -28,6 +31,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <agc_msgs/msg/agc_task_state.hpp>
+#include <agc_msgs/msg/map_source_status.hpp>
 #include <agc_msgs/msg/obstacle_track_array.hpp>
 #include <agc_msgs/msg/target_track_array.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
@@ -44,6 +48,7 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
+#include "agc_task/resource_metrics.hpp"
 
 namespace fs = std::filesystem;
 
@@ -58,6 +63,7 @@ class RunLogger : public rclcpp::Node
 {
 public:
   RunLogger();
+  ~RunLogger() override;
 
   bool dirOk() const;
 
@@ -251,6 +257,8 @@ private:
   // 输入时效取证（`input_freshness_v1`）：此前 `/agc/map/valid` 的边沿与 `/agc/obstacles`
   // 的到达间隔只在 WARN 日志里（且被节流），无法判断"地图失效"是启动时序还是源断流。
   std::string map_valid_topic_, obstacles_topic_;
+  rclcpp::Subscription<agc_msgs::msg::MapSourceStatus>::SharedPtr map_source_sub_;
+  std::array<uint64_t, 4> map_source_samples_{};
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr map_valid_sub_;
   rclcpp::Subscription<agc_msgs::msg::ObstacleTrackArray>::SharedPtr obstacles_sub_;
   bool map_valid_have_{false}, map_valid_prev_{false};
@@ -383,6 +391,19 @@ private:
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_retries_sub_, startup_reset_attempts_sub_;
   // 接触真值订阅（contact_topic 为空时不创建）
   rclcpp::Subscription<ros_gz_interfaces::msg::Contacts>::SharedPtr contact_sub_;
+
+  // 算力余量与感知耗时采集（后台 1 Hz 采样，不阻塞 ROS 回调）
+  void startResourceSampler();
+  void stopResourceSampler();
+  double resource_sample_period_s_{1.0};
+  std::string nadir_timing_topic_, map_timing_topic_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr nadir_timing_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr map_timing_sub_;
+  agc_task::ResourceMetricsCollector resource_metrics_;
+  std::mutex sampler_mu_;
+  std::condition_variable sampler_cv_;
+  bool sampler_stop_{false};
+  std::thread sampler_thread_;
 };
 
 #endif  // AGC_TASK_RUN_LOGGER_HPP_
