@@ -67,7 +67,7 @@ def reported_rates(missions):
     return rates
 
 
-def _candidate_n(sigma, margins, alpha, power):
+def candidate_n(sigma, margins, alpha, power):
     from scipy.stats import nct, norm, t
 
     z = float(norm.ppf(1 - alpha / 2) + norm.ppf(power))
@@ -93,7 +93,7 @@ def _candidate_n(sigma, margins, alpha, power):
     return out
 
 
-def evaluate(design, attempts, elapsed_s):
+def evaluate_batch(design, attempts, elapsed_s):
     planned = schedule(design)
     keys = [(row['seed'], row['arm']) for row in attempts]
     if keys != planned[:len(keys)] or not _finite_number(elapsed_s) or elapsed_s < 0:
@@ -151,6 +151,14 @@ def evaluate(design, attempts, elapsed_s):
         noncoop = missions[seed, 'noncoop']['dv']['rmse']
         pairs.append({'seed': seed, 'rmse_coop_m': coop, 'rmse_noncoop_m': noncoop,
                       'delta_m': noncoop - coop})
+    return dict(result, status='completed', pairs=pairs)
+
+
+def evaluate(design, attempts, elapsed_s):
+    result = evaluate_batch(design, attempts, elapsed_s)
+    if result['status'] != 'completed':
+        return result
+    pairs = result['pairs']
     deltas = [row['delta_m'] for row in pairs]
     n = len(deltas)
     avg, sd = mean(deltas), stdev(deltas)
@@ -167,14 +175,14 @@ def evaluate(design, attempts, elapsed_s):
                  'max_ratio': design['precision_target']['one_sided_95_upper_over_sd_max'],
                  'met': n >= design['min_complete']
                  and (sd == 0 or upper_one_sided / sd <= design['precision_target']['one_sided_95_upper_over_sd_max'])}
-    return dict(result, status='completed', pairs=pairs,
+    return dict(result,
                 sigma={'n': n, 'mean_delta_m': avg, 'sd_m': sd,
                        'chi2_95_ci_m': [max(0.0, lower95), upper95],
                        'one_sided_95_upper_m': upper_one_sided, 'precision': precision},
                 candidate_n={'sigma_point_m': sd, 'sigma_upper_m': upper_one_sided,
                              'margins_m': margins,
-                             'point': _candidate_n(sd, margins, alpha, power),
-                             'upper': _candidate_n(upper_one_sided, margins, alpha, power)})
+                             'point': candidate_n(sd, margins, alpha, power),
+                             'upper': candidate_n(upper_one_sided, margins, alpha, power)})
 
 
 def main():
