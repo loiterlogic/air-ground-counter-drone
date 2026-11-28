@@ -168,7 +168,7 @@ n ≈ ((z_{1−α/2} + z_{1−power}) · σ / (Δ_true − MME))² （双侧 CI 
 
 | 命题 | 现行结论 | 关键数字 |
 |---|---|---|
-| P1（地面抵近侧提示） | [P1 模式等价通过](../../experiments/cooperative-air-tracking/README.md#p1-rmse-mode-equivalence)，待 σ 预实验及确证 | MME **0.02 m** |
+| P1（地面抵近侧提示） | [模式等价与 σ 预实验完成](../../experiments/cooperative-air-tracking/README.md#p1-headless-sigma)，待独立确证 | MME **0.02 m** |
 | P2（规则高层职责分层 vs c2） | **`falsified`，保留 c2**：方向为负且显著，效应量绝对值 < MDE 0.10 | 机会率 **−0.0561**，CI `[−0.0971, −0.0151]`，p=0.010 |
 
 - **读法**：CI 覆盖 MME ⇒ `inconclusive`，不得称「协同无效」，也不得称「收益达到门槛」；须并列报告点估计 + CI + 决断所需样本量。
