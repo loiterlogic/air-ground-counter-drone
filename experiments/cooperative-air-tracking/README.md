@@ -182,6 +182,15 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - 主窗 20/20 完整（最小余量 +0.008 s），`ref_source=gt_adapter`、42 障碍、两臂生效值与隔离清场逐回合核对。宿主 `/dev/shm` 的两次瞬时变化分别归属 DSH Electron/Chromium 与 Sunlogin 远程桌面，非回合进程；原账本与更正留档。
 - 233–242 与本次及确证隔离；243–252 不进入确证，下一未用 seed **253**。[报告与候选 N](20261127-p1-headless-sigma/metrics/report.md)
 
+<a id="p1-cooperation-confirmatory"></a>
+## P1 地面抵近提示确证（基线 `fd4d248`，2026-11-28）
+
+- [冻结预注册](20261128-p1-cooperation-confirmatory/config/preregistration.json) SHA256 `49217559…9d76746`，提交 `fd4d248` 早于首跑。只用未曝光的 seed 253–261，每 seed 两臂（coop/noncoop）各一次 headless，最多 18 次尝试；单 worker 串行、独占 run_id、私有挂载命名空间内空 `/dev/shm`、LTTng off。
+- 结论：**falsified**。18/18 任务成功、0 infra、0 超时，9 个完整配对。`delta = RMSE(noncoop) − RMSE(coop)` 均值 **−0.000582 m**、样本 SD **0.002313 m**，双侧 95% 配对 t 区间 **[−0.002360, +0.001196] m**，上限严格小于 MME 0.02 m。单侧 p：支持 0.999999998、证伪 2.087e-09。不适用 `followup_planning`（非 inconclusive）。
+- 主窗 18/18 完整（`sim_end_s − (window_start_s + 60)` 余量 +0.008…+0.024 s，容差 1e-6 s），`ref_source=gt_adapter`、42 障碍、两臂生效值与身份逐回合核对；`min_clearance_m` 18/18 有有限值（3.652–12.479 m）。墙钟合计 1 684.2 s、批次单调 1 686.5 s。
+- 相位对齐敏感性**不可用**：两臂仅落聚合产物，无逐拍误差/真值序列，重算平移窗需重跑，违反不重跑/不补抽；固定 60 s 主窗与判定不受影响。
+- 233–242 模式等价、243–252 σ 预实验、本批 253–261 互不重叠，下一未用 seed **262**。[报告](20261128-p1-cooperation-confirmatory/metrics/report.md) · 归档 `experiments/_archive/cooperative-air-tracking/20261128-p1-cooperation-confirmatory.tar`（取回 87 文件、0 差异）与 18 个 episode 归档。
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
