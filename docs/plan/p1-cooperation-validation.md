@@ -4,6 +4,12 @@
 
 P1 已完成并归档。seed 253–261 的 9 个独立配对给出 `falsified`。配对 RMSE 收益均值 −0.000582 m，95% CI [−0.002360, +0.001196] m，区间上限低于 0.02 m。全部 18 次任务成功且主窗完整。[正式裁定](../adr/0022-research-propositions-and-decision-rule.md#m) · [确证报告](../../experiments/cooperative-air-tracking/20261128-p1-cooperation-confirmatory/metrics/report.md)
 
+<a id="tracking-milestone-baseline"></a>
+## 空中跟随阶段基线
+
+- 将确证批次的 `fd4d248` 作为阶段基线。空中跟随复测沿用固定 60 s 的水平参考误差 RMSE。选用默认关闭地面抵近提示所对应的 `noncoop` 作为固定对照配置。seed 253–261 的九次任务均成功，平均 RMSE 为 **0.038395 m**，范围 **0.036087–0.040694 m**。逐 seed 数值和两臂数据保存在[确证账本与判定](../../experiments/cooperative-air-tracking/20261128-p1-cooperation-confirmatory/metrics/guard/verdict.json)。
+- 下一大阶段完成后，以冻结的 `yard`、`irregular`、`full`、独立跟踪臂、观测窗和 seed 运行升级版本。按同 seed 报告基线与升级版 RMSE 的差值和区间，并并列成功率、超时、缺测及安全观测。使用 headless 时核对升级版的运行配置是否仍在已验证等价范围内。[阶段复测口径](../adr/0022-research-propositions-and-decision-rule.md#tracking-milestone-repeat) · [原始运行配置](../../experiments/cooperative-air-tracking/20261128-p1-cooperation-confirmatory/config/preregistration.json)
+
 ## 目标与范围
 
 先收口地面规划工作区，固定通过回归的代码基线，再验证 P1 两臂的测量可比性、估计配对差标准差 σ，最后按预注册完成确证。地面规划以现行单次 Hybrid A* 和已完成的等预算消融为交接依据。[地面规划裁定](../adr/0048-ground-hybrid-astar-se2-planner.md) · [等预算收口](../../experiments/ground-dual-channel-search/README.md#adaptation-completion)
