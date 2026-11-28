@@ -71,6 +71,12 @@ accepted（2026-11-02）
 - **臂定义**见 [地面抵近侧提示](#ground-approach-cue)。两臂参考的方向可随输入而异，RMSE 估计该提示对参考跟随误差的总效应。观测覆盖和安全层介入帮助解释结果。
 - **本裁定只适用于 P1**：P2 的 primary 与 MME 仍为未定，**不得**因原先同源而复用 0.02 m；P2 需自己的 DV 与门槛。
 
+<a id="tracking-milestone-repeat"></a>
+#### 空中跟随的阶段复测
+
+- 空中跟随精度的阶段主指标沿用 `air_ref_tracking_error_xy_m` 的 RMSE，单位为米，越低越好。固定参考定义及 `gt_adapter` 来源、首个 active 拍起的 60 s 窗、场景和臂配置。阶段差取同 seed 的 `RMSE(基线版) − RMSE(升级版)`，并报告配对区间、有效对数、缺测、成功和超时。提示收益的 0.02 m 判定仍归 P1 预注册。
+- 阶段复测用冻结 seed 看版本变化，基线数据和记录器同口径时可直接配对。用于调参的 seed 产生描述性结果。需要独立确证时，预登记新 seed 并在两版本上成对运行。阶段性结论限于空中跟随精度。若阶段目标涉及感知、可见性或地面抵近，按该能力确定任务层指标和共用条件，再比较两个版本。[阶段基线](../plan/p1-cooperation-validation.md#tracking-milestone-baseline)
+
 <a id="ground-approach-cue"></a>
 #### 地面抵近侧提示
 
