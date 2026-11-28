@@ -174,6 +174,14 @@ gate 101–105（口径/可比性核验）、pilot 201–212（σ 估计），�
 - 39 次任务尝试均完成 60 s 主窗。240 headless coop 的 `scene_spawn_gate` 创建请求未收到应答，启动失败且无主窗。该回合属 infra，GUI 0/20、headless 1/20。236 headless noncoop 为一次任务超时，主窗及 RMSE 有效，保留在主量和任务分母。逐臂成功率为 coop GUI 10/10、headless 9/9，noncoop GUI 10/10、headless 9/10。其余三组超时均为 0，headless noncoop 为 1/10。
 - 首回合采集脚本将查询进度的 shell 计为残留，按 runner 的进程组回收证据和私有共享内存记录更正 `cleanup_ok` 与 `hard_failure`。保留原行、两行规范化哈希与初次停跑输出。档案报告中「40 次均达到观测时长」以原始账本为准，实际为 39 次。P1 授权范围见 [ADR-0021](../../docs/adr/0021-gui-headless-equivalence.md#p1-mode-equivalence)。233–242 与后续 σ、确证种子隔离。
 
+<a id="p1-headless-sigma"></a>
+## P1 headless σ 预实验（基线 `9984548`，2026-11-28）
+
+- [冻结预注册](20261127-p1-headless-sigma/config/preregistration.json) SHA256 `5b78cb59…2f17fd`，提交 `9984548` 早于首跑。只用未曝光的 seed 243–252，每 seed 两臂（coop/noncoop）各一次 headless，共 20 次尝试；单 worker 串行、每回合独占 run_id、私有挂载命名空间内空 `/dev/shm`、LTTng off。
+- 结论：20/20 任务成功、0 infra、0 超时，10 个完整配对。`delta = RMSE(noncoop) − RMSE(coop)` 的样本 SD **0.00124598 m**，χ² 双侧 95% CI **[0.00085703, 0.00227467] m**，单侧 95% 上界 **0.00204988 m**（上界/SD 1.645 ≤ 1.8）。仅估计 σ 与候选 N，未选定最终 N。
+- 主窗 20/20 完整（最小余量 +0.008 s），`ref_source=gt_adapter`、42 障碍、两臂生效值与隔离清场逐回合核对。宿主 `/dev/shm` 的两次瞬时变化分别归属 DSH Electron/Chromium 与 Sunlogin 远程桌面，非回合进程；原账本与更正留档。
+- 233–242 与本次及确证隔离；243–252 不进入确证，下一未用 seed **253**。[报告与候选 N](20261127-p1-headless-sigma/metrics/report.md)
+
 ## 保留理由
 
 满足五条收录标准：服务于 ADR-0022 P1（问题可复用）；被该 ADR 与本报告引用；入口命令 + `config/`
