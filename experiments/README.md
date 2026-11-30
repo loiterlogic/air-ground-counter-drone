@@ -15,6 +15,7 @@
 | campaign | 问题 | 状态 | ADR | 入口 |
 |---|---|---|---|---|
 | [air-tracking-metrics](air-tracking-metrics/README.md#top) | 空中跟踪误差怎么度量、判据怎么定 | closed | [ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#top) | [README](air-tracking-metrics/README.md#top) |
+| [architecture-baseline](architecture-baseline/README.md#top) | 提供可重建、可对照的 AGC 源码与运行拓扑基线 | closed | [ADR-0029](../docs/adr/0029-continuous-validation-layers.md#three-layers) | [复验入口](architecture-baseline/README.md#top) |
 | [bridge-fault-domains](bridge-fault-domains/README.md#top) | 感知进程退出后，控制时钟、里程计与安全归零是否可独立观察 | closed | [ADR-0020](../docs/adr/0020-package-boundaries-and-runtime-topology.md#multi-worker) | [README](bridge-fault-domains/README.md#top) |
 | [camera-ownership](camera-ownership/README.md#top) | 相机话题归属与「话题存在 ≠ 有帧」 | closed | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) | [README](camera-ownership/README.md#top) |
 | [cooperative-air-tracking](cooperative-air-tracking/README.md#top) | P1 地面抵近侧提示：两臂可比性、提示实效、限幅诊断与 σ 预实验 | active | [ADR-0022](../docs/adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv) | [README](cooperative-air-tracking/README.md#top) |
