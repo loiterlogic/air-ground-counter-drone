@@ -117,6 +117,7 @@ if(BUILD_TESTING)
   target_include_directories(test_safety_policy PRIVATE include)
   ament_add_gtest(test_ground_costmap test/test_ground_costmap.cpp)
   target_include_directories(test_ground_costmap PRIVATE include)
+  ament_add_pytest_test(test_ground_costmap_frame test/test_ground_costmap_frame.py TIMEOUT 45)
   # P0-2 离线黄金样本与固定 seed 控制/安全基线回放（零 ROS，毫秒级）
   ament_add_gtest(test_safety_golden_replay test/test_safety_golden_replay.cpp)
   target_include_directories(test_safety_golden_replay PRIVATE include test)

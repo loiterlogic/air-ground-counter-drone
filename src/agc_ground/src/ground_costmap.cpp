@@ -57,13 +57,17 @@ private:
   {
     Navigation nav;
     nav.schema_version = Navigation::VERSION;
-    if (msg->schema_version != Evidence::VERSION) {
-      // Invalidate the last known epoch without interpreting the unknown payload.
+    if (msg->schema_version != Evidence::VERSION ||
+      msg->geometry.header.frame_id != "agc_world" || msg->sources.header.frame_id != "agc_world")
+    {
+      // Revoke the previous map using only its known-world header and epoch.
       if (last_geometry_) {
         nav.epoch_id = last_geometry_->epoch_id;
         nav.risk.map.header = last_geometry_->geometry.header;
         nav.sources.header = nav.risk.map.header;
         navigation_pub_->publish(nav);
+      } else {
+        nav.sources.header.frame_id = "agc_world";
       }
       publishValidity(nav);
       last_geometry_.reset();
@@ -72,7 +76,7 @@ private:
     const auto & geometry = msg->geometry;
     const auto & info = geometry.info;
     const auto cells = static_cast<uint64_t>(info.width) * info.height;
-    const bool usable = !geometry.header.frame_id.empty() && msg->sources.header == geometry.header &&
+    const bool usable = msg->sources.header == geometry.header &&
       info.width > 0 && info.height > 0 && info.width <= std::numeric_limits<int>::max() &&
       info.height <= std::numeric_limits<int>::max() && cells <= UINT32_MAX &&
       geometry.data.size() == cells &&
