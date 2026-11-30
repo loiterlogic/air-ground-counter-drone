@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
   && apt-get install -y --no-install-recommends "${packages[@]}" \
        ros-jazzy-fastcdr ros-jazzy-fastrtps \
        ros-jazzy-gz-msgs-vendor ros-jazzy-gz-transport-vendor \
-       ros-jazzy-nav2-lifecycle-manager ros-jazzy-navfn-planner ros-jazzy-rosbag2-storage-mcap \
+       ros-jazzy-nav2-lifecycle-manager ros-jazzy-nav2-navfn-planner ros-jazzy-rosbag2-storage-mcap \
   && source /opt/ros/jazzy/setup.bash \
   && python3 -c 'import gz.msgs10.boolean_pb2, gz.transport13' \
   && command -v glxinfo >/dev/null && command -v eglinfo >/dev/null && command -v xdpyinfo >/dev/null
