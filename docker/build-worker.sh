@@ -10,7 +10,8 @@ for linker in mold lld; do
         break
     fi
 done
-export CMAKE_BUILD_PARALLEL_LEVEL=2
+# colcon-cmake otherwise appends -jN, overriding CMAKE_BUILD_PARALLEL_LEVEL for Ninja.
+export MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2
 options=(--parallel-workers 2 --mixin-files cmake/colcon_mixins/fast.mixin --mixin "${mixins[@]}")
 if [[ ${1:?} == px4-underlay ]]; then
     colcon build --base-paths src/px4_msgs --build-base build-px4 \
