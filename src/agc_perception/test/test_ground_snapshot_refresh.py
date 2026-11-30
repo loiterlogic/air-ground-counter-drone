@@ -121,18 +121,27 @@ def test_self_points_outside_body_are_not_self_evidence(tmp_path):
     该格当帧被 carve 跳过，冻成一格假 unknown：实测 20261122-custom-0-221920-3946 因此
     把安全层锁在 STOP_EMERGENCY 839 拍（d_iso=0.111 < d_emergency=1.0）。
     """
+    from rclpy.time import Time
+    from rosgraph_msgs.msg import Clock
+
     context = rclpy.Context()
     rclpy.init(context=context)
-    node = rclpy.create_node('map_snapshot_self_body_test', context=context)
+    prefix = f'/test_map_snapshot_self_body_{os.getpid()}'
+    tf_args = ['-r', f'/tf:={prefix}/tf', '-r', f'/tf_static:={prefix}/tf_static']
+    node = rclpy.create_node('map_snapshot_self_body_test', context=context,
+                             cli_args=['--ros-args', *tf_args])
     executor = SingleThreadedExecutor(context=context)
     executor.add_node(node)
-    prefix = f'/test_map_snapshot_self_body_{os.getpid()}'
-    flight = PosePublisher(node, f'{prefix}/flight', 'drone/base_link', sensor_stream_qos())
+    camera_frame = f'{prefix[1:]}/nadir_camera'
+    flight = PosePublisher(node, f'{prefix}/flight', 'drone/base_link', sensor_stream_qos(),
+                           camera_frame=camera_frame)
     ground = PosePublisher(node, f'{prefix}/ground', 'car/base_link', sensor_stream_qos())
+    clock = node.create_publisher(Clock, f'{prefix}/clock', state_latched_qos())
     footprints = node.create_publisher(
         ObstacleFootprintArray, f'{prefix}/footprints', state_latched_qos())
-    latched = state_latched_qos()
-    snapshots = []
+    evidence, snapshots = [], []
+    latched = state_latched_qos(depth=10)
+    node.create_subscription(MapEvidenceSnapshot, f'{prefix}/geometry', evidence.append, latched)
     node.create_subscription(GroundNavigationMap, f'{prefix}/map/navigation',
                              lambda msg: snapshots.append(msg.risk), latched)
 
@@ -142,27 +151,25 @@ def test_self_points_outside_body_are_not_self_evidence(tmp_path):
             executor.spin_once(timeout_sec=0.02)
         assert predicate(), log.read_text()
 
-    def observe(points):
-        stamp = node.get_clock().now().to_msg()
+    def at(ms):
+        stamp = Time(nanoseconds=ms * 1_000_000).to_msg()
+        clock.publish(Clock(clock=stamp))
+        wait_until(lambda: evidence[-1].geometry.header.stamp == stamp)
+        return stamp
+
+    def publish_poses(stamp):
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'agc_world'
         odom.pose.pose.position.x = odom.pose.pose.position.y = 0.25
         odom.pose.pose.orientation.w = 1.0
-        flight_odom = Odometry()
-        flight_odom.header = odom.header
-        flight_odom.pose.pose.position.x = 0.25
-        flight_odom.pose.pose.position.y = 0.25
+        flight_odom = Odometry(header=odom.header)
+        flight_odom.pose.pose.position.x = flight_odom.pose.pose.position.y = 0.25
         flight_odom.pose.pose.position.z = 6.0
         flight_odom.pose.pose.orientation.w = 1.0
-        frame = ObstacleFootprintArray(header=odom.header, points=[],
-                                       self_occlusion_points=list(points))
-        for _ in range(4):
-            ground.publish(odom)
-            flight.publish(flight_odom)
-            executor.spin_once(timeout_sec=0.02)
-        footprints.publish(frame)
-        return stamp
+        ground.publish(odom)
+        flight.transform(flight_odom)
+        return odom.header
 
     map_file = tmp_path / 'map.yaml'
     map_file.write_text('resolution: 0.5\nsize_x: 4.0\nsize_y: 4.0\n'
@@ -176,7 +183,10 @@ def test_self_points_outside_body_are_not_self_evidence(tmp_path):
              '-p', f'geometry_snapshot_topic:={prefix}/geometry'],
             stdout=output, stderr=subprocess.STDOUT)
         proc = subprocess.Popen(
-            [str(binary), '--ros-args',
+            [str(binary), '--ros-args', *tf_args,
+             '-r', f'/clock:={prefix}/clock', '-p', 'use_sim_time:=true',
+             '-r', f'/agc/scenario/reset_epoch:={prefix}/epoch',
+             '-p', 'rate_hz:=10.0', '-p', f'camera_frame:={camera_frame}',
              '-p', f'map_file:={map_file}', '-p', f'geometry_snapshot_topic:={prefix}/geometry',
              '-p', f'self_filter_odom_topic:={prefix}/ground',
              '-p', f'footprint_topic:={prefix}/footprints', '-p', 'carve_enabled:=false',
@@ -185,13 +195,32 @@ def test_self_points_outside_body_are_not_self_evidence(tmp_path):
              '-p', 'self_filter_margin_m:=0.0'],
             stdout=output, stderr=subprocess.STDOUT)
         try:
-            wait_until(lambda: bool(snapshots) and all(
-                p.get_subscription_count() for p in (ground, footprints)))
+            wait_until(lambda: bool(snapshots) and bool(evidence) and all(
+                p.get_subscription_count() for p in (clock, ground, footprints,
+                    flight.tf.pub_tf, flight.static_tf.pub_tf)))
+
+            def observe(ms, points):
+                stamp = at(ms)
+                header = publish_poses(stamp)
+                footprints.publish(ObstacleFootprintArray(
+                    header=header, points=[], self_occlusion_points=points))
+                # With the clock paused, only the footprint callback can publish a refresh.
+                wait_until(lambda: evidence[-1].self_occlusion_refresh)
+                return stamp
+
+            # Initialize the fine grid and confirm that the adapter consumed the warm-up odom.
+            warmup = observe(1000, [])
+            at(1100)
+            wait_until(lambda: any(s.odom_stamp == warmup for s in snapshots))
+
             # 车心 (0.25,0.25)：粗格 (4,4) 的四个子格全在车体内；下面两点落在 (5,4) 外侧，出车体。
             outside = [Point(x=0.875, y=y, z=0.15) for y in (0.125, 0.375)]
             before = len(snapshots)
-            observe(outside)
-            wait_until(lambda: any((4 * 8 + 4) in list(s.coarse_indices) for s in snapshots[before:]))
+            stamp = observe(1200, outside)
+            at(1300)
+            wait_until(lambda: any(s.odom_stamp == stamp and (4 * 8 + 4) in s.coarse_indices
+                                   and (4 * 8 + 5) not in s.coarse_indices
+                                   for s in snapshots[before:]))
         finally:
             proc.terminate()
             proc.wait(timeout=5)
