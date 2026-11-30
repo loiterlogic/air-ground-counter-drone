@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
+import secrets
 import socket
 import subprocess
 import sys
@@ -26,12 +28,44 @@ def _free_udp_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _dds_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+@pytest.fixture
+def component_env(tmp_path, monkeypatch):
     env = dict(os.environ)
-    dds_transport.apply(env)
-    if extra:
-        env.update(extra)
+    dds_transport.apply(env, policy='auto', tmpdir=str(tmp_path))
+    # Keep the loader and container together but away from domain 0 and other runs.
+    # DDS settings are process-global for the loader; restore them at teardown.
+    env['ROS_DOMAIN_ID'] = str(10 + secrets.randbelow(90))
+    for key in (*dds_transport.MANAGED_ENV_KEYS, 'ROS_DOMAIN_ID'):
+        if key in env:
+            monkeypatch.setenv(key, env[key])
+        else:
+            monkeypatch.delenv(key, raising=False)
     return env
+
+
+def _stop_process(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@contextmanager
+def _component_container(executable, name, log, env):
+    from ros2run.api import get_executable_path
+
+    # Own the actual process: terminating `ros2 run` leaves its child alive.
+    path = get_executable_path(package_name='rclcpp_components', executable_name=executable)
+    assert path, f'rclcpp_components executable not found: {executable}'
+    with log.open('w') as fh:
+        proc = subprocess.Popen([path, '--ros-args', '-r', f'__node:={name}'],
+                                stdout=fh, stderr=subprocess.STDOUT, env=env)
+        try:
+            yield proc
+        finally:
+            _stop_process(proc)
 
 
 def test_main_launch_component_topology_and_safety_isolation():
@@ -255,27 +289,18 @@ def test_main_launch_wires_discovery_server_and_px4_custom_participant(monkeypat
     assert env_dict.get('AGC_UXRCE_DDS_PTCFG') == '2', env_dict
 
 
-def test_live_perception_container_loads_components_with_intra_process(tmp_path):
+def test_live_perception_container_loads_components_with_intra_process(tmp_path, component_env):
     """Live runtime proof: perception components load into one component_container_mt with intra-process."""
     import rclpy
     from composition_interfaces.srv import LoadNode
     from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
     from rclpy.executors import SingleThreadedExecutor
 
-    env = _dds_env()
-    for k, v in env.items():
-        os.environ[k] = v
-
     map_yaml = tmp_path / 'map.yaml'
     map_yaml.write_text('resolution: 0.5\nsize_x: 10.0\nsize_y: 10.0\norigin_x: -5.0\norigin_y: -5.0\n')
     cname = f'test_perc_container_{os.getpid()}'
     log = tmp_path / 'perc_container.log'
-    with log.open('w') as fh:
-        proc = subprocess.Popen(
-            ['ros2', 'run', 'rclcpp_components', 'component_container_mt',
-             '--ros-args', '-r', f'__node:={cname}'],
-            stdout=fh, stderr=subprocess.STDOUT, env=env,
-        )
+    with _component_container('component_container_mt', cname, log, component_env) as proc:
         ctx = rclpy.Context()
         rclpy.init(context=ctx)
         client_node = rclpy.create_node(f'test_perc_loader_{os.getpid()}', context=ctx)
@@ -316,15 +341,9 @@ def test_live_perception_container_loads_components_with_intra_process(tmp_path)
             executor.shutdown()
             client_node.destroy_node()
             rclpy.shutdown(context=ctx)
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
 
 
-def test_live_air_container_lifecycle_transitions_single_threaded(tmp_path):
+def test_live_air_container_lifecycle_transitions_single_threaded(tmp_path, component_env):
     """Live runtime proof: all 4 agc_air lifecycle nodes run in one single-threaded component_container."""
     import rclpy
     from composition_interfaces.srv import LoadNode
@@ -333,18 +352,9 @@ def test_live_air_container_lifecycle_transitions_single_threaded(tmp_path):
     from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
     from rclpy.executors import SingleThreadedExecutor
 
-    env = _dds_env()
-    for k, v in env.items():
-        os.environ[k] = v
-
     cname = f'test_air_container_{os.getpid()}'
     log = tmp_path / 'air_container.log'
-    with log.open('w') as fh:
-        proc = subprocess.Popen(
-            ['ros2', 'run', 'rclcpp_components', 'component_container',
-             '--ros-args', '-r', f'__node:={cname}'],
-            stdout=fh, stderr=subprocess.STDOUT, env=env,
-        )
+    with _component_container('component_container', cname, log, component_env) as proc:
         ctx = rclpy.Context()
         rclpy.init(context=ctx)
         client_node = rclpy.create_node(f'test_air_loader_{os.getpid()}', context=ctx)
@@ -400,12 +410,6 @@ def test_live_air_container_lifecycle_transitions_single_threaded(tmp_path):
             executor.shutdown()
             client_node.destroy_node()
             rclpy.shutdown(context=ctx)
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
 
 
 def test_live_discovery_server_cross_process_shm_delivery(tmp_path):
@@ -415,11 +419,6 @@ def test_live_discovery_server_cross_process_shm_delivery(tmp_path):
     dds_transport.apply(
         env, policy='discovery-server', tmpdir=str(tmp_path), discovery_port=port, server_id=0)
 
-    ds_proc = subprocess.Popen(
-        ['fastdds', 'discovery', '-i', '0', '-l', '127.0.0.1', '-p', str(port)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
-    )
-    time.sleep(0.4)
     topic = f'/test_ds_shm_{os.getpid()}'
     sub_code = (
         'import rclpy, time\n'
@@ -448,22 +447,26 @@ def test_live_discovery_server_cross_process_shm_delivery(tmp_path):
         '    time.sleep(0.05)\n'
         'n.destroy_node(); rclpy.shutdown()\n'
     )
-    try:
-        sub_p = subprocess.Popen(
+    with ExitStack() as processes:
+        # `fastdds discovery` delegates to this binary and does not reap it on SIGTERM.
+        ds_proc = subprocess.Popen(
+            ['fast-discovery-server', '-i', '0', '-l', '127.0.0.1', '-p', str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        )
+        processes.callback(_stop_process, ds_proc)
+        time.sleep(0.4)
+        sub_p = processes.enter_context(subprocess.Popen(
             [sys.executable, '-c', sub_code],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-        )
-        pub_p = subprocess.Popen(
+        ))
+        processes.callback(_stop_process, sub_p)
+        pub_p = processes.enter_context(subprocess.Popen(
             [sys.executable, '-c', pub_code],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-        )
-        pub_p.wait(timeout=10)
+        ))
+        processes.callback(_stop_process, pub_p)
+        pub_out, pub_err = pub_p.communicate(timeout=10)
+        assert pub_p.returncode == 0, (pub_out, pub_err)
         sub_out, sub_err = sub_p.communicate(timeout=10)
-        assert 'GOT=3' in sub_out, (sub_out, sub_err)
-    finally:
-        ds_proc.terminate()
-        try:
-            ds_proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            ds_proc.kill()
-            ds_proc.wait(timeout=5)
+        assert sub_p.returncode == 0 and 'GOT=3' in sub_out, (sub_out, sub_err)
+        assert ds_proc.poll() is None

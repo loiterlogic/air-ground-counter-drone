@@ -636,14 +636,30 @@ def test_doctor_never_raises_on_broken_check(monkeypatch):
 # 5. 等价比较有区分度（四类结论）
 # --------------------------------------------------------------------------------------
 
-PREREG = os.path.join(ROOT, 'experiments', 'gui-headless-parity', 'preregistration',
-                      'gui-headless-equivalence.json')
-
-
 def _prereg():
-    if not os.path.isfile(PREREG) and os.environ.get('AGC_LIGHTWEIGHT_VERIFY') == '1':
-        pytest.skip('lightweight 容器不含宿主 experiments/ 预注册证据')
-    return json.load(open(PREREG, encoding='utf-8'))
+    # Synthetic comparator inputs, not a preregistration for real runs. The CLI
+    # must still load its real preregistration rather than fall back to these.
+    return {
+        'schema': 'demo-gui-headless-equivalence-prereg-v1',
+        'primary_criteria': {'items': [
+            {'id': name, 'path': f'summary.{name}', 'rule': rule}
+            for name, rule in (
+                ('terminal_state', 'exact_equal'),
+                ('terminal_reason_code', 'exact_equal'),
+                ('shield_infeasible_rate', 'both_numeric_and_exact_equal'),
+                ('reset_failure_rate', 'both_numeric_and_exact_equal'),
+                ('reset_failed', 'both_false'),
+                ('reset_retries', 'both_numeric_and_exact_equal'),
+            )
+        ]},
+        'secondary_criteria': {'items': [
+            {'id': 'task_window_duration_s', 'path': 'derived.sim_end_minus_sim_start_s',
+             'rule': 'relative_tolerance', 'tolerance': 0.20},
+            {'id': 'visibility_rate', 'path': 'summary.visibility_metrics.visibility_rate',
+             'rule': 'absolute_tolerance', 'tolerance': 0.05},
+        ]},
+        'report_only_no_gate': {'items': ['summary.duration_s', 'summary.rtf']},
+    }
 
 
 def _summary(**over):
@@ -680,12 +696,24 @@ def test_preregistration_is_well_formed_and_specific():
     assert 'sim_end_minus_sim_start_s' in json.dumps(p)
 
 
-def test_compare_equivalent_when_all_match():
-    gui = _run(_summary())
-    head = _run(_summary(run_id='h-custom-0-130000-0000', rtf=0.88),
+def test_compare_equivalent_when_all_match(tmp_path, monkeypatch):
+    gui = _run(_summary(schema_version=1))
+    head = _run(_summary(schema_version=1, run_id='h-custom-0-130000-0000', rtf=0.88),
                 mode='headless')
-    out = compare.compare(gui, head, _prereg())
+    prereg = tmp_path / 'prereg.json'
+    prereg.write_text(json.dumps(_prereg()), encoding='utf-8')
+    monkeypatch.setattr(compare, 'PREREG_DEFAULT', str(prereg))
+    for arm, result in [('gui', gui), ('headless', head)]:
+        directory = tmp_path / arm
+        directory.mkdir()
+        (directory / 'result.json').write_text(json.dumps(result), encoding='utf-8')
+    reports = []
+    monkeypatch.setattr(compare, '_emit', lambda doc, _: reports.append(doc))
+    assert compare.main(['compare', str(tmp_path / 'gui'), str(tmp_path / 'headless')]) == 0
+    out, = reports
     assert out['verdict'] == 'EQUIVALENT', out['reasons']
+    assert out['prereg'] == str(prereg)
+    assert out['prereg_sha256'] == common.sha256_file(prereg)
 
 
 def test_compare_not_equivalent_on_terminal_mismatch():
@@ -697,13 +725,15 @@ def test_compare_not_equivalent_on_terminal_mismatch():
     assert any('terminal_state' in r for r in out['reasons'])
 
 
-def test_compare_rejects_none_c9_metrics_as_equal():
+@pytest.mark.parametrize('metric', ['shield_infeasible_rate', 'reset_failure_rate', 'reset_retries'])
+@pytest.mark.parametrize('other_value', [None, 0])
+def test_compare_rejects_none_c9_metrics_as_equal(metric, other_value):
     """报告指标缺值（None）**不得**当作 0 或相等 —— 必须 NOT_EQUIVALENT。"""
-    gui = _run(_summary(shield_infeasible_rate=None))
-    head = _run(_summary(shield_infeasible_rate=0.0), mode='headless')
+    gui = _run(_summary(**{metric: None}))
+    head = _run(_summary(**{metric: other_value}), mode='headless')
     out = compare.compare(gui, head, _prereg())
     assert out['verdict'] == 'NOT_EQUIVALENT'
-    assert any('shield_infeasible_rate' in r for r in out['reasons'])
+    assert any(metric in r for r in out['reasons'])
 
 
 def test_compare_rejects_reset_failed_true():
@@ -757,14 +787,25 @@ def test_compare_legacy_summary_requires_opt_in_and_cannot_mix(tmp_path, monkeyp
     (current / 'result.json').write_text(json.dumps({'summary': dict(summary, schema_version=1)}))
     assert compare.load_run(legacy)[0] is None
     assert compare.load_run(legacy, allow_legacy=True)[0]['summary'] == summary
-    if not os.path.isfile(PREREG) and os.environ.get('AGC_LIGHTWEIGHT_VERIFY') == '1':
-        pytest.skip('lightweight 容器不含宿主 experiments/ 预注册证据，compare.main 会早退')
+    prereg = tmp_path / 'prereg.json'
+    prereg.write_text(json.dumps(_prereg()), encoding='utf-8')
     reports = []
+    monkeypatch.setattr(compare, 'PREREG_DEFAULT', str(prereg))
     monkeypatch.setattr(compare, '_emit', lambda doc, _: reports.append(doc))
     assert compare.main(['compare', str(legacy), str(current), '--allow-legacy-summary']) == 4
     assert reports[0]['verdict'] == 'INCOMPLETE'
+    assert any('不允许直接比较' in error for error in reports[0]['errors'])
     path.write_text(json.dumps({'summary': dict(summary, schema_version=999)}))
     assert compare.load_run(legacy, allow_legacy=True)[0] is None
+
+
+def test_compare_requires_preregistration_file(tmp_path, monkeypatch, capsys):
+    prereg = tmp_path / 'missing-prereg.json'
+    monkeypatch.setattr(compare, 'PREREG_DEFAULT', str(prereg))
+    monkeypatch.setattr(compare, 'load_run', lambda *_args, **_kwargs: pytest.fail(
+        'compare must not load runs without a preregistration'))
+    assert compare.main(['compare', str(tmp_path / 'gui'), str(tmp_path / 'headless')]) == 1
+    assert str(prereg) in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------------------
