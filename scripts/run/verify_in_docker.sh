@@ -27,7 +27,7 @@ if [[ $# == 1 && $1 == --inside ]]; then
     ./run_demo.sh test --only cpp_unit
     exec timeout -k 15s 300s python3 scripts/tools/episode_runner.py \
         --backend lightweight --mode headless --scenes custom --seeds 0 \
-        --step-mode lockstep_sync --sim-rtf 2.0 \
+        --world-map empty_field --step-mode lockstep_sync --sim-rtf 2.0 \
         --campaign container-verify --blackbox off
 fi
 if [[ $# != 0 ]]; then
