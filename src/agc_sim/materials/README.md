@@ -36,10 +36,12 @@ python3 src/agc_sim/materials/gen_textures.py # 固定种子 20261030，输出 a
 
 ## 路径策略
 
-世界文件在 launch 时被生成到 `/tmp`，相对路径会失效 → SDF 里用**安装目录下的绝对路径**：
+世界文件在 launch 时会被派生到临时目录，相对路径会失效；为支持多 worktree / Docker / 跨机迁移，
+`agc_world.sdf` 统一使用 ROS/Gazebo 资源 URI：
 
 ```
-/home/chen/AGC/install/agc_sim/share/agc_sim/materials/albedo/<name>.png
+package://agc_sim/materials/albedo/<name>.png
 ```
 
-本机项目根固定，可接受；若要可迁移，需改走 `GZ_SIM_RESOURCE_PATH` 资源查找（未做）。
+`world_bringup.launch.py` 会将 `<install_prefix>/share`（`agc_sim` share 父目录）自动追加至
+`GZ_SIM_RESOURCE_PATH`，Gazebo Harmonic `ogre2` 直接按包名解析贴图，无本机绝对路径硬编码。

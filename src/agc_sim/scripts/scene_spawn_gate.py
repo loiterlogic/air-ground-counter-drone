@@ -64,6 +64,7 @@ class Gate:
         self.node = gz_transport.Node()
         self.create_srv = '/world/%s/create' % world
         self.scene_srv = '/world/%s/scene/info' % world
+        self.control_srv = '/world/%s/control' % world
         self.clock_topic = '/world/%s/clock' % world
         self.clock_samples = []
 
@@ -80,11 +81,14 @@ class Gate:
         log('create 服务 %.1f s 内未出现（%s）' % (self.timeout_s, self.create_srv))
         return False
 
-    def await_clock_advancing(self, deadline):
+    def await_clock_advancing(self, deadline, allow_paused=False):
         """等仿真时钟**推进**（≥2 帧且 sim 时间严格增大）。
 
         只判"时钟话题有帧"不够：gz 以 `-r` 之外的方式启动时世界是**暂停**的，
         此时 create 能成功但物理不推进，实体永远不动 —— 那是另一种失败。
+        若调用方显式传 `allow_paused=True`（同步步进模式以暂停态启动），
+        则经 `/world/<world>/control` 发 `WorldControl(pause=True, multi_step=2)`
+        主动推进 2 拍以验证物理管线可步进且世界保持暂停。
         """
         import gz.msgs10.clock_pb2 as clock_pb
 
@@ -94,6 +98,30 @@ class Gate:
             self.clock_samples.append((msg.sim.sec, msg.sim.nsec))
 
         self.node.subscribe(clock_pb.Clock, self.clock_topic, _cb)
+        if allow_paused:
+            import gz.msgs10.world_control_pb2 as world_control_pb
+            req = world_control_pb.WorldControl()
+            req.pause = True
+            req.multi_step = 2
+            while time.monotonic() < deadline:
+                if len(self.clock_samples) >= 2 and self.clock_samples[-1] > self.clock_samples[0]:
+                    return True
+                ok, rep = self.node.request(
+                    self.control_srv, req, world_control_pb.WorldControl,
+                    boolean_pb.Boolean, 2000)
+                if ok and rep.data:
+                    wait_end = min(deadline, time.monotonic() + 2.0)
+                    while time.monotonic() < wait_end:
+                        if len(self.clock_samples) >= 2 and self.clock_samples[-1] > self.clock_samples[0]:
+                            return True
+                        if len(self.clock_samples) >= 1 and self.clock_samples[-1] > (0, 0):
+                            return True
+                        time.sleep(0.05)
+                time.sleep(max(0.0, min(self.poll_s, deadline - time.monotonic())))
+            log('暂停态步进探针 %.1f s 内未收到时钟推进（%s，样本 %d）'
+                % (self.timeout_s, self.clock_topic, len(self.clock_samples)))
+            return False
+
         while time.monotonic() < deadline:
             if len(self.clock_samples) >= 2:
                 first, last = self.clock_samples[0], self.clock_samples[-1]
@@ -236,6 +264,8 @@ def main(argv=None):
                     help='单个实体"创建后确认存在"的墙钟上界')
     ap.add_argument('--ready-topic', default='/agc/sim/entities_ready',
                     help='就绪状态话题（std_msgs/Bool，latched）')
+    ap.add_argument('--allow-paused', action='store_true',
+                    help='允许世界以暂停态启动（同步步进模式，发 2 拍 WorldControl 探针校验）')
     # 只解析本脚本自己的选项；实体参数走 `--entity=` / `--pose=` / `--sdf=` 的 `=` 形式，
     # 由 parse_entities 处理（负坐标不能被 argparse 当选项，见其 docstring）。
     own = [a for a in argv if not a.startswith('--entity=') and
@@ -255,8 +285,12 @@ def main(argv=None):
     if not gate.await_create_service(world_deadline):
         return publish_and_exit(args.ready_topic, False, 'create_service_unavailable')
     log('create 服务已可用')
-    log('等待世界时钟推进 %s' % gate.clock_topic)
-    if not gate.await_clock_advancing(world_deadline):
+    log('等待世界时钟推进 %s（allow_paused=%s）' % (gate.clock_topic, args.allow_paused))
+    clock_ok = (
+        gate.await_clock_advancing(world_deadline, allow_paused=True)
+        if args.allow_paused else gate.await_clock_advancing(world_deadline)
+    )
+    if not clock_ok:
         return publish_and_exit(args.ready_topic, False, 'world_clock_not_advancing')
     log('等待读取初始场景 %s' % gate.scene_srv)
     if not gate.await_scene(world_deadline):
@@ -280,15 +314,15 @@ def publish_and_exit(topic, ok, reason):
     """发布就绪状态（latched）后按结果退出：失败必须非零退出，不静默半启动。"""
     try:
         import rclpy
-        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        from agc_control.qos_profiles import QosEventMonitor, state_latched_qos
         from std_msgs.msg import Bool
 
         rclpy.init()
         node = rclpy.create_node('scene_spawn_gate')
-        qos = QoSProfile(depth=1)
-        qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
-        qos.reliability = ReliabilityPolicy.RELIABLE
-        pub = node.create_publisher(Bool, topic, qos)
+        qos_monitor = QosEventMonitor(node)
+        pub = node.create_publisher(
+            Bool, topic, state_latched_qos(),
+            event_callbacks=qos_monitor.pub_callbacks(topic))
         # **立刻发**（不等订阅者）：等订阅者会把"发布结果"变成启动路径上的额外延时。
         # 然后**保活一小段**：`TRANSIENT_LOCAL` 的 latched 语义依附于**活着的发布者**——
         # 发布者一销毁，晚到的订阅者就查不到这条历史（进程退出后 `ros2 topic echo`

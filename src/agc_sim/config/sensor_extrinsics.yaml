@@ -1,0 +1,16 @@
+# Poses are [x, y, z, roll, pitch, yaw] in the parent FLU frame, in metres and radians.
+car_lidar:
+  pose: [0.0, 0.0, 0.57, 0.0, 0.0, 0.0]
+  body_frame: car/base_link
+  mount_frame: car/lidar_link
+  cloud_frame: agc_car/car/lidar_link/lidar3d
+  points_topic: /agc/car_lidar/points
+drone_nadir:
+  pose: [0.0, 0.0, -0.242, 0.0, 1.5707963267948966, 0.0]
+  body_frame: drone/base_link
+  camera_frame: drone/nadir_camera
+  camera_info_topic: /agc/air/nadir/camera_info
+  footprint_topic: /agc/obstacle_footprints
+drone_front:
+  cam_offset_m: [0.0, 0.0, 0.0]
+  cam_pitch_down_deg: 15.0

@@ -11,7 +11,7 @@
 
 gt_bypass:
   ros__parameters:
-    world_frame: "world"
+    world_frame: "agc_world"
     world_name: "agc_world"
     gz_topic: "/world/agc_world/dynamic_pose/info"
     out_topic_prefix: "/agc/gt/"
@@ -20,15 +20,15 @@ gt_bypass:
 
 ground_odom_adapter:
   ros__parameters:
-    world_frame: "world"
+    world_frame: "agc_world"
     base_frame: "car/base_link"
     gt_topic: "/agc/gt/agc_car"
     odom_topic: "/agc/ground/odom"
     valid_topic: "/agc/ground/odom_valid"
     # （ADR-0016）：诊断话题（latched std_msgs/String，state / age / epoch；非 ABI）
     diag_topic: "/agc/ground/odom_diag"
-    # reset epoch 源（与 scenario_reset 一致，Int32 transient_local）→ 速度历史清空
-    reset_epoch_topic: "/agc/scenario/reset_epoch"
+    odom_state_topic: "/agc/ground/odom_state"
+    reset_commit_topic: "/agc/scenario/reset_commit"
     rate_hz: 30.0
     diff_window_s: 0.15
     odom_max_age_s: 0.5
@@ -37,7 +37,7 @@ ground_odom_adapter:
 
 gt_adapter:
   ros__parameters:
-    world_frame: "world"
+    world_frame: "agc_world"
     target_model: "target_uav"
     target_id: "target_uav"
     gt_topic: "/agc/gt/target_uav"
@@ -82,9 +82,8 @@ gt_adapter:
 # ---- · 地图 ----
 map_adapter:
   ros__parameters:
-    world_frame: "world"
+    world_frame: "agc_world"
     rate_hz: 2.0
-    map_topic: "/agc/map"
     # ADR-0063：按专用标签保留实际车体内的自车遮挡来源。
     self_filter_enabled: true
     self_filter_odom_topic: "/agc/ground/odom"
@@ -99,12 +98,15 @@ map_adapter:
     self_filter_odom_max_age_s: 0.5
     # `dynamic_max_age_s` / `obstacles_file` 已随静态先验与动态轨集合退役（ADR-0035 (b)）：
     # 栅格内容只来自 log-odds 累积层，这两个参数不再有消费者，节点也不再声明它们。
+    # Map evidence only. The safety filter always subscribes to raw car LiDAR independently.
+    obstacle_sources: [nadir_projection, car_lidar]
+    camera_max_points: 1500000
     source_max_age_s: 1.0        # 相机足迹的源时戳寿命（仿真秒）
     lidar_source_max_age_s: 0.5
+    lidar_free_hold_s: 15.0
     lidar_min_hits_for_occupied: 2
     # （ADR-0007）：场景/源版本（折入内容身份 hash / 由 launch 按场景派生注入）；单调更新序号诊断话题
     scenario_version: ""
-    update_seq_topic: "/agc/map/update_seq"
     # map_file / obstacles_file / obstacles_source 由 launch 注入
     # ---- 碎片合并：**已退役**（2026-11-08 用户裁定 Q7，批次 3）----
     # 合并层的唯一产出就是那个外接框；框删除后合并层失去存在理由，
@@ -168,26 +170,6 @@ map_adapter:
     # **与 `/agc/map` 的分工**：`/agc/map` 回答"能不能走"（一个数），
     # 这条回答"这一格是什么状态"（五个数）。评价与可视化用它，规划仍用 `/agc/map`。
     cell_meta_topic: "/agc/map/cell_meta"
-    # 规划层安全膨胀（**米**，不是格）。与 agc_ground/config/costmap.yaml 的
-    # robot_radius: 0.6 / inflation_radius: 1.0 同值 —— 两个消费者对"车多大、让多远"
-    # 必须同口径，否则规划与安全层的净空不一致。
-    # **为什么不用格数**：按格数算膨胀是**分辨率绑定**的（ceil(0.099/0.1)=1 格）；
-    # 换到 0.5 m 就静默变成 0.5 m 余量（2.5 倍设计意图）。
-    # Nav2 的 computeCost(distance) 才是与分辨率无关的写法，本仓按它做。
-    # ---- 规划风险图（ADR-0035，temp.md 方向四 C）----
-    # `/agc/map` 不再输出"裸占据"，而是**风险分档**：几何占据 + 米制安全膨胀
-    # 共同决定这一格该不该禁止通行。理由（temp.md 原话）：`100 = occupied`
-    # 同时承担"感知认为这里有障碍"与"规划器必须不可通行"两种语义，
-    # 而对 0.5 m 格里的小障碍这两者不该等价。
-    #
-    # 取值：-1 未知 / 0 可通行 / 1–98 有代价 / 99 车心进入即擦碰 / 100 格内占据。
-    # **消费端注意**：Nav2 `static_layer` 必须设 `trinary_costmap: false`，
-    # 否则它把 1–98 折成 free（见 agc_ground/config/costmap.yaml 的同名注释）。
-    # false 仅用于对照（退回 ADR-0035 的裸占据输出），主链默认 true。
-    risk_enabled: true
-    # 代价随距离的衰减系数（与 Nav2 computeCost 的指数形式同构，值本仓自定）。
-    # 越大 ⇒ 靠近车半径时代价上升越陡，规划器越早开始绕。
-    risk_cost_scaling: 3.0
     # ---- 障碍实例层（ADR-0035，temp.md 方向三）----
     # 实例层与逐点累积**取并集**：逐点累积能跨帧合并被画幅切碎的大建筑，
     # 实例层能稳定 1–3 格宽的小障碍。两者各补对方拿不到的那一半。
@@ -213,8 +195,6 @@ map_adapter:
     # （那条用帧级错位量，这条用逐点误差）。
     # 发布端不提供协方差时**不拦**（旧行为逐字不变，不静默收紧）。
     sigma_reject_ratio: 0.5
-    inflation_robot_radius_m: 0.6
-    inflation_radius_m: 1.0
     # ---- 视野外不衰减（2026-11-09）----
     # decayMiss() 此前每帧对全图衰减，与"是否在视场内"无关 —— 视野外的真实障碍
     # 也被持续削弱，"没被看到"于是被当成"变空了"，形成消失—重现周期。
@@ -250,21 +230,12 @@ map_adapter:
     # 任何"tol ∝ MAD"的判据都被自身撑大到恒真。IQR 双峰时必然大、对少数离群点稳健。
     depth_mad_k: 3.0
     depth_consistency_floor_m: 0.30
-    # ---- 标签↔深度错位的**残余不确定度**（2026-11-10，ADR-0035 补正）----
-    # 投影端已按位移补偿掉主体错位，这里处理**残余**：用相邻 odom 样本估速度，
-    # 不确定度 = 速度 × 时间残差。**超过半格时本帧不给正证据** ——
-    # 错位在帧内是**相关**误差（整帧一起平移），帧内点数再多也抵不掉，只有跨帧能抵消。
-    # 阈值固定为 res/2（不设参数：它是"点可能整体偏出本格"的几何分界，不是可调旋钮）。
     # 进入 occupied 需要累计的**跨帧** hit 次数（1 = 只靠概率门限）。
     # 写成独立的门，是为了让"调 p_hit / 调门限"无法静默绕过"至少两帧"。
     min_hits_for_occupied: 2
     # 遮挡体最低置信度：carving 只被这么可信的格终止。低于它的格射线可以穿过，
     # 但只施加弱负证据（不判 free）—— 那里很可能就是这个方向的小障碍。
     occluder_min_confidence: 0.60
-    # 相机位姿按**足迹帧时间戳**查询/插值（与 nadir_projection 同口径）。
-    # 超出容差即不做负证据（宁可少标安全，也不要用错时刻的位姿乱标）。
-    odom_pair_tolerance_s: 0.15
-    odom_buffer_n: 120
     # ---- free-space carving（2026-11-08 用户裁定 Q3：本次的根因修复）----
     # 只有"障碍点"观测时，地图**只能单调生长**：旧形状永不擦除，物体移动/视角变化
     # 留下的残影永久驻留 —— 这正是"障碍面积只增不减、形状一直在变"的根因。
@@ -277,7 +248,6 @@ map_adapter:
     # 射线方向不可信；需要收紧时给正值。
     carve_max_range_m: 0.0
     # 相机地面投影来源（与 nadir_projection 同源，保证射线起点与观测同坐标系）。
-    odom_topic: "/agc/air/odom"
     # 足迹点话题（2026-11-08 用户裁定 Q7/Q28）：与 /agc/obstacles **并行**消费。
     # 为什么并行：批次 3 才删框（那时 OBB 话题一并退役）；现在替换会让批次 2/3 耦合。
     # 并行期两路都喂累积层，同一格被两路看到只是多一次 hit（log-odds 天然去重），
@@ -297,7 +267,7 @@ nadir_projection:
     # 且框边界随"连通域恰好切在哪"跳变）。直接传点，地面侧按格累积，表示误差归零。
     # 与 /agc/obstacles **并行**发布：批次 3 删框之后，本话题成为唯一障碍输出。
     footprint_topic: "/agc/obstacle_footprints"
-    world_frame: "world"
+    world_frame: "agc_world"
     # 连通域最小尺寸（2026-11-08 用户裁定 Q26：像素 → **物理量**）。
     # 判据：横截面小于 min_obstacle_side_m 的碎片不进地图。
     # 为什么改成物理量：固定像素数会让判据**随飞行高度漂移** —— 飞低了 GSD 变小，

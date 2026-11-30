@@ -139,7 +139,7 @@ inline GroundFootprint footprintFromCamera(
   double cam_height_m, double fx, double fy, int img_w, int img_h)
 {
   CamPose pose;
-  pose.body_pos = {0.0, 0.0, cam_height_m - kCamMountZ};
+  pose.body_pos = {0.0, 0.0, cam_height_m};
   pose.body_q = Quat{};
   CamIntrinsics k;
   k.fx = fx;
@@ -338,7 +338,7 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
   std::vector<int8_t> & fine, const MultiResGeometry & geometry,
   const std::vector<size_t> & observed, double cx, double cy, double yaw,
   double half_length_m, double half_width_m, bool require_observation = true,
-  double margin_m = 0.0)
+  double margin_m = 0.0, int8_t positive_threshold = 30)
 {
   const auto width = geometry.fine_width;
   const auto height = geometry.fine_height;
@@ -375,14 +375,14 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
   std::vector<size_t> observed_self;
   std::vector<uint32_t> observed_coarse;
   for (const auto idx : observed) {
-    if (idx >= fine.size() || fine[idx] > 0) {continue;}
+    if (idx >= fine.size() || fine[idx] > positive_threshold) {continue;}
     const int x = static_cast<int>(idx % width);
     const int y = static_cast<int>(idx / width);
     if (!inside(x, y) || x / factor >= coarse_width || y / factor >= coarse_height) {continue;}
     observed_self.push_back(idx);
     observed_coarse.push_back(static_cast<uint32_t>(y / factor) * coarse_width + x / factor);
   }
-  if (!require_observation && observed_self.empty()) {
+  if (!require_observation) {
     // 没有相机自车观测时，候选来源改为**车体 + 误差带覆盖的细格**：车已占据的格即证据。
     // 误差带同样参与：否则车体边缘那批未知格仍无候选来源，起步门依旧清不掉。
     const double reach = half_length_m + half_width_m + band_margin + resolution;
@@ -398,7 +398,7 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
       for (int x = x0; x <= x1; ++x) {
         if (!inside_band(x, y)) {continue;}
         const auto idx = static_cast<size_t>(y) * width + x;
-        if (fine[idx] > 0) {continue;}
+        if (fine[idx] > positive_threshold) {continue;}
         observed_self.push_back(idx);
         observed_coarse.push_back(static_cast<uint32_t>(y / factor) * coarse_width + x / factor);
       }
@@ -456,19 +456,20 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
       const int x = base_x + k % factor;
       const int y = base_y + k / factor;
       const auto idx = static_cast<size_t>(y) * width + x;
-      if (fine[idx] > 0) {
-        // 真实占据：车心格、邻格、误差带内**都不许**抹掉。
+      if (fine[idx] > positive_threshold) {
+        // 外部正证据（> p_init）：车心格、邻格、误差带内都不许抹掉（ADR-0063）。
         markable = false;
         break;
       }
       if (inside(x, y)) {
-        // 车体覆盖：有相机自车观测时，格内的未知必须是本次观测到的自车格
-        // （原口径不变）；不要求观测时车在那儿即证据。
-        if (fine[idx] != 0 && !is_observed_self(idx) && require_observation) {
-          markable = false;
-          break;
+        // 已有自由观测（0）的细格保持自由，仅对未知/衰减细格打自车遮挡标记（ADR-0063）。
+        if (fine[idx] != 0) {
+          if (!is_observed_self(idx) && require_observation) {
+            markable = false;
+            break;
+          }
+          mask |= uint64_t{1} << k;
         }
-        mask |= uint64_t{1} << k;
       } else if (center_cell) {
         // 车心格内车体外的未知：**无条件**归属自车（车心在这格上，这是分辨率歧义）。
         // 不要求当帧观测到——这正是 ADR-0063 决策 2 的车心格豁免。

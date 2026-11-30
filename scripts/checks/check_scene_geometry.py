@@ -29,7 +29,7 @@
  (k) 权限：`obstacles.yaml` 静态先验成文假设仍在（不静默引入真值优势）；
  (l) `scenarios.yaml` 使用登记的地图，`custom` 默认使用 `yard`；
  (m) 配置文件清单**单一实现**：`world_bringup` / `air_bringup` / `composition` 都经
- `agc_sim/launch/world_map.py` 解析，且三处无自持文件名表；
+ `agc_sim.world_map` 解析，且三处无自持文件名表；
  (n) GUI 网格只关视觉；
  (o) `yard` 形状 / 尺寸 / 朝向多样性 + 并集覆盖率 5%–12%（**`yard` 专属**，不套用到别图）；
  (p) 空地作业区为 200×200 m，其他地图作业区为 100×100 m；
@@ -45,7 +45,6 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import math
 import os
@@ -62,6 +61,8 @@ import checklib  # noqa: E402  （scripts/lib 共用小工具）
 # 项目根**自定位**（2026-10-31 ，裁定 A）：本文件在 `<ROOT>/tests/`，上溯两级即根。
 # 原来写死 `/home/chen/AGC`，使冒烟 `geometry` 组在别处 clone 时检的是**原仓库**。
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+for package in ('agc_sim', 'agc_task'):
+    sys.path.insert(0, os.path.join(ROOT, 'src', package))
 
 # ADR-0009：地面激光扫描面高度（`car/lidar_link` z=0.48）。障碍在 z=0.48 处须有水平截面，
 # 否则「世界里看得见、安全层和 costmap 看不见」——必须在文档里标注，不得假装能避。
@@ -86,13 +87,6 @@ def _load_yaml(path):
         return yaml.safe_load(f)
 
 
-def _load_module(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def _generate_world(wb_path, src, dst, geometry):
     """调用 world_bringup 派生运行期世界。
 
@@ -102,6 +96,8 @@ def _generate_world(wb_path, src, dst, geometry):
     lib = '/opt/ros/%s/lib' % os.environ.get('ROS_DISTRO', 'jazzy')
     env = dict(os.environ)
     env['LD_LIBRARY_PATH'] = lib + ':' + env.get('LD_LIBRARY_PATH', '')
+    env['PYTHONPATH'] = os.pathsep.join(filter(None, (os.path.join(ROOT, 'src', 'agc_sim'),
+                                                     env.get('PYTHONPATH'))))
     code = (
         "import importlib.util, json, sys\n"
         "spec = importlib.util.spec_from_file_location('wb_launch', sys.argv[1])\n"
@@ -179,9 +175,10 @@ def _src_geometry_of_box_only(ob, world_map_mod):
     return _src_part_geometry_of(ob, world_map_mod)
 
 
-def _resolve_maps(sim_share):
+def _resolve_maps(_sim_share):
     """加载 `world_map` 单一清单（同 `world_bringup` 用的那份）。"""
-    return _load_module(os.path.join(sim_share, 'launch', 'world_map.py'), 'world_map')
+    from agc_sim import world_map
+    return world_map
 
 
 def _air_ring_params(air_share):
@@ -330,8 +327,7 @@ def _spawn_layout(world_map=None):
  为什么核查也要按图取：出生位自 ADR-0037 起是**地图属性**。核查 (g) 若仍用顶层坐标判
  每张图，就会拿"yard 的出生位"去验 dense_map 的布局 —— 假绿或假 FAIL 都是证据失真。
     """
-    sys.path.insert(0, os.path.join(ROOT, 'src', 'agc_task', 'launch'))
-    import scene_spawn
+    from agc_task import scene_spawn
     return scene_spawn.load_spawn_layout(
         os.path.join(ROOT, 'src', 'agc_task'), path=SPAWN_LAYOUT_PATH, world_map=world_map)
 
@@ -564,9 +560,7 @@ def _check_map(map_name, sim_share, perc_share, air_share, task_share, geom_path
     out['d_air_no_hardcoded_geometry'] = d
 
     # ---- (e) base 去硬编码 + compose 派生 == 配置文件 ----
-    sys.path.insert(0, os.path.join(task_share, 'launch'))
-    comp = _load_module(os.path.join(task_share, 'launch', 'composition.py'),
-                        'composition')
+    from agc_task import composition as comp
     sr_base = base_cfg['scenario_reset']['ros__parameters']
     merged = comp.compose_params(base_cfg, {}, 'lightweight', 0, geometry=geometry)
     sr = merged['scenario_reset']
@@ -872,16 +866,15 @@ def main():
         wb_src = open(wb_path, encoding='utf-8').read()
         air_launch = open(os.path.join(air_share, 'launch', 'air_bringup.launch.py'),
                           encoding='utf-8').read()
-        comp_src = open(os.path.join(task_share, 'launch', 'composition.py'),
-                        encoding='utf-8').read()
+        from agc_task import scene_geometry
+        comp_src = open(scene_geometry.__file__, encoding='utf-8').read()
         m = {
-            'world_bringup_imports_world_map': 'from world_map import' in wb_src,
-            'air_bringup_imports_world_map': 'import world_map as' in air_launch,
-            'composition_loads_world_map': 'world_map.py' in comp_src,
+            'world_bringup_imports_world_map': 'from agc_sim.world_map import' in wb_src,
+            'air_bringup_imports_world_map': 'from agc_sim import world_map' in air_launch,
+            'composition_loads_world_map': 'from agc_sim import world_map' in comp_src,
             'world_bringup_has_no_own_table': 'MAP_GEOMETRY_FILES = {' not in wb_src,
             'composition_has_no_own_table': "MAP_GEOMETRY_FILES = {" not in comp_src,
-            'world_map_module_installed': os.path.exists(
-                os.path.join(sim_share, 'launch', 'world_map.py')),
+            'world_map_module_installed': os.path.isfile(world_map_mod.__file__),
         }
         m['pass'] = all(m.values())
         res['tests']['m_single_registry'] = m

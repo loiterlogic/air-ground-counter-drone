@@ -1,0 +1,73 @@
+x-agc-environment: &agc-environment
+  AGC_IN_CONTAINER: "1"
+  AGC_WORKER_SHM_ISOLATED: "1"
+  AGC_DDS_TRANSPORT_POLICY: discovery-server
+  ROS_DOMAIN_ID: "0"
+  HOME: /tmp/agc-home
+  DISPLAY: ""
+  AGC_CONTAINER_RENDER_MODE: headless
+  AGC_CONTAINER_RENDER_CHECK: run
+  AGC_ALLOW_SOFTWARE_RENDER: "${AGC_ALLOW_SOFTWARE_RENDER:-0}"
+  AGC_CONTAINER_FORCE_SOFTWARE: "${AGC_CONTAINER_FORCE_SOFTWARE:-0}"
+
+x-agc-runtime: &agc-runtime
+  image: "${AGC_WORKER_IMAGE:-agc-worker:local}"
+  build:
+    context: ..
+    dockerfile: docker/worker.Dockerfile
+    target: runtime
+    args:
+      AGC_TOOLCHAIN_IMAGE: "${AGC_TOOLCHAIN_IMAGE:-no-toolchain}"
+  platform: linux/amd64
+  init: true
+  shm_size: "2gb"
+  tmpfs:
+    - /tmp:size=512m
+  volumes:
+    - ../experiments:/workspace/AGC/experiments
+
+x-agc-task: &agc-task
+  <<: *agc-environment
+  AGC_SCENE: "${AGC_SCENE:-}"
+  AGC_SEED: "${AGC_SEED:-}"
+  AGC_RUN_ID: "${AGC_RUN_ID:-}"
+  AGC_CAMPAIGN: "${AGC_CAMPAIGN:-mission-eval}"
+  AGC_BACKEND: "${AGC_BACKEND:-full}"
+  AGC_STEP_MODE: "${AGC_STEP_MODE:-lockstep_sync}"
+  AGC_SIM_RTF: "${AGC_SIM_RTF:-2.0}"
+
+services:
+  demo:
+    <<: *agc-runtime
+    environment: *agc-environment
+    volumes:
+      - ../experiments/demo-container:/workspace/AGC/experiments/demo
+    command: [bash, ./run_demo.sh, --headless]
+
+  worker-0:
+    <<: *agc-runtime
+    cpuset: "${AGC_WORKER_0_CPUSET:-}"
+    mem_limit: "${AGC_WORKER_0_MEM_LIMIT:-0}"
+    command: [python3, docker/container_task.py]
+    networks: [agc_net_0]
+    environment:
+      <<: *agc-task
+      AGC_WORKER_ID: "0"
+      GZ_PARTITION: agc_w_0
+
+  worker-1:
+    <<: *agc-runtime
+    cpuset: "${AGC_WORKER_1_CPUSET:-}"
+    mem_limit: "${AGC_WORKER_1_MEM_LIMIT:-0}"
+    command: [python3, docker/container_task.py]
+    networks: [agc_net_1]
+    environment:
+      <<: *agc-task
+      AGC_WORKER_ID: "1"
+      GZ_PARTITION: agc_w_1
+
+networks:
+  agc_net_0:
+    driver: bridge
+  agc_net_1:
+    driver: bridge

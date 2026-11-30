@@ -10,8 +10,10 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
+import time
 from urllib.parse import urlsplit
 
 import yaml
@@ -21,6 +23,13 @@ import common
 from main import ground_algorithm_catalog, world_map_catalog
 import status_map
 from workbench_status import ALGORITHMS, STATUS_ENV
+
+_LIB_DIR = os.path.join(common.ROOT, 'scripts', 'lib')
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+import perf_profile  # noqa: E402
+
+PREFLIGHT_CACHE_TTL_S = 60.0
 
 
 ENTRY = Path(common.ROOT) / 'run_demo.sh'
@@ -98,6 +107,11 @@ class Workbench:
         self.stopping = False
         self.status_path = scratch / 'status.json'
         self.log_path = scratch / 'runner.log'
+        self.preflight_cache = None
+        self.preflight_checked_at = 0.0
+        self.idle_profiler = perf_profile.ProcessProfiler()
+        self.idle_proc_snapshot = None
+        self.idle_proc_at = 0.0
         self.maps, default_map = world_map_catalog(grouped=True)
         task_config = Path(common.ROOT) / 'src' / 'agc_task' / 'config'
         records = yaml.safe_load((task_config / 'scenarios.yaml').read_text(encoding='utf-8'))['scenes']
@@ -224,6 +238,50 @@ class Workbench:
             info['error'] = (result.get('error') or {}).get('message')
             return info
 
+    def dashboard(self, force_preflight=False):
+        now = time.monotonic()
+        with self.lock:
+            cache_valid = (
+                not force_preflight
+                and self.preflight_cache is not None
+                and (now - self.preflight_checked_at) < PREFLIGHT_CACHE_TTL_S
+            )
+            cached_preflight = self.preflight_cache if cache_valid else None
+            config = dict(self.config) if self.config else None
+
+        if cached_preflight is None:
+            want_gui = True if config is None else (config.get('mode') == 'gui')
+            preflight = perf_profile.run_preflight_checks(
+                common.ROOT, want_gui=want_gui)
+            with self.lock:
+                self.preflight_cache = preflight
+                self.preflight_checked_at = time.monotonic()
+        else:
+            preflight = cached_preflight
+
+        status = self.status()
+        live_perf = status.get('perf')
+        if not isinstance(live_perf, dict) or not live_perf.get('processes'):
+            with self.lock:
+                if self.idle_proc_snapshot is None or (now - self.idle_proc_at) >= 1.5:
+                    self.idle_proc_snapshot = self.idle_profiler.sample()
+                    self.idle_proc_at = now
+                proc_snap = self.idle_proc_snapshot
+            live_perf = {
+                'clock': (live_perf or {}).get('clock') if isinstance(live_perf, dict) else None,
+                'processes': proc_snap,
+                'dds': (live_perf or {}).get('dds') if isinstance(live_perf, dict) else None,
+                'renderer': (live_perf or {}).get('renderer') if isinstance(live_perf, dict) else None,
+            }
+
+        return {
+            'preflight': preflight,
+            'perf': live_perf,
+            'baselines': perf_profile.load_perf_baselines(common.ROOT, limit=8),
+            'active': bool(status.get('active')),
+            'mode': (config or {}).get('mode'),
+        }
+
     def stop(self):
         with self.lock:
             if self.process is not None and self.process.poll() is None and not self.stopping:
@@ -293,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(app.options())
                 if url.path == '/api/status':
                     return self._json(app.status())
+                if url.path == '/api/dashboard':
+                    return self._json(app.dashboard(force_preflight=False))
             else:
                 data = self._body()
                 if url.path == '/api/run':
@@ -300,6 +360,8 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == '/api/stop':
                     app.stop()
                     return self._json(app.status())
+                if url.path == '/api/dashboard/refresh':
+                    return self._json(app.dashboard(force_preflight=True))
             raise RequestError(HTTPStatus.NOT_FOUND, '页面或接口不存在。')
         except RequestError as exc:
             self._json({'error': str(exc)}, exc.status)

@@ -7,7 +7,7 @@
 
 * 真值栅格：`scripts/lib/perception_quality._load_truth_at`（与 `map_adapter` 同源）；
 * 距离场：`scripts/lib/grid_geometry.distance_field_meters`；
-* 分档 / 取值：`agc_perception/include/agc_perception/inflation_field.hpp`
+* 分档 / 取值：`agc_ground/include/agc_ground/inflation_field.hpp`
   （`robot_radius 0.6` / `inflation_radius 1.0` / `cost_scaling 3.0`，ADR-0035）。
 
 **未知格不造**：本工具假定几何全部被观测（离线取证的口径，不是在线运行的口径）。
@@ -31,10 +31,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'lib'))
-sys.path.insert(0, os.path.join(ROOT, 'src', 'agc_sim', 'launch'))
+sys.path.insert(0, os.path.join(ROOT, 'src', 'agc_sim'))
 
 import grid_geometry as G  # noqa: E402
-from world_map import WORLD_MAPS  # noqa: E402
+from agc_sim.world_map import WORLD_MAPS  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     'pq', os.path.join(ROOT, 'scripts', 'lib', 'perception_quality.py'))

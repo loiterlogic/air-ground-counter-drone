@@ -51,7 +51,14 @@ using agc_task::jsonString;
 
 void RunLogger::finalize()
   {
+    if (finalize_started_) {return;}
+    finalize_started_ = true;
     stopResourceSampler();
+    if (episode_boundary_violated_) {
+      RCLCPP_ERROR(get_logger(), "multiple episode generations observed; refusing a mixed summary");
+      return;
+    }
+    consumeOpportunityClockJump();
     const double dur = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_wall_).count();
     wall_end_unix_s_ = std::chrono::duration<double>(
       std::chrono::system_clock::now().time_since_epoch()).count();
@@ -145,8 +152,13 @@ void RunLogger::finalize()
       RCLCPP_ERROR(get_logger(), "无法打开摘要临时文件: %s", pending_path.c_str());
       return;
     }
+    constexpr int kSummarySchemaVersion = 1;
     out << "{\n"
-        << "  \"run_id\": \"" << run_id_ << "\",\n"
+        << "  \"schema_version\": " << kSummarySchemaVersion << ",\n"
+        << "  \"run_id\": " << jsonString(run_id_) << ",\n"
+        << "  \"launch_instance_id\": "
+        << (launch_instance_id_.empty() ? "null" : jsonString(launch_instance_id_)) << ",\n"
+        << "  \"fidelity\": " << fidelity_json_ << ",\n"
         << "  \"episode_id\": " << (have_episode_ ? std::to_string(episode_id_) : std::string("null")) << ",\n"
         << "  \"git_commit\": \"" << git_commit_ << "\",\n"
         << "  \"seed\": " << seed_ << ",\n"
@@ -482,9 +494,13 @@ void RunLogger::finalize()
         << "    \"note\": \"ADR-0022：可见率分母 = **自首个 active 拍起固定 window_s 秒内的拍数**（不随终态截断；"
            "消除早成功臂的饱和 / 选择效应）；tgt_age = 该拍时刻 − 目标 header.stamp。\"\n"
         << "  },\n"
+        << "  \"mission_opportunity_v1\": "
+        << agc_task::MissionOpportunity::json(mission_opportunity_.result()) << ",\n"
         << "  \"tracking_error_metrics\": " << air_.json() << ",\n"
         << "  \"air_tracking_dv\": " << air_.dvJson() << ",\n"
         << "  \"resource_metrics\": " << resource_metrics_.json() << ",\n"
+        << "  \"qos_anomalies\": {\"incompatible_qos\": " << qos_monitor_.incompatibleQosCount()
+        << ", \"incompatible_type\": " << qos_monitor_.incompatibleTypeCount() << "},\n"
         << "  \"process_metrics_note\": \"duration_s / odom_valid_ratio / cmd_vel_rate_hz / ticks_* / "
            "shield_infeasible_rate 为**进程全时长**口径（含预热 / 关闭），与 episode_window_metrics 的 "
            "episode 窗口口径互不冒充。\"\n"
@@ -495,11 +511,13 @@ void RunLogger::finalize()
       return;
     }
     std::error_code error;
-    fs::rename(pending_path, summary_path, error);
+    // Publish the completed file atomically, without rename's overwrite semantics.
+    fs::create_hard_link(pending_path, summary_path, error);
     if (error) {
       RCLCPP_ERROR(get_logger(), "发布摘要失败: %s (%s)",
         summary_path.c_str(), error.message().c_str());
       return;
     }
+    fs::remove(pending_path, error);
     RCLCPP_INFO(get_logger(), "summary written: %s", summary_path.c_str());
   }

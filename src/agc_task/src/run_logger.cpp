@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -34,6 +35,7 @@
 #include <ros_gz_interfaces/msg/contacts.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <trajectory_msgs/msg/multi_dof_joint_trajectory.hpp>
@@ -41,65 +43,19 @@
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
+#include "agc_task/run_logger_metrics.hpp"
 
 namespace fs = std::filesystem;
-
-// `enforced` = 本拍输出是否**真的**被执行层改写（安全层执行开关关闭时为 false）。
-// 必须解析：`state` 是判定（"若启用会怎样"），拿它直接当"干预"会让观察臂的干预计数爆表。
-static bool parseSafetyFields(
-  const std::string & json, std::string * state, std::string * reason,
-  bool * enforced)
-{
-  const std::string state_key = "\"state\":\"";
-  const auto state_pos = json.find(state_key);
-  if (state_pos == std::string::npos) {return false;}
-  const auto state_begin = state_pos + state_key.size();
-  const auto state_end = json.find('"', state_begin);
-  if (state_end == std::string::npos || state_end == state_begin) {return false;}
-  *state = json.substr(state_begin, state_end - state_begin);
-
-  *reason = "unspecified";
-  const std::string reason_key = "\"reason\":\"";
-  const auto reason_pos = json.find(reason_key);
-  if (reason_pos != std::string::npos) {
-    const auto reason_begin = reason_pos + reason_key.size();
-    const auto reason_end = json.find('"', reason_begin);
-    if (reason_end != std::string::npos) {
-      *reason = json.substr(reason_begin, reason_end - reason_begin);
-    }
-  }
-  // 缺字段按 true 处理：旧版安全层不写该字段时语义即"照常执行"。
-  *enforced = true;
-  const std::string enf_key = "\"enforced\":";
-  const auto enf_pos = json.find(enf_key);
-  if (enf_pos != std::string::npos) {
-    *enforced = json.compare(enf_pos + enf_key.size(), 4, "true") == 0;
-  }
-  return true;
-}
 
 static std::string safetyReasonBucket(const std::string & reason)
 {
   using State = agc_msgs::msg::AgcTaskState;
-  static const auto idle_state = "task state=" + std::to_string(State::IDLE);
-  static const auto acquired_state = "task state=" + std::to_string(State::TARGET_ACQUIRED);
-  if (reason == idle_state) {return "task idle";}
-  if (reason == acquired_state) {return "task target acquired";}
-  if (reason.rfind("corridor d=", 0) == 0) {
-    return reason.find("< emergency") != std::string::npos ?
-      "corridor below emergency distance" : "corridor below collision distance";
-  }
-  for (const std::string_view prefix : {
-      "unknown ratio", "swept hit", "swept unknown", "slow corridor", "rotate slow",
-      "rotate clear", "recover pending", "map age", "body age", "command age", "permit age"})
-  {
-    if (reason.compare(0, prefix.size(), prefix) == 0) {return std::string(prefix);}
-  }
-  return reason;
+  return agc_task::safetyReasonBucket(reason, State::IDLE, State::TARGET_ACQUIRED);
 }
 
 // 证据 JSON 的标量序列化（见 agc_task/json_value.hpp）：本类不在 agc_task 命名空间内，
 // 故在此做文件级 using，避免每个调用点写全限定名。
+using agc_task::campaignNameOk;
 using agc_task::jsonBool;
 using agc_task::jsonNumber;
 using agc_task::jsonString;
@@ -109,71 +65,35 @@ using agc_task::jsonString;
 
 namespace
 {
-// campaign 名合法性（实验产物规范 #5）：`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`、长 2–32、
-// 禁阶段/轮次前缀与泛词。**在写盘前**判定 —— 目录名一旦生成就成了证据路径，
-// 事后由 `check_experiments_layout` 发现只会留下一个既不该存在、又不能删的目录。
-bool campaignNameOk(const std::string & name, std::string * why)
+using Opportunity = agc_task::MissionOpportunity;
+
+Opportunity::Delivery opportunityDelivery(const rclcpp::MessageInfo & info)
 {
-  if (name.size() < 2 || name.size() > 32) {
-    *why = "长度不在 2–32";
-    return false;
+  const auto & rmw = info.get_rmw_message_info();
+  const auto & gid = rmw.publisher_gid.data;
+  if (std::all_of(std::begin(gid), std::end(gid), [](auto byte) {return byte == 0;})) {
+    return {};
   }
-  if (!(name[0] >= 'a' && name[0] <= 'z')) {
-    *why = "首字符必须是 a-z";
-    return false;
+  return {std::string(reinterpret_cast<const char *>(gid), sizeof(gid)),
+    rmw.publication_sequence_number == RMW_MESSAGE_INFO_SEQUENCE_NUMBER_UNSUPPORTED ?
+    std::nullopt : std::optional<std::uint64_t>{rmw.publication_sequence_number}};
+}
+
+std::optional<Opportunity::Ns> opportunityStamp(const std_msgs::msg::Header & header)
+{
+  if (header.frame_id != "agc_world" || header.stamp.sec < 0 ||
+    header.stamp.nanosec >= Opportunity::kSecond)
+  {
+    return std::nullopt;
   }
-  for (size_t i = 1; i < name.size(); ++i) {
-    const char c = name[i];
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-    if (!ok) {
-      *why = "只允许 a-z / 0-9 / '-'";
-      return false;
-    }
-    if (c == '-' && name[i - 1] == '-') {
-      *why = "不得出现连续连字符";
-      return false;
-    }
-  }
-  if (name.back() == '-') {
-    *why = "不得以连字符结尾";
-    return false;
-  }
-  // 阶段 / 轮次前缀（w6 / m0 / n3 / s07 / p1 / f1 / g2 / h0 / round-）与泛词。
-  static const char * kPrefixes[] = {"n", "w", "p", "s", "m", "f", "g", "h"};
-  const size_t dash = name.find('-');
-  const std::string head = (dash == std::string::npos) ? name : name.substr(0, dash);
-  if (head.size() >= 2 && head.size() <= 3) {
-    bool all_digit_tail = true;
-    for (size_t i = 1; i < head.size(); ++i) {
-      if (!(head[i] >= '0' && head[i] <= '9')) {all_digit_tail = false; break;}
-    }
-    if (all_digit_tail) {
-      for (const char * pf : kPrefixes) {
-        if (head[0] == pf[0]) {
-          *why = "使用阶段/轮次前缀（禁 w6 / m0 / n3 / s07 等）";
-          return false;
-        }
-      }
-    }
-  }
-  if (head == "round") {
-    *why = "使用阶段/轮次前缀 round-";
-    return false;
-  }
-  static const char * kBanned[] = {"campaign", "test", "tmp", "new", "final", "misc"};
-  for (const char * b : kBanned) {
-    if (name == b) {
-      *why = std::string("使用泛词 ") + b;
-      return false;
-    }
-  }
-  return true;
+  return static_cast<Opportunity::Ns>(header.stamp.sec) * Opportunity::kSecond + header.stamp.nanosec;
 }
 }  // namespace
 
   RunLogger::RunLogger()
   : Node("run_logger")
   {
+    qos_monitor_.setLogger(get_logger());
     experiments_root_ = declare_parameter<std::string>("experiments_root", "/home/chen/AGC/experiments");
     git_root_ = declare_parameter<std::string>("git_root", "/home/chen/AGC");
     campaign_ = declare_parameter<std::string>("campaign", "smoke-skeleton");
@@ -233,6 +153,7 @@ bool campaignNameOk(const std::string & name, std::string * why)
     air_ = agc_task::AirEvidence(air_cfg);
     const auto target_topic = declare_parameter<std::string>("target_topic", "/agc/targets");
     visibility_max_age_s_ = declare_parameter<double>("visibility_max_age_s", 0.5);
+    mission_opportunity_ = Opportunity(visibility_max_age_s_);
     // （ADR-0022，DV 口径修正）：可见率改按**固定观测时长**计（自首个 active 拍起
     // `obs_window_s` 秒），**不**随"早成功"在终态处截断——否则该 DV 在早成功臂上**饱和**且受
     // "成功需可见"的**选择效应**影响（两臂都 ≈0.98，对"指向"自变量不敏感）。
@@ -300,6 +221,8 @@ bool campaignNameOk(const std::string & name, std::string * why)
     // 确定性验证 / 审计用 run_id 覆盖（空 = 用 makeRunId 生成唯一 id）。
     // 仅改**名字**；独占创建仍拒绝已有目录 → 不削弱「唯一不可覆盖」。
     const auto run_id_override = declare_parameter<std::string>("run_id_override", "");
+    launch_instance_id_ = envOr("AGC_EPISODE_RUN", "");
+    fidelity_json_ = readFidelityJson();
 
     // campaign 名先校验再建目录：非法名一旦落盘就是一条不该存在、又不能删的证据路径。
     {
@@ -314,6 +237,12 @@ bool campaignNameOk(const std::string & name, std::string * why)
     }
 
     run_id_ = run_id_override.empty() ? makeRunId() : run_id_override;
+    static const std::regex safe_id("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}");
+    if (!std::regex_match(run_id_, safe_id)) {
+      RCLCPP_ERROR(get_logger(), "run_id must be a single safe path component");
+      dir_ok_ = false;
+      return;
+    }
     run_dir_ = fs::path(experiments_root_) / campaign_ / run_id_;
     // 独占创建——先建父目录（campaign），再对 run 目录独占创建；已存在 → 拒绝写入。
     std::error_code ec;
@@ -331,36 +260,70 @@ bool campaignNameOk(const std::string & name, std::string * why)
     writeConfig();
 
     odom_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
-      odom_valid_topic, 10,
-      [this](std_msgs::msg::Bool::SharedPtr m) {++odom_valid_total_; if (m->data) {++odom_valid_true_;}});
+      odom_valid_topic, agc_control::controlCmdQoS(),
+      [this](std_msgs::msg::Bool::SharedPtr m) {++odom_valid_total_; if (m->data) {++odom_valid_true_;}},
+      qos_monitor_.subOptions(odom_valid_topic));
     cmd_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-      cmd_topic, 50,
-      [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {++cmd_count_; onEffective(*m);});
+      cmd_topic, agc_control::controlCmdQoS(),
+      [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {++cmd_count_; onEffective(*m);},
+      qos_monitor_.subOptions(cmd_topic));
     // ：raw 命令（安全层输入）快照订阅——纯诊断。
     cmd_raw_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-      cmd_raw_topic_, 50,
-      [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {onRaw(*m);});
+      cmd_raw_topic_, agc_control::controlCmdQoS(),
+      [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {onRaw(*m);},
+      qos_monitor_.subOptions(cmd_raw_topic_));
+    // 机会指标仅使用已验证的仿真时钟；跳变回调可能运行在 /clock 线程。
+    opportunity_clock_guard_.attach(get_clock(), get_logger());
+    opportunity_clock_guard_.onJump([this](const agc_control::ClockJumpEvent &) {
+      opportunity_clock_discontinuity_.store(true);
+    });
+    qos_monitor_.onAnomaly([this, target_topic, state_topic, episode_topic](
+        const agc_control::QosAnomalyEvent & event) {
+      if (event.topic == target_topic) {mission_opportunity_.breakTargetStream();}
+      if (event.topic == state_topic) {mission_opportunity_.breakStateStream();}
+      if (event.topic == episode_topic) {mission_opportunity_.episode(-1);}
+    });
+    agc_control::SubEventHooks stream_hooks;
+    // The common monitor records disconnect/liveliness events when these hooks are set.
+    stream_hooks.on_upstream_lost = [] {};
+    const auto delivery_options = [&](const std::string & topic, auto mark_missing) {
+      auto options = qos_monitor_.subOptions(topic, {}, stream_hooks);
+      options.event_callbacks.message_lost_callback =
+        [mark_missing](rclcpp::QOSMessageLostInfo &) {mark_missing();};
+      return options;
+    };
     // ：目标观测新鲜度（可见性；纯诊断）
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
-      target_topic, 20,
-      [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {onTargets(*m);});
+      target_topic, agc_control::controlCmdQoS(),
+      [this](agc_msgs::msg::TargetTrackArray::SharedPtr m, const rclcpp::MessageInfo & info) {
+        recordOpportunityTarget(*m, info);
+        onTargets(*m);
+      },
+      delivery_options(target_topic, [this]() {mission_opportunity_.breakTargetStream();}));
     // ：空中跟踪误差 / hold 计数取证（纯诊断；disabled 时不建订阅）。
     if (air_.config().enabled) {
       air_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-        air_.config().odom_topic, 50,
-        [this](nav_msgs::msg::Odometry::SharedPtr m) {air_.onOdom(*m);});
+        air_.config().odom_topic, agc_control::sensorStreamQoS(),
+        [this](nav_msgs::msg::Odometry::SharedPtr m) {air_.onOdom(*m);},
+        qos_monitor_.subOptions(air_.config().odom_topic));
       air_ref_sub_ = create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
-        air_.config().ref_topic, 20,
-        [this](trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr m) {air_.onRef(*m);});
+        air_.config().ref_topic, agc_control::controlCmdQoS(),
+        [this](trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr m) {air_.onRef(*m);},
+        qos_monitor_.subOptions(air_.config().ref_topic));
       air_status_sub_ = create_subscription<std_msgs::msg::String>(
-        air_.config().status_topic, 20,
-        [this](std_msgs::msg::String::SharedPtr m) {air_.onStatus(*m);});
+        air_.config().status_topic, agc_control::eventReliableQoS(),
+        [this](std_msgs::msg::String::SharedPtr m) {air_.onStatus(*m);},
+        qos_monitor_.subOptions(air_.config().status_topic));
     }
     state_sub_ = create_subscription<agc_msgs::msg::AgcTaskState>(
-      state_topic, 10,
-      [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {onState(*m);});
+      state_topic, agc_control::stateLatchedQoS(),
+      [this](agc_msgs::msg::AgcTaskState::SharedPtr m, const rclcpp::MessageInfo & info) {
+        recordOpportunityState(*m, info);
+        onState(*m);
+      },
+      delivery_options(state_topic, [this]() {mission_opportunity_.breakStateStream();}));
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      odom_topic, 50, [this](nav_msgs::msg::Odometry::SharedPtr m) {
+      odom_topic, agc_control::sensorStreamQoS(), [this](nav_msgs::msg::Odometry::SharedPtr m) {
         vx_body_ = m->twist.twist.linear.x;
         // 累计路程：相邻拍世界系 XY 位移之和（reset 跳变由 ground_odom_adapter 清速度历史，
         // 但本处仍按真实位姿增量累计——跳变会把路程一次性抬高，故只用于量级对照，不作判据）。
@@ -382,19 +345,20 @@ bool campaignNameOk(const std::string & name, std::string * why)
         if (have_path_) {accumulateLateralError(x, y, m->pose.pose.orientation);}
         have_odom_ = true;
         evaluateTick();
-      });
-    // 传感器数据用 best-effort QoS（与 ros_gz_bridge SENSOR_DATA 一致，否则不投递）
+      },
+      qos_monitor_.subOptions(odom_topic));
+    // 传感器数据用 SensorStreamQoS（与 ros_gz_bridge SENSOR_DATA 一致，否则不投递）
     scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
-      scan_topic, rclcpp::SensorDataQoS(),
-      [this](sensor_msgs::msg::LaserScan::SharedPtr m) {onScan(*m);});
-    safety_sub_ = create_subscription<std_msgs::msg::String>(
-      safety_status_topic, 20, [this, safety_slow_state](std_msgs::msg::String::SharedPtr m) {
-        // 安全层状态是**逐拍心跳**（自研层定时器无条件发布），不再有 Nav2 那种"边沿发布"问题。
-        // 解析只认 `"state":"X"` 这一段；解析失败即保持上一个已知值并记诊断计数，
-        // **不得**把"解析不出"当成"未触发"（那会把介入静默记成 0）。
-        std::string st, reason;
-        bool enforced = true;
-        if (parseSafetyFields(m->data, &st, &reason, &enforced)) {
+      scan_topic, agc_control::sensorStreamQoS(),
+      [this](sensor_msgs::msg::LaserScan::SharedPtr m) {onScan(*m);},
+      qos_monitor_.subOptions(scan_topic));
+    safety_sub_ = create_subscription<agc_msgs::msg::GroundSafetyStatus>(
+      safety_status_topic, agc_control::stateLatchedQoS(),
+      [this, safety_slow_state](agc_msgs::msg::GroundSafetyStatus::ConstSharedPtr m) {
+        if (m->schema_version == m->VERSION) {
+          const auto & st = m->state;
+          const auto & reason = m->reason;
+          const bool enforced = m->enforced;
           // 执行开关以安全层自己发的状态为准（`enforced` 逐拍如实反映），不取 launch 标签。
           safety_enforce_observed_ = enforced;
           safety_enforce_known_ = true;
@@ -411,7 +375,7 @@ bool campaignNameOk(const std::string & name, std::string * why)
           safety_rx_s_ = now().seconds();
           // **判定 ≠ 干预**：执行开关关闭时 state 只是"若启用会怎样"，输出是透传的。
           // 干预档只认 enforced 的判定；反事实（会停但没停）单独计数，供评估对照。
-          const int judged = (st == safety_slow_state) ? 2 : (st.rfind("STOP_", 0) == 0 ? 1 : 0);
+          const int judged = (st == safety_slow_state) ? 2 : ((m->code == m->STOP_EMERGENCY || m->code == m->STOP_COLLISION) ? 1 : 0);
           if (enforced) {
             cm_action_ = judged;
           } else {
@@ -423,46 +387,71 @@ bool campaignNameOk(const std::string & name, std::string * why)
             }
           }
           have_cm_state_ = true;
-          const bool driving = (st == safety_slow_state || st == "PASS");
+          const bool driving = m->driving;
           if (have_prev_safety_ && prev_driving_ && !driving) {writeStopSnapshot(st, reason);}
           prev_driving_ = driving;
           have_prev_safety_ = true;
         } else {
           ++safety_parse_failures_;
         }
-      });
-    // 复位记账（task_manager 以 transient_local 发布，晚订阅可获最后值）
+      },
+      qos_monitor_.subOptions(safety_status_topic));
+    // 复位记账（task_manager 以 StateLatchedQoS 发布，晚订阅可获最后值）
     reset_retries_sub_ = create_subscription<std_msgs::msg::Int32>(
-      reset_retries_topic, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::Int32::SharedPtr m) {reset_retries_ = m->data;});
+      reset_retries_topic, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::Int32::SharedPtr m) {reset_retries_ = m->data;},
+      qos_monitor_.subOptions(reset_retries_topic));
     reset_failed_sub_ = create_subscription<std_msgs::msg::Bool>(
-      reset_failed_topic, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::Bool::SharedPtr m) {reset_failed_ = m->data;});
+      reset_failed_topic, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::Bool::SharedPtr m) {reset_failed_ = m->data;},
+      qos_monitor_.subOptions(reset_failed_topic));
     startup_reset_attempts_sub_ = create_subscription<std_msgs::msg::Int32>(
-      startup_reset_attempts_topic, rclcpp::QoS(1).transient_local(),
-      [this](const std_msgs::msg::Int32 & m) {startup_reset_attempts_ = m.data;});
+      startup_reset_attempts_topic, agc_control::stateLatchedQoS(),
+      [this](const std_msgs::msg::Int32 & m) {startup_reset_attempts_ = m.data;},
+      qos_monitor_.subOptions(startup_reset_attempts_topic));
     startup_ready_sub_ = create_subscription<std_msgs::msg::Bool>(
-      startup_ready_topic, rclcpp::QoS(1).transient_local(),
-      [this](const std_msgs::msg::Bool & m) {startup_reset_failed_ = !m.data;});
+      startup_ready_topic, agc_control::stateLatchedQoS(),
+      [this](const std_msgs::msg::Bool & m) {startup_reset_failed_ = !m.data;},
+      qos_monitor_.subOptions(startup_ready_topic));
+    // Before the first episode, both startup reset and mission-start reset are normal.
+    // After binding an episode, even a bare scenario reset can contaminate the fixed observation window.
+    const auto scenario_epoch_topic = declare_parameter<std::string>(
+      "scenario_epoch_topic", "/agc/scenario/reset_epoch");
+    scenario_epoch_sub_ = create_subscription<std_msgs::msg::Int32>(
+      scenario_epoch_topic, agc_control::stateLatchedQoS(),
+      [this](const std_msgs::msg::Int32 & m) {
+        if (m.data < 0 || (scenario_epoch_ && m.data <= *scenario_epoch_)) {return;}
+        scenario_epoch_ = m.data;
+        if (have_episode_ && m.data > episode_id_) {episode_boundary_violated_ = true;}
+      }, qos_monitor_.subOptions(scenario_epoch_topic));
     // （实验产物规范）：episode 身份贯穿日志 / config / summary（非命令者，诊断类）。
     episode_sub_ = create_subscription<std_msgs::msg::Int32>(
-      episode_topic, rclcpp::QoS(1).transient_local(),
+      episode_topic, agc_control::stateLatchedQoS(),
       [this](std_msgs::msg::Int32::SharedPtr m) {
+        if (m->data < 0) {mission_opportunity_.episode(-1); return;}
+        if (have_episode_) {
+          if (episode_id_ != m->data) {episode_boundary_violated_ = true;}
+          return;
+        }
         have_episode_ = true;
         episode_id_ = m->data;
+        if (scenario_epoch_ && *scenario_epoch_ > episode_id_) {episode_boundary_violated_ = true;}
+        mission_opportunity_.episode(episode_id_);
         writeText(run_dir_ / "config" / "episode_id.txt", std::to_string(episode_id_) + "\n");
         RCLCPP_INFO(get_logger(), "episode_id = %d", episode_id_);
-      });
+      },
+      delivery_options(episode_topic, [this]() {mission_opportunity_.episode(-1);}));
     // （ADR-0010）：真实接触真值订阅（GZ contact sensor → ROS）。空话题 = 不可用（不订阅）。
     if (!contact_topic_.empty()) {
       contact_sub_ = create_subscription<ros_gz_interfaces::msg::Contacts>(
-        contact_topic_, 10,
-        [this](ros_gz_interfaces::msg::Contacts::SharedPtr m) {onContacts(*m);});
+        contact_topic_, agc_control::eventReliableQoS(),
+        [this](ros_gz_interfaces::msg::Contacts::SharedPtr m) {onContacts(*m);},
+        qos_monitor_.subOptions(contact_topic_));
     }
     // 地面路径：缓存折线，odom 拍上现算投影横向误差（口径同 `agc_rl/pursuit.reference`）。
     if (!ground_path_topic.empty()) {
       ground_path_sub_ = create_subscription<nav_msgs::msg::Path>(
-        ground_path_topic, 5,
+        ground_path_topic, agc_control::controlCmdQoS(),
         [this](nav_msgs::msg::Path::SharedPtr m) {
           path_pts_.clear();
           path_pts_.reserve(m->poses.size());
@@ -470,13 +459,14 @@ bool campaignNameOk(const std::string & name, std::string * why)
             path_pts_.emplace_back(ps.pose.position.x, ps.pose.position.y);
           }
           have_path_ = path_pts_.size() >= 2;
-        });
+        },
+        qos_monitor_.subOptions(ground_path_topic));
     }
 
     // 按规划诊断消息统计失败事件，避免 WARN 节流造成漏计。
     if (!planner_status_topic.empty()) {
       planner_status_sub_ = create_subscription<std_msgs::msg::String>(
-        planner_status_topic, rclcpp::QoS(1).transient_local(),
+        planner_status_topic, agc_control::stateLatchedQoS(),
         [this](std_msgs::msg::String::SharedPtr m) {
           have_planner_status_ = true;
           static const std::regex failure_field(R"json("failure"\s*:\s*"([a-z0-9_]+)")json");
@@ -508,7 +498,8 @@ bool campaignNameOk(const std::string & name, std::string * why)
               }
             }
           }
-        });
+        },
+        qos_monitor_.subOptions(planner_status_topic));
     }
 
     // 输入时效取证（`input_freshness_v1`）：只观测输入链路，不参与任何判定。
@@ -516,25 +507,30 @@ bool campaignNameOk(const std::string & name, std::string * why)
     obstacles_topic_ = declare_parameter<std::string>("obstacles_topic", "/agc/obstacles");
     obstacles_source_max_age_s_ = declare_parameter<double>("obstacles_source_max_age_s", 1.0);
     map_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
-      map_valid_topic_, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::Bool::SharedPtr m) {onMapValid(*m);});
+      map_valid_topic_, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::Bool::SharedPtr m) {onMapValid(*m);},
+      qos_monitor_.subOptions(map_valid_topic_));
     obstacles_sub_ = create_subscription<agc_msgs::msg::ObstacleTrackArray>(
-      obstacles_topic_, rclcpp::QoS(10),
-      [this](agc_msgs::msg::ObstacleTrackArray::SharedPtr m) {onObstacleTrack(*m);});
+      obstacles_topic_, agc_control::stateLatchedQoS(),
+      [this](agc_msgs::msg::ObstacleTrackArray::SharedPtr m) {onObstacleTrack(*m);},
+      qos_monitor_.subOptions(obstacles_topic_));
     // 停车快照需要"停车那一刻"的地图；只缓存最新一条，不参与任何判定。
     map_topic_ = declare_parameter<std::string>("map_topic", "/agc/map");
+    const auto map_source_topic = map_topic_ + "/source_status";
     map_source_sub_ = create_subscription<agc_msgs::msg::MapSourceStatus>(
-      map_topic_ + "/source_status", rclcpp::QoS(1).transient_local(),
+      map_source_topic, agc_control::stateLatchedQoS(),
       [this](agc_msgs::msg::MapSourceStatus::ConstSharedPtr msg) {
         if (msg->mode < map_source_samples_.size()) {++map_source_samples_[msg->mode];}
-      });
+      },
+      qos_monitor_.subOptions(map_source_topic));
     stop_snapshot_radius_cells_ = static_cast<int>(
       declare_parameter<std::int64_t>("stop_snapshot_radius_cells", 10));
     stop_snapshot_max_ = static_cast<size_t>(
       declare_parameter<std::int64_t>("stop_snapshot_max", 200));
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-      map_topic_, rclcpp::QoS(1).transient_local(),
-      [this](nav_msgs::msg::OccupancyGrid::SharedPtr m) {latest_map_ = m;});
+      map_topic_, agc_control::stateLatchedQoS(),
+      [this](nav_msgs::msg::OccupancyGrid::SharedPtr m) {latest_map_ = m;},
+      qos_monitor_.subOptions(map_topic_));
 
     // 算力余量与感知单帧耗时采集：后台线程 1 Hz 采系统与进程组 CPU/GPU，订阅感知计时 JSON。
     resource_sample_period_s_ = declare_parameter<double>("resource_sample_period_s", 1.0);
@@ -545,17 +541,19 @@ bool campaignNameOk(const std::string & name, std::string * why)
     resource_metrics_.setSamplePeriodS(resource_sample_period_s_);
     if (!nadir_timing_topic_.empty()) {
       nadir_timing_sub_ = create_subscription<std_msgs::msg::String>(
-        nadir_timing_topic_, rclcpp::SensorDataQoS(),
+        nadir_timing_topic_, agc_control::sensorStreamQoS(),
         [this](std_msgs::msg::String::SharedPtr m) {
           resource_metrics_.recordNadirTimingJson(m->data);
-        });
+        },
+        qos_monitor_.subOptions(nadir_timing_topic_));
     }
     if (!map_timing_topic_.empty()) {
       map_timing_sub_ = create_subscription<std_msgs::msg::String>(
-        map_timing_topic_, rclcpp::SensorDataQoS(),
+        map_timing_topic_, agc_control::sensorStreamQoS(),
         [this](std_msgs::msg::String::SharedPtr m) {
           resource_metrics_.recordMapTimingJson(m->data);
-        });
+        },
+        qos_monitor_.subOptions(map_timing_topic_));
     }
     startResourceSampler();
 
@@ -567,6 +565,8 @@ bool campaignNameOk(const std::string & name, std::string * why)
 
 RunLogger::~RunLogger()
   {
+    opportunity_clock_guard_.stop();
+    qos_monitor_.stop();
     stopResourceSampler();
   }
 
@@ -751,6 +751,59 @@ void RunLogger::onScan(const sensor_msgs::msg::LaserScan & m)
     have_scan_ = std::isfinite(min_r);
   }
 
+void RunLogger::consumeOpportunityClockJump()
+{
+  if (opportunity_clock_discontinuity_.exchange(false)) {
+    mission_opportunity_.clockDiscontinuity();
+  }
+}
+
+void RunLogger::recordOpportunityTarget(
+  const agc_msgs::msg::TargetTrackArray & m, const rclcpp::MessageInfo & info)
+{
+  const auto received = now().nanoseconds();
+  const bool sim_clock = get_clock()->ros_time_is_active();
+  consumeOpportunityClockJump();
+  const auto stamp = opportunityStamp(m.header);
+  const auto observation = m.tracks.empty() ? std::nullopt : opportunityStamp(m.tracks.front().header);
+  if (!sim_clock || !stamp || *stamp > received || (!m.tracks.empty() && !observation)) {
+    mission_opportunity_.breakTargetStream();
+    return;
+  }
+  mission_opportunity_.target(*stamp, observation, opportunityDelivery(info));
+}
+
+void RunLogger::recordOpportunityState(
+  const agc_msgs::msg::AgcTaskState & m, const rclcpp::MessageInfo & info)
+{
+  using Msg = agc_msgs::msg::AgcTaskState;
+  using State = Opportunity::State;
+  const auto received = now().nanoseconds();
+  const bool sim_clock = get_clock()->ros_time_is_active();
+  consumeOpportunityClockJump();
+  const auto stamp = opportunityStamp(m.header);
+  const auto delivery = opportunityDelivery(info);
+  const auto record = [&](State state, const char * name) {
+    if (sim_clock && stamp && *stamp <= received && m.state_name == name && !m.reason_code.empty()) {
+      mission_opportunity_.state(*stamp, state, m.reason_code, delivery);
+    } else {
+      mission_opportunity_.unverifiedState(state, m.reason_code);
+    }
+  };
+  switch (m.state) {
+    case Msg::IDLE: record(State::Idle, "IDLE"); break;
+    case Msg::AIR_SEARCH: record(State::Search, "AIR_SEARCH"); break;
+    case Msg::TARGET_ACQUIRED: record(State::Acquired, "TARGET_ACQUIRED"); break;
+    case Msg::GROUND_APPROACH: record(State::Approach, "GROUND_APPROACH"); break;
+    case Msg::TRACKING_SUCCESS: record(State::Success, "TRACKING_SUCCESS"); break;
+    case Msg::MISSION_FAILED: record(State::Failed, "MISSION_FAILED"); break;
+    case Msg::CAPTURE_CONFIRMED: record(State::Captured, "CAPTURE_CONFIRMED"); break;
+    case Msg::ABORTED: record(State::Aborted, "ABORTED"); break;
+    case Msg::INFRA_FAILURE: record(State::Infra, "INFRA_FAILURE"); break;
+    default: mission_opportunity_.breakStateStream(); break;
+  }
+}
+
 void RunLogger::onTargets(const agc_msgs::msg::TargetTrackArray & m)
   {
     ++target_msgs_;
@@ -911,6 +964,7 @@ void RunLogger::onState(const agc_msgs::msg::AgcTaskState & m)
     }
     // episode 事件窗口：active 且无开窗 → 开窗；有开窗且（终态 | IDLE）→ 关窗。
     if (isActiveState(s) && current_window_ < 0) {
+      if (!windows_.empty()) {episode_boundary_violated_ = true;}
       EpisodeWindow w;
       w.index = static_cast<int>(windows_.size());
       w.enter_s = now().seconds();
@@ -939,62 +993,29 @@ void RunLogger::onState(const agc_msgs::msg::AgcTaskState & m)
 void RunLogger::onContacts(const ros_gz_interfaces::msg::Contacts & m)
   {
     ++contact_msgs_received_;
-    std::unordered_set<std::string> frame_pairs;          // 本帧处于接触的对（键=非车侧名）
-    std::unordered_map<std::string, double> frame_depth;  // 各对最小 depth
-    std::unordered_map<std::string, std::array<double, 3>> frame_pos;  // 各对首个接触点
+    std::vector<agc_task::RawContactPair> raw;
+    raw.reserve(m.contacts.size());
     for (const auto & c : m.contacts) {
-      const std::string & n1 = c.collision1.name;
-      const std::string & n2 = c.collision2.name;
-      const bool car1 = n1.find("agc_car") != std::string::npos;
-      const bool car2 = n2.find("agc_car") != std::string::npos;
-      std::string other;
-      if (car1 && !car2 && !n2.empty()) {
-        other = n2;
-      } else if (car2 && !car1 && !n1.empty()) {
-        other = n1;
-      } else {
-        continue;  // 非「车↔非车」对：非本口径的真实碰撞
-      }
-      // 排除世界地面（base_collision 在复位瞬间轻微没入 ground_plane 属建模产物，
-      // 非**障碍 / 实体**碰撞；真实碰撞只对场景实体）。车体正常由车轮触地，非 base_collision。
-      if (other.find("ground_plane") != std::string::npos) {continue;}
-      frame_pairs.insert(other);
-      double d = std::numeric_limits<double>::infinity();
+      agc_task::RawContactPair item;
+      item.collision1 = c.collision1.name;
+      item.collision2 = c.collision2.name;
       for (double p : c.depths) {
-        if (std::isfinite(p)) {d = std::min(d, p);}
+        if (std::isfinite(p)) {item.min_finite_depth = std::min(item.min_finite_depth, p);}
       }
-      auto it = frame_depth.find(other);
-      if (it == frame_depth.end() || d < it->second) {frame_depth[other] = d;}
-      // 记该对**首个接触点**（world 系；供「接触事件含几何」证据）
-      if (frame_pos.find(other) == frame_pos.end() && !c.positions.empty() &&
-        std::isfinite(c.positions.front().x) && std::isfinite(c.positions.front().y) &&
-        std::isfinite(c.positions.front().z))
-      {
-        frame_pos[other] = {c.positions.front().x, c.positions.front().y, c.positions.front().z};
+      if (!c.positions.empty()) {
+        item.have_pos = true;
+        item.pos_x = c.positions.front().x;
+        item.pos_y = c.positions.front().y;
+        item.pos_z = c.positions.front().z;
       }
+      raw.push_back(std::move(item));
     }
-    // 上升沿：上一帧无此对、本帧有 → 记一次真实碰撞事件
-    for (const auto & key : frame_pairs) {
-      if (contact_pairs_prev_.count(key) == 0) {
-        CollisionEvent ev;
-        ev.t_sim_s = now().seconds();  // 可能为 0（仿真时间未起步）；如实记录
-        ev.other = key;
-        const auto it = frame_depth.find(key);
-        if (it != frame_depth.end() && std::isfinite(it->second)) {
-          ev.have_depth = true;
-          ev.depth = it->second;
-        }
-        const auto pit = frame_pos.find(key);
-        if (pit != frame_pos.end()) {
-          ev.have_pos = true;
-          ev.pos_x = pit->second[0]; ev.pos_y = pit->second[1]; ev.pos_z = pit->second[2];
-        }
-        collision_events_.push_back(ev);
-        ++collision_count_;
-        if (in_trigger_) {current_trigger_has_contact_ = true;}
-      }
+    auto rising = agc_task::detectRisingContactEvents(raw, now().seconds(), contact_pairs_prev_);
+    for (auto & ev : rising) {
+      collision_events_.push_back(std::move(ev));
+      ++collision_count_;
+      if (in_trigger_) {current_trigger_has_contact_ = true;}
     }
-    contact_pairs_prev_ = std::move(frame_pairs);
   }
 
 
@@ -1009,32 +1030,10 @@ void RunLogger::noteSim()
 void RunLogger::accumulateLateralError(
   double x, double y, const geometry_msgs::msg::Quaternion & q)
 {
-  // 投影到最近**线段**（不是最近离散点）：点距 0.25–5 m，最近点会把误差量化成台阶。
-  double best_d2 = std::numeric_limits<double>::infinity();
-  double e_y = 0.0;
-  bool found = false;
-  for (size_t i = 0; i + 1 < path_pts_.size(); ++i) {
-    const double x0 = path_pts_[i].first, y0 = path_pts_[i].second;
-    const double dx = path_pts_[i + 1].first - x0;
-    const double dy = path_pts_[i + 1].second - y0;
-    const double seg2 = dx * dx + dy * dy;
-    if (seg2 <= 1e-18) {continue;}
-    double t = ((x - x0) * dx + (y - y0) * dy) / seg2;
-    t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
-    const double px = x0 + t * dx, py = y0 + t * dy;
-    const double d2 = (px - x) * (px - x) + (py - y) * (py - y);
-    if (d2 >= best_d2) {continue;}
-    best_d2 = d2;
-    // 横向误差 = 车体系横向分量（左正），与 `pursuit.reference` 同式。
-    const double yaw = std::atan2(
-      2.0 * (q.w * q.z + q.x * q.y),
-      1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-    e_y = -std::sin(yaw) * (px - x) + std::cos(yaw) * (py - y);
-    found = true;
-  }
-  // 只统计车在路径附近的拍：换路瞬间最近线段可能在几米外，那不是「跟踪误差」。
-  if (!found || best_d2 > 25.0) {return;}
-  const double abs_e = std::fabs(e_y);
+  const double yaw = agc_task::yawFromQuaternion(q.x, q.y, q.z, q.w);
+  const auto sample = agc_task::projectLateralError(x, y, yaw, path_pts_);
+  if (!sample.valid) {return;}
+  const double abs_e = std::fabs(sample.signed_ey);
   ++lateral_samples_;
   lateral_sum_ += abs_e;
   if (abs_e > lateral_max_) {lateral_max_ = abs_e;}
@@ -1049,15 +1048,7 @@ void RunLogger::accumulateLateralError(
 
 std::string RunLogger::lateralPercentile(double q) const
 {
-  if (lateral_abs_.empty()) {return "null";}
-  std::vector<double> v = lateral_abs_;
-  std::sort(v.begin(), v.end());
-  // 最近秩法：idx = ceil(q*n) − 1，夹到 [0, n−1]。
-  const size_t n = v.size();
-  size_t idx = static_cast<size_t>(std::ceil(q * static_cast<double>(n)));
-  idx = idx == 0 ? 0 : idx - 1;
-  if (idx >= n) {idx = n - 1;}
-  return std::to_string(v[idx]);
+  return agc_task::formatNearestRankPercentile(lateral_abs_, q);
 }
 
 void RunLogger::evaluateTick()
@@ -1231,6 +1222,33 @@ std::string RunLogger::gitCommit() const
     return h.empty() ? "unknown" : h;
   }
 
+std::string RunLogger::readFidelityJson()
+{
+  const auto preset = declare_parameter<std::string>("fidelity.fidelity_preset", "");
+  if (preset.empty()) {return "null";}  // Direct/external logger callers may not supply provenance.
+
+  // A composed launch declares every field with its real type; missing fields are errors, not defaults.
+  const auto read = [this](const std::string & key, rclcpp::ParameterType type) {
+      return declare_parameter("fidelity." + key, type);
+    };
+  std::ostringstream out;
+  out << "{\"fidelity_preset\":" << jsonString(preset);
+  for (const std::string key : {"acceptance_tier", "backend", "step_mode", "px4_sim_model",
+      "nadir_camera_type"})
+  {
+    out << ',' << jsonString(key) << ':' << jsonString(read(key, rclcpp::PARAMETER_STRING).get<std::string>());
+  }
+  for (const std::string key : {"headless", "viz", "car_enable_lidar", "nadir_active",
+      "enable_nadir_seg", "enable_shadows", "visualize_nadir"})
+  {
+    out << ',' << jsonString(key) << ':' << jsonBool(read(key, rclcpp::PARAMETER_BOOL).get<bool>());
+  }
+  out << ",\"nadir_resolution\":" << read("nadir_resolution", rclcpp::PARAMETER_INTEGER).get<int64_t>()
+      << ",\"nadir_update_rate_hz\":"
+      << jsonNumber(read("nadir_update_rate_hz", rclcpp::PARAMETER_DOUBLE).get<double>()) << '}';
+  return out.str();
+}
+
 void RunLogger::writeConfig()
   {
     std::ofstream params(run_dir_ / "config" / "params.yaml");
@@ -1287,17 +1305,28 @@ void RunLogger::writeIdentity() const
         << "}\n";
     }
     {
+      std::istringstream runtime_hashes(
+        runShell("python3 -m agc_task.runtime_fingerprint --hashes"));
+      std::string dpkg_hash, python_hash;
+      runtime_hashes >> dpkg_hash >> python_hash;
+      const auto digest_or_null = [](const std::string & value) {
+          const bool valid = value.size() == 64 &&
+            value.find_first_not_of("0123456789abcdef") == std::string::npos;
+          return valid ? jsonString(value) : std::string("null");
+        };
       std::ofstream o(run_dir_ / "config" / "toolchain_world.json");
       o << "{\n"
-        << "  \"ros_distro\": \"" << envOr("ROS_DISTRO", "unknown") << "\",\n"
-        << "  \"gz_sim_versions\": \"" << runShell("gz sim --versions 2>/dev/null") << "\",\n"
-        << "  \"code_root\": \"" << git_root_ << "\",\n"
-        << "  \"git_head\": \"" << head << "\",\n"
-        << "  \"px4_root\": \"" << px4_root_ << "\",\n"
-        << "  \"px4_head\": \"" << px4_head << "\",\n"
-        << "  \"world_file\": \"" << world_file_ << "\",\n"
-        << "  \"world_sha256\": " << (world_hash == "null" ? std::string("null") : "\"" + world_hash + "\"") << "\n"
-        << "}\n";
+        << "  \"ros_distro\": " << jsonString(envOr("ROS_DISTRO", "unknown")) << ",\n"
+        << "  \"gz_sim_versions\": " << jsonString(runShell("gz sim --versions 2>/dev/null")) << ",\n"
+        << "  \"code_root\": " << jsonString(git_root_) << ",\n"
+        << "  \"git_head\": " << jsonString(head) << ",\n"
+        << "  \"px4_root\": " << jsonString(px4_root_) << ",\n"
+        << "  \"px4_head\": " << jsonString(px4_head) << ",\n"
+        << "  \"world_file\": " << jsonString(world_file_) << ",\n"
+        << "  \"world_sha256\": " << digest_or_null(world_hash) << ",\n"
+        << "  \"runtime_fingerprint\": {\"schema\": 1, \"dpkg_sha256\": "
+        << digest_or_null(dpkg_hash) << ", \"python_sha256\": " << digest_or_null(python_hash)
+        << "}\n}\n";
     }
   }
 

@@ -4,13 +4,23 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <deque>
+#include <memory>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
+#include <rclcpp/create_timer.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
+
+#include "agc_control/qos_profiles.hpp"
+#include "agc_control/sim_clock_guard.hpp"
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <std_msgs/msg/int32.hpp>
 
 #include <agc_msgs/msg/target_track.hpp>
 #include <agc_msgs/msg/target_track_array.hpp>
@@ -18,6 +28,8 @@
 #include "agc_perception/alpha_beta.hpp"
 #include "agc_perception/confidence.hpp"
 #include "agc_perception/math_utils.hpp"
+#include "agc_perception/episode_noise.hpp"
+#include <tf2_ros/static_transform_broadcaster.hpp>
 
 namespace
 {
@@ -43,13 +55,18 @@ struct Pending
 };
 }  // namespace
 
+namespace agc_perception
+{
+
 class GtAdapter : public rclcpp::Node
 {
 public:
-  GtAdapter()
-  : Node("gt_adapter")
+  explicit GtAdapter(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  // /clock, reset_epoch, ingress and release all execute in the default callback group.
+  : Node("gt_adapter", rclcpp::NodeOptions(options).use_clock_thread(false)),
+    qos_monitor_(get_logger())
   {
-    world_frame_ = declare_parameter<std::string>("world_frame", "world");
+    world_frame_ = declare_parameter<std::string>("world_frame", "agc_world");
     target_model_ = declare_parameter<std::string>("target_model", "target_uav");
     target_id_ = declare_parameter<std::string>("target_id", "target_uav");
     gt_topic_ = declare_parameter<std::string>("gt_topic", "/agc/gt/target_uav");
@@ -84,29 +101,28 @@ public:
 
     // ---- seed 合法性：整数字面量，否则拒绝启动（口径沿用已退役的 air_perception）----
     {
-      unsigned base = 0u;
       if (seed_ == "unseeded") {
-        base = std::random_device{}();
+        rng_.seed(std::random_device{}());
       } else {
         try {
           size_t pos = 0;
           const long v = std::stol(seed_, &pos);
           if (pos != seed_.size() || v < 0) {throw std::invalid_argument("bad");}
-          base = static_cast<unsigned>(v);
+          seed_base_ = static_cast<std::uint64_t>(v);
+          rng_.seed(static_cast<std::uint32_t>(*seed_base_));
         } catch (const std::exception &) {
           throw std::runtime_error(
             "gt_adapter 非法 seed（拒绝启动）：seed=\"" + seed_ +
             "\"（要求整数字面量或 \"unseeded\"；不静默退回默认基种子）。");
         }
       }
-      rng_.seed(base);
     }
     // 诊断量（不是 confidence）：给定 σ，误差落在 tol 内的概率。
     const double coverage_prob = agc::coverageProbability(sigma_xy_, tol_m_);
 
     if (target_source_ == kSource) {
       pub_ = create_publisher<agc_msgs::msg::TargetTrackArray>(
-        target_topic_, rclcpp::QoS(10));
+        target_topic_, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(target_topic_));
       has_pub_ = true;
     } else {
       RCLCPP_WARN(
@@ -114,13 +130,28 @@ public:
         target_source_.c_str(), target_topic_.c_str());
     }
 
+    publishFrontCamera();
     gt_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
-      gt_topic_, 10, std::bind(&GtAdapter::onGt, this, std::placeholders::_1));
+      gt_topic_, agc_control::controlCmdQoS(),
+      std::bind(&GtAdapter::onGt, this, std::placeholders::_1),
+      qos_monitor_.subOptions(gt_topic_));
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3));
-    timer_ = create_wall_timer(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(period),
-      std::bind(&GtAdapter::tick, this));
+    timer_ = rclcpp::create_timer(
+      this, get_clock(), rclcpp::Duration(period), std::bind(&GtAdapter::tick, this));
+    constexpr auto epoch_topic = "/agc/scenario/reset_epoch";
+    reset_epoch_sub_ = create_subscription<std_msgs::msg::Int32>(
+      epoch_topic, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::Int32::ConstSharedPtr msg) {
+        if (msg->data < 0 || msg->data <= epoch_id_) {return;}
+        epoch_id_ = msg->data;
+        resetEpisode();
+      }, qos_monitor_.subOptions(epoch_topic));
+    clock_guard_.attach(get_clock(), get_logger());
+    clock_guard_.trackTimer(timer_);
+    clock_guard_.onJump([this](const agc_control::ClockJumpEvent & event) {
+      if (event.needsReset()) {resetEpisode();}
+    });
 
     RCLCPP_INFO(
       get_logger(),
@@ -140,11 +171,64 @@ public:
   }
 
 private:
+  void resetEpisode()
+  {
+    const auto stamp = now();
+    input_floor_ns_ = stamp.nanoseconds();
+    fx_.reset();
+    fy_.reset();
+    fz_.reset();
+    filter_t_ = last_t_ = 0.0;
+    has_filter_t_ = has_prev_t_ = has_pose_ = burst_state_ = false;
+    pending_.clear();
+    history_.clear();
+    last_diag_s_ = stamp.seconds();
+    if (seed_base_) {reseedTargetNoise(rng_, *seed_base_, epoch_id_);}
+    if (has_pub_) {
+      auto empty = std::make_unique<agc_msgs::msg::TargetTrackArray>();
+      empty->header.stamp = stamp;
+      empty->header.frame_id = world_frame_;
+      pub_->publish(std::move(empty));
+    }
+  }
+
+  void publishFrontCamera()
+  {
+    const auto offset = declare_parameter("cam_offset_m", std::vector<double>{});
+    const double pitch_deg = declare_parameter<double>("cam_pitch_down_deg", 0.0);
+    if (offset.empty()) {return;}
+    if (offset.size() != 3 || !std::isfinite(pitch_deg) ||
+      !std::all_of(offset.begin(), offset.end(), [](double v) {return std::isfinite(v);}))
+    {
+      throw std::invalid_argument("invalid virtual front camera extrinsics");
+    }
+    const double half_pitch = pitch_deg * std::acos(-1.0) / 360.0;
+    geometry_msgs::msg::TransformStamped transform;
+    transform.header.frame_id = "drone/base_link";
+    transform.child_frame_id = "drone/front_camera";
+    transform.transform.translation.x = offset[0];
+    transform.transform.translation.y = offset[1];
+    transform.transform.translation.z = offset[2];
+    transform.transform.rotation.y = std::sin(half_pitch);
+    transform.transform.rotation.w = std::cos(half_pitch);
+    rclcpp::PublisherOptions options;
+    options.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
+    front_camera_tf_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(
+      *this, tf2_ros::StaticBroadcasterQoS(), options);
+    front_camera_tf_->sendTransform(transform);
+  }
+
   // ---------------------------------------------------------------- 入站（加噪 + 丢包）
 
   void onGt(const geometry_msgs::msg::PoseStamped & msg)
   {
-    const double t = rclcpp::Time(msg.header.stamp).seconds();
+    const auto & wire = msg.header.stamp;
+    if (wire.sec < 0 || wire.nanosec >= 1'000'000'000u) {return;}
+    const rclcpp::Time stamp(wire);
+    if (stamp.nanoseconds() <= input_floor_ns_ ||
+      (input_floor_ns_ >= 0 && stamp.nanoseconds() > now().nanoseconds())) {return;}
+    const double t = stamp.seconds();
+    if (has_prev_t_ && t < last_t_) {return;}
     const double dt = has_prev_t_ ? (t - last_t_) : 0.0;
     last_t_ = t;
     has_prev_t_ = true;
@@ -332,11 +416,11 @@ private:
       released = true;
     }
 
-    agc_msgs::msg::TargetTrackArray arr;
-    arr.header.stamp = now();
-    arr.header.frame_id = world_frame_;
+    auto arr = std::make_unique<agc_msgs::msg::TargetTrackArray>();
+    arr->header.stamp = now();
+    arr->header.frame_id = world_frame_;
     if (released) {
-      arr.tracks.push_back(buildTrack(newest));
+      arr->tracks.push_back(buildTrack(newest));
       has_pose_ = true;
       ++published_;
     } else if (has_pose_) {
@@ -344,7 +428,7 @@ private:
       // 绝不重发上次位置冒充新观测（出口判据：不确定性可观测）。
       ++empty_pubs_;
     }
-    if (has_pub_) {pub_->publish(arr);}
+    if (has_pub_) {pub_->publish(std::move(arr));}
 
     // 诊断（不确定性必须**可观测**，不得静默计数）：
     // 每 5 s 汇总一次：入站数 / 丢包 / 队列溢出 / 已发布 / 空发布 / 延迟队列深度。
@@ -367,6 +451,9 @@ private:
 
   std::string world_frame_, target_model_, target_id_, gt_topic_, target_topic_, target_source_;
   std::string seed_;
+  std::optional<std::uint64_t> seed_base_;
+  std::int32_t epoch_id_{-1};
+  std::int64_t input_floor_ns_{-1};
   double rate_hz_{10.0};
   // 不确定性
   double sigma_xy_{0.0}, sigma_z_{0.0}, latency_s_{0.0}, drop_prob_{0.0};
@@ -389,18 +476,18 @@ private:
   double diag_period_s_{5.0}, last_diag_s_{0.0};
 
   std::mt19937 rng_;
+  std::unique_ptr<tf2_ros::StaticTransformBroadcaster> front_camera_tf_;
   std::deque<Pending> pending_;
   std::deque<Pending> history_;
 
   rclcpp::Publisher<agc_msgs::msg::TargetTrackArray>::SharedPtr pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr gt_sub_;
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_epoch_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  agc_control::QosEventMonitor qos_monitor_;
+  agc_control::SimClockGuard clock_guard_;
 };
 
-int main(int argc, char ** argv)
-{
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<GtAdapter>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace agc_perception
+
+RCLCPP_COMPONENTS_REGISTER_NODE(agc_perception::GtAdapter)

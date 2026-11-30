@@ -8,8 +8,10 @@
   <license>Proprietary</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
@@ -17,10 +19,12 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>agc_msgs</depend>
+  <depend>agc_control</depend>
   <depend>ros_gz_interfaces</depend>
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rclcpp_components</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>agc_sim</exec_depend>
   <!-- 顶层 launch（m0_skeleton / w6）起各域组件并解析 YAML 场景参数 -->
@@ -30,6 +34,7 @@
   <exec_depend>nav2_lifecycle_manager</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>px4_msgs</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>

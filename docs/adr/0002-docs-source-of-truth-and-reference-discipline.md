@@ -16,7 +16,9 @@ accepted（2026-11-17）
 | 不可变约束、坐标系、终态语义、接口语义 | [ADR-0020](0020-package-boundaries-and-runtime-topology.md#hard-constraints) |
 | 代码 / 算法 / 架构 / 实现方案的裁决 | `docs/adr/` |
 | 工程规范（目录、命名、格式、测试分层、实验收录、脚本组织） | `docs/conventions/` |
-| 当前任务的范围、出口判据与依赖 | `docs/plan/`（临时，结档即删） |
+| 使用说明书与常见问题（工作台内嵌说明、新人排障） | `docs/manuals/`、`docs/faq.md` |
+| 外部工具链补丁与合规声明 | `docs/toolchain/` |
+| 当前在办任务计划与短期架构待办池 | `docs/plan/`（临时，规则见 `docs/plan/README.md`） |
 | 实验产物与证据 | `experiments/`，规则见 [实验产物规范](../conventions/实验产物规范.md#top) |
 | 可执行判据 | `scripts/checks/`、`src/*/test/` |
 
@@ -44,8 +46,6 @@ accepted（2026-11-17）
 
 进度只存在于当前 plan 文件；ADR 的 `Status` 只表示决策状态，不表示实施进度。
 
-> 操作规则正文：[文档与决策载体](../conventions/文档与决策载体.md#top)。本 ADR 只保留决策与边界。
-
 ## 不做什么
 
 - **不**保留被淘汰的正文、历史版本或「适用关系」并存段落。
@@ -62,9 +62,8 @@ accepted（2026-11-17）
 
 - 计划规则：`docs/plan/README.md`
 - ADR 索引与生成器：`docs/adr/README.md`、`scripts/tools/adr_index.py`
-- 链接门禁：`scripts/checks/docs/docs_link_check.py`；引用纪律：`scripts/checks/self/test_reference_discipline.py`
+- 链接核查（按需手动）：`scripts/checks/docs/docs_link_check.py`
 
 ## 参考
 
-- ADR 写法、取代压缩与提案权：[ADR-0050](0050-adr-self-contained-and-proposal-rights.md#top)
-- 规则正文：[文档与决策载体](../conventions/文档与决策载体.md#top)
+- ADR 写法与提案权：[ADR-0050](0050-adr-self-contained-and-proposal-rights.md#top)

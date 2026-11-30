@@ -1,20 +1,25 @@
-// task_manager —— 任务状态机、起始事务与终态锁存。
-// 见 ADR-0014。
+// task_manager —— 单线程事件驱动任务编排节点（Actor 模型）。
+// 纯状态机与策略核位于 include/agc_task/{task_fsm,start_transaction,goal_pilot}.hpp（零 ROS 依赖）；
+// 本文件仅承担 ROS 2 话题/服务/Action 适配，所有回调在 SingleThreadedExecutor 单线程串行执行。
+// 见 ADR-0014、ADR-0020、ADR-0038。
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
-#include <future>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
-#include <thread>
 
 #include <rclcpp/rclcpp.hpp>
-#include <rclcpp/executors/multi_threaded_executor.hpp>
-#include <rmw/qos_profiles.h>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <agc_msgs/action/run_mission.hpp>
 #include <agc_msgs/msg/agc_task_state.hpp>
+#include <agc_msgs/msg/ground_goal_status.hpp>
+#include <agc_msgs/msg/ground_odom_state.hpp>
 #include <agc_msgs/msg/target_track_array.hpp>
+#include <agc_msgs/srv/reset_scene.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -23,117 +28,131 @@
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include "agc_control/qos_profiles.hpp"
+#include "agc_control/sim_clock_guard.hpp"
+#include "agc_task/core_replay_trace.hpp"
+#include "agc_task/goal_pilot.hpp"
+#include "agc_task/start_transaction.hpp"
 #include "agc_task/task_fsm.hpp"
 
 using Trigger = std_srvs::srv::Trigger;
+using ResetScene = agc_msgs::srv::ResetScene;
 using AgcTaskState = agc_msgs::msg::AgcTaskState;
+using GroundOdomState = agc_msgs::msg::GroundOdomState;
+using RunMission = agc_msgs::action::RunMission;
+using GoalHandleRunMission = rclcpp_action::ServerGoalHandle<RunMission>;
 
 class TaskManager : public rclcpp::Node
 {
 public:
   TaskManager()
-  : Node("task_manager")
+  : Node("task_manager"),
+    // wall_clock_ok: 进程级启动事务与 Action 反馈单调墙钟起点
+    mono_origin_(std::chrono::steady_clock::now())
   {
+    qos_monitor_.setLogger(get_logger());
     world_name_ = declare_parameter<std::string>("world_name", "agc_world");
-    goal_x_ = declare_parameter<double>("goal_x", 4.0);
-    goal_y_ = declare_parameter<double>("goal_y", 3.0);
-    // 成功 / 失败判据（可标定暂定值）
     d_track_ = declare_parameter<double>("d_track_m", 3.0);
     t_dwell_ = declare_parameter<double>("t_dwell_s", 3.0);
     t_max_ = declare_parameter<double>("t_max_s", 120.0);
     confidence_min_ = declare_parameter<double>("confidence_min", 0.5);
     target_max_age_s_ = declare_parameter<double>("target_max_age_s", 0.5);
-    // 复位后门禁数据新鲜度上限（odom_valid / 地面 odom 同族共用；cmd 沿用 0.5）
     odom_valid_max_age_s_ = declare_parameter<double>("odom_valid_max_age_s", 1.0);
     fsm_hz_ = declare_parameter<double>("fsm_hz", 10.0);
-    // （ADR-0014）：tracking_milestone 是否等价为终态——缺省 true（既有行为不变）；
-    // 置 false 时里程碑只记指标（tracking_milestone_met_ = true）并发布事件，不进入终态。
-    tracking_milestone_is_terminal_ = declare_parameter<bool>("tracking_milestone_is_terminal", true);
-    // 目标发布口径：false=固定 goal（兼容）；true=跟随目标当前 XY（移动式跟踪，ADR-0001）
-    goal_follow_target_ = declare_parameter<bool>("goal_follow_target", false);
-    // 目标失效策略 =「保留有期限的最后有效目标」(bounded hold-last-valid)。
-    // 目标不再新鲜时，在 goal_hold_valid_s_ 窗口内保持**最后一次有效目标的原位置与源时刻**
-    // （不刷新 stamp、不反射固定点）；超窗即显式失效（valid=false），由地面安全停车。
-    goal_hold_valid_s_ = declare_parameter<double>("goal_hold_valid_s", 1.0);
-    // 地面**领航点**（ADR-0013 修订）：发布给地面规划器的不是目标机的地面投影，
-    // 而是「按源时刻补偿观测年龄后的短期预测位置」。预测只用于候选排序与短程推进，
-    // 不是到达承诺 —— 37.9 m 即使全程 1.5 m/s 也要 25 s。
-    goal_predict_horizon_s_ = declare_parameter<double>("goal_predict_horizon_s", 1.5);
-    // 预测上限：速度突变 / 不确定时缩短（回退到当前位置），避免把噪声外推成领航点。
-    goal_predict_max_speed_mps_ = declare_parameter<double>(
-      "goal_predict_max_speed_mps", 2.0);
-    // 领航点换代门槛：位移超过它才递增 `rev`，避免每拍刷新版本让路径频繁作废。
-    goal_pilot_step_m_ = declare_parameter<double>("goal_pilot_step_m", 1.0);
-    // reset / reset_phase 调用超时（s）；超时/取消视为 Indeterminate（非确定性），不误置状态
+    tracking_milestone_is_terminal_ =
+      declare_parameter<bool>("tracking_milestone_is_terminal", true);
     reset_call_timeout_s_ = declare_parameter<double>("reset_call_timeout_s", 8.0);
-    // 车地面 odom 寿命门（s）——超出即判车位置失源，不得用旧位置累计 dwell
     car_odom_max_age_s_ = declare_parameter<double>("car_odom_max_age_s", 1.0);
 
-    const auto odom_valid_topic =
-      declare_parameter<std::string>("odom_valid_topic", "/agc/ground/odom_valid");
+    agc_task::GoalPilotConfig pilot_cfg;
+    pilot_cfg.goal_x = declare_parameter<double>("goal_x", 4.0);
+    pilot_cfg.goal_y = declare_parameter<double>("goal_y", 3.0);
+    pilot_cfg.goal_follow_target = declare_parameter<bool>("goal_follow_target", false);
+    pilot_cfg.goal_hold_valid_s = declare_parameter<double>("goal_hold_valid_s", 1.0);
+    pilot_cfg.goal_predict_horizon_s = declare_parameter<double>("goal_predict_horizon_s", 1.5);
+    pilot_cfg.goal_predict_max_speed_mps =
+      declare_parameter<double>("goal_predict_max_speed_mps", 2.0);
+    pilot_cfg.goal_pilot_step_m = declare_parameter<double>("goal_pilot_step_m", 1.0);
+    pilot_.set_config(pilot_cfg);
+
     const auto cmd_topic = declare_parameter<std::string>("cmd_topic", "/agc/ground/cmd_vel");
     const auto state_topic = declare_parameter<std::string>("state_topic", "/agc/task/state");
     const auto goal_topic = declare_parameter<std::string>("goal_topic", "/agc/ground/goal");
-    // 目标有效性 / 身份 / 时刻的**伴随诊断**话题（std_msgs/String，transient_local，非命令者）。
-    // /agc/ground/goal 仍为 geometry_msgs/PoseStamped（**不**改冻结类型）；身份/有效性/时刻经此带外传递。
     const auto goal_info_topic =
       declare_parameter<std::string>("goal_info_topic", "/agc/ground/goal_info");
     const auto target_topic = declare_parameter<std::string>("target_topic", "/agc/targets");
-    const auto ground_odom_topic =
-      declare_parameter<std::string>("ground_odom_topic", "/agc/ground/odom");
+    const auto odom_state_topic =
+      declare_parameter<std::string>("odom_state_topic", "/agc/ground/odom_state");
     const auto air_active_topic =
       declare_parameter<std::string>("air_active_controller_topic", "/agc/air/active_controller");
-    // 链路中断确认只认「已确认事件」（link_loss_monitor 观测到真实 nav_state 持续达标后发布）；
-    // 授权事件 /agc/task/link_loss_state不再参与确认，故不订阅。
     const auto link_loss_confirm_topic =
       declare_parameter<std::string>("link_loss_confirm_topic", "/agc/task/link_loss_confirm");
-    // epoch_topic 学习当前 episode（新 episode 清原因 + 事件 ep 匹配）。
     const auto epoch_topic =
       declare_parameter<std::string>("epoch_topic", "/agc/scenario/reset_epoch");
-    // 新 episode 发布标识（std_msgs/Int32，transient_local，非命令者），供 配套事件关联。
     const auto episode_topic =
       declare_parameter<std::string>("episode_topic", "/agc/task/episode");
-    // dwell 分段有效时长事件话题（std_msgs/String，非命令者，供 harness / 证据关联）
     const auto dwell_event_topic =
       declare_parameter<std::string>("dwell_event_topic", "/agc/task/dwell_event");
-    reset_phase_service_ = declare_parameter<std::string>("reset_phase_service", "/agc/air/reset_phase");
-    // （步 1·甲-1）：空中控制权交接——本节点为唯一任务协调者，在**起飞完成（悬停）**后显式触发
-    // `/agc/air/release_control`（Trigger），把 setpoint 权威从 takeoff_controller 交给 trajectory_tracker。
-    // 触发时机见文件头（提前 release 会让飞机永不 arm）。话题 / 门限均单一注入（ADR-0020 的 #params）。
-    release_service_ = declare_parameter<std::string>("release_service", "/agc/air/release_control");
+    const auto air_conflict_topic =
+      declare_parameter<std::string>("air_control_conflict_topic", "/agc/air/control_conflict");
+    const auto retries_topic =
+      declare_parameter<std::string>("reset_retries_topic", "/agc/task/reset_retries");
+    const auto failed_topic =
+      declare_parameter<std::string>("reset_failed_topic", "/agc/task/reset_failed");
+    const auto mission_action_name =
+      declare_parameter<std::string>("mission_action_name", "/agc/task/run_mission");
+
+    reset_phase_service_ =
+      declare_parameter<std::string>("reset_phase_service", "/agc/air/reset_phase");
+    release_service_ =
+      declare_parameter<std::string>("release_service", "/agc/air/release_control");
     air_odom_topic_ = declare_parameter<std::string>("air_odom_topic", "/agc/air/odom");
-    // 悬停判据 = `/agc/air/odom` 世界 ENU z 相对**起飞前基准（本 run 最小 z，即地面高度）**的爬升量（m）。
-    // 默认 2.3 与 `air.yaml` 的 takeoff_altitude_m=2.5 / hover_tolerance_m=0.25 对齐（2.5−0.25≈2.25）。
     air_hover_climb_m_ = declare_parameter<double>("air_hover_climb_m", 2.3);
-    // 有界等待起飞完成（s）——超时即如实拒绝 start（INFRA_FAILURE），**不**静默假设已起飞。
-    // 缺省值与配置文件 `w6_base.yaml`（45.0）保持一致，避免"节点缺省 ≠ 注入值"的漂移。
     air_hover_timeout_s_ = declare_parameter<double>("air_hover_timeout_s", 45.0);
-    // 运行模式：显式声明本次运行是否包含空中域，取代"服务缺席即推定无空中域"。
-    // true = 整链（含空中域）：相位复位为硬门禁，服务未发现/超时/失败一律拒绝 start；
-    // false = 纯地面运行（轻量后端）：无相位可复位，该项不适用。由 launch 单一设置。
     air_present_ = declare_parameter<bool>("air_present", true);
     ground_controller_name_ =
       declare_parameter<std::string>("ground_controller_name", "agc_rl");
+    scenario_ready_topic_ =
+      declare_parameter<std::string>("scenario_ready_topic", "/agc/scenario/ready");
+    scenario_ready_wait_s_ = declare_parameter<double>("scenario_ready_wait_s", 30.0);
 
-    odom_valid_sub_ = create_subscription<std_msgs::msg::Bool>(
-      odom_valid_topic, 10,
-      [this](std_msgs::msg::Bool::SharedPtr m) {
-        odom_valid_ = m->data;
-        last_odom_valid_rx_ = now();   // 记录到达时刻（复位后新鲜度基准）（ADR-0014）
-        have_odom_valid_ = true;
-      });
+    agc_task::StartTxConfig tx_cfg;
+    tx_cfg.world_name = world_name_;
+    tx_cfg.require_scenario_ready = !scenario_ready_topic_.empty();
+    tx_cfg.scenario_ready_topic = scenario_ready_topic_;
+    tx_cfg.scenario_ready_wait_s = scenario_ready_wait_s_;
+    tx_cfg.service_wait_s = 2.0;
+    tx_cfg.reset_call_timeout_s = reset_call_timeout_s_;
+    tx_cfg.reset_max_attempts = 3;
+    tx_cfg.epoch_wait_s = 0.5;
+    tx_cfg.odom_valid_max_age_s = odom_valid_max_age_s_;
+    tx_cfg.cmd_max_age_s = 0.5;
+    tx_cfg.air_present = air_present_;
+    tx_cfg.air_hover_climb_m = air_hover_climb_m_;
+    tx_cfg.air_hover_timeout_s = air_hover_timeout_s_;
+    start_tx_.set_config(tx_cfg);
+    const auto core_trace = declare_parameter<std::string>("core_replay_trace_path", "");
+    if (!core_trace.empty()) {
+      try {
+        core_trace_ = std::make_unique<agc_task::core_replay::CoreTrace>(core_trace, tx_cfg);
+      } catch (const std::exception & e) {
+        RCLCPP_WARN(get_logger(), "core replay trace disabled: %s", e.what());
+      }
+    }
+
+    // ---- 订阅（单线程串行回调，无锁读写） ----
     cmd_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-      cmd_topic, 10,
-      [this](geometry_msgs::msg::TwistStamped::SharedPtr) {last_cmd_rx_ = now(); have_cmd_ = true;});
+      cmd_topic, agc_control::controlCmdQoS(),
+      [this](geometry_msgs::msg::TwistStamped::SharedPtr) {
+        last_cmd_rx_ = now();
+        have_cmd_ = true;
+        if (start_tx_.active()) {pumpStartTransaction();}
+      },
+      qos_monitor_.subOptions(cmd_topic));
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
-      target_topic, 10,
+      target_topic, agc_control::controlCmdQoS(),
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
-        // 空数组 = **本拍无新观测**（感知侧门控 / 丢包），**不是**目标消失（ADR-0009）。
-        // 修正，与 `standoff_follower` / `trajectory_tracker` 同款：
-        // 旧实现清 `have_target_` 会让 `targetFresh` 立刻返回 false，
-        // 于是 `AIR_SEARCH` 永远等不到 fresh → 状态机**卡在 AIR_SEARCH 直到 TIMEOUT**。
-        // （stress 档 drop=0.3）：全程只有 `start OK -> AIR_SEARCH`，再无任何状态迁移。
-        // 正确语义：保持上一有效航迹，由**年龄**（`target_max_age_s`）判定失效。
+        // 空数组 = 本拍无新观测（非目标消失，见 ADR-0009 / ADR-0020）；保持上一有效航迹由年龄判过期。
         if (m->tracks.empty()) {
           ++diag_empty_;
           return;
@@ -144,129 +163,176 @@ public:
         target_x_ = t.pose.pose.position.x;
         target_y_ = t.pose.pose.position.y;
         target_conf_ = t.confidence;
-        // 速度估计（世界系 ENU，`gt_adapter` / `air_fusion` 同一口径）：
-        // 只用于领航点的**年龄补偿**，不参与任务判据。
         target_vx_ = t.twist.twist.linear.x;
         target_vy_ = t.twist.twist.linear.y;
         target_stamp_ = rclcpp::Time(t.header.stamp, RCL_ROS_TIME);
-      });
-    ground_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      ground_odom_topic, 10,
-      [this](nav_msgs::msg::Odometry::SharedPtr m) {
-        car_x_ = m->pose.pose.position.x;
-        car_y_ = m->pose.pose.position.y;
-        last_car_odom_rx_ = now();   // 记录到达时刻（复位后新鲜度基准）（ADR-0014）
-        have_car_ = true;
-      });
+      },
+      qos_monitor_.subOptions(target_topic));
+    ground_odom_sub_ = create_subscription<GroundOdomState>(
+      odom_state_topic, agc_control::controlCmdQoS(),
+      [this](GroundOdomState::ConstSharedPtr m) {onGroundOdomState(*m);},
+      qos_monitor_.subOptions(odom_state_topic));
     air_active_sub_ = create_subscription<std_msgs::msg::String>(
-      air_active_topic, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::String::SharedPtr m) {air_controller_ = m->data;});
-    // **只读**订阅空中控制冲突（transient_local + reliable）——仅记录当前值 + 变化时日志。
-    // **严禁**改状态机 / 终态 / 语义（冲突非任务终态判据，仅为可观测性，见 ADR-0010）。
-    const auto air_conflict_topic =
-      declare_parameter<std::string>("air_control_conflict_topic", "/agc/air/control_conflict");
+      air_active_topic, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::String::SharedPtr m) {
+        air_controller_ = m->data;
+        if (start_tx_.active()) {pumpStartTransaction();}
+      },
+      qos_monitor_.subOptions(air_active_topic));
+    const auto hover_ready_topic = declare_parameter<std::string>(
+      "hover_ready_epoch_topic", "/agc/air/hover_ready_epoch");
+    hover_ready_sub_ = create_subscription<std_msgs::msg::Int32>(
+      hover_ready_topic, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::Int32::ConstSharedPtr m) {
+        hover_ready_epoch_ = m->data;
+        last_hover_ready_rx_ = now();
+        if (start_tx_.active()) {pumpStartTransaction();}
+      }, qos_monitor_.subOptions(hover_ready_topic));
     air_conflict_sub_ = create_subscription<std_msgs::msg::Bool>(
-      air_conflict_topic, rclcpp::QoS(1).transient_local().reliable(),
+      air_conflict_topic, agc_control::stateLatchedQoS(),
       [this](std_msgs::msg::Bool::SharedPtr m) {
         if (m->data != air_control_conflict_) {
           air_control_conflict_ = m->data;
-          RCLCPP_WARN(get_logger(),
+          RCLCPP_WARN(
+            get_logger(),
             "空中控制冲突 control_conflict=%s（只读记录，不改任务状态机；ADR-0010）",
             air_control_conflict_ ? "true" : "false");
         }
-      });
-    // （步 1·甲-1）：空中域里程计——**仅**用于「起飞完成（悬停）」判据（air_present=true 时生效）。
-    // 取世界 ENU z（与 trajectoy_tracker / OffboardInterface 同一 odom 话题与口径）。
+      },
+      qos_monitor_.subOptions(air_conflict_topic));
     air_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      air_odom_topic_, rclcpp::SensorDataQoS(),
+      air_odom_topic_, agc_control::sensorStreamQoS(),
       [this](nav_msgs::msg::Odometry::SharedPtr m) {
         air_z_ = m->pose.pose.position.z;
-        if (air_z_ < air_z_min_) {air_z_min_ = air_z_;}   // 本 run 最小 z = 起飞前基准（地面高度）
-        have_air_odom_ = true;
-      });
+        have_air_odom_ = std::isfinite(air_z_);
+        last_air_odom_rx_ = now();
+        if (have_air_odom_ && !air_ground_reference_locked_ && air_z_ < air_z_min_) {
+          air_z_min_ = air_z_;
+        }
+        if (start_tx_.active()) {pumpStartTransaction();}
+      },
+      qos_monitor_.subOptions(air_odom_topic_));
     link_loss_sub_ = create_subscription<std_msgs::msg::String>(
-      link_loss_confirm_topic, 10,
+      link_loss_confirm_topic, agc_control::eventReliableQoS(),
       [this](std_msgs::msg::String::SharedPtr m) {
-        // 仅正向确认集合构成链路中断终态；授权 / 发送 / ACK 单独不结算。
-        // 无 episode 字段的 jam 事件以「已存在本 episode（start 后）且在到达时刻记序」为门槛；
-        // start 前到达（episode_epoch_ < 0）一律忽略，新 episode 亦在 onStart 清空。
         const std::string & d = m->data;
-        if (d == "LINK_LOSS_RTL" || d == "LINK_LOSS_LAND" || d == "LINK_LOSS_HOLD" || d == "LINK_LOSS_LOST") {
+        if (d == "LINK_LOSS_RTL" || d == "LINK_LOSS_LAND" ||
+          d == "LINK_LOSS_HOLD" || d == "LINK_LOSS_LOST")
+        {
           if (episode_epoch_ < 0) {return;}
           link_loss_reason_ = d;
-          link_loss_rx_ = now();   // 记录到达时刻（先命中者胜按时刻定序）（ADR-0014）
+          link_loss_rx_ = now();
         }
-      });
-    // 学习当前 episode epoch（transient_local 对齐 scenario_reset 发布端 /）。
+      },
+      qos_monitor_.subOptions(link_loss_confirm_topic));
     epoch_sub_ = create_subscription<std_msgs::msg::Int32>(
-      epoch_topic, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::Int32::SharedPtr m) {current_epoch_ = m->data;});
-    // （ADR-0038）：场景就绪状态——`scenario_reset` 的初始复位成功才为 true，超限失败为 false。
-    // 启动事务在复位之前先等它：否则任务可能在一个"从未完成初始复位"的场景上开跑。
-    // 空话题名 = 不等待（仅用于把 task_manager 单独起起来的台架 / 单测）。
-    scenario_ready_topic_ =
-      declare_parameter<std::string>("scenario_ready_topic", "/agc/scenario/ready");
-    scenario_ready_wait_s_ = declare_parameter<double>("scenario_ready_wait_s", 30.0);
+      epoch_topic, agc_control::stateLatchedQoS(),
+      [this](std_msgs::msg::Int32::SharedPtr m) {
+        if (m->data <= current_epoch_) {return;}
+        current_epoch_ = m->data;
+        have_car_ = have_odom_valid_ = false;
+        if (start_tx_.active()) {pumpStartTransaction();}
+      },
+      qos_monitor_.subOptions(epoch_topic));
     if (!scenario_ready_topic_.empty()) {
       scenario_ready_sub_ = create_subscription<std_msgs::msg::Bool>(
-        scenario_ready_topic_, rclcpp::QoS(1).transient_local(),
+        scenario_ready_topic_, agc_control::stateLatchedQoS(),
         [this](std_msgs::msg::Bool::SharedPtr m) {
           scenario_ready_ = m->data;
           have_scenario_ready_ = true;
           scenario_ready_rx_ = now();
-        });
+          if (start_tx_.active()) {pumpStartTransaction();}
+        },
+        qos_monitor_.subOptions(scenario_ready_topic_));
     }
 
-    state_pub_ = create_publisher<AgcTaskState>(state_topic, 10);
-    goal_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>(goal_topic, 10);
-    // goal 有效性 / 身份 / 时刻伴随诊断（transient_local，与 goal 同步发布；含失效判定）
-    goal_info_pub_ = create_publisher<std_msgs::msg::String>(
-      goal_info_topic, rclcpp::QoS(1).transient_local());
-    // 新 episode 标识发布（transient_local，对齐 epoch 话题 /）。
+    // ---- 发布器 ----
+    state_pub_ = create_publisher<AgcTaskState>(
+      state_topic, agc_control::stateLatchedQoS(), qos_monitor_.pubOptions(state_topic));
+    goal_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>(
+      goal_topic, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(goal_topic));
+    goal_info_pub_ = create_publisher<agc_msgs::msg::GroundGoalStatus>(
+      goal_info_topic, agc_control::stateLatchedQoS(), qos_monitor_.pubOptions(goal_info_topic));
     episode_pub_ = create_publisher<std_msgs::msg::Int32>(
-      episode_topic, rclcpp::QoS(1).transient_local());
-    // dwell 分段事件发布（std_msgs/String，depth 10，非命令者）
-    dwell_pub_ = create_publisher<std_msgs::msg::String>(dwell_event_topic, 10);
-    // 复位记账：重试次数与最终失败，供 run_logger 计算 reset_failure_rate
-    const auto retries_topic = declare_parameter<std::string>("reset_retries_topic", "/agc/task/reset_retries");
-    const auto failed_topic = declare_parameter<std::string>("reset_failed_topic", "/agc/task/reset_failed");
+      episode_topic, agc_control::stateLatchedQoS(), qos_monitor_.pubOptions(episode_topic));
+    dwell_pub_ = create_publisher<std_msgs::msg::String>(
+      dwell_event_topic, agc_control::eventReliableQoS(),
+      qos_monitor_.pubOptions(dwell_event_topic));
     reset_retries_pub_ = create_publisher<std_msgs::msg::Int32>(
-      retries_topic, rclcpp::QoS(1).transient_local());
+      retries_topic, agc_control::stateLatchedQoS(), qos_monitor_.pubOptions(retries_topic));
     reset_failed_pub_ = create_publisher<std_msgs::msg::Bool>(
-      failed_topic, rclcpp::QoS(1).transient_local());
+      failed_topic, agc_control::stateLatchedQoS(), qos_monitor_.pubOptions(failed_topic));
 
-    reset_client_node_ = std::make_shared<rclcpp::Node>(
-      "task_manager_svc_client", rclcpp::NodeOptions().use_global_arguments(false));
-    reset_client_ = reset_client_node_->create_client<Trigger>("/agc/scenario/reset");
-    reset_phase_client_ = reset_client_node_->create_client<Trigger>(reset_phase_service_);
-    // （步 1·甲-1）：空中控制权交接客户端（takeoff_controller 提供 /agc/air/release_control）。
-    release_client_ = reset_client_node_->create_client<Trigger>(release_service_);
+    // ---- 异步服务客户端（直接挂在本节点，无隐藏辅助节点） ----
+    reset_client_ = create_client<ResetScene>("/agc/scenario/reset_transaction");
+    reset_phase_client_ = create_client<Trigger>(reset_phase_service_);
+    release_client_ = create_client<Trigger>(release_service_);
 
-    // start/abort 服务放入**独立互斥回调组**。服务回调会阻塞等待 reset/reset_phase
-    // （spin_until_future_complete）；订阅留在默认组并交由多线程执行器在其它线程处理，
-    // 故事务期间 odom_valid / 地面 odom / cmd_vel 仍持续更新（ADR-0020 的 #lessons）。
-    srv_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    // ---- 兼容 Trigger 服务（/agc/task/start 采用延迟应答，绝不阻塞执行器） ----
     start_srv_ = create_service<Trigger>(
       "/agc/task/start",
-      std::bind(&TaskManager::onStart, this, std::placeholders::_1, std::placeholders::_2),
-      rmw_qos_profile_services_default, srv_cb_group_);
+      [this](
+        std::shared_ptr<rmw_request_id_t> req_header,
+        std::shared_ptr<Trigger::Request>) {
+        onStartDeferred(std::move(req_header));
+      },
+      rclcpp::ServicesQoS());
     abort_srv_ = create_service<Trigger>(
       "/agc/task/abort",
       std::bind(&TaskManager::onAbort, this, std::placeholders::_1, std::placeholders::_2),
-      rmw_qos_profile_services_default, srv_cb_group_);
+      rclcpp::ServicesQoS());
 
-    state_timer_ = create_wall_timer(
+    // ---- 原生 ROS 2 Action 服务器（分阶段 Feedback + 即时 Cancel） ----
+    mission_action_server_ = rclcpp_action::create_server<RunMission>(
+      this,
+      mission_action_name,
+      [this](const rclcpp_action::GoalUUID &, std::shared_ptr<const RunMission::Goal> goal) {
+        return handleMissionGoal(std::move(goal));
+      },
+      [this](const std::shared_ptr<GoalHandleRunMission> goal_handle) {
+        return handleMissionCancel(goal_handle);
+      },
+      [this](const std::shared_ptr<GoalHandleRunMission> goal_handle) {
+        handleMissionAccepted(goal_handle);
+      });
+
+    // ---- 定时器 ----
+    // wall_clock_ok: 启动事务与 Action 取消驱动定时器（/clock 冻结或仿真暂停时仍须推进超时与即时取消）。
+    tx_timer_ = create_wall_timer(
+      std::chrono::milliseconds(20), std::bind(&TaskManager::onTxTimer, this));
+    // 业务态定时器全部对齐 ROS 仿真时钟域，低 RTF / 高 RTF / 暂停下与物理仿真同频。
+    state_timer_ = create_timer(
       std::chrono::milliseconds(1000), std::bind(&TaskManager::onStateTimer, this));
-    // 领航点 10 Hz 更新（比 goal 发布快）：路径换代门槛 `goal_pilot_step_m` 靠它判位移。
-    pilot_timer_ = create_wall_timer(
+    pilot_timer_ = create_timer(
       std::chrono::milliseconds(100), std::bind(&TaskManager::updatePilot, this));
-    goal_timer_ = create_wall_timer(
+    goal_timer_ = create_timer(
       std::chrono::milliseconds(1000), std::bind(&TaskManager::publishGoal, this));
-    fsm_timer_ = create_wall_timer(
+    fsm_timer_ = create_timer(
       std::chrono::duration<double>(1.0 / fsm_hz_), std::bind(&TaskManager::tickFsm, this));
+
+    clock_guard_.attach(get_clock(), get_logger());
+    clock_guard_.trackTimer(state_timer_);
+    clock_guard_.trackTimer(pilot_timer_);
+    clock_guard_.trackTimer(goal_timer_);
+    clock_guard_.trackTimer(fsm_timer_);
+    clock_guard_.onJump([this](const agc_control::ClockJumpEvent & ev) {
+      if (ev.backward) {
+        onClockBackwardJump();
+      }
+      if (ev.ros_time_activated) {
+        publishState();
+      }
+    });
   }
 
 private:
+  struct PendingServiceCall
+  {
+    agc_task::ServiceTarget target{agc_task::ServiceTarget::None};
+    uint64_t token{0};
+    int64_t request_id{-1};
+  };
+
   static const char * nameOf(uint8_t s)
   {
     switch (s) {
@@ -283,313 +349,562 @@ private:
     }
   }
 
-  static bool isActive(uint8_t s)
+  static bool isActive(uint8_t s) {return agc_task::TaskFsm::is_active(s);}
+
+  double monoSeconds() const
   {
-    return s == AgcTaskState::AIR_SEARCH || s == AgcTaskState::TARGET_ACQUIRED ||
-           s == AgcTaskState::GROUND_APPROACH;
+    // wall_clock_ok: 启动事务看门狗与 Action 反馈节流墙钟
+    return std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - mono_origin_).count();
   }
 
-  static bool isTerminal(uint8_t s)
+  void onGroundOdomState(const GroundOdomState & state)
   {
-    return s == AgcTaskState::TRACKING_SUCCESS || s == AgcTaskState::CAPTURE_CONFIRMED ||
-           s == AgcTaskState::MISSION_FAILED || s == AgcTaskState::ABORTED ||
-           s == AgcTaskState::INFRA_FAILURE;
-  }
-
-  // 配套事件串 `LINK_LOSS_* ep=<epoch> t=<ros_sec> target=<id>` 的解析。
-  static int parseEp(const std::string & s)
-  {
-    const auto pos = s.find("ep=");
-    if (pos == std::string::npos) {return -1;}
-    try {
-      return std::stoi(s.substr(pos + 3));
-    } catch (const std::exception &) {
-      return -1;
+    if (state.schema_version != GroundOdomState::VERSION) {
+      have_car_ = have_odom_valid_ = false;
+      return;
     }
-  }
-
-  static std::string firstToken(const std::string & s)
-  {
-    const auto sp = s.find(' ');
-    return (sp == std::string::npos) ? s : s.substr(0, sp);
-  }
-
-  // 调用结果三分——Ok=收到应答且 success=true；Failed=收到应答但 success=false（**确定性**）；
-  // Indeterminate=服务未就绪（required 且 wait_for_service 超时）或 spin 超时/取消（**非确定性**）。
-  enum class CallOutcome { Ok, Failed, Indeterminate };
-
-  CallOutcome callTrigger(
-    const rclcpp::Client<Trigger>::SharedPtr & cli, const char * what, bool required)
-  {
-    // optional（required=false）不阻塞等待服务出现。 起本节点运行在多线程执行器上，
-    // start/abort 服务回调位于独立回调组；订阅在默认组由其它线程处理，故事务期间
-    // odom_valid / 地面 odom / cmd_vel 仍持续更新（ADR-0020 的 #lessons：阻塞服务回调不得冻结本地缓存）。
-    if (!cli->service_is_ready()) {
-      if (required) {
-        if (!cli->wait_for_service(std::chrono::seconds(2))) {
-          RCLCPP_WARN(get_logger(), "%s service unavailable（未就绪→Indeterminate）", what);
-          return CallOutcome::Indeterminate;
-        }
-      } else {
-        RCLCPP_WARN(get_logger(), "%s service unavailable（跳过，best-effort）", what);
-        return CallOutcome::Ok;
-      }
+    if (current_epoch_ < 0 || state.epoch_id != current_epoch_) {return;}
+    const auto & odom = state.odom;
+    const auto & stamp = odom.header.stamp;
+    const auto & position = odom.pose.pose.position;
+    const auto received = now();
+    have_odom_valid_ = true;
+    last_odom_valid_rx_ = received;
+    odom_valid_ = state.valid && odom.header.frame_id == world_name_ &&
+      odom.child_frame_id == "car/base_link" && stamp.sec >= 0 && stamp.nanosec < 1000000000u &&
+      (stamp.sec != 0 || stamp.nanosec != 0) &&
+      std::isfinite(position.x) && std::isfinite(position.y);
+    have_car_ = odom_valid_;
+    if (have_car_) {
+      car_odom_stamp_ = rclcpp::Time(stamp);
+      car_x_ = position.x;
+      car_y_ = position.y;
+      last_car_odom_rx_ = received;
     }
-    auto fri = cli->async_send_request(std::make_shared<Trigger::Request>());
-    std::shared_future<Trigger::Response::SharedPtr> fut = fri.future.share();
-    const auto rc = rclcpp::spin_until_future_complete(
-      reset_client_node_, fut, std::chrono::duration<double>(reset_call_timeout_s_));
-    if (rc != rclcpp::FutureReturnCode::SUCCESS) {
-      // 超时/取消→清除悬挂的待决请求（否则 Client 内部状态泄漏），并判非确定性。
-      cli->remove_pending_request(fri.request_id);
-      RCLCPP_WARN(get_logger(), "%s call 超时/取消（Indeterminate）", what);
-      return CallOutcome::Indeterminate;
-    }
-    return fut.get()->success ? CallOutcome::Ok : CallOutcome::Failed;
+    if (start_tx_.active()) {pumpStartTransaction();}
   }
 
-  /// （步 1·甲-1）：有界等待「起飞完成（悬停）」——判据 = `/agc/air/odom` 世界 ENU z 相对**起飞前
-  /// 基准**（本 run 最小 z，即地面高度）的爬升量 ≥ `air_hover_climb_m_`（飞机已在空中 ⇒ takeoff 已 arm
-  /// 且进入 Offboard）。返回空串 = 就绪；非空 = 失败原因（供 fail，如实拒绝 start，**不**静默假设已起飞）。
-  std::string waitAirHover()
+  void onClockBackwardJump()
   {
-    const auto deadline = std::chrono::steady_clock::now() +
-      std::chrono::duration<double>(air_hover_timeout_s_);
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (have_air_odom_ && (air_z_ - air_z_min_) >= air_hover_climb_m_) {return std::string();}
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    RCLCPP_WARN(get_logger(),
-      "等待起飞完成超时（%.1fs 内未见爬升达 %.2f m：air_odom=%d z=%.2f base=%.2f）",
-      air_hover_timeout_s_, air_hover_climb_m_, have_air_odom_ ? 1 : 0, air_z_, air_z_min_);
-    return std::string("air_hover_timeout");
-  }
-
-  void onStart(const std::shared_ptr<Trigger::Request>, std::shared_ptr<Trigger::Response> res)
-  {
-    // 允许态检查——仅在 IDLE / 任一终态接受；active 重入**直接拒绝**（不尝试 reset、不 fail）。
-    // 在任何 reset 之前执行，避免 active 期间误发 reset 或把 active 打成 INFRA_FAILURE。
+    have_target_ = false;
+    have_car_ = false;
+    have_cmd_ = false;
+    have_odom_valid_ = false;
+    have_air_odom_ = false;
+    hover_ready_epoch_ = -1;
+    link_loss_reason_.clear();
+    target_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    last_valid_target_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    last_car_odom_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    last_cmd_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    last_odom_valid_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    link_loss_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    pilot_.reset_episode();
+    fsm_.reset_dwell();
+    if (core_trace_) {core_trace_->task_event("task_reset_dwell");}
     if (isActive(state_)) {
-      res->success = false;
-      res->message = "start rejected: already_active state=" + std::string(nameOf(state_));
+      start_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    }
+  }
+
+  rclcpp::Client<Trigger>::SharedPtr clientFor(agc_task::ServiceTarget target) const
+  {
+    switch (target) {
+      case agc_task::ServiceTarget::AirResetPhase: return reset_phase_client_;
+      case agc_task::ServiceTarget::AirReleaseControl: return release_client_;
+      default: return nullptr;
+    }
+  }
+
+  static const char * serviceLabel(agc_task::ServiceTarget target)
+  {
+    switch (target) {
+      case agc_task::ServiceTarget::ScenarioReset: return "scenario/reset_transaction";
+      case agc_task::ServiceTarget::AirResetPhase: return "air/reset_phase";
+      case agc_task::ServiceTarget::AirReleaseControl: return "air/release_control";
+      default: return "unknown";
+    }
+  }
+
+  agc_task::StartTxSnapshot makeStartSnapshot() const
+  {
+    agc_task::StartTxSnapshot snap;
+    snap.mono_s = monoSeconds();
+    snap.sim_ns = now().nanoseconds();
+    snap.have_scenario_ready = have_scenario_ready_;
+    snap.scenario_ready = scenario_ready_;
+    snap.current_epoch = current_epoch_;
+    snap.reset_service_ready = reset_client_ && reset_client_->service_is_ready();
+    snap.phase_service_ready = reset_phase_client_ && reset_phase_client_->service_is_ready();
+    snap.release_service_ready = release_client_ && release_client_->service_is_ready();
+    snap.have_odom_valid = have_odom_valid_;
+    snap.odom_valid = odom_valid_;
+    snap.last_odom_valid_rx_ns = last_odom_valid_rx_.nanoseconds();
+    const double car_age = (snap.sim_ns - car_odom_stamp_.nanoseconds()) * 1e-9;
+    snap.have_car = have_car_ && car_age >= 0.0 && car_age <= odom_valid_max_age_s_ &&
+      car_odom_stamp_.nanoseconds() > start_tx_.reset_done_ns();
+    snap.last_car_odom_rx_ns = last_car_odom_rx_.nanoseconds();
+    snap.have_cmd = have_cmd_;
+    snap.last_cmd_rx_ns = last_cmd_rx_.nanoseconds();
+    const auto air_age = (snap.sim_ns - last_air_odom_rx_.nanoseconds()) * 1e-9;
+    const auto ready_age = (snap.sim_ns - last_hover_ready_rx_.nanoseconds()) * 1e-9;
+    // Only actual hover for this reset can authorize the start transaction. Keep
+    // the existing pure-core snapshot semantics: this is usable hover odometry.
+    snap.have_air_odom = have_air_odom_ && air_age >= 0.0 &&
+      air_age <= odom_valid_max_age_s_ && air_controller_ == "takeoff_controller" &&
+      hover_ready_epoch_ >= 0 && hover_ready_epoch_ == current_epoch_ &&
+      ready_age >= 0.0 && ready_age <= odom_valid_max_age_s_;
+    snap.air_z = air_z_;
+    snap.air_z_min = air_z_min_;
+    return snap;
+  }
+
+  void sendDeferredStartResponse(
+    std::shared_ptr<rmw_request_id_t> req_header, bool ok, const std::string & message)
+  {
+    if (!req_header || !rclcpp::ok()) {return;}
+    Trigger::Response resp;
+    resp.success = ok;
+    resp.message = message;
+    try {
+      start_srv_->send_response(*req_header, resp);
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(get_logger(), "发送 /agc/task/start 延迟应答失败：%s", e.what());
+    }
+  }
+
+  // ---- /agc/task/start 延迟应答入口（不阻塞执行器） ----
+  void onStartDeferred(std::shared_ptr<rmw_request_id_t> req_header)
+  {
+    if (isActive(state_)) {
       RCLCPP_WARN(get_logger(), "start 拒绝：active 重入（state=%s），不尝试 reset", nameOf(state_));
+      sendDeferredStartResponse(
+        std::move(req_header), false,
+        "start rejected: already_active state=" + std::string(nameOf(state_)));
       return;
     }
-    // （ADR-0038）：先等**场景就绪**（scenario_reset 的初始复位已成功）。
-    // 为什么必须在 reset 之前等：初始复位与本事务的复位是两件事——前者建立"场景真的
-    // 按布局摆好"这一事实（含读回校验），若它还没成功，本事务的 reset 只是在未就绪的
-    // 场景上再赌一次，而 GT 缓存可能压根还没建立。等不到就**如实拒绝** start，不假装成功。
-    if (!scenario_ready_topic_.empty()) {
-      const auto ready_deadline = std::chrono::steady_clock::now() +
-        std::chrono::duration<double>(scenario_ready_wait_s_);
-      while (!have_scenario_ready_ && std::chrono::steady_clock::now() < ready_deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      }
-      if (!have_scenario_ready_) {
-        res->success = false;
-        res->message = "start rejected: scenario_not_ready (no state on " +
-          scenario_ready_topic_ + " within " + std::to_string(scenario_ready_wait_s_) + " s)";
-        RCLCPP_WARN(
-          get_logger(), "start 拒绝：场景未就绪（%.1f s 内 %s 无状态；state 保持 %s）",
-          scenario_ready_wait_s_, scenario_ready_topic_.c_str(), nameOf(state_));
-        return;
-      }
-      if (!scenario_ready_) {
-        res->success = false;
-        res->message = "start rejected: scenario_not_ready (initial reset failed)";
-        RCLCPP_ERROR(
-          get_logger(), "start 拒绝：场景初始复位失败（%s=false；state 保持 %s）",
-          scenario_ready_topic_.c_str(), nameOf(state_));
-        return;
-      }
+    if (start_tx_.active() || pending_start_req_header_ || active_goal_handle_) {
+      const char * phase_str = agc_task::start_phase::name_of(start_tx_.phase());
+      RCLCPP_WARN(get_logger(), "start 拒绝：已有启动/任务事务进行中（phase=%s）", phase_str);
+      sendDeferredStartResponse(
+        std::move(req_header), false,
+        std::string("start rejected: transaction_in_progress phase=") + phase_str);
+      return;
     }
-    // ADR-0020：episode 计时前复位，之后再校验 odom。记录复位前 epoch 处理投递竞态。
-    const int ep_before_reset = current_epoch_;
-    CallOutcome reset_outcome = CallOutcome::Failed;
-    constexpr int max_attempts = 3;
-    reset_retries_ = 0;
-    for (int attempt = 1; attempt <= max_attempts; ++attempt) {
-      reset_retries_ = attempt - 1;
-      reset_outcome = callTrigger(reset_client_, "scenario/reset", true);
-      if (reset_outcome == CallOutcome::Ok) {break;}
-      RCLCPP_WARN(get_logger(), "episode reset attempt %d/%d failed", attempt, max_attempts);
+
+    pending_start_req_header_ = std::move(req_header);
+    if (start_tx_.config().require_scenario_ready) {
+      logStartPhase(agc_task::start_phase::WAIT_SCENARIO_READY);
     }
-    if (reset_outcome == CallOutcome::Failed) {
-      // 确定性门禁失败（确实收到 success=false 应答）→ 允许 INFRA_FAILURE。
-      reset_failed_ = true;
+    beginObservedStart();
+  }
+
+  // ---- /agc/task/abort 入口（支持即时取消进行中的启动事务或中止活跃任务） ----
+  void onAbort(const std::shared_ptr<Trigger::Request>, std::shared_ptr<Trigger::Response> res)
+  {
+    if (isActive(state_)) {
+      if (fsm_.dwell_active()) {interruptDwell(now(), "TASK_PAUSED");}
+      enterTerminal(AgcTaskState::ABORTED, "abort");
+      res->success = true;
+      res->message = "aborted";
+      return;
+    }
+    if (start_tx_.active()) {
+      RCLCPP_INFO(
+        get_logger(), "abort 取消进行中的启动事务（phase=%s；既有 state=%s 保持不变）",
+        agc_task::start_phase::name_of(start_tx_.phase()), nameOf(state_));
+      applyStartEffects(cancelObservedStart("start rejected: cancelled_by_abort"));
+      res->success = true;
+      res->message = "aborted: cancelled in-flight start transaction";
+      return;
+    }
+    res->success = false;
+    res->message = "abort rejected: not_active state=" + std::string(nameOf(state_));
+    RCLCPP_WARN(get_logger(), "abort 拒绝：非 active（state=%s，已锁存）", nameOf(state_));
+  }
+
+  // ---- Action Server 回调（全单线程非阻塞，严禁起后台线程） ----
+  rclcpp_action::GoalResponse handleMissionGoal(std::shared_ptr<const RunMission::Goal>)
+  {
+    if (isActive(state_) || start_tx_.active() || pending_start_req_header_ || active_goal_handle_) {
+      RCLCPP_WARN(
+        get_logger(), "RunMission 目标拒绝：已有任务或启动事务进行中（state=%s phase=%s）",
+        nameOf(state_), agc_task::start_phase::name_of(start_tx_.phase()));
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+  }
+
+  rclcpp_action::CancelResponse handleMissionCancel(
+    const std::shared_ptr<GoalHandleRunMission> & goal_handle)
+  {
+    if (!active_goal_handle_ || goal_handle != active_goal_handle_) {
+      return rclcpp_action::CancelResponse::REJECT;
+    }
+    RCLCPP_INFO(
+      get_logger(), "RunMission 收到取消请求（state=%s phase=%s）",
+      nameOf(state_), agc_task::start_phase::name_of(start_tx_.phase()));
+    return rclcpp_action::CancelResponse::ACCEPT;
+  }
+
+  void handleMissionAccepted(const std::shared_ptr<GoalHandleRunMission> & goal_handle)
+  {
+    active_goal_handle_ = goal_handle;
+    active_goal_start_only_ = goal_handle->get_goal()->start_only;
+    action_start_mono_s_ = monoSeconds();
+    last_feedback_mono_s_ = 0.0;
+    beginObservedStart();
+  }
+
+  void completeActionCancel()
+  {
+    auto goal = std::move(active_goal_handle_);
+    active_goal_handle_.reset();
+    if (!goal) {return;}
+
+    if (start_tx_.active()) {
+      auto fx = cancelObservedStart("mission canceled during startup");
+      cancelPendingServiceIfNeeded(fx);
+    } else if (isActive(state_)) {
+      if (fsm_.dwell_active()) {interruptDwell(now(), "TASK_PAUSED");}
+      enterTerminal(AgcTaskState::ABORTED, "abort", false);
+    }
+
+    if (!rclcpp::ok()) {return;}
+    auto result = std::make_shared<RunMission::Result>();
+    result->success = false;
+    result->final_state = state_;
+    result->final_state_name = nameOf(state_);
+    result->reason_code = reason_;
+    result->episode_epoch = episode_epoch_;
+    result->message = "mission canceled";
+    try {
+      goal->canceled(result);
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(get_logger(), "发送 RunMission canceled 结果失败：%s", e.what());
+    }
+  }
+
+  void publishActionFeedback(uint8_t phase, const std::string & detail)
+  {
+    if (!active_goal_handle_ || !rclcpp::ok()) {return;}
+    auto fb = std::make_shared<RunMission::Feedback>();
+    fb->phase = phase;
+    fb->phase_name = agc_task::start_phase::name_of(phase);
+    fb->task_state = state_;
+    fb->task_state_name = nameOf(state_);
+    fb->episode_epoch = episode_epoch_;
+    fb->reset_attempt = start_tx_.reset_attempt();
+    fb->elapsed_s = std::max(0.0, monoSeconds() - action_start_mono_s_);
+    fb->detail = detail;
+    active_goal_handle_->publish_feedback(fb);
+    last_feedback_mono_s_ = monoSeconds();
+  }
+
+  void finishActiveAction(
+    bool succeeded,
+    const std::string & reason_code,
+    const std::string & evidence,
+    const std::string & message)
+  {
+    auto goal = std::move(active_goal_handle_);
+    active_goal_handle_.reset();
+    if (!goal || !rclcpp::ok()) {return;}
+
+    auto result = std::make_shared<RunMission::Result>();
+    result->success = succeeded;
+    result->final_state = state_;
+    result->final_state_name = nameOf(state_);
+    result->reason_code = reason_code;
+    result->episode_epoch = episode_epoch_;
+    result->evidence = evidence;
+    result->message = message;
+    try {
+      if (goal->is_canceling()) {
+        goal->canceled(result);
+      } else if (succeeded) {
+        goal->succeed(result);
+      } else {
+        goal->abort(result);
+      }
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(get_logger(), "发送 RunMission 终态结果失败：%s", e.what());
+    }
+  }
+
+  // ---- 启动事务驱动与异步服务调用 ----
+  void onTxTimer()
+  {
+    if (active_goal_handle_ && active_goal_handle_->is_canceling()) {
+      completeActionCancel();
+      return;
+    }
+    if (start_tx_.active()) {
+      pumpStartTransaction();
+    }
+    if (active_goal_handle_ && (monoSeconds() - last_feedback_mono_s_) >= 0.5) {
+      const uint8_t phase = start_tx_.active() ? start_tx_.phase() : agc_task::start_phase::ACTIVE;
+      publishActionFeedback(phase, reason_);
+    }
+    // 当 /clock 暂停或尚未推进导致 state_timer_ 未触发时，以 1 Hz 墙钟兜底保活状态心跳。
+    if ((monoSeconds() - last_state_pub_mono_s_) >= 1.0) {
+      publishState();
+    }
+  }
+
+  void beginObservedStart()
+  {
+    const auto snap = makeStartSnapshot();
+    const auto fx = start_tx_.begin(snap);
+    if (core_trace_) {core_trace_->start_event("start_begin", snap, fx);}
+    applyStartEffects(fx);
+  }
+
+  agc_task::StartTxEffects cancelObservedStart(const std::string & message)
+  {
+    const auto fx = start_tx_.cancel(message);
+    if (core_trace_) {core_trace_->start_cancel(message, fx);}
+    return fx;
+  }
+
+  void pumpStartTransaction()
+  {
+    if (!start_tx_.active()) {return;}
+    const auto snap = makeStartSnapshot();
+    const auto fx = start_tx_.tick(snap);
+    if (core_trace_) {core_trace_->start_event("start_tick", snap, fx);}
+    applyStartEffects(fx);
+  }
+
+  void cancelPendingServiceIfNeeded(const agc_task::StartTxEffects & fx)
+  {
+    if (fx.cancel_service == agc_task::ServiceTarget::None) {return;}
+    if (pending_call_.target == fx.cancel_service && pending_call_.token == fx.cancel_token) {
+      if (pending_call_.target == agc_task::ServiceTarget::ScenarioReset) {
+        reset_client_->remove_pending_request(pending_call_.request_id);
+      } else if (auto cli = clientFor(pending_call_.target)) {
+        cli->remove_pending_request(pending_call_.request_id);
+      }
+      RCLCPP_WARN(
+        get_logger(), "%s 异步调用已超时/取消并清理待决请求", serviceLabel(fx.cancel_service));
+      pending_call_ = PendingServiceCall{};
+    }
+  }
+
+  void dispatchServiceCall(agc_task::ServiceTarget target, uint64_t token)
+  {
+    auto cli = clientFor(target);
+    if (!cli) {return;}
+    auto req = std::make_shared<Trigger::Request>();
+    auto fri = cli->async_send_request(
+      req,
+      [this, token](rclcpp::Client<Trigger>::SharedFuture fut) {
+        onServiceResponse(token, fut);
+      });
+    pending_call_.target = target;
+    pending_call_.token = token;
+    pending_call_.request_id = fri.request_id;
+  }
+
+  void dispatchReset(uint64_t token, uint64_t sequence)
+  {
+    auto req = std::make_shared<ResetScene::Request>();
+    req->request_id = reset_client_id_ + std::to_string(sequence);
+    const auto future = reset_client_->async_send_request(
+      req, [this, token, id = req->request_id](rclcpp::Client<ResetScene>::SharedFuture fut) {
+        auto status = agc_task::ServiceCallStatus::Indeterminate;
+        agc_task::ResetCommit commit;
+        try {
+          const auto resp = fut.get();
+          if (resp && resp->request_id == id) {
+            if (!resp->success) {
+              status = agc_task::ServiceCallStatus::Failed;
+            } else if (resp->committed_at.sec >= 0 && resp->committed_at.nanosec < 1000000000u) {
+              commit = {resp->committed_epoch, rclcpp::Time(resp->committed_at).nanoseconds()};
+              status = agc_task::ServiceCallStatus::Ok;
+            }
+          }
+        } catch (const std::exception & e) {
+          RCLCPP_WARN(get_logger(), "复位回执异常：%s", e.what());
+        }
+        applyServiceResult(token, status, commit);
+      });
+    pending_call_ = {agc_task::ServiceTarget::ScenarioReset, token, future.request_id};
+  }
+
+  void onServiceResponse(uint64_t token, rclcpp::Client<Trigger>::SharedFuture fut)
+  {
+    agc_task::ServiceCallStatus status = agc_task::ServiceCallStatus::Failed;
+    try {
+      const auto resp = fut.get();
+      status = (resp && resp->success)
+        ? agc_task::ServiceCallStatus::Ok
+        : agc_task::ServiceCallStatus::Failed;
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(get_logger(), "异步服务应答异常：%s", e.what());
+      status = agc_task::ServiceCallStatus::Indeterminate;
+    }
+    applyServiceResult(token, status);
+  }
+
+  void applyServiceResult(
+    uint64_t token, agc_task::ServiceCallStatus status, agc_task::ResetCommit commit = {})
+  {
+    if (pending_call_.token == token) {
+      pending_call_ = PendingServiceCall{};
+    }
+    const auto snap = makeStartSnapshot();
+    const auto fx = start_tx_.on_service_result(token, status, snap, commit);
+    if (core_trace_) {core_trace_->start_service(token, status, snap, fx, commit);}
+    applyStartEffects(fx);
+  }
+
+  void logStartPhase(uint8_t phase)
+  {
+    // wall_clock_ok: timestamp of an observational log, never a transaction input.
+    const auto wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+    // wall_clock_ok: correlate observations across processes, not a control deadline.
+    const auto mono_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+    RCLCPP_INFO(
+      get_logger(), "startup_phase=%s wall_unix_ns=%lld mono_ns=%lld sim_ns=%lld",
+      agc_task::start_phase::name_of(phase), static_cast<long long>(wall_ns),
+      static_cast<long long>(mono_ns), static_cast<long long>(now().nanoseconds()));
+  }
+
+  void applyStartEffects(const agc_task::StartTxEffects & fx)
+  {
+    cancelPendingServiceIfNeeded(fx);
+
+    if (fx.publish_reset_stats) {
+      reset_retries_ = fx.reset_retries;
+      reset_failed_ = fx.reset_failed;
       publishResetStats();
-      fail(res, "reset_failed");
-      return;
     }
-    if (reset_outcome == CallOutcome::Indeterminate) {
-      // 非确定性超时/取消（未收到应答）→ 仅回 success=false，**不改** state_
-      //（不误置 INFRA_FAILURE、也不误置 active）。
-      reset_failed_ = true;
-      publishResetStats();
-      res->success = false;
-      res->message = "start rejected: reset_indeterminate (slow/timeout; state unchanged)";
-      RCLCPP_WARN(get_logger(), "start 事务超时/取消：状态保持 %s（不误置）", nameOf(state_));
-      return;
-    }
-    reset_failed_ = false;
-    publishResetStats();
-    // 复位完成的 epoch：门禁新鲜度以"复位之后收到的数据"为基准（禁读阻塞前缓存）
-    reset_done_time_ = now();
-    // episode 身份——有界等待 reset 使 epoch 递增（≤0.5s，每 5ms 探测；超时以 current_epoch_ 兜底），
-    // 再记录本 episode epoch 并发布 /agc/task/episode（transient_local，供 配套事件关联）。
-    {
-      const auto ep_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-      while (current_epoch_ == ep_before_reset && std::chrono::steady_clock::now() < ep_deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-      }
-      episode_epoch_ = current_epoch_;
+    if (fx.publish_episode) {
+      episode_epoch_ = fx.episode_epoch;
       std_msgs::msg::Int32 ep;
       ep.data = episode_epoch_;
       episode_pub_->publish(ep);
     }
-    // 2) 相位复位：仅在显式声明"有空中域"的运行模式（air_present=true）下强制。
-    // 整链必须收到成功应答；服务缺席、超时或应答失败一律拒绝 start。
-    // air_present=false 才表示本运行声明无空中域，相位复位不适用（不再由服务缺席推定）。
-    // Failed→INFRA_FAILURE；Indeterminate→不改状态、只回失败。
-    if (air_present_) {
-      const CallOutcome phase_outcome = callTrigger(reset_phase_client_, "air/reset_phase", true);
-      if (phase_outcome == CallOutcome::Failed) {
-        fail(res, "phase_reset_failed");
-        return;
+    if (fx.phase_changed && pending_start_req_header_) {
+      // The pure transaction can enter and leave these phases on the same snapshot.
+      if (fx.publish_episode) {logStartPhase(agc_task::start_phase::WAITING_EPOCH);}
+      if (fx.phase == agc_task::start_phase::RELEASING_CONTROL) {
+        logStartPhase(agc_task::start_phase::WAITING_AIR_HOVER);
       }
-      if (phase_outcome == CallOutcome::Indeterminate) {
-        res->success = false;
-        res->message = "start rejected: phase_reset_indeterminate (slow/timeout; state unchanged)";
-        RCLCPP_WARN(get_logger(), "phase 复位超时/取消：状态保持 %s（不误置）", nameOf(state_));
-        return;
-      }
-    } else {
-      RCLCPP_INFO(
-        get_logger(), "air_present=false（声明无空中域）：跳过相位复位门禁（契约 #hc-5 不适用）");
+      if (fx.phase != agc_task::start_phase::WAIT_SCENARIO_READY) {logStartPhase(fx.phase);}
     }
-
-    // 3) 再校验门禁（reset 之后；= 五门 + 相位复位完成 + 新鲜度/epoch + 时钟进展）——
-    // 任一不过 → INFRA_FAILURE。各门数据须为**复位完成后**收到且未超龄（不用阻塞前缓存）。
-    // 在同一墙钟预算内等复位后的新鲜数据与下一拍仿真时钟。
-    const auto clock_probe_start = now();
-    auto gatesReady = [this, &clock_probe_start]() {
-      const auto t = now();
-      return t.nanoseconds() > 0 && t > clock_probe_start && t > reset_done_time_ &&
-             have_odom_valid_ && last_odom_valid_rx_ >= reset_done_time_ &&
-             (t - last_odom_valid_rx_).seconds() <= odom_valid_max_age_s_ &&
-             have_car_ && last_car_odom_rx_ >= reset_done_time_ &&
-             (t - last_car_odom_rx_).seconds() <= odom_valid_max_age_s_ &&
-             have_cmd_ && last_cmd_rx_ >= reset_done_time_ &&
-             (t - last_cmd_rx_).seconds() <= 0.5;
-    };
-    const auto wait_deadline =
-      std::chrono::steady_clock::now() + std::chrono::duration<double>(odom_valid_max_age_s_);
-    while (!gatesReady() && std::chrono::steady_clock::now() < wait_deadline) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-
-    const auto t_now = now();
-    const double age_ov = (t_now - last_odom_valid_rx_).seconds();
-    const double age_car = (t_now - last_car_odom_rx_).seconds();
-    const double age_cmd = (t_now - last_cmd_rx_).seconds();
-    const bool ov_fresh =
-      have_odom_valid_ && last_odom_valid_rx_ >= reset_done_time_ && age_ov <= odom_valid_max_age_s_;
-    const bool car_fresh =
-      have_car_ && last_car_odom_rx_ >= reset_done_time_ && age_car <= odom_valid_max_age_s_;
-    const bool cmd_fresh = have_cmd_ && last_cmd_rx_ >= reset_done_time_ && age_cmd <= 0.5;
-    const bool clock_synced = t_now.nanoseconds() > 0;
-    const bool clock_advancing = t_now > clock_probe_start && t_now > reset_done_time_;
-
-    std::string reason;
-    if (!clock_synced) {reason = "clock_not_synced";}
-    else if (!clock_advancing) {reason = "clock_not_progressing";}
-    else if (world_name_ != "agc_world") {reason = "single_world_mismatch";}
-    else if (!ov_fresh) {reason = "odom_valid_stale";}
-    else if (!odom_valid_) {reason = "odom_invalid";}
-    else if (!car_fresh) {reason = "ground_odom_stale";}
-    else if (!cmd_fresh) {reason = "cmd_vel_loopback_missing";}
-
-    const std::string evid = evidenceSummary(clock_probe_start, t_now, age_ov, age_car, age_cmd);
-    if (!reason.empty()) {
-      RCLCPP_INFO(get_logger(), "起始门禁证据(失败=%s): %s", reason.c_str(), evid.c_str());
-      fail(res, reason, evid);
-      return;
-    }
-
-    // 4) 空中控制权交接（步 1·甲-1）：门禁通过后，整链模式**等「起飞完成（悬停）」**再显式触发
-    // release_control（takeoff_controller → trajectory_tracker）。轻量栈无空中域，整段跳过。
-    // 三分：Failed→INFRA_FAILURE；Indeterminate→不改状态、只回失败（不误置）。
-    if (air_present_) {
-      const std::string hover_reason = waitAirHover();
-      if (!hover_reason.empty()) {
-        fail(res, hover_reason);
-        return;
+    if (fx.phase_changed) {
+      if (fx.phase == agc_task::start_phase::WAITING_GATES && !air_present_) {
+        RCLCPP_INFO(
+          get_logger(), "air_present=false（声明无空中域）：跳过相位复位门禁（契约 #hc-5 不适用）");
       }
-      const CallOutcome rel_outcome = callTrigger(release_client_, "air/release_control", true);
-      if (rel_outcome == CallOutcome::Failed) {
-        fail(res, "release_control_failed");
-        return;
-      }
-      if (rel_outcome == CallOutcome::Indeterminate) {
-        res->success = false;
-        res->message = "start rejected: release_control_indeterminate (slow/timeout; state unchanged)";
-        RCLCPP_WARN(get_logger(), "release_control 超时/取消：状态保持 %s（不误置）", nameOf(state_));
-        return;
-      }
-      RCLCPP_INFO(get_logger(),
-        "空中控制权交接：已触发 %s（takeoff_controller → trajectory_tracker）", release_service_.c_str());
+      publishActionFeedback(fx.phase, agc_task::start_phase::name_of(fx.phase));
     }
-
-    start_time_ = now();
-    // 新 episode 起点——dwell 全部清零（杜绝跨 episode 累计有效时长）。
-    fsm_.reset_dwell();
-    last_dwell_segment_s_ = 0.0;
-    dwell_valid_total_s_ = 0.0;
-    tracking_milestone_met_ = false;
-    // 新 episode 起点——清「最后有效目标」缓存（episode 间隔离，不得跨回合保持旧目标）。
-    have_last_valid_target_ = false;
-    last_valid_target_id_.clear();
-    // 领航点版本与缓存同属 episode 内状态：新回合必须清零（不得跨回合保持旧领航点）。
-    have_pilot_ = false;
-    goal_rev_ = 0;
-    // 新 episode 解锁终态锁存（latched_state_/epoch 复位）。
-    latched_state_ = 0xFF;
-    latched_epoch_ = -1;
-    // 新 episode 起点——清链路中断原因与事件时刻（episode_epoch_ 已在 reset 后按 epoch 记录）。
-    link_loss_reason_.clear();
-    link_loss_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
-    setState(AgcTaskState::AIR_SEARCH, "ok");
-    res->success = true;
-    res->message = "started: AIR_SEARCH " + evid;
-    RCLCPP_INFO(get_logger(), "起始门禁证据(通过): %s", evid.c_str());
-    RCLCPP_INFO(get_logger(), "start OK -> AIR_SEARCH");
+    if (fx.call_service == agc_task::ServiceTarget::ScenarioReset) {
+      dispatchReset(fx.request_token, fx.reset_request_sequence);
+    } else if (fx.call_service != agc_task::ServiceTarget::None) {
+      if (fx.call_service == agc_task::ServiceTarget::AirReleaseControl) {
+        air_ground_reference_locked_ = true;
+      }
+      dispatchServiceCall(fx.call_service, fx.request_token);
+    }
+    if (fx.finished) {
+      onStartTransactionFinished(fx);
+    }
   }
 
-  void onAbort(const std::shared_ptr<Trigger::Request>, std::shared_ptr<Trigger::Response> res)
+  void onStartTransactionFinished(const agc_task::StartTxEffects & fx)
   {
-    // abort 仅在 active 接受；终态之后到达的 abort SHALL NOT 覆写已锁存终态（回显当前态）。
-    if (!isActive(state_)) {
-      res->success = false;
-      res->message = "abort rejected: not_active state=" + std::string(nameOf(state_));
-      RCLCPP_WARN(get_logger(), "abort 拒绝：非 active（state=%s，已锁存）", nameOf(state_));
-      return;
+    auto req_header = std::move(pending_start_req_header_);
+    pending_start_req_header_.reset();
+
+    switch (fx.outcome) {
+      case agc_task::StartTxOutcome::Succeeded:
+        if (air_present_) {
+          RCLCPP_INFO(
+            get_logger(),
+            "空中控制权交接：已触发 %s（takeoff_controller → trajectory_tracker）",
+            release_service_.c_str());
+        }
+        start_time_ = now();
+        fsm_.reset_episode();
+        if (core_trace_) {core_trace_->task_event("task_reset_episode");}
+        pilot_.reset_episode();
+        last_dwell_segment_s_ = 0.0;
+        dwell_valid_total_s_ = 0.0;
+        latched_state_ = 0xFF;
+        latched_epoch_ = -1;
+        link_loss_reason_.clear();
+        link_loss_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+        setState(AgcTaskState::AIR_SEARCH, "ok");
+        RCLCPP_INFO(get_logger(), "起始门禁证据(通过): %s", fx.evidence.c_str());
+        RCLCPP_INFO(get_logger(), "start OK -> AIR_SEARCH");
+        if (req_header) {logStartPhase(agc_task::start_phase::ACTIVE);}
+        sendDeferredStartResponse(std::move(req_header), true, fx.message);
+        if (active_goal_handle_) {
+          publishActionFeedback(agc_task::start_phase::ACTIVE, "AIR_SEARCH");
+          if (active_goal_start_only_) {
+            finishActiveAction(true, "ok", fx.evidence, fx.message);
+          }
+        }
+        break;
+
+      case agc_task::StartTxOutcome::InfraFailure:
+        if (!fx.evidence.empty()) {
+          RCLCPP_INFO(
+            get_logger(), "起始门禁证据(失败=%s): %s",
+            fx.reason_code.c_str(), fx.evidence.c_str());
+        }
+        RCLCPP_WARN(get_logger(), "start rejected: %s", fx.reason_code.c_str());
+        enterTerminal(AgcTaskState::INFRA_FAILURE, fx.reason_code, false);
+        sendDeferredStartResponse(std::move(req_header), false, fx.message);
+        finishActiveAction(false, fx.reason_code, fx.evidence, fx.message);
+        break;
+
+      case agc_task::StartTxOutcome::Indeterminate:
+      case agc_task::StartTxOutcome::Rejected:
+        if (fx.message.find("scenario_not_ready") != std::string::npos) {
+          RCLCPP_WARN(
+            get_logger(), "start 拒绝：scenario_not_ready（%s；state 保持 %s）",
+            fx.message.c_str(), nameOf(state_));
+        } else {
+          RCLCPP_WARN(
+            get_logger(), "start 拒绝/非确定性：%s（state 保持 %s）",
+            fx.message.c_str(), nameOf(state_));
+        }
+        sendDeferredStartResponse(std::move(req_header), false, fx.message);
+        finishActiveAction(false, reason_, fx.evidence, fx.message);
+        break;
+
+      case agc_task::StartTxOutcome::Canceled:
+        sendDeferredStartResponse(std::move(req_header), false, fx.message);
+        finishActiveAction(false, reason_, fx.evidence, fx.message);
+        break;
+
+      default:
+        break;
     }
-    // 任务离开 active（abort / 进终态）即视为暂停——活跃 dwell 先中断记录。
-    if (fsm_.dwell_active()) {interruptDwell(now(), "TASK_PAUSED");}
-    enterTerminal(AgcTaskState::ABORTED, "abort");
-    res->success = true;
-    res->message = "aborted";
   }
 
-  // 进入终态的唯一入口——锁存「终态 + 所属 episode」并置状态（供迟到命令不覆写、结果可回溯）。
-  void enterTerminal(uint8_t s, const std::string & reason)
+  // ---- 状态机终态锁存与事件发布 ----
+  void enterTerminal(uint8_t s, const std::string & reason, bool notify_action = true)
   {
     latched_state_ = s;
     latched_epoch_ = episode_epoch_;
     setState(s, reason);
+    if (notify_action && active_goal_handle_) {
+      const bool ok =
+        (s == AgcTaskState::TRACKING_SUCCESS || s == AgcTaskState::CAPTURE_CONFIRMED);
+      finishActiveAction(
+        ok, reason, "",
+        std::string("terminal: ") + nameOf(s) + " (" + reason + ")");
+    }
   }
 
-  // dwell 事件发布——起始 / 中断（episode / 分段 / 累计时长），std_msgs 状态事件（非命令者）。
   void publishDwellEvent(const std::string & kind, const std::string & reason, double seg)
   {
     char buf[256];
@@ -607,7 +922,6 @@ private:
     dwell_pub_->publish(m);
   }
 
-  // 中断当前活跃 dwell——结算分段有效时长并入本 episode 累计，发布 DWELL_INTERRUPT 后清零。
   void interruptDwell(const rclcpp::Time & t, const std::string & reason)
   {
     if (!fsm_.dwell_active()) {return;}
@@ -616,50 +930,20 @@ private:
     dwell_valid_total_s_ += seg;
     publishDwellEvent("DWELL_INTERRUPT", reason, seg);
     fsm_.reset_dwell();
+    if (core_trace_) {core_trace_->task_event("task_reset_dwell");}
   }
 
-  void fail(
-    const std::shared_ptr<Trigger::Response> & res, const std::string & reason,
-    const std::string & evid = "")
-  {
-    enterTerminal(AgcTaskState::INFRA_FAILURE, reason);
-    res->success = false;
-    res->message = "start rejected: " + reason + (evid.empty() ? std::string() : " " + evid);
-    RCLCPP_WARN(get_logger(), "start rejected: %s", reason.c_str());
-  }
-
-  // 门禁证据摘要（epoch / 各门到达时刻 / 时钟采样），随 Trigger 应答回传并可关联 run 记录。
-  std::string evidenceSummary(
-    const rclcpp::Time & clock_probe_start, const rclcpp::Time & t_now,
-    double age_ov, double age_car, double age_cmd) const
-  {
-    char buf[512];
-    std::snprintf(
-      buf, sizeof(buf),
-      "[evid] reset_done=%.9f now=%.9f clock_probe_start=%.9f world=%s "
-      "odom_valid_rx=%.3f(age=%.3f,val=%d) ground_odom_rx=%.3f(age=%.3f) "
-      "cmd_rx=%.3f(age=%.3f)",
-      reset_done_time_.seconds(), t_now.seconds(), clock_probe_start.seconds(), world_name_.c_str(),
-      last_odom_valid_rx_.seconds(), age_ov, odom_valid_ ? 1 : 0,
-      last_car_odom_rx_.seconds(), age_car,
-      last_cmd_rx_.seconds(), age_cmd);
-    return std::string(buf);
-  }
-
-  // 1 Hz 状态发布及诊断。
   void onStateTimer()
   {
     publishState();
-    // 诊断（「失败模式可解释」）：每秒打印目标门的**各分项**，使
-    // "卡在 AIR_SEARCH 却不知道是哪一项不过"不再靠猜。
-    // 分项：have_target / age / age<=max / conf / conf>=min / 空数组拍数。
     if (isActive(state_)) {
       double age = NAN;
       const bool fresh = targetFresh(age);
       const bool age_ok = have_target_ && std::isfinite(age) && age >= 0.0 &&
         age <= target_max_age_s_;
       const bool conf_ok = target_conf_ >= confidence_min_;
-      RCLCPP_INFO(get_logger(),
+      RCLCPP_INFO(
+        get_logger(),
         "目标门诊断：state=%s have=%d age=%.3f/%.3f age_ok=%d conf=%.3f/%.3f conf_ok=%d "
         "fresh=%d 空数组=%llu",
         nameOf(state_), static_cast<int>(have_target_), age, target_max_age_s_,
@@ -683,9 +967,12 @@ private:
   {
     state_ = s;
     reason_ = reason;
-    // 纯类的状态必须与节点一致：否则下一拍 `step` 会按旧状态判定。
     fsm_.force_state(s);
+    if (core_trace_) {core_trace_->task_force(s);}
     publishState();
+    if (active_goal_handle_ && isActive(s)) {
+      publishActionFeedback(agc_task::start_phase::ACTIVE, reason);
+    }
   }
 
   bool targetFresh(double & age_out) const
@@ -695,9 +982,7 @@ private:
     return age_out >= 0.0 && age_out <= target_max_age_s_ && target_conf_ >= confidence_min_;
   }
 
-  // 本拍观测 → 纯判定类的输入。**所有**判据都在 `TaskFsm` 里（可单测）；
-  // 本函数只负责：取时间、算新鲜度、把判定结果落成副作用（置状态 / 发事件）。
-  agc_task::TaskFsmInputs buildFsmInputs(const rclcpp::Time & t)
+  agc_task::TaskFsmInputs buildFsmInputs(const rclcpp::Time & t) const
   {
     agc_task::TaskFsmInputs in;
     in.now_s = t.seconds();
@@ -714,16 +999,18 @@ private:
     in.target_x = target_x_;
     in.target_y = target_y_;
 
-    in.have_car = have_car_;
-    in.car_age_s = (have_car_ && last_car_odom_rx_.nanoseconds() != 0)
-                   ? (t - last_car_odom_rx_).seconds()
-                   : std::numeric_limits<double>::infinity();
+    const double car_age = (t - car_odom_stamp_).seconds();
+    in.have_car = have_car_ && car_age >= 0.0;
+    in.car_age_s = in.have_car
+      ? car_age
+      : std::numeric_limits<double>::infinity();
     in.car_x = car_x_;
     in.car_y = car_y_;
 
     in.have_cmd = have_cmd_;
-    in.cmd_age_s = have_cmd_ ? (t - last_cmd_rx_).seconds()
-                             : std::numeric_limits<double>::infinity();
+    in.cmd_age_s = have_cmd_
+      ? (t - last_cmd_rx_).seconds()
+      : std::numeric_limits<double>::infinity();
     in.cmd_fresh_s = 0.5;
 
     in.d_track_m = d_track_;
@@ -736,7 +1023,6 @@ private:
     return in;
   }
 
-  // 把判定结果落成副作用。判定与副作用分离后，判据可在 gtest 里逐条穷举。
   void applyFsmDecision(const agc_task::TaskFsmDecision & d)
   {
     if (d.dwell_interrupted) {
@@ -746,9 +1032,6 @@ private:
     }
     if (d.dwell_started) {
       publishDwellEvent("DWELL_START", "", 0.0);
-    }
-    if (d.milestone_met_now) {
-      tracking_milestone_met_ = true;
     }
     if (d.state_changed) {
       if (d.terminal) {
@@ -761,276 +1044,241 @@ private:
 
   void tickFsm()
   {
+    if (active_goal_handle_ && active_goal_handle_->is_canceling()) {
+      completeActionCancel();
+      return;
+    }
     if (!isActive(state_)) {return;}
     const auto t = now();
-    AgeProbe();
-    const auto d = fsm_.step(buildFsmInputs(t));
+    if (start_time_.nanoseconds() == 0 && t.nanoseconds() > 0) {
+      start_time_ = t;
+    }
+    const auto in = buildFsmInputs(t);
+    const auto d = fsm_.step(in);
+    if (core_trace_) {core_trace_->task_step(in, d);}
     applyFsmDecision(d);
   }
 
-  // 空实现占位（避免未用变量告警；保留扩展点）
-  void AgeProbe() {}
-
   void publishState()
   {
+    last_state_pub_mono_s_ = monoSeconds();
     AgcTaskState msg;
     msg.header.stamp = now();
-    msg.header.frame_id = "world";
+    msg.header.frame_id = "agc_world";
     msg.state = state_;
     msg.state_name = nameOf(state_);
     msg.reason_code = reason_;
     msg.air_controller = air_controller_.empty() ? "none" : air_controller_;
     msg.ground_controller =
-      (state_ == AgcTaskState::GROUND_APPROACH || state_ == AgcTaskState::TRACKING_SUCCESS) ?
-      ground_controller_name_ : "none";
+      (state_ == AgcTaskState::GROUND_APPROACH || state_ == AgcTaskState::TRACKING_SUCCESS)
+      ? ground_controller_name_
+      : "none";
     msg.target_id = target_id_;
     double age = NAN;
     targetFresh(age);
     if (have_target_ && have_car_) {
-      msg.target_xy_distance_m = static_cast<float>(std::hypot(target_x_ - car_x_, target_y_ - car_y_));
+      msg.target_xy_distance_m =
+        static_cast<float>(std::hypot(target_x_ - car_x_, target_y_ - car_y_));
     } else {
       msg.target_xy_distance_m = std::nanf("");
     }
     msg.target_obs_age_s = std::isnan(age) ? std::nanf("") : static_cast<float>(age);
-    msg.tracking_milestone_met = tracking_milestone_met_;
+    msg.tracking_milestone_met = fsm_.tracking_milestone_met();
     state_pub_->publish(msg);
   }
 
-  // 领航点：源时刻 + **观测年龄补偿**的短期预测，只用于选点与短程推进。
-  //
-  // 为什么不是目标机的地面投影：目标机在 12 m 高空，地面投影常落在障碍/未知里，
-  // 且每拍都在动；直接把它当 goal 会让规划器每拍都判"目标变了"并拒绝刚发布的路径。
-  //
-  // 为什么预测只看 1–2 s：37.9 m 即使全程 1.5 m/s 也要 25 s，长程只能滚动推进；
-  // 把 1–2 s 预测当最终到达点是假的。速度超上限（突变）时**不预测**，退回当前位置。
+  agc_task::GoalTargetObservation buildGoalObservation(const rclcpp::Time & tnow) const
+  {
+    agc_task::GoalTargetObservation obs;
+    obs.now_s = tnow.seconds();
+    double age = NAN;
+    obs.target_fresh = targetFresh(age);
+    obs.target_age_s = age;
+    obs.target_id = target_id_;
+    obs.target_x = target_x_;
+    obs.target_y = target_y_;
+    obs.target_vx = target_vx_;
+    obs.target_vy = target_vy_;
+    obs.target_stamp_s = target_stamp_.seconds();
+    return obs;
+  }
+
   void updatePilot()
   {
-    if (!goal_follow_target_ || !targetFreshFresh()) {
-      return;   // 无新鲜目标：保持上一领航点（其有效性由 `goal_info` 如实表达）
-    }
-    const double age = std::max(0.0, (now() - target_stamp_).seconds());
-    const double horizon = std::min(goal_predict_horizon_s_, age + goal_predict_horizon_s_);
-    const double speed = std::hypot(target_vx_, target_vy_);
-    double px = target_x_, py = target_y_;
-    if (std::isfinite(speed) && speed <= goal_predict_max_speed_mps_) {
-      px += target_vx_ * horizon;
-      py += target_vy_ * horizon;
-    }
-    // 换代门槛：位移超过 `goal_pilot_step_m_` 才递增版本，避免每拍刷新让路径频繁作废。
-    const bool moved = !have_pilot_ ||
-      std::hypot(px - pilot_x_, py - pilot_y_) >= goal_pilot_step_m_;
-    if (moved) {
-      pilot_x_ = px;
-      pilot_y_ = py;
-      have_pilot_ = true;
-      ++goal_rev_;
-    }
+    pilot_.update_pilot(buildGoalObservation(now()));
   }
 
-  // 与 `targetFresh` 同判据、但不写 age 出参（供 `updatePilot` 用）。
-  bool targetFreshFresh() const
-  {
-    if (!have_target_) {return false;}
-    const double age = (now() - target_stamp_).seconds();
-    return age >= 0.0 && age <= target_max_age_s_ && target_conf_ >= confidence_min_;
-  }
-
-  // 目标失效策略 =「保留有期限的最后有效目标」（bounded hold-last-valid，见 ADR-0013）。
-  // 目标失效时**不**反射固定点、**不**刷新时间戳（新 stamp 会掩盖失联）；在窗口内保持最后有效
-  // 目标的**原位置与原源时刻**（age 自然增长，如实暴露陈旧）；超窗即显式失效（valid=false）。
-  // valid=false 时**不发布**带新时间戳的 goal 位姿——仅发伴随诊断，由地面安全停车（fail-safe stop）。
-  // 有效性 / 身份 / 时刻经伴随话题 /agc/ground/goal_info（std_msgs/String，transient_local）带外传递。
   void publishGoal()
   {
-    geometry_msgs::msg::PoseStamped goal;
-    goal.header.frame_id = "world";
-    goal.pose.orientation.w = 1.0;
+    using Status = agc_msgs::msg::GroundGoalStatus;
+    using Reason = agc_task::GoalReason;
+    const rclcpp::Time tnow = now();
+    const auto obs = buildGoalObservation(tnow);
+    const auto dec = pilot_.evaluate(obs);
 
-    bool valid = false;
-    std::string reason;
-    std::string tgt_id;
-    double gx = goal_x_, gy = goal_y_;
-    double src_stamp = -1.0;   // 源时刻（s）；<0 表示无源时刻
-    double age = std::nan("");
-
-    if (!goal_follow_target_) {
-      // 固定任务目标本身恒有效；stamp = now（其有效性不依赖外部测量新鲜度）
-      const rclcpp::Time tnow = now();
-      goal.header.stamp = tnow;
-      src_stamp = tnow.seconds();
-      valid = true;
-      reason = "FIXED_GOAL";
-    } else if (targetFresh(age)) {
-      // 目标新鲜：位置 = **领航点**（源时刻 + 观测年龄补偿的短期预测），
-      // 不是目标机当前 XY 的地面投影；stamp = **源时刻**（非 now）；关联 target_id。
-      gx = pilot_x_; gy = pilot_y_;
-      goal.header.stamp = target_stamp_;
-      src_stamp = target_stamp_.seconds();
-      tgt_id = target_id_;
-      valid = true;
-      reason = "TARGET_FRESH";
-      have_last_valid_target_ = true;
-      last_valid_target_x_ = target_x_;
-      last_valid_target_y_ = target_y_;
+    if (dec.reason == Reason::TargetFresh) {
       last_valid_target_stamp_ = target_stamp_;
-      last_valid_target_rx_ = now();
-      last_valid_target_id_ = target_id_;
-    } else if (have_last_valid_target_ &&
-      (now() - last_valid_target_rx_).seconds() <= goal_hold_valid_s_)
-    {
-      // 有期限保持：窗口内保持**最后有效目标**的原位置与原源时刻（age 自然增长，暴露陈旧、不掩盖）
-      // 保持的是**领航点**（与 TARGET_FRESH 同一几何语义），不是原始目标 XY：
-      // 否则窗口内会从"预测点"跳回"目标投影"，路径绑定随之失效。
-      gx = have_pilot_ ? pilot_x_ : last_valid_target_x_;
-      gy = have_pilot_ ? pilot_y_ : last_valid_target_y_;
-      goal.header.stamp = last_valid_target_stamp_;
-      src_stamp = last_valid_target_stamp_.seconds();
-      tgt_id = last_valid_target_id_;
-      age = (now() - last_valid_target_stamp_).seconds();
-      valid = true;
-      reason = "HOLD_LAST_VALID";
-    } else {
-      // 显式失效：超窗（有最后有效目标 → EXPIRED）或从未有效（TARGET_LOST）。
-      // **不**发新时间戳固定点 goal 位姿；仅发伴随诊断 valid=false，由地面安全停车。
-      valid = false;
-      reason = have_last_valid_target_ ? "EXPIRED" : "TARGET_LOST";
-      tgt_id = last_valid_target_id_;
-      if (have_last_valid_target_) {
-        src_stamp = last_valid_target_stamp_.seconds();
-        age = (now() - last_valid_target_stamp_).seconds();
-      }
     }
 
-    if (valid) {
-      goal.pose.position.x = gx;
-      goal.pose.position.y = gy;
+    Status info;
+    info.header.frame_id = "agc_world";
+    info.header.stamp = tnow;
+    info.epoch_id = current_epoch_;
+    info.schema_version = Status::VERSION;
+    info.valid = dec.valid;
+    info.target_age_s = dec.age_s;
+    info.revision = dec.rev;
+    info.target_id = dec.target_id;
+    switch (dec.reason) {
+      case Reason::TargetLost: info.reason = Status::TARGET_LOST; break;
+      case Reason::FixedGoal: info.reason = Status::FIXED_GOAL; break;
+      case Reason::TargetFresh: info.reason = Status::TARGET_FRESH; break;
+      case Reason::HoldLastValid: info.reason = Status::HOLD_LAST_VALID; break;
+      case Reason::Expired: info.reason = Status::EXPIRED; break;
+    }
+    if (dec.reason == Reason::FixedGoal) {
+      info.source_stamp = tnow;
+    } else if (dec.reason != Reason::TargetLost) {
+      info.source_stamp = last_valid_target_stamp_;
+    }
+
+    if (dec.valid) {
+      geometry_msgs::msg::PoseStamped goal;
+      goal.header.frame_id = info.header.frame_id;
+      goal.header.stamp = info.source_stamp;
+      goal.pose.orientation.w = 1.0;
+      goal.pose.position.x = dec.x;
+      goal.pose.position.y = dec.y;
       goal_pub_->publish(goal);
     }
 
-    // 伴随诊断：每次判定均发布（含失效）——下游据此判「此 goal 是否仍绑定有效目标」。
-    std_msgs::msg::String info;
-    char buf[320];
-    // `rev=` 是**领航点版本**：路径绑定它，消费端不再拿实时目标 XY 逐拍比对。
-    // `mode=` 区分固定点 / 新鲜目标 / 有期限保持，便于下游归因而不猜。
-    std::snprintf(
-      buf, sizeof(buf),
-      "valid=%d;reason=%s;target_id=%s;src_stamp=%.6f;age=%.6f;rev=%d;mode=%s",
-      valid ? 1 : 0, reason.c_str(), tgt_id.c_str(), src_stamp,
-      std::isnan(age) ? -1.0 : age, goal_rev_, goal_follow_target_ ? "follow" : "fixed");
-    info.data = buf;
     goal_info_pub_->publish(info);
   }
 
+  // ---- 配置 ----
+  // wall_clock_ok: 启动事务看门狗与状态兜底心跳单调墙钟起点
+  std::chrono::steady_clock::time_point mono_origin_;
+  double last_state_pub_mono_s_{-1.0};
   std::string world_name_, reset_phase_service_, ground_controller_name_;
-  // （步 1·甲-1）：空中控制权交接参数与观测（世界 ENU z 相对**起飞前基准**的爬升量判悬停）
-  std::string release_service_, air_odom_topic_;
+  std::string release_service_, air_odom_topic_, scenario_ready_topic_;
   double air_hover_climb_m_{2.3};
-  double air_hover_timeout_s_{18.0};
-  bool have_air_odom_{false};
-  double air_z_{0.0};
-  double air_z_min_{std::numeric_limits<double>::infinity()};
-  double goal_x_{4.0}, goal_y_{3.0};
+  double air_hover_timeout_s_{45.0};
   double d_track_{3.0}, t_dwell_{3.0}, t_max_{120.0}, confidence_min_{0.5}, target_max_age_s_{0.5};
-  double odom_valid_max_age_s_{1.0};   // 复位后 odom_valid / 地面 odom 新鲜度上限（ADR-0014）
+  double odom_valid_max_age_s_{1.0};
   double fsm_hz_{10.0};
-  double reset_call_timeout_s_{8.0};   // reset / reset_phase 调用超时（s）（ADR-0014）
-  bool goal_follow_target_{false};
-  double goal_hold_valid_s_{1.0};   // 最后有效目标保持窗口（s）；超窗显式失效（ADR-0013）
-  // 最后有效目标缓存（位置 / 源时刻 / 身份 / 最近有效到达时刻）；新 episode 清空
-  bool have_last_valid_target_{false};
-  double last_valid_target_x_{0.0}, last_valid_target_y_{0.0};
-  // 领航点预测参数与版本（`rev` 进 `goal_info`；规划器把它当路径绑定的一部分）。
-  double goal_predict_horizon_s_{1.5};
-  double goal_predict_max_speed_mps_{2.0};
-  double goal_pilot_step_m_{1.0};
-  double target_vx_{0.0}, target_vy_{0.0};
-  int goal_rev_{0};
-  double pilot_x_{0.0}, pilot_y_{0.0};
-  bool have_pilot_{false};
-  rclcpp::Time last_valid_target_stamp_{0, 0, RCL_ROS_TIME};   // 最后有效目标的**源时刻**
-  rclcpp::Time last_valid_target_rx_{0, 0, RCL_ROS_TIME};      // 最后有效目标的**到达时刻**（保持窗口基准）
-  std::string last_valid_target_id_{};
-  bool air_present_{true};   // 运行模式：是否含空中域（决定相位复位门禁是否适用）
+  double reset_call_timeout_s_{8.0};
+  double car_odom_max_age_s_{1.0};
+  double scenario_ready_wait_s_{30.0};
+  bool air_present_{true};
+  bool tracking_milestone_is_terminal_{true};
 
+  // ---- 纯核心状态对象 ----
+  agc_task::TaskFsm fsm_;
+  agc_task::StartTransaction start_tx_;
+  std::unique_ptr<agc_task::core_replay::CoreTrace> core_trace_;
+  agc_task::GoalPilot pilot_;
+
+  // ---- 任务与观测缓存（单线程串行读写） ----
   uint8_t state_{AgcTaskState::IDLE};
-  // 终态锁存（进入终态时记录「锁存终态 + 所属 episode」；0xFF / -1 = 未锁存）
   uint8_t latched_state_{0xFF};
   int latched_epoch_{-1};
   std::string reason_;
+
   bool odom_valid_{false};
   bool have_odom_valid_{false};
   bool have_cmd_{false};
-  rclcpp::Time last_odom_valid_rx_{0, 0, RCL_ROS_TIME};   // odom_valid 到达时刻（ADR-0014）
-  rclcpp::Time last_car_odom_rx_{0, 0, RCL_ROS_TIME};     // 地面 odom 到达时刻（ADR-0014）
+  rclcpp::Time last_odom_valid_rx_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_car_odom_rx_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_cmd_rx_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time reset_done_time_{0, 0, RCL_ROS_TIME};      // 复位完成 epoch（新鲜度基准）（ADR-0014）
   rclcpp::Time start_time_{0, 0, RCL_ROS_TIME};
-  // dwell 逐拍判据状态（dwell 起停 / 分段起点 / 所属 target_id 与 epoch）
-  // **唯一实现在 `agc_task::TaskFsm`**（见 task_fsm.hpp）——节点不再自持一份，
-  // 否则"节点状态"与"判定状态"会漂移。
-  agc_task::TaskFsm fsm_;
-  double last_dwell_segment_s_{0.0};                       // 刚被中断的那段有效时长（s）
-  double dwell_valid_total_s_{0.0};                        // 本 episode 内累计有效时长（s）
-  double car_odom_max_age_s_{1.0};                         // 车地面 odom 寿命门（s）
+  rclcpp::Time last_valid_target_stamp_{0, 0, RCL_ROS_TIME};
+
+  double last_dwell_segment_s_{0.0};
+  double dwell_valid_total_s_{0.0};
 
   bool have_target_{false};
-  // 诊断：空数组拍数（"本拍无新观测"，不是"目标丢失"）——不静默吞掉
   unsigned long long diag_empty_{0};
-  std::string target_id_{};
+  std::string target_id_;
   double target_x_{0.0}, target_y_{0.0};
+  double target_vx_{0.0}, target_vy_{0.0};
   float target_conf_{0.0f};
   rclcpp::Time target_stamp_{0, 0, RCL_ROS_TIME};
+
   bool have_car_{false};
+  rclcpp::Time car_odom_stamp_{0, 0, RCL_ROS_TIME};
   double car_x_{0.0}, car_y_{0.0};
 
-  std::string air_controller_{};
-  bool air_control_conflict_{false};   // 只读记录的空中控制冲突（**不**入状态机判据）（ADR-0010）
-  std::string link_loss_reason_{};
-  // episode 身份 + 事件到达时刻（先命中者胜按时刻定序）
-  int current_epoch_{-1};     // 订阅 /agc/scenario/reset_epoch 学习的当前 epoch
-  int episode_epoch_{-1};     // 本 episode epoch（start 成功后置为 current_epoch_；<0 = 尚无 episode）
+  bool have_air_odom_{false};
+  double air_z_{0.0};
+  // Preserve the first takeoff's ground baseline; a later airborne drop is not a new datum.
+  double air_z_min_{std::numeric_limits<double>::infinity()};
+  bool air_ground_reference_locked_{false};
+  rclcpp::Time last_air_odom_rx_{0, 0, RCL_ROS_TIME};
+  int32_t hover_ready_epoch_{-1};
+  rclcpp::Time last_hover_ready_rx_{0, 0, RCL_ROS_TIME};
+
+  std::string air_controller_;
+  bool air_control_conflict_{false};
+  std::string link_loss_reason_;
   rclcpp::Time link_loss_rx_{0, 0, RCL_ROS_TIME};
-  bool tracking_milestone_met_{false};
-  // ADR-0014：tracking_milestone 是否等价终态（不锁存时只记指标、不改终态）
-  bool tracking_milestone_is_terminal_{true};
+
+  int current_epoch_{-1};
+  int episode_epoch_{-1};
   int reset_retries_{0};
   bool reset_failed_{false};
+  bool scenario_ready_{false};
+  bool have_scenario_ready_{false};
+  rclcpp::Time scenario_ready_rx_{0, 0, RCL_ROS_TIME};
 
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr odom_valid_sub_;
+  // ---- 进行中的异步请求 / 延迟应答 / Action 句柄 ----
+  PendingServiceCall pending_call_;
+  std::shared_ptr<rmw_request_id_t> pending_start_req_header_;
+  std::shared_ptr<GoalHandleRunMission> active_goal_handle_;
+  bool active_goal_start_only_{false};
+  double action_start_mono_s_{0.0};
+  double last_feedback_mono_s_{0.0};
+
+  // ---- ROS 2 I/O 句柄 ----
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_sub_;
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
-  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ground_odom_sub_;
+  rclcpp::Subscription<GroundOdomState>::SharedPtr ground_odom_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr air_active_sub_, link_loss_sub_;
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr air_conflict_sub_;   // 只读 control_conflict（ADR-0010）
-  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr air_odom_sub_;   // 起飞完成（悬停）判据
-  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr epoch_sub_;   // episode epoch 学习（ADR-0014）
-  // （ADR-0038）：场景就绪（初始复位结果）——start 事务的前置条件
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr hover_ready_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr air_conflict_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr air_odom_sub_;
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr epoch_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr scenario_ready_sub_;
-  std::string scenario_ready_topic_;
-  double scenario_ready_wait_s_{30.0};
-  bool scenario_ready_{false}, have_scenario_ready_{false};
-  rclcpp::Time scenario_ready_rx_{0, 0, RCL_ROS_TIME};
+
   rclcpp::Publisher<AgcTaskState>::SharedPtr state_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr goal_info_pub_;   // goal 有效性/身份/时刻伴随诊断（ADR-0013）
-  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr episode_pub_;   // 新 episode 标识发布（ADR-0014）
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dwell_pub_;    // dwell 分段事件发布（ADR-0014）
+  rclcpp::Publisher<agc_msgs::msg::GroundGoalStatus>::SharedPtr goal_info_pub_;
+  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr episode_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dwell_pub_;
   rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr reset_retries_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr reset_failed_pub_;
-  std::shared_ptr<rclcpp::Node> reset_client_node_;
-  rclcpp::Client<Trigger>::SharedPtr reset_client_, reset_phase_client_, release_client_;
+
+  const std::string reset_client_id_ = [] {
+      std::random_device random;
+      std::string id;
+      for (int i = 0; i < 4; ++i) {
+        id += std::to_string(static_cast<uint32_t>(random())) + "-";
+      }
+      return id;
+    }();
+  rclcpp::Client<ResetScene>::SharedPtr reset_client_;
+  rclcpp::Client<Trigger>::SharedPtr reset_phase_client_, release_client_;
   rclcpp::Service<Trigger>::SharedPtr start_srv_, abort_srv_;
-  rclcpp::CallbackGroup::SharedPtr srv_cb_group_;   // start/abort 服务独立互斥回调组（ADR-0014）
-  rclcpp::TimerBase::SharedPtr state_timer_, goal_timer_, fsm_timer_, pilot_timer_;
+  rclcpp_action::Server<RunMission>::SharedPtr mission_action_server_;
+  rclcpp::TimerBase::SharedPtr tx_timer_, state_timer_, goal_timer_, fsm_timer_, pilot_timer_;
+  agc_control::QosEventMonitor qos_monitor_;
+  agc_control::SimClockGuard clock_guard_;
 };
 
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
-  // 多线程执行器。start/abort 服务回调（阻塞等待 reset/reset_phase 客户端）在独立
-  // 回调组，节点自身订阅在默认组 → 另一个线程在事务期间持续更新门禁缓存（ADR-0020 的 #lessons）。
   auto node = std::make_shared<TaskManager>();
-  rclcpp::executors::MultiThreadedExecutor executor;
+  rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   executor.spin();
   rclcpp::shutdown();

@@ -1,4 +1,4 @@
-std_msgs/Header header                 # world，/clock
+std_msgs/Header header                 # agc_world，/clock
 	builtin_interfaces/Time stamp
 		int32 sec
 		uint32 nanosec

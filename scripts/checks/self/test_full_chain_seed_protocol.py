@@ -3,7 +3,8 @@
 The C++ harness compiles the *production* SensorGpsSim translation unit with
 minimal host stubs; it does not reimplement the RNG.
 """
-import importlib.util
+import os
+import sys
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,10 +16,10 @@ FIXTURE = Path(__file__).parent / 'fixtures' / 'px4_gps_seed'
 PX4_SRC = REPO / 'toolchain/PX4-Autopilot/src/modules/simulation/sensor_gps_sim'
 LAUNCH = REPO / 'src/agc_task/launch'
 
-spec = importlib.util.spec_from_file_location(
-    'composition', LAUNCH / 'composition.py')
-w6c = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(w6c)
+for package in ('agc_sim', 'agc_task'):
+    sys.path.insert(0, str(REPO / 'src' / package))
+
+from agc_task import composition as w6c  # noqa: E402
 
 
 def _build_harness(tmp_path):
@@ -71,9 +72,12 @@ def test_launch_injects_derived_seeds():
     air = (REPO / 'src/agc_air/launch/air_bringup.launch.py').read_text()
     perception = (REPO / 'src/agc_perception/launch/perception_bringup.launch.py').read_text()
 
-    for inst in (0, 1, 3):
-        assert 'derive_px4_sim_seed(seed, %d)' % inst in w6
-    assert "AGC_PX4_SIM_SEED" in w6
+    plan = w6c.allocate_fleet_resources(w6c.legacy_fleet_spec('full'), 11)
+    assert {row.spec.px4_instance: row.px4_seed for row in plan if row.px4_seed is not None} == {
+        instance: w6c.derive_px4_sim_seed(11, instance) for instance in (0, 1)}
+    assert "'AGC_PX4_SIM_SEED': str(own.px4_seed)" in w6
+    assert "'AGC_PX4_SIM_SEED': str(target.px4_seed)" in w6
+    assert "'AGC_PX4_SIM_SEED': str(derive_px4_sim_seed(seed, WARMUP_INSTANCE))" in w6
     assert "'seed': seed" in air
     assert "'AGC_PX4_SIM_SEED': seed" in air
     # 2026-11-06：`air_perception` 与 `perception` 场景轴退役，`perception_bringup`
@@ -117,6 +121,8 @@ def test_manifest_records_seed_protocol(tmp_path):
 
 @pytest.fixture(scope='module')
 def harness(tmp_path_factory):
+    if os.environ.get('AGC_LIGHTWEIGHT_VERIFY') == '1' and not (PX4_SRC / 'SensorGpsSim.cpp').is_file():
+        pytest.skip('lightweight 容器未提供外部 PX4 源码；不核证其 GPS 实现')
     return _build_harness(tmp_path_factory.mktemp('px4_gps_seed'))
 
 

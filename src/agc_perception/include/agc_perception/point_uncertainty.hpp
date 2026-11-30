@@ -105,7 +105,7 @@ inline void addRank1(Cov2 & c, double a, double b, double sigma)
 // **不要**把它当成"非常准"。
 inline Cov2 pointCovariance(
   const CamIntrinsics & k, double u, double v, double depth,
-  const CamPose & pose, const PointUncertaintyParams & p = PointUncertaintyParams{})
+  const CamPose & pose, double sigma_depth_m, double sigma_pixel_px = 0.5)
 {
   Cov2 cov;
   if (!std::isfinite(depth) || depth <= 0.0) {return cov;}
@@ -119,26 +119,85 @@ inline Cov2 pointCovariance(
   // 位姿位置与偏航**不在这里**：它们是帧级相关误差，逐点门控挡不住，
   // 由批次级字段发布（见文件头那张表）。
 
-  // ③ 深度：沿射线方向。p = origin + d·ray_world ⇒ ∂p/∂d = ray_world，
-  // 但其**长度**是 斜距/深度（画幅边缘 > 1）。σ_d 是**轴向**深度误差，
-  // 故位移量级 = σ_d · |ray_world|。
-  const double slant_per_depth = std::hypot(ray_world.x, ray_world.y, ray_world.z);
-  const double sigma_d = std::hypot(
-    p.sigma_depth_rel * depth, p.sigma_depth_abs_m);
-  if (slant_per_depth > 0.0) {
-    addRank1(cov, ray_world.x / slant_per_depth, ray_world.y / slant_per_depth,
-             sigma_d * slant_per_depth);
-  }
+  // 轴向深度的世界坐标导数是未归一化射线 ∂p/∂d = ray_world。
+  addRank1(cov, ray_world.x, ray_world.y, sigma_depth_m);
 
   // ④ 像素落位：u 方向 → 光学系 x̂，v 方向 → ŷ，各经同一轴映射与旋转。
   // 位移量级 = σ_px · d / f。
   const Vec3 du_world = rotateByQuat(pose.body_q, opticalRayToBody(Vec3{1.0, 0.0, 0.0}));
   const Vec3 dv_world = rotateByQuat(pose.body_q, opticalRayToBody(Vec3{0.0, 1.0, 0.0}));
-  addRank1(cov, du_world.x, du_world.y, p.sigma_pixel_px * depth / k.fx);
-  addRank1(cov, dv_world.x, dv_world.y, p.sigma_pixel_px * depth / k.fy);
+  addRank1(cov, du_world.x, du_world.y, sigma_pixel_px * depth / k.fx);
+  addRank1(cov, dv_world.x, dv_world.y, sigma_pixel_px * depth / k.fy);
 
   return cov;
 }
+
+inline Cov2 pointCovariance(
+  const CamIntrinsics & k, double u, double v, double depth,
+  const CamPose & pose, const PointUncertaintyParams & p = PointUncertaintyParams{})
+{
+  return pointCovariance(k, u, v, depth, pose,
+    std::hypot(p.sigma_depth_rel * depth, p.sigma_depth_abs_m), p.sigma_pixel_px);
+}
+
+// Precomputed per-frame projector for pointCovariance() and viewCosine().
+// Mathematically identical to calling pointCovariance()/viewCosine() per point,
+// but hoists quaternion-to-matrix and du_world/dv_world rotations out of the pixel loop.
+struct FramePointUncertainty
+{
+  double r00{1.0}, r01{0.0}, r02{0.0};
+  double r10{0.0}, r11{1.0}, r12{0.0};
+  double r20{0.0}, r21{0.0}, r22{1.0};
+  double cx{0.0}, cy{0.0}, inv_fx{0.0}, inv_fy{0.0};
+  double du_x{0.0}, du_y{0.0};
+  double dv_x{0.0}, dv_y{0.0};
+  bool valid{false};
+
+  static FramePointUncertainty make(const CamIntrinsics & k, const CamPose & pose)
+  {
+    FramePointUncertainty f;
+    if (!(k.fx > 0.0) || !(k.fy > 0.0)) {return f;}
+    const auto & q = pose.body_q;
+    const double x2 = q.x + q.x, y2 = q.y + q.y, z2 = q.z + q.z;
+    const double xx = q.x * x2, xy = q.x * y2, xz = q.x * z2;
+    const double yy = q.y * y2, yz = q.y * z2, zz = q.z * z2;
+    const double wx = q.w * x2, wy = q.w * y2, wz = q.w * z2;
+    f.r00 = 1.0 - (yy + zz); f.r01 = xy - wz;         f.r02 = xz + wy;
+    f.r10 = xy + wz;         f.r11 = 1.0 - (xx + zz); f.r12 = yz - wx;
+    f.r20 = xz - wy;         f.r21 = yz + wx;         f.r22 = 1.0 - (xx + yy);
+    f.cx = k.cx;
+    f.cy = k.cy;
+    f.inv_fx = 1.0 / k.fx;
+    f.inv_fy = 1.0 / k.fy;
+    // opticalRayToBody({1,0,0}) = {0,-1,0}; opticalRayToBody({0,1,0}) = {-1,0,0}
+    f.du_x = -f.r01; f.du_y = -f.r11;
+    f.dv_x = -f.r00; f.dv_y = -f.r10;
+    f.valid = true;
+    return f;
+  }
+
+  inline void evaluate(
+    double u, double v, double depth, double sigma_depth_m,
+    Cov2 & cov_out, double & view_cos_out, double sigma_pixel_px = 0.5) const
+  {
+    cov_out = Cov2{};
+    view_cos_out = 0.0;
+    if (!valid || !std::isfinite(depth) || depth <= 0.0) {return;}
+    const double bx = -(v - cy) * inv_fy;
+    const double by = -(u - cx) * inv_fx;
+    const double bz = -1.0;
+    const double rwx = r00 * bx + r01 * by + r02 * bz;
+    const double rwy = r10 * bx + r11 * by + r12 * bz;
+    const double rwz = r20 * bx + r21 * by + r22 * bz;
+    addRank1(cov_out, rwx, rwy, sigma_depth_m);
+    addRank1(cov_out, du_x, du_y, sigma_pixel_px * depth * inv_fx);
+    addRank1(cov_out, dv_x, dv_y, sigma_pixel_px * depth * inv_fy);
+    const double n = std::sqrt(rwx * rwx + rwy * rwy + rwz * rwz);
+    if (n > 0.0) {
+      view_cos_out = std::min(1.0, std::fabs(rwz) / n);
+    }
+  }
+};
 
 // 观测视角质量：射线与**水平面法向**夹角的余弦（1 = 正下方直视，→0 = 掠射）。
 //

@@ -17,10 +17,16 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 
 import common
 import dds_transport
+
+_LIB_DIR = os.path.join(common.ROOT, 'scripts', 'lib')
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+import perf_profile  # noqa: E402
 
 OK, FAIL, WARN, SKIP = 'OK', 'FAIL', 'WARN', 'SKIP'
 
@@ -117,9 +123,15 @@ def check_discovery_range():
     except ValueError as exc:
         return (FAIL, 'DDS 传输策略非法', str(exc),
                 ['改用 AGC_DDS_TRANSPORT_POLICY=auto（按能力探测）或 unset 后重试'])
+    lo_info = perf_profile.probe_lo_flags()
     lo_mc = dds_transport.lo_has_multicast()
     val = os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE', '')
-    note = 'lo multicast=%s → 生效 %s' % ('yes' if lo_mc else 'no', resolved)
+    lo_raw = (lo_info.get('data') or {}).get('raw') or '?'
+    lo_names = '|'.join((lo_info.get('data') or {}).get('names') or [])
+    note = 'lo flags=%s (%s) multicast=%s → 生效 %s' % (
+        lo_raw, lo_names or 'unknown', 'yes' if lo_mc else 'no', resolved)
+    if lo_info['status'] == FAIL:
+        return (FAIL, '回环网卡 lo 状态异常', lo_info['detail'], lo_info['hints'])
     if val and val != dds_transport.env_for(resolved)['ROS_AUTOMATIC_DISCOVERY_RANGE']:
         return (WARN, 'ROS_AUTOMATIC_DISCOVERY_RANGE 与探测不一致',
                 '%s（脚本启动时会覆盖）' % val, [summary])
@@ -166,6 +178,11 @@ def _own_instance_pgids():
 
 def check_residual_processes():
     procs = common.project_processes()
+    if os.environ.get('AGC_WORKER_SHM_ISOLATED') == '1':
+        # netns does not hide /proc; only same-netns processes can conflict here.
+        namespace = common.process_network_namespace('self')
+        if namespace is not None:
+            procs = [p for p in procs if common.process_network_namespace(p['pid']) == namespace]
     own = _own_instance_pgids()
     if own:
         kept = []
@@ -202,15 +219,30 @@ def check_ports():
 
 
 def check_shm():
-    n = common.shm_segment_count()
-    if n is None:
-        return (SKIP, '/dev/shm 不可读', '无法列目录', [])
-    if n >= SHM_WARN_THRESHOLD:
-        return (WARN, '/dev/shm 残留段偏多',
-                'fastrtps 段 %d ≥ 阈值 %d' % (n, SHM_WARN_THRESHOLD),
-                ['确认无 ROS 进程后可清理：rm -f /dev/shm/fastrtps_*',
-                 '（脚本不代你清：会误删同机其它 DDS 系统的段）'])
-    return (OK, '/dev/shm 残留段', 'fastrtps 段 %d < 阈值 %d' % (n, SHM_WARN_THRESHOLD), [])
+    res = perf_profile.probe_shm(warn_segments=SHM_WARN_THRESHOLD)
+    return (res['status'], res['name'], res['detail'], res['hints'])
+
+
+def check_gpu_driver(gui_render_backend='auto', allow_software=False):
+    allowed = allow_software or perf_profile.allow_software_from_env(
+        gui_render_backend=gui_render_backend)
+    res = perf_profile.probe_gpu_driver(allow_software=allowed)
+    return (res['status'], res['name'], res['detail'], res['hints'])
+
+
+def check_render_accel(want_gui=True, gui_render_backend='auto', allow_software=False):
+    res = perf_profile.probe_render_accel(
+        want_gui=want_gui,
+        allow_software=allow_software,
+        gui_render_backend=gui_render_backend,
+    )
+    return (res['status'], res['name'], res['detail'], res['hints'])
+
+
+def check_world_physics():
+    world_sdf = os.path.join(common.ROOT, 'src', 'agc_sim', 'worlds', 'agc_world.sdf')
+    res = perf_profile.audit_world_physics(world_sdf)
+    return (res['status'], res['name'], res['detail'], res['hints'])
 
 
 def check_display(want_gui=True):
@@ -229,7 +261,7 @@ def check_display(want_gui=True):
             r = None
         if r is not None and r.returncode != 0:
             return (FAIL, '图形显示可用', 'xdpyinfo %s 失败（rc=%d）' % (display, r.returncode),
-                    ['检查 X server / WSLg 是否在运行；或改用 --headless'])
+                    ['检查本机 X11/XWayland 会话及 XAUTHORITY；或改用 --headless'])
     return (OK, '图形显示', 'DISPLAY=%s%s' % (display, '（xdpyinfo 可用）' if xdpyinfo else ''), [])
 
 
@@ -258,15 +290,18 @@ CHECKS = (
     ('discovery', '发现范围', check_discovery_range),
     ('plugin', 'GZ 插件路径', check_plugin_path),
     ('world', '世界文件', check_world_sdf),
+    ('world_physics', 'SDF 物理碰撞审计', check_world_physics),
     ('residual', '残留进程', check_residual_processes),
     ('ports', 'Agent 端口', check_ports),
     ('shm', 'DDS 共享内存', check_shm),
+    ('gpu_driver', 'GPU 驱动', check_gpu_driver),
+    ('render_accel', '硬件渲染加速', check_render_accel),
     ('display', '图形显示', check_display),
     ('instance', '遗留实例', check_previous_instance),
 )
 
 
-def run_checks(want_gui=True, only=None):
+def run_checks(want_gui=True, only=None, gui_render_backend='auto', allow_software=False):
     results = []
     for key, title, fn in CHECKS:
         if only and key not in only:
@@ -275,6 +310,15 @@ def run_checks(want_gui=True, only=None):
         try:
             if key == 'display':
                 status, name, detail, hints = fn(want_gui=want_gui)
+            elif key == 'render_accel':
+                status, name, detail, hints = fn(
+                    want_gui=want_gui,
+                    gui_render_backend=gui_render_backend,
+                    allow_software=allow_software,
+                )
+            elif key == 'gpu_driver':
+                status, name, detail, hints = fn(
+                    gui_render_backend=gui_render_backend, allow_software=allow_software)
             else:
                 status, name, detail, hints = fn()
         except Exception as e:                     # noqa: BLE001 —— 预检本身不得抛栈给使用者

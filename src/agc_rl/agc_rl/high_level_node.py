@@ -10,7 +10,7 @@
 「臂 B」考察的是**职责分层**（高层决策 + 成熟低层），RL 训练属后续。
 P2 v1 以规则高层承载的裁定见 [ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)。
 
-I/O：订 `/agc/ground/odom`、`/agc/targets`、`/agc/task/state`；发 `PoseStamped`（world）至
+I/O：订 `/agc/ground/odom`、`/agc/targets`、`/agc/task/state`；发 `PoseStamped`（agc_world）至
 `/agc/ground/goal_hl`（由 `ground_baseline` 的 `goal_topic` 消费；**非**命令者）。
 """
 
@@ -19,6 +19,12 @@ import time
 
 import rclpy
 from rclpy.node import Node
+from agc_control.qos_profiles import (
+    QosEventMonitor,
+    control_cmd_qos,
+    sensor_stream_qos,
+    state_latched_qos,
+)
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from agc_msgs.msg import AgcTaskState, TargetTrackArray
@@ -42,16 +48,26 @@ class HighLevelNode(Node):
         self.target_gap_reset_s = float(self.declare_parameter('target_gap_reset_s', 1.0).value)
         self.max_lead_m = float(self.declare_parameter('max_lead_m', 1.0).value)
 
-        self.pub = self.create_publisher(PoseStamped, self.goal_topic, 10)
-        self.create_subscription(Odometry, self.odom_topic, self._on_odom, 20)
-        self.create_subscription(TargetTrackArray, self.targets_topic, self._on_target, 20)
-        self.create_subscription(AgcTaskState, self.state_topic, self._on_state, 20)
+        self.qos_monitor = QosEventMonitor(self)
+        self.pub = self.create_publisher(
+            PoseStamped, self.goal_topic, control_cmd_qos(),
+            event_callbacks=self.qos_monitor.pub_callbacks(self.goal_topic))
+        self.create_subscription(
+            Odometry, self.odom_topic, self._on_odom, sensor_stream_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(self.odom_topic))
+        self.create_subscription(
+            TargetTrackArray, self.targets_topic, self._on_target, control_cmd_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(self.targets_topic))
+        self.create_subscription(
+            AgcTaskState, self.state_topic, self._on_state, state_latched_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(self.state_topic))
 
         self.x = self.y = 0.0
         self.tgt = None
         self.tgt_vel = (0.0, 0.0)
         self.tgt_rx = None
-        self._filt_rx = None   # 上一帧观测的单调时刻（滤波 dt）
+        self._filt_rx = None   # 上一帧观测的 ROS 时钟时刻（滤波 dt）
+        self._last_clock_s = None
         self.conf = 0.0
         self.state = 0
         # T3：诊断——所选航迹身份 / 航迹数 / 低频日志节流（只读，不改发布逻辑）。
@@ -62,6 +78,15 @@ class HighLevelNode(Node):
         self.get_logger().info(
             'agc_rl 高层（规则跟踪点）就绪：goal_topic=%s lead_s=%.2f（低层 = Navfn + 自研 LQR）'
             % (self.goal_topic, self.lead_s))
+
+    def _now_s(self):
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self._last_clock_s is not None and now_s < self._last_clock_s:
+            self.tgt = None
+            self._filt_rx = None
+            self.tgt_rx = None
+        self._last_clock_s = now_s
+        return now_s
 
     def _on_odom(self, m):
         self.x = m.pose.pose.position.x
@@ -76,10 +101,10 @@ class HighLevelNode(Node):
         self.n_tracks = len(m.tracks)
         mx, my = t.pose.pose.position.x, t.pose.pose.position.y
         mvx, mvy = t.twist.twist.linear.x, t.twist.twist.linear.y
-        now = time.monotonic()
-        # 首帧 / 目标中断超过 gap → 直接接管，避免把旧滤波状态拖进来。
+        now = self._now_s()
+        # 首帧 / 目标中断超过 gap / 时钟回退 → 直接接管，避免把旧滤波状态拖进来。
         if self.tgt is None or self._filt_rx is None or \
-                (now - self._filt_rx) > self.target_gap_reset_s:
+                now < self._filt_rx or (now - self._filt_rx) > self.target_gap_reset_s:
             self.tgt = (mx, my)
             self.tgt_vel = (mvx, mvy)
         else:
@@ -97,9 +122,10 @@ class HighLevelNode(Node):
         self.state = m.state
 
     def _tick(self):
+        now = self._now_s()
         if self.tgt is None:
             return
-        if self.tgt_rx is None or (time.monotonic() - self.tgt_rx) > self.target_max_age_s:
+        if self.tgt_rx is None or not (0.0 <= (now - self.tgt_rx) <= self.target_max_age_s):
             return
         if self.conf < self.confidence_min:
             return
@@ -113,7 +139,7 @@ class HighLevelNode(Node):
             lx, ly = lx * k, ly * k
         gx = self.tgt[0] + lx
         gy = self.tgt[1] + ly
-        # T3：1 Hz 诊断（只读）——所选（最高置信度）航迹 / 滤波后目标 / lead / 发布 goal。
+        # wall_clock_ok: 1 Hz 诊断日志节流（不参与任何控制/超时决策）
         now_m = time.monotonic()
         if self._diag_t is None or (now_m - self._diag_t) >= 1.0:
             self._diag_t = now_m
@@ -123,7 +149,7 @@ class HighLevelNode(Node):
                 % (self.track_id, self.n_tracks, self.tgt[0], self.tgt[1], lx, ly, gx, gy, self.conf))
         msg = PoseStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = 'world'
+        msg.header.frame_id = 'agc_world'
         msg.pose.position.x = gx
         msg.pose.position.y = gy
         msg.pose.orientation.w = 1.0

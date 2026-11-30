@@ -19,6 +19,11 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'demo'))
 
 import dds_transport  # noqa: E402
 
+@pytest.fixture(autouse=True)
+def _ignore_ambient_policy(monkeypatch):
+    """这些用例校验选择器本身，不能被外部 `AGC_DDS_TRANSPORT_POLICY` 强制改写。"""
+    monkeypatch.delenv(dds_transport.ENV_POLICY, raising=False)
+
 
 IFF_UP = 0x1
 IFF_LOOPBACK = 0x8
@@ -148,3 +153,71 @@ def test_localhost_policy_does_not_touch_profile():
     env = dds_transport.env_for(flags=FLAGS_WITH_MC)
     assert 'FASTRTPS_DEFAULT_PROFILES_FILE' not in env, (
         'localhost-udp 不得注入 SHM profile：原生 Linux 的既有行为必须完全不变')
+
+
+def test_apply_clears_stale_profile_and_discovery_server():
+    """切回 localhost-udp/subnet-udp 时必须清理旧的 profile 与 Discovery Server 变量。"""
+    target = {
+        'FASTDDS_BUILTIN_TRANSPORTS': 'SHM',
+        'FASTRTPS_DEFAULT_PROFILES_FILE': '/tmp/old.xml',
+        'ROS_DISCOVERY_SERVER': '127.0.0.1:11811',
+        'ROS_SUPER_CLIENT': 'TRUE',
+    }
+    dds_transport.apply(target, policy='localhost-udp')
+    assert target == {'ROS_AUTOMATIC_DISCOVERY_RANGE': 'LOCALHOST'}
+
+
+def test_discovery_server_policy_emits_shm_and_loopback_udp_xml(tmp_path):
+    """`discovery-server` 策略必须写出含 16MB SHM + 127.0.0.1 UDPv4 + px4_participant 的 XML。"""
+    env = dds_transport.env_for(
+        policy='discovery-server', tmpdir=str(tmp_path), discovery_port=11921, server_id=0)
+    assert env['ROS_DISCOVERY_SERVER'] == '127.0.0.1:11921'
+    assert env['ROS_SUPER_CLIENT'] == 'TRUE'
+    assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] is None
+    assert env['FASTDDS_BUILTIN_TRANSPORTS'] is None
+    xml_path = env['FASTRTPS_DEFAULT_PROFILES_FILE']
+    assert xml_path.startswith(str(tmp_path))
+    assert os.path.isfile(xml_path)
+    xml = open(xml_path, encoding='utf-8').read()
+    assert '<type>SHM</type>' in xml
+    assert '<segment_size>16777216</segment_size>' in xml
+    assert '<address>127.0.0.1</address>' in xml
+    assert '<port>11921</port>' in xml
+    assert 'profile_name="px4_participant"' in xml
+    assert '<discoveryProtocol>CLIENT</discoveryProtocol>' in xml
+    assert dds_transport.discovery_server_guid_prefix(0) in xml
+
+
+def test_discovery_export_is_private_and_shell_literal(tmp_path):
+    import subprocess
+
+    marker = tmp_path / 'wrong'
+    value = f"127.0.0.1:11811; $(touch '{marker}')"
+    assert dds_transport.write_debug_env(tmp_path, {}) is None
+    path = dds_transport.write_debug_env(tmp_path, {'ROS_DISCOVERY_SERVER': value, 'ROS_DOMAIN_ID': '9'})
+    assert path.parent.parent == tmp_path
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o600
+    observed = subprocess.check_output(
+        ['bash', '-c', 'source "$1"; printf "%s\\n%s" "$ROS_DISCOVERY_SERVER" "$ROS_DOMAIN_ID"',
+         'bash', str(path)], text=True)
+    assert observed == value + '\n9'
+    assert not marker.exists()
+
+
+def test_parse_local_discovery_server():
+    assert dds_transport.parse_local_discovery_server('127.0.0.1:11811') == ('127.0.0.1', 11811, 0)
+    assert dds_transport.parse_local_discovery_server(';127.0.0.1:11812') == ('127.0.0.1', 11812, 1)
+    assert dds_transport.parse_local_discovery_server('10.0.0.5:11811') is None
+    assert dds_transport.parse_local_discovery_server('') is None
+
+
+def test_shm_profile_path_isolates_per_tmpdir(tmp_path):
+    d1 = tmp_path / 'w0'
+    d2 = tmp_path / 'w1'
+    d1.mkdir()
+    d2.mkdir()
+    p1 = dds_transport.shm_profile_path(str(d1))
+    p2 = dds_transport.shm_profile_path(str(d2))
+    assert p1 != p2
+    assert os.path.isfile(p1) and os.path.isfile(p2)

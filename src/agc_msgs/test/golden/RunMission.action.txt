@@ -1,0 +1,36 @@
+# RunMission.action —— 任务启动编排与周期执行的原生 ROS 2 Action 接口。
+# 独立于冻结消息 ABI（ADR-0020）；支持分阶段反馈、即时取消与终态回传。
+
+# ---- Goal ----
+# false（默认）：完整执行「启动编排 → 活跃跟踪 → 终态结算」；
+# true：仅执行非阻塞启动编排，进入 AIR_SEARCH 后即成功返回。
+bool start_only false
+---
+# ---- Result ----
+bool success
+uint8 final_state
+string final_state_name
+string reason_code
+int32 episode_epoch
+string evidence
+string message
+---
+# ---- Feedback ----
+uint8 PHASE_IDLE=0
+uint8 PHASE_WAIT_SCENARIO_READY=1
+uint8 PHASE_RESETTING=2
+uint8 PHASE_WAITING_EPOCH=3
+uint8 PHASE_RESETTING_PHASE=4
+uint8 PHASE_WAITING_GATES=5
+uint8 PHASE_WAITING_AIR_HOVER=6
+uint8 PHASE_RELEASING_CONTROL=7
+uint8 PHASE_ACTIVE=8
+
+uint8 phase
+string phase_name
+uint8 task_state
+string task_state_name
+int32 episode_epoch
+int32 reset_attempt
+float64 elapsed_s
+string detail

@@ -251,9 +251,8 @@ def check_map(map_name, sim_share=None, json_out=None):
     gate_z = float(fa['own_track_m'])
 
     # 出生位：按地图派生（ADR-0037），与 main.launch.py 同一条解析路径。
-    sys.path.insert(0, os.path.join(task_share, 'launch'))
-    import scene_spawn  # noqa: E402
-    layout = scene_spawn.load_spawn_layout(task_share, world_map=map_name)
+    from agc_task import scene_spawn
+    layout = scene_spawn.load_spawn_layout(task_share, world_map=map_name, sim_share=sim_share)
     car = (layout['car']['x'], layout['car']['y'])
     target = (layout['target']['x'], layout['target']['y'])
     own = (layout['own_uav']['x'], layout['own_uav']['y'])

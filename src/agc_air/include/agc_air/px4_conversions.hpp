@@ -6,8 +6,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <sstream>
-#include <string>
+#include <stdexcept>
+#include <vector>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -96,23 +96,15 @@ inline Vector3 bodyFluToEnu(const Quaternion & q_enu, const Vector3 & v_flu)
   return q_enu.normalized() * v_flu;
 }
 
-/// 解析 spawn 位姿串（`"x,y,z[,roll,pitch,yaw]"`）的**前三个**数值 → 世界 ENU 位置。
-/// 用作 `px4_adapter` 的局部原点：PX4 EKF 原点取**首次定位时刻的机体位置**，SITL 下即 spawn 位。
-inline bool parseSpawnPositionXyz(const std::string & s, Vector3 & out)
+/// PX4 EKF 局部原点在世界 ENU 中的位置，SITL 入口从场景出生位派生。
+inline Vector3 enuOriginFromXyz(const std::vector<double> & xyz)
 {
-  std::istringstream iss(s);
-  std::string tok;
-  double v[3] = {0.0, 0.0, 0.0};
-  for (double & i : v) {
-    if (!std::getline(iss, tok, ',')) {return false;}
-    try {
-      i = std::stod(tok);
-    } catch (const std::exception &) {
-      return false;
-    }
+  if (xyz.size() != 3 || !std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) ||
+    !std::isfinite(xyz[2]))
+  {
+    throw std::invalid_argument("origin_xyz_m requires three finite ENU coordinates");
   }
-  out = Vector3(v[0], v[1], v[2]);
-  return true;
+  return Vector3(xyz[0], xyz[1], xyz[2]);
 }
 
 /// PX4 时间戳（自 boot 的 µs）→ ROS 时间（sim 时钟）的仿射映射。

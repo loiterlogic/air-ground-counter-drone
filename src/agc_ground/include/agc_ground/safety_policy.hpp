@@ -50,11 +50,11 @@ enum class SafetyState
   kStartup,         // 已运行但尚未收到任何必需输入
   kNoCommand,       // 原始速度意图从未收到 / 已超时
   kNoPermit,        // 任务未处于驱动许可态 / 许可过期
-  kBodyInvalid,     // 车体状态缺失 / 超时 / 负年龄 / odom_valid=false / 四元数非法
+  kBodyInvalid,     // 车体状态缺失 / 超时 / odom_valid=false / 四元数非法
   kMapMissing,      // 从未收到地图
   kMapStale,        // 地图超时
   kMapInvalid,      // 地图几何 / 坐标系不一致
-  kClockAnomaly,    // 任一输入时间戳在本地时钟的未来
+  kClockAnomaly,    // 输入时间戳无效或超前（仅 odom 有小偏差容差）
   kParamInvalid,    // 参数校验失败（启动期拒绝）
   kBudgetExceeded,  // 单拍判定超预算 / 扫掠格数超上限
   kStopEmergency,   // footprint 已与阻挡格相交，或 d < d_emergency
@@ -120,6 +120,7 @@ struct SafetyParams
   // 输入超时（s）。地图是 2 Hz，不能用 0.3 s 那类扫描口径。
   double t_cmd_timeout{0.5};
   double t_body_timeout{0.5};
+  double clock_skew_tolerance_s{0.02};  // odom only
   double t_map_timeout{2.0};
   double t_permit_timeout{3.0};
 
@@ -223,10 +224,15 @@ inline std::string validateParams(const SafetyParams & p)
     return "d_recover_pass must be > d_safety (otherwise it chatters on the threshold)";
   }
   if (p.recover_ticks < 1) {return "recover_ticks must be >= 1";}
-  if (!(p.t_cmd_timeout > 0.0) || !(p.t_body_timeout > 0.0) ||
-    !(p.t_map_timeout > 0.0) || !(p.t_permit_timeout > 0.0))
+  if (!(finite(p.t_cmd_timeout) && p.t_cmd_timeout > 0.0) ||
+    !(finite(p.t_body_timeout) && p.t_body_timeout > 0.0) ||
+    !(finite(p.t_map_timeout) && p.t_map_timeout > 0.0) ||
+    !(finite(p.t_permit_timeout) && p.t_permit_timeout > 0.0))
   {
     return "input timeouts must be > 0";
+  }
+  if (!(p.clock_skew_tolerance_s >= 0.0 && p.clock_skew_tolerance_s < p.t_body_timeout)) {
+    return "clock_skew_tolerance_s must be nonnegative and below t_body_timeout";
   }
   if (!(p.v_cap > 0.0) || !(p.w_cap > 0.0)) {return "velocity caps must be > 0";}
   if (!(p.footprint_half_length > 0.0) || !(p.footprint_half_width > 0.0)) {
@@ -277,7 +283,7 @@ struct MapView
   double resolution{0.0};
   double origin_x{0.0};
   double origin_y{0.0};
-  bool frame_ok{false};   // frame_id == world
+  bool frame_ok{false};   // frame_id == agc_world
   double stamp_s{0.0};
 };
 
@@ -331,6 +337,7 @@ struct SafetyDiagnostics
   double cmd_age_s{-1.0};
   double body_age_s{-1.0};
   double permit_age_s{-1.0};
+  uint64_t minor_negative_skew_count{0};
   double s_brake_m{0.0};
   double d_min_m{-1.0};          // 车体外缘到最近阻挡/未知格（**各向同性**；诊断用，不定档）
   int d_min_cell_x{-1};
@@ -363,6 +370,18 @@ struct SafetyDecision
   std::string reason;
   SafetyDiagnostics diag;
 };
+
+inline void applySafetyBudget(
+  SafetyDecision & decision, bool enforce, double elapsed_ms, double budget_ms)
+{
+  decision.diag.budget_ms = elapsed_ms;
+  if (!enforce || elapsed_ms <= budget_ms || !isDrivingState(decision.state)) {return;}
+  decision.state = SafetyState::kBudgetExceeded;
+  decision.out_v = 0.0;
+  decision.out_w = 0.0;
+  decision.reason = "budget " + std::to_string(elapsed_ms) + " ms > " +
+    std::to_string(budget_ms) + " ms";
+}
 
 // ---------------------------------------------------------------------------------
 // 几何基元（供判定与单测共用，避免测试复制生产逻辑）
@@ -433,6 +452,7 @@ public:
   }
 
   SafetyState previousState() const {return prev_state_;}
+  uint64_t minorNegativeSkewCount() const {return minor_negative_skew_count_;}
 
   // SLOW 比例的下限：**由逃逸能力反解**，不是手感值。
   //
@@ -464,16 +484,23 @@ public:
       return finish(out, in);
     }
 
-    // ② 时钟闸：任一**已收到**输入的 stamp 在未来 → 坏时钟，不得当作新鲜。
-    const bool cmd_future = in.has_command && ageOf(in.now_s, in.command.stamp_s) < 0.0;
-    const bool body_future = in.has_body && ageOf(in.now_s, in.body.stamp_s) < 0.0;
-    const bool map_future = in.has_map && ageOf(in.now_s, in.map.stamp_s) < 0.0;
-    const bool permit_future = in.has_permit && ageOf(in.now_s, in.permit.stamp_s) < 0.0;
+    // ② 时钟闸：仅 odom 允许同拍微差；诊断保留实际的有符号年龄。
+    const auto bad_stamp = [&](double stamp, double tolerance = 0.0) {
+        return !std::isfinite(stamp) || stamp > in.now_s + tolerance;
+      };
+    const bool cmd_future = in.has_command && bad_stamp(in.command.stamp_s);
+    const bool body_future = in.has_body && bad_stamp(in.body.stamp_s, params_.clock_skew_tolerance_s);
+    const bool map_future = in.has_map && bad_stamp(in.map.stamp_s);
+    const bool permit_future = in.has_permit && bad_stamp(in.permit.stamp_s);
     out.diag.cmd_age_s = in.has_command ? ageOf(in.now_s, in.command.stamp_s) : -1.0;
     out.diag.body_age_s = in.has_body ? ageOf(in.now_s, in.body.stamp_s) : -1.0;
     out.diag.map_age_s = in.has_map ? ageOf(in.now_s, in.map.stamp_s) : -1.0;
     out.diag.permit_age_s = in.has_permit ? ageOf(in.now_s, in.permit.stamp_s) : -1.0;
-    if (cmd_future || body_future || map_future || permit_future) {
+    if (in.has_body && std::isfinite(in.now_s) && !body_future && out.diag.body_age_s < 0.0) {
+      ++minor_negative_skew_count_;
+    }
+    out.diag.minor_negative_skew_count = minor_negative_skew_count_;
+    if (!std::isfinite(in.now_s) || cmd_future || body_future || map_future || permit_future) {
       out.state = SafetyState::kClockAnomaly;
       out.reason = "future stamp";
       return finish(out, in);
@@ -613,6 +640,7 @@ public:
        << "\"map_age_s\":" << num(g.map_age_s) << ","
        << "\"cmd_age_s\":" << num(g.cmd_age_s) << ","
        << "\"body_age_s\":" << num(g.body_age_s) << ","
+       << "\"minor_negative_skew_count\":" << g.minor_negative_skew_count << ","
        << "\"permit_age_s\":" << num(g.permit_age_s) << ","
        << "\"s_brake_m\":" << num(g.s_brake_m) << ","
        << "\"d_min_m\":" << num(g.d_min_m) << ","
@@ -1007,16 +1035,18 @@ private:
     return geom;
   }
 
-  // 扫掠诊断并入结论诊断：**保留**本拍输入量 `v_raw/w_raw`。
-  // 直接 `out.diag = sw.diag` 会把开头写入的输入值覆盖成恒 0（`SweepResult::diag` 从不写这两项），
-  // 于是诊断里"原始指令"永远读不到——评估臂正需要"指令是多少 / 判定想怎样 / 实际输出什么"三者可对照。
+  // Preserve input ages and raw command: the sweep only computes geometry diagnostics.
   void mergeSweepDiag(SafetyDecision & out, const SweepResult & sw)
   {
-    const double v_raw = out.diag.v_raw;
-    const double w_raw = out.diag.w_raw;
+    const auto inputs = out.diag;
     out.diag = sw.diag;
-    out.diag.v_raw = v_raw;
-    out.diag.w_raw = w_raw;
+    out.diag.map_age_s = inputs.map_age_s;
+    out.diag.cmd_age_s = inputs.cmd_age_s;
+    out.diag.body_age_s = inputs.body_age_s;
+    out.diag.permit_age_s = inputs.permit_age_s;
+    out.diag.minor_negative_skew_count = inputs.minor_negative_skew_count;
+    out.diag.v_raw = inputs.v_raw;
+    out.diag.w_raw = inputs.w_raw;
   }
 
   // 统一出口：非驱动态一律零速；驱动态做限幅与 SLOW 裁剪。
@@ -1081,6 +1111,7 @@ private:
   }
 
   SafetyParams params_;
+  uint64_t minor_negative_skew_count_{0};
   std::string params_error_;
   SafetyState prev_state_{SafetyState::kStartup};
   int recover_count_{0};

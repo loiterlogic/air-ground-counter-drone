@@ -39,6 +39,8 @@
   <xacro:arg name="body_mass" default="33.855"/>
   <!-- 载荷（-interception）：轻量附件、无碰撞；参数落 config -->
   <xacro:arg name="payload_mass" default="0.05"/>
+  <!-- P0-1 传感器消融开关：仅关闭车载 GPU LiDAR 插件，保持车体物理/地面栈完整（默认开启） -->
+  <xacro:arg name="enable_lidar" default="true"/>
 
   <!-- 车轮共用的接触/摩擦面（4 轮滑移底盘）：
        fdir1 = 车体行进方向（碰撞系 x），纵向 μ=1.0 抓地、横向 μ2=0.2 允许擦地滑移，
@@ -161,11 +163,12 @@
 
     <!-- 车载激光：点云供地图和独立否决；二维扫描供策略或对照。ADR-0064。 -->
     <link name="car/lidar_link">
-      <pose>0 0 0.48 0 0 0</pose>
+      <pose>${' '.join(str(v) for v in xacro.load_yaml('../../config/sensor_extrinsics.yaml').car_lidar.pose)}</pose>
       <inertial>
         <mass>0.1</mass>
         <inertia><ixx>1e-4</ixx><iyy>1e-4</iyy><izz>1e-4</izz></inertia>
       </inertial>
+      <xacro:if value="$(arg enable_lidar)">
       <sensor name="lidar3d" type="gpu_lidar">
         <topic>/agc/car_lidar</topic>
         <update_rate>10</update_rate>
@@ -174,7 +177,7 @@
         <lidar>
           <scan>
             <horizontal><samples>360</samples><min_angle>-3.14159265</min_angle><max_angle>3.14159265</max_angle></horizontal>
-            <vertical><samples>16</samples><min_angle>-0.261799</min_angle><max_angle>0.261799</max_angle></vertical>
+            <vertical><samples>44</samples><min_angle>-0.750491578</min_angle><max_angle>0.750491578</max_angle></vertical>
           </scan>
           <range><min>0.2</min><max>20.0</max></range>
           <noise>
@@ -184,6 +187,7 @@
           </noise>
         </lidar>
       </sensor>
+      </xacro:if>
     </link>
 
     <!-- 载荷（-interception）：轻量附件、**无碰撞**、不改动 DiffDrive 标定 -->

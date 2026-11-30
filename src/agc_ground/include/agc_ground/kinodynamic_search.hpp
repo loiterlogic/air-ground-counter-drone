@@ -479,15 +479,18 @@ public:
   SearchOutput search(const SearchInput & in)
   {
     SearchOutput out;
+    // wall_clock_ok: elapsed diagnostics and the realtime-only deadline.
     const auto t0 = std::chrono::steady_clock::now();
     const PlannerParams & p = in.params;
+    const bool wall_budget = p.budget_mode == BudgetMode::kWallTime;
     const GridView & g = in.grid;
     const auto elapsed = [&t0]() {
+        // wall_clock_ok: elapsed diagnostics and the realtime-only deadline.
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
       };
     const auto timed_out = [&]() {
         out.elapsed_s = elapsed();
-        if (out.elapsed_s < p.search_time_budget_s) {return false;}
+        if (!wall_budget || out.elapsed_s < p.search_time_budget_s) {return false;}
         out.failure = out.strict_search_failure = PlanFailure::kSearchTimeout;
         out.outcome = PlanOutcome::kFailure;
         out.poses.clear();
@@ -525,8 +528,7 @@ public:
     // 的「先行发布已生成部分、后续平滑接上」同旨。已知目标位置时，先沿**已观测区**
     // 朝目标推进，把可达的最远点作为末端发布；未观测段等感知铺开后再由重规划接上。
     // 阻挡（内切/占据）仍明确失败 —— 那不是"还没看到"，是"看到了过不去"。
-    const bool goal_unknown = (goal_band == CellBand::kUnknown);
-    out.goal_was_unknown = goal_unknown;
+    bool goal_unknown = (goal_band == CellBand::kUnknown);
     if (goal_band == CellBand::kInscribed || goal_band == CellBand::kLethal) {
       out.failure = PlanFailure::kGoalNotFree;
       out.detail = std::string("goal cell band=") + toString(goal_band);
@@ -553,7 +555,7 @@ public:
 
     // goal 是否落在可通行档（`kFree` / `kCost`）。未知目标走"部分路径"分支：
     // 它不作为到达判据，只作为**方向**。
-    const bool goal_passable =
+    bool goal_passable =
       (goal_band == CellBand::kFree || goal_band == CellBand::kCost);
 
     // footprint 级检查：起点/目标的**完整 footprint** 不得碰不可压档。
@@ -566,20 +568,25 @@ public:
       return out;
     }
     // 判据必须用**收尾实际采用的位姿** `goal_pose`，不是入参 `in.goal`。
-    //
-    // 病灶（实测）：`in.goal.yaw` 由节点填 0（`/agc/ground/goal` 的 orientation 恒 `w=1.0`，
-    // 解出来就是正东——那是"未填"，不是"要求朝东"）。而本函数后面把收尾方向改成
-    // "从起点指向目标"。用 yaw=0 去判 0.5×0.29 m 的矩形 footprint，等于要求目标点周围
-    // 的**正东方位**也必须空——与真正的收尾姿态无关。后果是与 `projectGoalToPassable`
-    // 的判定**不一致**：投影已按 `atan2(原goal−候选)` 确认可通行，交给搜索却被
-    // `goal_collision` 打回（实测一轮 7 次，`expanded=0` 白烧）。
+    // 若目标 footprint 无障碍阻挡、仅触及未知前沿，按未知目标走部分路径（ADR-0048）。
     if (goal_passable && footprintCollides(
         g, goal_pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
     {
-      out.failure = PlanFailure::kGoalCollision;
-      out.detail = "goal footprint collides";
-      return out;
+      const auto obstacle_blocks = [](CellBand b) {
+          return b == CellBand::kInscribed || b == CellBand::kLethal;
+        };
+      if (footprintHits(
+          g, goal_pose, p.footprint_half_length, p.footprint_half_width,
+          p.footprint_margin, obstacle_blocks))
+      {
+        out.failure = PlanFailure::kGoalCollision;
+        out.detail = "goal footprint collides";
+        return out;
+      }
+      goal_unknown = true;
+      goal_passable = false;
     }
+    out.goal_was_unknown = goal_unknown;
 
     // ---- OPEN / CLOSED ----
     nodes_.clear();
@@ -630,10 +637,16 @@ public:
     int stall_since_expanded = 0;
 
     while (!open.empty()) {
-      if (timed_out()) {return out;}
+      if (wall_budget && timed_out()) {return out;}
       if (out.expanded_nodes >= p.max_expanded_nodes) {
         out.failure = PlanFailure::kSearchExhausted;
         out.detail = "expanded node limit reached";
+        // In expansions mode this is a hard budget stop, not a geometric frontier.
+        if (!wall_budget) {
+          out.strict_search_failure = out.failure;
+          out.elapsed_s = elapsed();
+          return out;
+        }
         break;
       }
       // 未知目标：到前沿就收束，把预算留给"尽快发布可达部分"。
@@ -677,10 +690,9 @@ public:
       // 位姿 + 复核）。早先它不受门控 —— 于是每个节点都白算一次整段 CSC，
       // 把「只在近邻尝试」的性能决定架空。墙钟余量不足时也不再尝试：
       // 花完最后一毫秒去构造一个必然没时间复核的 shot 只是浪费。
-      const double now_s = elapsed();
-      const bool try_analytic =
-        d_goal <= p.analytic_connect_max_dist_m &&
-        now_s < p.search_time_budget_s - p.analytic_connect_min_budget_s;
+      const double now_s = wall_budget ? elapsed() : 0.0;
+      const bool try_analytic = d_goal <= p.analytic_connect_max_dist_m &&
+        (!wall_budget || now_s < p.search_time_budget_s - p.analytic_connect_min_budget_s);
       if (try_analytic) {
         const std::vector<Pose2D> line = straightPoses(cur.state.pose, goal_pose, step);
         double clr = std::numeric_limits<double>::infinity();
@@ -710,10 +722,10 @@ public:
         const std::vector<Pose2D> arc = dubinsCscPath(
           cur.state.pose, goal_pose, p.analytic_min_turn_radius_m, step);
         if (!arc.empty()) {
-          double clr = std::numeric_limits<double>::infinity();
+          double arc_clr = std::numeric_limits<double>::infinity();
           if (!sweepCollides(
               g, arc, p.footprint_half_length, p.footprint_half_width,
-              p.footprint_margin, p.clearance_target_m * 2.0, &clr, in.distance_field))
+              p.footprint_margin, p.clearance_target_m * 2.0, &arc_clr, in.distance_field))
           {
             bool corridor_ok = true;
             if (p.corridor_enabled) {
@@ -725,7 +737,7 @@ public:
               }
             }
             if (corridor_ok) {
-              if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
+              if (std::isfinite(arc_clr) && arc_clr < path_clearance_min) {path_clearance_min = arc_clr;}
               if (appendAndFinish(out, ci, arc, path_clearance_min, p, g)) {
                 timed_out();
                 return out;

@@ -7,6 +7,8 @@ import os
 import pytest
 import yaml
 
+from agc_task import composition, scene_spawn
+
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'config')
 
 
@@ -130,12 +132,7 @@ def _layout_with(monkeypatch_tmp, mutate):
 
 
 def _load_spawn_layout_from(path):
-    import importlib.util
-    launch_dir = os.path.join(os.path.dirname(CONFIG_DIR), 'launch')
-    spec = importlib.util.spec_from_file_location(
-        'composition_for_test', os.path.join(launch_dir, 'composition.py'))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = composition
     return mod.load_spawn_layout(os.path.dirname(CONFIG_DIR), path=path)
 
 
@@ -207,11 +204,7 @@ def test_goal_derived_from_target_and_offset():
     with open(os.path.join(CONFIG_DIR, 'spawn_layout.yaml')) as f:
         layout = yaml.safe_load(f)['spawn_layout']
     off = layout['goal_offset_m']
-    launch_dir = os.path.join(os.path.dirname(CONFIG_DIR), 'launch')
-    spec = importlib.util.spec_from_file_location(
-        'composition_for_goal', os.path.join(launch_dir, 'composition.py'))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = composition
 
     full = mod.load_spawn_layout(os.path.dirname(CONFIG_DIR))
     # 默认场景（无 goal 覆盖、goal_follow_target=false、无 target 覆盖）
@@ -233,12 +226,7 @@ def test_goal_derived_from_target_and_offset():
 # H0：目标巡航高度**单一有效来源**
 # ------------------------------------------------------------------------------
 def _composition_module(tag='h0'):
-    import importlib.util
-    launch_dir = os.path.join(os.path.dirname(CONFIG_DIR), 'launch')
-    spec = importlib.util.spec_from_file_location(
-        'composition_for_%s' % tag, os.path.join(launch_dir, 'composition.py'))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = composition
     return mod
 
 
@@ -262,7 +250,7 @@ SIM_CONFIG_DIR = os.path.join(_ROOT, 'src', 'agc_sim', 'config')
 def _geometry_file(world_map):
     """地图名 → 几何来源文件（**只经 `world_map.MAP_GEOMETRY_FILES`**，不另建第二份表）。"""
     import importlib.util
-    path = os.path.join(_ROOT, 'src', 'agc_sim', 'launch', 'world_map.py')
+    path = os.path.join(_ROOT, 'src', 'agc_sim', 'agc_sim', 'world_map.py')
     spec = importlib.util.spec_from_file_location('wm_for_tests', path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -277,7 +265,7 @@ def _world_maps():
  的静默缺口。改为遍历清单后，新增地图自动纳入。
     """
     import importlib.util
-    path = os.path.join(_ROOT, 'src', 'agc_sim', 'launch', 'world_map.py')
+    path = os.path.join(_ROOT, 'src', 'agc_sim', 'agc_sim', 'world_map.py')
     spec = importlib.util.spec_from_file_location('wm_for_tests_names', path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -877,16 +865,10 @@ def test_spawn_layout_per_map_covers_every_registered_map_or_falls_back():
 
 
 def _load_spawn_layout_for(world_map):
-    import importlib.util
-    launch_dir = os.path.join(os.path.dirname(CONFIG_DIR), 'launch')
-    spec = importlib.util.spec_from_file_location(
-        'scene_spawn_for_test', os.path.join(launch_dir, 'scene_spawn.py'))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.load_spawn_layout(os.path.dirname(CONFIG_DIR), world_map=world_map)
+    return scene_spawn.load_spawn_layout(os.path.dirname(CONFIG_DIR), world_map=world_map)
 
 
-@pytest.mark.parametrize('world_map, support_z', [('yard', 0.0075), ('empty_field', 0.0)])
+@pytest.mark.parametrize('world_map, support_z', [('yard', 0.0), ('empty_field', 0.0)])
 def test_ground_vehicle_uses_same_nonpenetrating_height_at_spawn_and_reset(world_map, support_z):
     from xml.etree import ElementTree
 

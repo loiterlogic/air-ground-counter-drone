@@ -116,6 +116,31 @@ def test_main_stability_criteria_can_fail():
     assert pq._verdict(spatial, stab, bad)['instance_drift'] is False
 
 
+@pytest.mark.parametrize(('set_iou', 'boundary_jitter', 'expected_summary', 'exit_code'), [
+    (0.972, 0.0, '✅ 全部通过', 0),
+    (0.10, 0.0, '✅ 全部通过', 0),
+    (0.972, 0.51, '❌ 有判据未通过：boundary_jitter', 1),
+])
+def test_cli_summary_reports_only_failed_gates(
+    monkeypatch, capsys, set_iou, boundary_jitter, expected_summary, exit_code,
+):
+    frames = [_frame({(10, 10)}) for _ in range(4)]
+    result = pq.evaluate(frames, None)
+    result['spatial'].update(coverage=1.0, false_positive=0.0, iou=1.0, area_ratio=1.0)
+    result['stability'].update(set_iou_p50=set_iou, shape_jitter_p95=0.0)
+    main = result['layered']['stability_main']
+    main.update(set_iou_p50=set_iou, boundary_jitter_p90_m=boundary_jitter, instance_drift_p50_m=0.0)
+    result['verdict'] = pq._verdict(result['spatial'], result['stability'], main)
+    monkeypatch.setattr(pq, '_load_frames', lambda _: frames)
+    monkeypatch.setattr(pq, 'evaluate', lambda *args, **kwargs: result)
+
+    assert pq.main(['--frames', 'unused.npz']) == exit_code
+    output = capsys.readouterr().out
+    assert f'总判定：{expected_summary}' in output
+    assert f'集合 IoU p50={set_iou:.3f}（参考 ≥0.85）' in output
+    assert '有判据未通过：set_iou' not in output
+
+
 def test_gate_threshold_is_unchanged():
     """判据阈值不得被顺手放松（预登记纪律）。"""
     assert pq.GATES['stability_p99_max'] == 50

@@ -1,11 +1,7 @@
 """`main.launch.py` 演示叠加层（viz）注册次数的回归测试（T0：不启任何进程）。
 
-**守护的缺陷**（实测， 修复）：
-`_compose()` 末尾曾有 `actions.extend(_viz_actions(context, sim_share))`，
-而 `generate_launch_description()` 末尾另有一个顶层
-`OpaqueFunction(lambda c: _viz_actions(c, sim_share))` → `backend:=full` 时
-`tf2_ros/static_transform_publisher` / `agc_task/viz_markers` / `rviz2` **各注册两份**；
-`backend:=lightweight` 在 `_compose` 内提前 return，只命中顶层一处，故**只有 full 显形**。
+保真解析后的 `viz` 由顶层 `_compose` 在两个后端统一消费；防止 include 或第二个
+OpaqueFunction 另注册一份 `agc_task/viz_markers` / `rviz2`。
 
 **为什么必须锁 full × lightweight × on/off 四格**：只测 full+viz=true 时，
 "把两处都删掉"同样能让断言通过（0 份 → 如果只断言"不是 2 份"）。四格同时要求
@@ -22,7 +18,11 @@
 """
 
 import importlib.util
+import json
 import os
+from pathlib import Path
+
+import yaml
 import sys
 
 import pytest
@@ -32,9 +32,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 LAUNCH_DIR = os.path.join(ROOT, 'src', 'agc_task', 'launch')
 LAUNCH_MAIN = os.path.join(LAUNCH_DIR, 'main.launch.py')
 
-# 被守护的三个节点（`package/executable` → 期望份数）
+# 可视化节点（`package/executable` → 期望份数）
 VIZ_NODES = (
-    'tf2_ros/static_transform_publisher',
     'agc_task/viz_markers',
     'rviz2/rviz2',
 )
@@ -43,6 +42,11 @@ VIZ_NODES = (
 # （scripts/demo/dds_transport.py），避免第三套 DDS 口径。
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'demo'))
 import dds_transport  # noqa: E402
+from env_capabilities import require_git_history, require_toolchain  # noqa: E402
+
+# Process-global environment is mutated for launch evaluation only; restore it on teardown
+# so other test modules do not inherit this module's DDS selection.
+_SAVED_ENV = {key: os.environ.get(key) for key in dds_transport.MANAGED_ENV_KEYS}
 
 for _k, _v in dds_transport.env_for().items():
     if _v is not None:
@@ -50,7 +54,25 @@ for _k, _v in dds_transport.env_for().items():
 os.environ.setdefault('GZ_SIM_SYSTEM_PLUGIN_PATH', os.path.join(ROOT, 'install', 'agc_sim', 'lib'))
 
 
+@pytest.fixture(autouse=True)
+def _isolate_managed_env():
+    """Each test starts from the caller's DDS environment, not a neighbour's selection."""
+    snapshot = {key: os.environ.get(key) for key in dds_transport.MANAGED_ENV_KEYS}
+    for _key, _value in _SAVED_ENV.items():
+        if _value is None:
+            os.environ.pop(_key, None)
+        else:
+            os.environ[_key] = _value
+    yield
+    for _key, _value in snapshot.items():
+        if _value is None:
+            os.environ.pop(_key, None)
+        else:
+            os.environ[_key] = _value
+
+
 def _load_w6():
+    require_toolchain("toolchain/PX4-Autopilot/Tools/simulation/gz/models")
     spec = importlib.util.spec_from_file_location('launch_main_under_test', LAUNCH_MAIN)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -120,6 +142,23 @@ def _walk(actions):
 def _count_nodes(actions, ctx):
     counts = {}
     for a in _walk(actions):
+        # 统计独立 Node 以及 ComposableNodeContainer / LoadComposableNodes 内的组件节点
+        comp_descs = (
+            getattr(a, '_ComposableNodeContainer__composable_node_descriptions', None)
+            or getattr(a, '_LoadComposableNodes__composable_node_descriptions', None)
+        )
+        if comp_descs:
+            for desc in comp_descs:
+                cpkg = getattr(desc, '_ComposableNode__package', None)
+                cname = getattr(desc, '_ComposableNode__node_name', None)
+                if cpkg is None or cname is None:
+                    continue
+                cpkg_s = ''.join(p.perform(ctx) for p in cpkg) if isinstance(cpkg, list) else (
+                    cpkg.perform(ctx) if hasattr(cpkg, 'perform') else str(cpkg))
+                cname_s = ''.join(p.perform(ctx) for p in cname) if isinstance(cname, list) else (
+                    cname.perform(ctx) if hasattr(cname, 'perform') else str(cname))
+                key = '%s/%s' % (cpkg_s, cname_s)
+                counts[key] = counts.get(key, 0) + 1
         pkg = getattr(a, '_Node__package', None)
         exe = getattr(a, '_Node__node_executable', None)
         if pkg is None or exe is None:
@@ -132,7 +171,7 @@ def _count_nodes(actions, ctx):
 
 
 def count_viz_nodes(actions, ctx):
-    """按 `(package, executable)` 统计被守护的三个节点的注册次数（含事件处理器内）。"""
+    """按 `(package, executable)` 统计可视化节点的注册次数（含事件处理器内）。"""
     counts = _count_nodes(actions, ctx)
     return {k: counts.get(k, 0) for k in VIZ_NODES}
 
@@ -143,7 +182,7 @@ def count_viz_nodes(actions, ctx):
 
 @pytest.mark.parametrize('backend', ['full', 'lightweight'])
 def test_viz_registered_exactly_once_when_enabled(backend):
-    """`viz:=true` → 三个叠加节点**恰好 1 份**（不是 2 份，也不是 0 份）。"""
+    """`viz:=true` 时每个叠加节点注册一次。"""
     actions, ctx = emitted_actions(backend, 'true')
     counts = count_viz_nodes(actions, ctx)
     assert counts == {k: 1 for k in VIZ_NODES}, (
@@ -153,11 +192,71 @@ def test_viz_registered_exactly_once_when_enabled(backend):
 
 @pytest.mark.parametrize('backend', ['full', 'lightweight'])
 def test_viz_registered_zero_when_disabled(backend):
-    """`viz:=false` → 三个叠加节点**0 份**（默认演示不得被叠加层污染）。"""
+    """`viz:=false` 时关闭可视化叠加。"""
     actions, ctx = emitted_actions(backend, 'false')
     counts = count_viz_nodes(actions, ctx)
     assert counts == {k: 0 for k in VIZ_NODES}, (
         '%s + viz:=false 的叠加节点注册次数 %r（期望各 0 份）' % (backend, counts))
+
+
+@pytest.mark.parametrize(('preset', 'expected'), [
+    ('minimal_ground', ('lightweight', 'realtime', 'false', 0)),
+    ('train_headless', ('full', 'lockstep_sync', 'true', 0)),
+    ('accept_gui', ('full', 'realtime', 'true', 0)),
+    ('eval_headless', ('full', 'realtime', 'true', 0)),
+])
+def test_preset_wires_backend_render_and_typed_evidence(preset, expected, tmp_path):
+    from launch.actions import IncludeLaunchDescription
+    from agc_sim.render_fidelity import INHERIT_FIDELITY
+
+    actions, ctx = emitted_actions(INHERIT_FIDELITY, INHERIT_FIDELITY, {
+        'fidelity_preset': preset,
+        'gz_args': INHERIT_FIDELITY,
+        'evidence_config_dir': str(tmp_path),
+        'run_id_override': 'offline-fidelity-id',
+    })
+    manifest = json.loads((tmp_path / 'scene_manifest.json').read_text())
+    profile = manifest['fidelity']
+    assert profile == manifest['runtime']['fidelity_profile']
+    backend, step_mode, lidar, viz = expected
+    assert manifest['backend'] == profile['backend'] == backend
+    assert count_viz_nodes(actions, ctx) == {name: viz for name in VIZ_NODES}
+    launch_file = 'skeleton.launch.py' if backend == 'lightweight' else 'world_bringup.launch.py'
+    includes = [action for action in actions if isinstance(action, IncludeLaunchDescription)]
+    for include in includes:
+        include.launch_description_source.get_launch_description(ctx)
+        if Path(include.launch_description_source.location).name == launch_file:
+            break
+    else:
+        pytest.fail(f'launch did not include {launch_file}')
+    args = dict(include.launch_arguments)
+    assert args['step_mode'] == step_mode and args['car_enable_lidar'] == lidar
+    assert args['enable_shadows'] == str(profile['enable_shadows']).lower()
+    assert ('--headless-rendering' in args['gz_args']) is profile['headless']
+    if backend == 'lightweight':
+        assert args['run_id_override'].perform(ctx) == 'offline-fidelity-id'
+    else:
+        assert args['nadir_camera_type'] == 'depth'
+        assert args['nadir_resolution'] == '768'
+        assert args['nadir_update_rate_hz'] == '6.0'
+        assert args['enable_nadir_seg'] == 'false'
+    params = yaml.safe_load((tmp_path / 'params_applied.yaml').read_text())['run_logger']['ros__parameters']
+    assert {k.removeprefix('fidelity.'): v for k, v in params.items() if k.startswith('fidelity.')} == profile
+    assert type(params['fidelity.nadir_update_rate_hz']) is float
+
+
+def test_external_command_source_is_full_safety_only_and_non_acceptance(tmp_path):
+    with pytest.raises(ValueError, match='rl_external requires full'):
+        emitted_actions('lightweight', 'false', {'command_source': 'rl_external'})
+    with pytest.raises(ValueError, match='safety_enforce=true'):
+        emitted_actions('full', 'false', {'command_source': 'rl_external', 'safety_enforce': 'false'})
+    emitted_actions('full', 'true', {'command_source': 'rl_external', 'fidelity_preset': 'accept_gui',
+                                    'evidence_config_dir': str(tmp_path)})
+    manifest = json.loads((tmp_path / 'scene_manifest.json').read_text())
+    assert manifest['fidelity']['acceptance_tier'] == 'non_acceptance'
+    assert manifest['runtime']['command_source'] == 'rl_external'
+    params = yaml.safe_load((tmp_path / 'params_applied.yaml').read_text())
+    assert params['task_manager']['ros__parameters']['ground_controller_name'] == 'rl_external'
 
 
 # --------------------------------------------------------------------------------------

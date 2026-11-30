@@ -6,11 +6,10 @@ px4_adapter:
     status_in_topic: "/fmu/out/vehicle_status"
     odom_out_topic: "/agc/air/odom"
     status_out_topic: "/agc/air/status"
-    world_frame: "world"
+    world_frame: "agc_world"
     base_frame: "drone/base_link"
     time_offset_alpha: 0.05
     stamp_max_skew_s: 5.0
-    origin_pose: "0,0,0.2,0,0,0"
 
 takeoff_controller:
   ros__parameters:
@@ -18,13 +17,13 @@ takeoff_controller:
     hover_tolerance_m: 0.25
     setpoint_rate_hz: 50.0
     odom_timeout_s: 0.5
+    status_timeout_s: 2.0
     arm_after_setpoints: 50          # 先持续发 ~1 s setpoint 流（PX4 切 Offboard 的前置条件）
     offboard_after_setpoints: 60
     odom_topic: "/agc/air/odom"
     status_topic: "/agc/air/status"
     active_controller_topic: "/agc/air/active_controller"
     release_service: "/agc/air/release_control"
-    origin_pose: "0,0,0.2,0,0,0"
 
 trajectory_tracker:
   ros__parameters:
@@ -53,7 +52,6 @@ trajectory_tracker:
       height_err_p95_tol_m: 0.20       # 占位待回填
       sustained_limit_eps_mps: 0.30
     odom_topic: "/agc/air/odom"
-    status_topic: "/agc/air/status"
     ref_topic: "/agc/air/ref"
     tracking_ref_topic: "/agc/air/tracking_ref"
     target_topic: "/agc/targets"
@@ -61,7 +59,6 @@ trajectory_tracker:
     conflict_topic: "/agc/air/control_conflict"
     rl_offset_topic: "/agc/air/rl_offset"
     tracking_status_topic: "/agc/air/tracking_status"   # 配套诊断（非 ABI / 非命令者；ADR-0016）
-    origin_pose: "0,0,0.2,0,0,0"
     traj:
       speed: 2.0
       height: 2.5
@@ -102,4 +99,4 @@ standoff_follower:
     odom_topic: "/agc/air/odom"
     target_topic: "/agc/targets"
     tracking_ref_topic: "/agc/air/tracking_ref"
-    world_frame: "world"
+    world_frame: "agc_world"

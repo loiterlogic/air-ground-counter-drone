@@ -6,11 +6,29 @@ if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
+option(AGC_STRICT_WARNINGS "Enable -Wall -Wextra -Wshadow compiler warnings" OFF)
+set(AGC_SANITIZER "" CACHE STRING "Sanitizer mode: '' | 'asan-ubsan' | 'tsan'")
+if(AGC_STRICT_WARNINGS AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  add_compile_options(-Wall -Wextra -Wshadow)
+endif()
+if(AGC_SANITIZER STREQUAL "asan-ubsan")
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-optimize-sibling-calls -g)
+  add_link_options(-fsanitize=address,undefined)
+elseif(AGC_SANITIZER STREQUAL "tsan")
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=thread)
+elseif(NOT AGC_SANITIZER STREQUAL "")
+  message(FATAL_ERROR "Unsupported AGC_SANITIZER='${AGC_SANITIZER}' (expected '', 'asan-ubsan', or 'tsan')")
+endif()
+
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(eigen3_cmake_module REQUIRED)
 find_package(Eigen3 REQUIRED)
+
+ament_python_install_package(agc_control)
 
 # 通用控制层：纯数学接口（头文件），与执行器解耦（ADR-0004）。
 # 接口 = state(pos,vel) + ref(pos,vel,acc) → acc_cmd（世界系）；控制频率由消费者 pump。
@@ -54,6 +72,18 @@ if(BUILD_TESTING)
   ament_add_gtest(test_lqr_validation test/test_lqr_validation.cpp)
   target_link_libraries(test_lqr_validation
     agc_control agc_controller_plugins rclcpp::rclcpp)
+
+  find_package(rosgraph_msgs REQUIRED)
+  find_package(std_msgs REQUIRED)
+  ament_add_gtest(test_sim_clock_guard test/test_sim_clock_guard.cpp)
+  target_link_libraries(test_sim_clock_guard
+    agc_control rclcpp::rclcpp)
+  ament_target_dependencies(test_sim_clock_guard rosgraph_msgs)
+
+  ament_add_gtest(test_qos_profiles test/test_qos_profiles.cpp)
+  target_link_libraries(test_qos_profiles
+    agc_control rclcpp::rclcpp)
+  ament_target_dependencies(test_qos_profiles std_msgs)
 endif()
 
 ament_export_include_directories(include)

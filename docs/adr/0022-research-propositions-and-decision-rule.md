@@ -75,14 +75,14 @@ accepted（2026-11-02）
 #### 空中跟随的阶段复测
 
 - 空中跟随精度的阶段主指标沿用 `air_ref_tracking_error_xy_m` 的 RMSE，单位为米，越低越好。固定参考定义及 `gt_adapter` 来源、首个 active 拍起的 60 s 窗、场景和臂配置。阶段差取同 seed 的 `RMSE(基线版) − RMSE(升级版)`，并报告配对区间、有效对数、缺测、成功和超时。提示收益的 0.02 m 判定仍归 P1 预注册。
-- 阶段复测用冻结 seed 看版本变化，基线数据和记录器同口径时可直接配对。用于调参的 seed 产生描述性结果。需要独立确证时，预登记新 seed 并在两版本上成对运行。阶段性结论限于空中跟随精度。若阶段目标涉及感知、可见性或地面抵近，按该能力确定任务层指标和共用条件，再比较两个版本。[阶段基线](../plan/p1-cooperation-validation.md#tracking-milestone-baseline)
+- 阶段复测用冻结 seed 看版本变化，基线数据和记录器同口径时可直接配对。用于调参的 seed 产生描述性结果。需要独立确证时，预登记新 seed 并在两版本上成对运行。阶段性结论限于空中跟随精度。若阶段目标涉及感知、可见性或地面抵近，按该能力确定任务层指标和共用条件，再比较两个版本（阶段基线产物存于对应 `experiments/` 目录与 git 提交历史）。
 
 <a id="ground-approach-cue"></a>
 #### 地面抵近侧提示
 
 - `coop` 向 `radial_standoff` 提供 `/agc/ground/odom` 的世界系水平位置；`noncoop` 用同一跟随器独立生成参考。两臂都从 `/agc/targets` 跟踪目标，都使用 `track` 偏航。首次跟踪前保持机体接管后的当前位置，目标失效后保持最后有效参考。空中给地面的地图链路两臂共用。
 - 距离大于站距上沿时，用目标至地面车的单位向量在当前站距圆切向的投影决定转向，权重为 0.5。将其加到单位向内方向后归一化，保留原水平步幅，再过同一速度限幅。最大转向 `atan(0.5)`，保留至少约 89% 的向内分量。该方向让下视观测朝地面车所在的抵近侧移动。站距带内和退避段仍按原律执行。
-- 地面位置须有限、在 `world` 坐标系且源时间戳年龄在 `[0, 0.5 s)` 内。提示缺失或退化时走径向律。两臂共用目标新鲜度门、站距、控制器、速度约束、安全层、终态和预算。[跟踪常开和参考来源约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)
+- 地面位置须有限、在 `agc_world` 坐标系且源时间戳年龄在 `[0, 0.5 s)` 内。提示缺失或退化时走径向律。两臂共用目标新鲜度门、站距、控制器、速度约束、安全层、终态和预算。[跟踪常开和参考来源约束](0020-package-boundaries-and-runtime-topology.md#hard-constraints)
 - `research_arm:=coop|noncoop` 仅用于三实体 `full` 运行。manifest 记录 `research_arm_protocol=ground_approach_cue` 和臂标签。指标核验以两臂消费同一个参考话题和固定窗为前提，同时查提示是否产生切向分量、限幅是否支配 RMSE。新确证使用独立预注册和种子。
 - 主实验使用 `yard` 静态障碍与 `irregular` 目标运动。两臂的地面安全层均在观察模式，原始命令透传、判定留证，恢复逻辑独立于观察判定；空中自避障均执行。主条件内重测配对差 σ，MME 仍为 0.02 m。[地面观察模式](0045-ground-safety-layer-self-owned.md#observe-mode) · [P1 模式等价](0021-gui-headless-equivalence.md#p1-mode-equivalence)
 

@@ -4,6 +4,8 @@
 
 import math
 
+# Bump when an action ID or its meaning changes, even if the count does not.
+ACTION_VERSION = 1
 N_ACTIONS = 5
 ACTION_NAMES = {
     0: "along_path",

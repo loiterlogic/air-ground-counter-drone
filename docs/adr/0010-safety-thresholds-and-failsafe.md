@@ -52,9 +52,9 @@ accepted（2026-11-02）
 - **缺数据 → `not_applicable` 掩码**：`{"scan_derived": total_ticks_ == 0 || scan_samples_ == 0, "trigger_derived": trigger_events_ == 0, "collision_truth": contact_topic 参数为空}`。
 - `proxy_v1` 与 `gz_contact_v1` **均不与其它安全集指标直接对照**（口径 / 分母不同），写入 `metrics_comparability`。
 
-验收三段：负对照（阈值外提前停车 → `collision_count == 0`）、正例（出生位几何重叠 → 真实接触 → `collision_count >= 1` 且 `other` 含障碍名）、以及口径核查。
+验收三段：负对照（阈值外提前停车 → `collision_count == 0`）、正例（合规出生后由物理引擎产生真实障碍接触 → `collision_count >= 1` 且 `other` 含障碍名）、以及口径核查。
 
-**通道存活必须可判定**（`scripts/checks/check_contact_channel_live.py`）：世界 + 车 + 桥起来后把车 teleport 进 `yard` 的 `hut_s`，须收到一条含 `hut_s` 的 `Contacts`。理由：`contact_msgs_received == 0` 有两种成因——**真没碰撞**与**通道没起来**——产物里长得一样，不先证明通道活着，`collision_count == null` 就只能当缺测读，不能当零碰撞读。地面接触不能当正控（`ground_plane` 被排除）；复位高度未与地面齐平的年代，每次 run 都有一次「沉入场坪」接触，那是建模伪影，不是碰撞。
+**通道存活必须可判定**（[接触通道正控](../../scripts/checks/check_contact_channel_live.py)）：在独立世界中让车以有效净空出生并静置，通过普通实体创建从上方落下唯一命名的被动障碍；须在同一条 `Contacts` 的同一接触对中看到车体碰撞体与该障碍。理由：`contact_msgs_received == 0` 无法区分**真没碰撞**与**通道没起来**，未确认通道存活时 `collision_count == null` 只能当缺测，不能当零碰撞。地面接触不能当正控（`ground_plane` 被排除）。
 
 ### (g) 空中安全屏障：联合复检 + 扫掠复检 + 显式不可行
 
@@ -167,7 +167,7 @@ accepted（2026-11-02）
 - 失效停车插件：`src/agc_sim/` 的守门人插件 + `src/agc_sim/config/car.yaml`（`cmd_deadman_timeout_s`）
 - 接触真值与不可行率：`src/agc_task/src/run_logger.cpp`、`src/agc_task/config/scenarios.yaml`
 - 空中安全屏障：`src/agc_air/src/trajectory_tracker.cpp`（联合投影 / 扫掠 / 垂直门控）、`src/agc_air/config/air.yaml`（`safety` 段余量）
-- 垂直门控顶高派生：`src/agc_sim/launch/world_map.py`（`obstacle_z_top`）
+- 垂直门控顶高派生：`src/agc_sim/agc_sim/world_map.py`（`obstacle_z_top`）
 - SITL 锁定：`src/agc_task/config/px4_failsafe_lock.yaml`、`scripts/tools/lock_px4_failsafe_params.sh`
 - 单测：`src/agc_air/test/test_safety_shield_vertical_gate.cpp`、`src/agc_ground/test/`
 

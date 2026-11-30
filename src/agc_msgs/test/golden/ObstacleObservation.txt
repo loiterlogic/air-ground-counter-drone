@@ -1,11 +1,11 @@
-std_msgs/Header header                 # 观测时刻（传感器时间）；frame_id=world
+std_msgs/Header header                 # 观测时刻（传感器时间）；frame_id=agc_world
 	builtin_interfaces/Time stamp
 		int32 sec
 		uint32 nanosec
 	string frame_id
 string obstacle_id                     # 如 pole_1 / pole_2
 string sensor_id                       # 观测通道
-geometry_msgs/PoseWithCovariance pose  # world 系障碍中心位姿
+geometry_msgs/PoseWithCovariance pose  # agc_world 系障碍中心位姿
 	Pose pose
 		Point position
 			float64 x

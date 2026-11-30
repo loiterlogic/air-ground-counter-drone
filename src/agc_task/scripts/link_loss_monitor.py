@@ -48,13 +48,17 @@
 **只**由 `confirm_topic` 已确认事件驱动。
 """
 
-import time
-
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
+from agc_control.qos_profiles import (
+    QosEventMonitor,
+    control_cmd_qos,
+    event_reliable_qos,
+    px4_in_qos,
+    px4_out_qos,
+)
 from px4_msgs.msg import VehicleCommand, VehicleStatus
 from std_msgs.msg import Bool, String
 
@@ -81,13 +85,6 @@ _STATUS_STALE_S = 0.5
 
 # 确认窗口评估节拍（s）。
 _TICK_S = 0.05
-
-
-def _qos():
-    q = QoSProfile(depth=5)
-    q.reliability = ReliabilityPolicy.BEST_EFFORT
-    q.history = HistoryPolicy.KEEP_LAST
-    return q
 
 
 class LinkLossMonitor(Node):
@@ -124,7 +121,8 @@ class LinkLossMonitor(Node):
             self.declare_parameter('lost_expected_nav_state', 2).value)
 
         self.envelope_in_ = False
-        self.last_env_rx_ = None   # 最近一次收到包络的墙钟时刻（monotonic）
+        self.last_env_rx_ = None   # 最近一次收到包络的 ROS 时钟时刻（秒）
+        self._last_clock_s = None
 
         # 确认状态机
         self.target_nav_state_ = None   # 当前 pending 注入的目标 nav_state（None = 无待确认）
@@ -140,37 +138,65 @@ class LinkLossMonitor(Node):
         self.nav_state_ = None
         self.last_status_rx_ = None
 
+        self.qos_monitor_ = QosEventMonitor(self)
+        px4_cmd_topic = f'/{self.ns_}/fmu/in/vehicle_command'
         self.pub_cmd_ = self.create_publisher(
-            VehicleCommand, f'/{self.ns_}/fmu/in/vehicle_command', _qos())
-        self.pub_state_ = self.create_publisher(String, self.state_topic_, 10)
-        self.pub_confirm_ = self.create_publisher(String, self.confirm_topic_, 10)
-        self.pub_evidence_ = self.create_publisher(String, self.evidence_topic_, 10)
-        self.sub_ = self.create_subscription(String, self.cmd_topic_, self._on_cmd, 10)
-        self.sub_env_ = self.create_subscription(Bool, self.envelope_topic_, self._on_env, 10)
+            VehicleCommand, px4_cmd_topic, px4_in_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(px4_cmd_topic))
+        self.pub_state_ = self.create_publisher(
+            String, self.state_topic_, event_reliable_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(self.state_topic_))
+        self.pub_confirm_ = self.create_publisher(
+            String, self.confirm_topic_, event_reliable_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(self.confirm_topic_))
+        self.pub_evidence_ = self.create_publisher(
+            String, self.evidence_topic_, event_reliable_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(self.evidence_topic_))
+        self.sub_ = self.create_subscription(
+            String, self.cmd_topic_, self._on_cmd, event_reliable_qos(),
+            event_callbacks=self.qos_monitor_.sub_callbacks(self.cmd_topic_))
+        self.sub_env_ = self.create_subscription(
+            Bool, self.envelope_topic_, self._on_env, control_cmd_qos(),
+            event_callbacks=self.qos_monitor_.sub_callbacks(self.envelope_topic_))
         self.sub_status_ = self.create_subscription(
-            VehicleStatus, self.vehicle_status_topic_, self._on_status, _qos())
+            VehicleStatus, self.vehicle_status_topic_, self._on_status, px4_out_qos(),
+            event_callbacks=self.qos_monitor_.sub_callbacks(self.vehicle_status_topic_))
         self.timer_ = self.create_timer(_TICK_S, self._tick)
         self.get_logger().info(
             f'link_loss_monitor ready: ns={self.ns_} cmd={self.cmd_topic_} '
             f'status={self.vehicle_status_topic_} confirm={self.confirm_topic_}')
 
+    # ---- 时钟域工具（统一走节点 ROS 时钟，回退时自动清状态） ----
+    def _now_s(self) -> float:
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self._last_clock_s is not None and now_s < self._last_clock_s:
+            self.get_logger().warn(
+                f'detected ROS clock jump backward ({self._last_clock_s:.3f}s -> {now_s:.3f}s); '
+                'clearing stale link_loss timestamps and in-flight window')
+            self.last_env_rx_ = None
+            self.last_status_rx_ = None
+            self._cancel_window()
+        self._last_clock_s = now_s
+        return now_s
+
     # ---- 输入 ----
     def _on_env(self, m: Bool):
         self.envelope_in_ = bool(m.data)
-        self.last_env_rx_ = time.monotonic()
+        self.last_env_rx_ = self._now_s()
 
     def _envelope_ok(self):
         """ADR-0015：授权判据——包络为真**且**在 `envelope_max_age_s` 内新鲜。"""
-        return (
-            self.envelope_in_ and
-            self.last_env_rx_ is not None and
-            (time.monotonic() - self.last_env_rx_) <= self.envelope_max_age_s_)
+        now_s = self._now_s()
+        if not self.envelope_in_ or self.last_env_rx_ is None:
+            return False
+        age = now_s - self.last_env_rx_
+        return 0.0 <= age <= self.envelope_max_age_s_
 
     def _on_status(self, m: VehicleStatus):
         """ADR-0015：真实 nav 状态反馈。ACK = 窗口内首次收到状态流（**不**构成确认）。"""
         self.ever_status_ = True
         self.nav_state_ = int(m.nav_state)
-        self.last_status_rx_ = time.monotonic()
+        self.last_status_rx_ = self._now_s()
         if self.target_nav_state_ is None or self.confirmed_:
             return
         if not self.acked_:
@@ -197,7 +223,8 @@ class LinkLossMonitor(Node):
                 self.get_logger().warn(
                     f'jam {key} ignored: target out of engagement envelope')
             else:
-                age = (time.monotonic() - self.last_env_rx_
+                now_s = self._now_s()
+                age = (now_s - self.last_env_rx_
                        if self.last_env_rx_ is not None else float('inf'))
                 self.get_logger().warn(
                     f'jam {key} ignored: engagement envelope stale/not ready '
@@ -231,7 +258,7 @@ class LinkLossMonitor(Node):
         self.target_nav_state_ = nav_state
         self.pending_reason_ = reason
         self.pending_factor_ = factor
-        self.window_open_t_ = time.monotonic()
+        self.window_open_t_ = self._now_s()
         self.sustain_start_t_ = None
         self.acked_ = False
         self.reached_ = False
@@ -249,11 +276,11 @@ class LinkLossMonitor(Node):
         self.confirmed_ = False
 
     def _tick(self):
+        now = self._now_s()
         if self.target_nav_state_ is None or self.confirmed_:
             return
-        now = time.monotonic()
         fresh = (self.last_status_rx_ is not None and
-                 (now - self.last_status_rx_) <= _STATUS_STALE_S)
+                 0.0 <= (now - self.last_status_rx_) <= _STATUS_STALE_S)
         holding = fresh and self.nav_state_ == self.target_nav_state_
         if holding:
             if self.sustain_start_t_ is None:

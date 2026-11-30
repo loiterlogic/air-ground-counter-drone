@@ -20,13 +20,13 @@ accepted（2026-11-04）
 
 | 入口 | 跑什么 | 何时 | 启仿真 | 预算 |
 |---|---|---|---|---|
-| `scripts/run/run_smoke.py` | 离线冒烟 9 组 | 每次提交 | 否 | ~45 s |
+| `./run_demo.sh test` | 9 组离线冒烟（不编译） | 每次提交 | 否 | 300 s 上限 |
 | `scripts/run/run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 | ~240 s |
 | `scripts/run/run_regression_matrix.py` | 空地上静止、直线和圆周目标跟随 | 里程碑 | 是 | 按各组墙钟预算 |
 
 整链回归使用空地静态跟踪配置和短名预设 `timeout_check`。矩阵直接选择目标运动规则；丢包配置为三组共用条件。[ADR-0062](0062-workbench-run-configuration.md#top)
 
-三者**不得互相替代**：headless 回归替代不了 GUI 验收；离线冒烟也证明不了整链能力。`run_demo.sh test` 委托给冒烟入口，不另维护第二套清单。
+三者**不得互相替代**：headless 回归替代不了 GUI 验收；离线冒烟也证明不了整链能力。日常可用 `test --fast --base <ref>` 只跑受影响的离线门禁；需要编译时用独立的 `./run_demo.sh fast`，它按 colcon 下游闭包构建、运行受影响的 C++ gtest，再执行离线冒烟。`test --only cpp_unit` 只运行已有构建产物，合入前与全量 L1 配套执行。面向 `main` 的 PR 与合并队列统一使用容器检查 `agc-pr`，验证无宿主构建树的 lightweight 闭环；通过不替代宿主（native）验证、`full` 整链或 GUI 验收。
 
 <a id="negative"></a>
 ### (b) 负例必须「加严」判定
@@ -77,13 +77,13 @@ accepted（2026-11-04）
 - **不**以 headless 回归替代 GUI 验收（契约）。
 - **不**为了「看起来绿」而放宽负例判据或跳过矩阵格。
 - **不**把「无目标负例」写成现状能力：它当前无承载者。
-- **不**追求 PX4 / toolchain 的**从空目录重建**自动化：pin 一致性与「可从零重建」是两件事，后者未验证（[ADR-0005](0005-px4-toolchain-and-link.md#top)(g)）。
+- 默认冒烟不重编 PX4 / Agent。宿主 pin 一致性、容器源码校验与干净环境端到端重建是独立证据，不互相替代（[ADR-0005](0005-px4-toolchain-and-link.md#clean-rebuild)）。
 
 ## Consequences
 
 - 三个入口可独立执行，触发时机写入 `scripts/README.md`。
 - 负例判据有**自测**守护（`scripts/checks/self/test_dds_contract_guard.py`），防止断言被悄悄放宽成「只看终态」；退役物有**防复活闸门**。
-- **已知未修**：`full` 整链偶发 `air_hover_timeout`（约 1/10，与 GUI / headless、错峰参数均无稳定相关，重跑即过）。根因未定位，已在[整链排障速查](../conventions/整链排障速查.md#invalid-setpoints)登记为 infra 竞态。
+- **空中启动与整链韧性分开验收**：启动事务按当轮实际悬停证据交接；`air_hover_timeout` 仍计基础设施故障，不用历史偶发率代替当前验证。正常关闭中的非预期进程信号退出也计基础设施故障，即使此前已到达任务终态或写出摘要。桥断流、复位与冷启动分别由[韧性探针](../../scripts/checks/check_resilience_soak.py)采证；单轮通过不代替长时浸泡。
 
 ## 代码位置
 

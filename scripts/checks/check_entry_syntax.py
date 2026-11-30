@@ -36,12 +36,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__
 
 
 def _tracked(suffix):
-    """git 跟踪的指定后缀文件（相对路径）。git 不可用时如实失败，不静默跳过。"""
+    """git 跟踪且存在于工作区的指定后缀文件（跳过未暂存的删除）。"""
     proc = subprocess.run(['git', 'ls-files', '*%s' % suffix], cwd=ROOT,
                           capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError('git ls-files 失败：%s' % (proc.stderr or '').strip())
-    return [p for p in proc.stdout.splitlines() if p.strip()]
+    return [p for p in proc.stdout.splitlines() if p.strip() and os.path.isfile(os.path.join(ROOT, p))]
 
 
 def case_a_shell_parses(res):

@@ -7,22 +7,37 @@ find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(action_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "action/RunMission.action"
+  "srv/ResetScene.srv"
+  "srv/SimStep.srv"
   "msg/AgcTaskState.msg"
+  "msg/AirControlPermit.msg"
   "msg/AirObservationArray.msg"
+  "msg/AirTrajectoryCommand.msg"
+  "msg/AirVehicleStatus.msg"
+  "msg/GroundGoalStatus.msg"
   "msg/GroundMapSnapshot.msg"
+  "msg/GroundNavigationMap.msg"
+  "msg/GroundOdomState.msg"
+  "msg/GroundSafetyStatus.msg"
+  "msg/GroundSafetyThresholds.msg"
+  "msg/MapEvidenceSnapshot.msg"
+  "msg/MapSelfOcclusion.msg"
   "msg/MapSourceStatus.msg"
   "msg/ObstacleObservation.msg"
   "msg/ObstacleFootprintArray.msg"
   "msg/ObstacleTrack.msg"
   "msg/ObstacleTrackArray.msg"
   "msg/PerceptionCellMeta.msg"
+  "msg/SceneResetCommit.msg"
   "msg/SensorObservation.msg"
   "msg/TargetObservation.msg"
   "msg/TargetTrack.msg"
   "msg/TargetTrackArray.msg"
-  DEPENDENCIES std_msgs geometry_msgs builtin_interfaces nav_msgs
+  DEPENDENCIES std_msgs geometry_msgs builtin_interfaces nav_msgs action_msgs
 )
 
 ament_export_dependencies(rosidl_default_runtime)

@@ -122,9 +122,8 @@ def check_categories(tests_dir=None):
       （读历史 run 的证据，或把本次结果写成证据）；
     * `static`    —— 两者皆无：纯静态，只读源码 / 配置，**可以**进默认冒烟。
 
-    返回 `{类别: [文件名...]}`（按文件名排序）。`scripts/checks/check_doc_counts.py` 的计数闸门与
-    `scripts/run/run_smoke.py --with-evidence` 的可选组**共用这一份口径**：分类只写在文档里、
-    实际靠人记，就是本仓反复出现的漂移形态。
+    返回 `{类别: [文件名...]}`（按文件名排序），供 `scripts/run/run_smoke.py --with-evidence`
+    等工具按运行前提筛选核查脚本。
     """
     base = tests_dir or CHECKS
     groups = {name: [] for name in CATEGORIES}

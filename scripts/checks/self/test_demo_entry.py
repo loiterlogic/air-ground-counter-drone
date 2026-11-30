@@ -50,6 +50,83 @@ def test_defaults_are_locked_to_verified_arm():
     assert common.DEFAULT_OBSERVE_YAW_MODE == 'track'
 
 
+@pytest.mark.parametrize(('argv', 'expected'), [
+    (['fidelity_preset:=train_headless'], ('full', True, False, 'lockstep_sync')),
+    (['--fidelity-preset', 'minimal_ground', '--gui', '--backend', 'full'],
+     ('full', False, False, 'realtime')),
+    (['--fidelity-preset', 'accept_gui', '--no-viz'], ('full', False, False, 'realtime')),
+    ([], ('full', False, True, 'realtime')),
+])
+def test_preflight_and_launch_agree_on_fidelity_arguments(argv, expected, monkeypatch):
+    import main as demo_main
+
+    seen = []
+    monkeypatch.setattr(doctor, 'run_checks', lambda **kw: seen.append(kw) or [])
+    assert demo_main.main(['preflight', *argv]) == 0
+    assert seen[-1]['want_gui'] is not expected[1]
+
+    def capture(args):
+        profile, forwarded, extra = demo_main.resolve_demo_fidelity(args)
+        assert (profile['backend'], profile['headless'], profile['viz'], profile['step_mode']) == expected
+        launch = demo_start.launch_argv(backend=profile['backend'], headless=profile['headless'],
+                                        viz=profile['viz'], scene='custom', world_map='',
+                                        fidelity_args=forwarded, extra=extra)
+        if profile['fidelity_preset'] != 'legacy':
+            assert launch.count('fidelity_preset:=' + profile['fidelity_preset']) == 1
+        assert any('--headless-rendering' in arg for arg in launch) is expected[1]
+        return 0
+
+    monkeypatch.setattr(demo_main, 'cmd_start', capture)
+    assert demo_main.main(['start', *argv]) == 0
+
+
+def test_demo_invalid_512_override_fails_before_blocking_preflight(monkeypatch):
+    import main as demo_main
+
+    monkeypatch.setattr(doctor, 'run_checks', lambda **_: pytest.fail('invalid launch reached preflight'))
+    assert demo_main.main(['preflight', '--fidelity-preset', 'train_headless',
+                           'nadir_resolution:=512', 'car_enable_lidar:=false']) == 1
+
+
+def test_compare_rejects_fidelity_mismatch_even_when_other_gates_are_green():
+    gui = {'summary': {'fidelity': {'fidelity_preset': 'legacy', 'backend': 'full',
+                                   'nadir_resolution': 1152, 'headless': False}}}
+    head = {'summary': {'fidelity': dict(gui['summary']['fidelity'], headless=True)}}
+    assert compare.compare(gui, head, {})['verdict'] == 'EQUIVALENT'
+    head['summary']['fidelity']['nadir_resolution'] = 512
+    assert compare.compare(gui, head, {})['verdict'] == 'NOT_COMPARABLE'
+    assert compare.compare(gui, {'summary': {}}, {})['verdict'] == 'NOT_COMPARABLE'
+
+
+def test_compare_requires_the_matched_gui_eval_presets_and_identical_effective_settings():
+    common_profile = {'backend': 'full', 'nadir_resolution': 768, 'viz': False,
+                      'visualize_nadir': False, 'enable_shadows': True}
+    gui = {'summary': {'fidelity': dict(common_profile, fidelity_preset='accept_gui', headless=False,
+                                       visualize_nadir=True)}}
+    head = {'summary': {'fidelity': dict(common_profile, fidelity_preset='eval_headless', headless=True)}}
+    assert compare.compare(gui, head, {})['verdict'] == 'EQUIVALENT'
+    for key, value in [('enable_shadows', False), ('viz', True), ('nadir_resolution', 512),
+                       ('headless', False), ('fidelity_preset', 'train_headless')]:
+        changed = {'summary': {'fidelity': dict(head['summary']['fidelity'], **{key: value})}}
+        assert compare.compare(gui, changed, {})['verdict'] == 'NOT_COMPARABLE'
+
+
+@pytest.mark.parametrize('allow', [False, True])
+def test_readiness_checks_observed_renderer_before_task(allow, monkeypatch):
+    run = demo_start.DemoRun.__new__(demo_start.DemoRun)
+    run.opts, run.result = {}, {}
+    run._renderer_snapshot, run.run_dir = {'exists': False}, '/unused'
+    monkeypatch.setenv('AGC_ALLOW_SOFTWARE_RENDER', '1' if allow else '0')
+    monkeypatch.setattr(evidence, 'renderer_probe', lambda *_: {'status': 'ok', 'renderer': 'llvmpipe'})
+    if allow:
+        run._verify_startup_renderer()
+    else:
+        with pytest.raises(common.DemoError, match='llvmpipe'):
+            run._verify_startup_renderer()
+        assert run.result['exit_reason'] == 'unapproved_software_renderer'
+    assert run.result['renderer_at_readiness']['renderer'] == 'llvmpipe'
+
+
 def test_default_launch_argv_passes_oracle_mode_explicitly():
     argv = demo_start.launch_argv(backend=common.DEFAULT_BACKEND, scene=common.DEFAULT_SCENE,
                                   world_map=common.DEFAULT_MAP, headless=False)
@@ -96,41 +173,22 @@ def test_gui_enables_viz_overlay():
     assert 'viz:=true' in ' '.join(argv)
 
 
-def test_headless_keeps_viz_overlay():
-    """headless 也起 RViz 语义层（用户 2026-11-08 裁定，固定）。
-
-  旧口径「headless 为省 ~350MB 关掉 viz」已废止：语义层是感知产物唯一可视化载体，
-  headless 只是不给 gz 渲染客户端，RViz 独立窗口照常工作。
-
-  旧口径（已废止）：headless：`viz:=false` —— 不起 rviz2 / viz_markers / static_tf。
-
- 依据： 自己规定"**不要**起 RViz 才能看状态"，且 headless 用于经济快跑；
- rviz2 ≈257 MB + viz_markers ≈90 MB（MAP_DESIGN_PLAYBOOK 16.2）纯属浪费。
-    """
-    assert demo_start.viz_enabled(headless=True) is True
+def test_headless_disables_optional_overlay_by_default():
+    assert demo_start.viz_enabled(headless=True) is False
     argv = demo_start.launch_argv(backend='full', scene=common.DEFAULT_SCENE,
                                   world_map=common.DEFAULT_MAP, headless=True)
-    joined = ' '.join(argv)
-    assert 'viz:=true' in joined, 'headless 命令行缺少 viz:=true：%s' % joined
-    assert 'viz:=false' not in joined
+    assert 'viz:=false' in argv
 
 
-def test_headless_and_gui_differ_only_in_gz_s():
-    """GUI / headless 的差异必须**可枚举**且只有一处：`gz_args` 的 `-s`。
-
-  viz 现在两边都固定 true（用户 2026-11-08 裁定），不再构成差异；
- 其余参数（backend / scene / seed / viz / gui_render_backend / agc_root / px4_run_root）
- 逐字相同，保证 GUI↔headless 等价比较的自变量只有「有无 gz 渲染客户端」。
-    """
+def test_headless_and_gui_differ_only_in_rendering_defaults():
+    """Headless 仅改变 Gazebo 客户端和可选 RViz 叠加的默认值。"""
     gui = demo_start.launch_argv(backend='full', scene=common.DEFAULT_SCENE,
                                  world_map=common.DEFAULT_MAP, headless=False)
     head = demo_start.launch_argv(backend='full', scene=common.DEFAULT_SCENE,
                                   world_map=common.DEFAULT_MAP, headless=True)
     assert len(gui) == len(head)
     diff = [(a, b) for a, b in zip(gui, head, strict=False) if a != b]
-    assert len(diff) == 1, 'GUI/headless 只应有 1 处差异，实际 %r' % diff
-    keys = {a.split(':=')[0] for a, _b in diff}
-    assert keys == {'gz_args'}, '差异参数集应为 {gz_args}，实际 %r' % keys
+    assert {a.split(':=')[0] for a, _b in diff} == {'gz_args', 'viz'}, diff
     gz_gui = [x for x in gui if x.startswith('gz_args:=')][0]
     gz_head = [x for x in head if x.startswith('gz_args:=')][0]
     assert '-s' not in gz_gui.split(':=', 1)[1].split()[:1]
@@ -196,8 +254,8 @@ def test_px4_run_root_is_opt_in_not_forced():
     assert 'px4_run_root' not in ' '.join(argv)
 
 
-def test_gui_headless_differ_only_in_gz_s_even_with_px4_root():
-    """带上 `px4_run_root` 后，GUI / headless 仍只差 `-s`（viz 两边固定 true，隔离不引入形态差异）。"""
+def test_px4_root_does_not_add_gui_headless_differences():
+    """PX4 可写根隔离不引入渲染之外的形态差异。"""
     root = '/tmp/agc-demo/px4'
     gui = demo_start.launch_argv(backend='full', scene=common.DEFAULT_SCENE,
                                  world_map=common.DEFAULT_MAP, headless=False,
@@ -207,7 +265,7 @@ def test_gui_headless_differ_only_in_gz_s_even_with_px4_root():
                                   px4_run_root=root)
     diff = [(a, b) for a, b in zip(gui, head, strict=False) if a != b]
     assert len(gui) == len(head)
-    assert {a.split(':=')[0] for a, _b in diff} == {'gz_args'}, diff
+    assert {a.split(':=')[0] for a, _b in diff} == {'gz_args', 'viz'}, diff
 
 
 def test_launch_env_fills_python_and_gz_prerequisites():
@@ -366,14 +424,10 @@ def test_reap_uses_process_group_only():
 
 
 def test_stop_only_signals_recorded_supervisor_pid():
-    """stop 里允许 `os.kill(supervisor_pid, ...)`——目标是**状态文件登记的**监督 PID，
-    不是按名字匹配出来的进程。这里锁住"信号目标来自 current.json"这一事实。"""
+    """Cross-terminal stop must not signal a reused or unverified supervisor PID."""
     src = open(os.path.join(DEMO, 'stop.py'), encoding='utf-8').read()
-    kills = re.findall(r'os\.kill\(\s*int\(([a-z_]+)\)', src)
-    assert kills, 'stop 应当显式向监督进程发信号'
-    for target in kills:
-        assert target == 'sup', (
-            'stop 只允许向状态文件里的监督进程发信号（实际目标变量：%s）' % target)
+    assert 'os.kill(' not in src
+    assert 'signal_owned_pid(sup, signal.SIGTERM, matches_supervisor)' in src
     assert "cur.get('supervisor_pid')" in src, '监督 PID 必须取自 current.json'
     # 全机扫描只允许用于 `status` 的**只读**呈现；`stop` 本体不得借它发信号
     stop_body = src[src.index('def stop('):src.index('def status(')]
@@ -381,10 +435,43 @@ def test_stop_only_signals_recorded_supervisor_pid():
         'stop() 不得对全机扫描出的进程发信号（只回收本实例的 PGID）')
 
 
-def test_start_uses_new_session_and_records_pgid():
-    src = open(os.path.join(DEMO, 'start.py'), encoding='utf-8').read()
-    assert 'start_new_session=True' in src
-    assert 'os.getpgid' in src
+def test_start_uses_new_session_and_records_pgid(monkeypatch, tmp_path):
+    import simulation
+
+    proc = SimpleNamespace(pid=9876)
+    calls = []
+    monkeypatch.setattr(simulation.subprocess, 'Popen', lambda argv, **kw: calls.append((argv, kw)) or proc)
+    argv, env = ['stub'], {'AGC_TEST': 'value'}
+    child, pgid, log = demo_start.start(argv, env, tmp_path / 'launch.log')
+    with log:
+        assert child is proc and pgid == proc.pid
+        assert calls == [(argv, dict(cwd=common.ROOT, env=env, stdout=log,
+                                     stderr=simulation.subprocess.STDOUT, start_new_session=True))]
+        assert '# argv: stub' in (tmp_path / 'launch.log').read_text()
+
+
+def test_demo_dry_run_records_exact_launch_without_creating_scope(monkeypatch, tmp_path):
+    run = demo_start.DemoRun(dict(backend='full', scene='custom', map='', headless=True,
+                                  dry_run=True, extra=['scene:=dense_scene', 'target_motion:=epicycle']))
+    run.run_dir = str(tmp_path)
+    run.progress = SimpleNamespace(step=lambda *args: None)
+    acquired = []
+    monkeypatch.setattr(common, 'acquire_instance',
+                        lambda path, **meta: (acquired.append(meta) or object(), {}))
+    monkeypatch.setattr(common, 'inherited_scope', lambda _env: pytest.fail('dry-run touched scope'))
+    monkeypatch.setattr(demo_start, 'launch_env', lambda: {'ROS_DOMAIN_ID': '0'})
+    with pytest.raises(common.DemoError) as exc:
+        run._phase_launch()
+    assert exc.value.exit_code == 0
+    assert run.proc is None
+    params = run.result['launch_params']
+    argv = run.result['phases']['launch']['argv']
+    assert argv == run.result['launch_argv']
+    assert params == dict(arg.split(':=', 1) for arg in argv[4:])
+    assert params['run_id_override']
+    assert params['px4_run_root'] == str(tmp_path / 'px4')
+    assert params['target_motion'] == 'epicycle'
+    assert acquired[0]['scene'] == run.result['scene'] == 'dense_scene'
 
 
 def test_group_alive_probe_never_raises():
@@ -504,6 +591,32 @@ def test_residual_check_excludes_own_running_instance(monkeypatch):
     assert status2 == doctor.FAIL, '实例已结束时同一进程必须算残留：%s' % detail2
 
 
+def test_isolated_preflight_counts_only_same_netns(monkeypatch):
+    monkeypatch.setenv('AGC_WORKER_SHM_ISOLATED', '1')
+    monkeypatch.setattr(common, 'current_instance', lambda: {})
+    monkeypatch.setattr(common, 'project_processes', lambda: [
+        {'pid': 111, 'cmd': 'other worker'}, {'pid': 222, 'cmd': 'same netns'}])
+    monkeypatch.setattr(common, 'process_network_namespace',
+                        lambda pid: {111: 'net:[1]', 222: 'net:[2]', 'self': 'net:[2]'}[pid])
+    status, _, detail, _ = doctor.check_residual_processes()
+    assert status == doctor.FAIL
+    assert '222' in detail and '111' not in detail
+
+
+def test_instance_lock_remains_held_until_release(monkeypatch, tmp_path):
+    for name, path in [('STATE_DIR', tmp_path), ('CURRENT_JSON', tmp_path / 'current.json'),
+                       ('LOCK_FILE', tmp_path / 'instance.lock'), ('PIDS_FILE', tmp_path / 'pids')]:
+        monkeypatch.setattr(common, name, str(path))
+    fd, _ = common.acquire_instance(str(tmp_path / 'one'))
+    try:
+        with pytest.raises(common.DemoError):
+            common.acquire_instance(str(tmp_path / 'two'))
+    finally:
+        common.release_instance(fd)
+    fd, _ = common.acquire_instance(str(tmp_path / 'two'))
+    common.release_instance(fd)
+
+
 def test_doctor_budget_constant_is_30s():
     assert doctor.DOCTOR_BUDGET_S == 30.0
 
@@ -528,6 +641,8 @@ PREREG = os.path.join(ROOT, 'experiments', 'gui-headless-parity', 'preregistrati
 
 
 def _prereg():
+    if not os.path.isfile(PREREG) and os.environ.get('AGC_LIGHTWEIGHT_VERIFY') == '1':
+        pytest.skip('lightweight 容器不含宿主 experiments/ 预注册证据')
     return json.load(open(PREREG, encoding='utf-8'))
 
 
@@ -631,6 +746,27 @@ def test_compare_incomplete_without_summary(tmp_path):
     assert err and 'summary' in err
 
 
+def test_compare_legacy_summary_requires_opt_in_and_cannot_mix(tmp_path, monkeypatch):
+    legacy = tmp_path / 'legacy'
+    current = tmp_path / 'current'
+    legacy.mkdir()
+    current.mkdir()
+    summary = {'run_id': 'old', 'terminal_state': 'TRACKING_SUCCESS'}
+    path = legacy / 'result.json'
+    path.write_text(json.dumps({'summary': summary}))
+    (current / 'result.json').write_text(json.dumps({'summary': dict(summary, schema_version=1)}))
+    assert compare.load_run(legacy)[0] is None
+    assert compare.load_run(legacy, allow_legacy=True)[0]['summary'] == summary
+    if not os.path.isfile(PREREG) and os.environ.get('AGC_LIGHTWEIGHT_VERIFY') == '1':
+        pytest.skip('lightweight 容器不含宿主 experiments/ 预注册证据，compare.main 会早退')
+    reports = []
+    monkeypatch.setattr(compare, '_emit', lambda doc, _: reports.append(doc))
+    assert compare.main(['compare', str(legacy), str(current), '--allow-legacy-summary']) == 4
+    assert reports[0]['verdict'] == 'INCOMPLETE'
+    path.write_text(json.dumps({'summary': dict(summary, schema_version=999)}))
+    assert compare.load_run(legacy, allow_legacy=True)[0] is None
+
+
 # --------------------------------------------------------------------------------------
 # 6. 证据模块的判定口径（headless 不得冒充 GUI）
 # --------------------------------------------------------------------------------------
@@ -648,7 +784,7 @@ def test_gui_claim_requires_all_four_evidence_kinds(tmp_path):
         'proc': {'gz_gui': [{'pid': 1, 'cmd': 'gz sim -r -v 3 /tmp/agc_world.sdf'}],
                  'gz_headless': [], 'rviz2': [{'pid': 2, 'cmd': 'rviz2'}],
                  'viz_markers': [{'pid': 3, 'cmd': 'viz_markers'}],
-                 'world_frame_tf': [{'pid': 4, 'cmd': 'static_transform_publisher'}]},
+                 'sensor_transforms': [{'pid': 4, 'cmd': 'sensor_transforms.py'}]},
         'launch_log': {'status': 'ok', 'gazebo_started': True,
                        'rviz2_started': [{'pid': 2}], 'viz_markers_started': [{'pid': 3}],
                        'static_tf_started_count': 1},
@@ -673,7 +809,7 @@ def test_gui_claim_requires_gazebo_window_on_reachable_display(
             'gz_headless': [{'pid': 2, 'cmd': 'gz sim -s -r /tmp/agc_world.sdf'}],
             'rviz2': [{'pid': 3}],
             'viz_markers': [{'pid': 4}],
-            'world_frame_tf': [{'pid': 5}],
+            'sensor_transforms': [{'pid': 5}],
         },
         'x11': {'status': 'ok', 'gazebo_window': window_seen, 'rviz_window': True},
     }
@@ -688,7 +824,7 @@ def test_gui_claim_fails_on_duplicate_rviz_overlay(tmp_path):
                  'gz_headless': [], 'rviz2': [{'pid': 2, 'cmd': 'rviz2'},
                                               {'pid': 5, 'cmd': 'rviz2'}],
                  'viz_markers': [{'pid': 3, 'cmd': 'viz_markers'}],
-                 'world_frame_tf': [{'pid': 4, 'cmd': 'static_transform_publisher'}]},
+                 'sensor_transforms': [{'pid': 4, 'cmd': 'sensor_transforms.py'}]},
         'launch_log': {'status': 'ok', 'gazebo_started': True,
                        'rviz2_started': [{'pid': 2}, {'pid': 5}],
                        'viz_markers_started': [{'pid': 3}],
@@ -707,7 +843,7 @@ def test_gazebo_server_counts_as_gui_only_with_client(tmp_path, client_running):
     client = [{'pid': 2, 'cmd': 'gz sim -g /tmp/agc_world.sdf'}] if client_running else []
     pre = {'proc': {'gz_gui': client,
                     'gz_headless': [{'pid': 1, 'cmd': 'gz sim -s -r /tmp/agc_world.sdf'}],
-                    'rviz2': [], 'viz_markers': [], 'world_frame_tf': []},
+                    'rviz2': [], 'viz_markers': [], 'sensor_transforms': []},
            'launch_log': {'status': 'ok', 'gazebo_started': True, 'rviz2_started': [],
                           'viz_markers_started': [], 'static_tf_started_count': 0},
            'x11': {'status': 'ok'}, 'renderer_startup': {'status': 'ok'}}
@@ -809,7 +945,7 @@ def test_summary_requires_exact_logger_run_id(tmp_path):
     run_id = '20261119-example-0-102030-1234'
     another = tmp_path / '20261119-example-0-102030-5678' / 'metrics' / 'summary.json'
     another.parent.mkdir(parents=True)
-    another.write_text(json.dumps({'run_id': another.parent.parent.name}))
+    another.write_text(json.dumps({'schema_version': 1, 'run_id': another.parent.parent.name}))
     assert demo_start.find_summary(tmp_path, run_id)[:2] == (None, None)
 
     summary = tmp_path / run_id / 'metrics' / 'summary.json'
@@ -817,8 +953,33 @@ def test_summary_requires_exact_logger_run_id(tmp_path):
     summary.write_text(another.read_text())
     assert demo_start.find_summary(tmp_path, run_id)[:2] == (None, None)
 
-    summary.write_text(json.dumps({'run_id': run_id}))
-    assert demo_start.find_summary(tmp_path, run_id) == (str(summary), {'run_id': run_id}, '')
+    doc = {'schema_version': 1, 'run_id': run_id}
+    summary.write_text(json.dumps(doc))
+    assert demo_start.find_summary(tmp_path, run_id) == (str(summary), doc, '')
+
+    summary.write_text(json.dumps(dict(doc, schema_version=2)))
+    with pytest.raises(demo_start.SummarySchemaError, match='schema_version=2'):
+        demo_start.find_summary(tmp_path, run_id)
+
+
+def test_summary_mismatch_fails_demo_and_still_writes_result(tmp_path, monkeypatch):
+    run = demo_start.DemoRun({})
+    run.run_dir = str(tmp_path)
+    run._logger_campaign_root = str(tmp_path)
+    run.progress = SimpleNamespace(line=lambda *_: None, block=lambda *_: None, close=lambda: None)
+    run.result.update(logger_run_id='example', terminal_state=run.expected_terminal)
+    summary = tmp_path / 'example' / 'metrics' / 'summary.json'
+    summary.parent.mkdir(parents=True)
+    summary.write_text(json.dumps({'schema_version': 99, 'run_id': 'example'}))
+    monkeypatch.setattr(run, '_write_markdown', lambda *_: None)
+    monkeypatch.setattr(run, '_finalize_blackbox', lambda *_: None)
+
+    assert run._finalize(exit_code=0) == 8
+    result = json.loads((tmp_path / 'result.json').read_text())
+    assert result['exit_reason'] == 'summary_schema_mismatch'
+    assert result['verdict'] == 'not_met'
+    assert 'schema_version=99' in result['summary_error']
+    assert 'summary' not in result
 
 
 def test_run_preserves_follow_watchdog_exit_reason(tmp_path, monkeypatch):
@@ -839,7 +1000,11 @@ def test_run_preserves_follow_watchdog_exit_reason(tmp_path, monkeypatch):
     for stage in ('install_signal_handlers', '_open_presentation', '_phase_launch', '_phase_wait_ready',
                   '_phase_start_task', '_teardown'):
         monkeypatch.setattr(run, stage, lambda *_: None)
-    monkeypatch.setattr(run, '_finalize', lambda exit_code: finalized.append(exit_code))
+    def finalize(exit_code):
+        finalized.append(exit_code)
+        return exit_code
+
+    monkeypatch.setattr(run, '_finalize', finalize)
 
     assert run.run() == 7
     assert finalized == [7]
@@ -879,30 +1044,16 @@ def test_run_demo_sh_declares_px4_sim_model_option():
 
 
 # --------------------------------------------------------------------------------------
-# 10. headless 固定带 RViz 语义层（用户 2026-11-08 裁定，不暴露开关）
+# 10. headless 可显式打开 RViz 语义层
 # --------------------------------------------------------------------------------------
 
-def test_headless_always_enables_viz_overlay():
-    """GUI 与 headless 都起 viz_markers + rviz2 + static_tf（固定，无开关）。"""
-    assert demo_start.viz_enabled(headless=False) is True
-    assert demo_start.viz_enabled(headless=True) is True
-    for headless in (False, True):
-        argv = demo_start.launch_argv(
-            backend=common.DEFAULT_BACKEND, scene=common.DEFAULT_SCENE,
-            world_map=common.DEFAULT_MAP, headless=headless)
-        assert 'viz:=true' in argv, (
-            'headless=%s 的命令行缺少 viz:=true：%s' % (headless, ' '.join(argv)))
-        assert 'viz:=false' not in argv
-
-
-def test_no_viz_switch_remains():
-    """不暴露 --viz / viz-on / viz_override（避免路线分支与产物口径歧义）。"""
+def test_viz_opt_in_reaches_headless_launch():
+    argv = demo_start.launch_argv(
+        backend=common.DEFAULT_BACKEND, scene=common.DEFAULT_SCENE,
+        world_map=common.DEFAULT_MAP, headless=True, viz=True)
+    assert 'viz:=true' in argv and 'viz:=false' not in argv
     sh = open(os.path.join(common.ROOT, 'run_demo.sh'), encoding='utf-8').read()
-    assert '--viz)' not in sh and 'viz-on' not in sh
-    main = open(os.path.join(DEMO, 'main.py'), encoding='utf-8').read()
-    assert 'viz_override' not in main and "'viz-on'" not in main
-    st = open(os.path.join(DEMO, 'start.py'), encoding='utf-8').read()
-    assert 'viz_override' not in st
+    assert '--viz)' in sh and 'viz:true' in sh
 
 
 # --------------------------------------------------------------------------------------
@@ -910,21 +1061,11 @@ def test_no_viz_switch_remains():
 # --------------------------------------------------------------------------------------
 
 def test_stop_sweeps_orphans():
-    """`stop` 在按 PGID 回收之后，必须再按**特征**收一遍孤儿。
-
-    病灶（2026-11-10 实测）：外部终止后子进程逃出登记 PGID，`stop` 幂等返回
-    "无进程组成员"，而 preflight 同时报"有 34 个残留进程"——两条信息互相打架，
-    使用者只能手动 kill 一串 PID。
-    """
+    """Only the native fallback sweeps, after group cleanup and with run ownership."""
     src = open(os.path.join(DEMO, 'stop.py'), encoding='utf-8').read()
-    assert 'reap_orphan_processes' in src, 'stop 未调用孤儿回收'
-    assert '_sweep_orphans' in src, '缺少孤儿回收的落地函数'
-    # 每条 `return` 出口都必须经过孤儿回收（早退不等于没有孤儿）。
-    # 判据：`_sweep_orphans(` 的调用次数 == 非辅助函数的 return 次数。
-    import re as _re
-    sweep_calls = len(_re.findall(r'return _sweep_orphans\(', src))
-    assert sweep_calls >= 3, (
-        'stop 的孤儿回收出口太少（实际 %d 处）——早退路径可能漏掉孤儿' % sweep_calls)
+    assert "expected is not None and backend == 'pgid' and res['confirmed']" in src
+    assert 'common.reap_orphan_processes(' in src
+    assert 'expected=expected, keep_pgids={os.getpgrp(), pgid}' in src
 
 
 def test_orphan_sweep_never_touches_live_instance():
@@ -937,27 +1078,8 @@ def test_orphan_sweep_never_touches_live_instance():
     # 命中 keep_pgids 的候选必须被跳过
     assert "if st['pgrp'] in keep:" in src, (
         '孤儿回收未按 pgrp 排除登记实例的成员（会误杀正在运行的演示）')
-    # 安全属性落在**两处**，缺一不可：
-    #
-    # ① 每个 `_sweep_orphans` 调用点都必须在"实例**已死**"的分支里
-    #    （`members` 为空 / 无记录），绝不能在"实例还活着"时调用；
-    # ② `keep_pgids` 必须来自登记记录（`_keep_pgids(cur)`），使任何仍在登记组里的
-    #    进程被逐个排除——即使调用时机判断错了，这一层也拦得住。
-    #
-    # 为什么不用"state 字段"判据：外部终止会留下 `state=running` 但 supervisor 已死、
-    # 进程组已空的**陈旧记录**，那正是要清理的场景（2026-11-10 实测）。
-    stop_src = open(os.path.join(DEMO, 'stop.py'), encoding='utf-8').read()
-    call_lines = [ln for ln in stop_src.splitlines()
-                  if '_sweep_orphans(' in ln and 'def ' not in ln]
-    assert call_lines, '未找到 _sweep_orphans 调用点'
-    for ln in call_lines:
-        # 无记录路径允许空 keep_pgids；其余必须用登记 PGID 兜底
-        assert ('keep_pgids=_keep_pgids(cur)' in ln
-                or 'keep_pgids=set()' in ln), (
-            '_sweep_orphans 调用点未传登记 PGID 作为排除集：%s' % ln.strip()[:100])
-    # 主回收流程结束后也要扫一遍（按 PGID 回收可能漏掉逃出组外的子进程）
-    assert 'orphan_rc = _sweep_orphans' in stop_src, (
-        '按 PGID 回收后没有追加孤儿回收')
+    assert 'process_matches(p[\'pid\'], expected)' in src
+    assert 'process_network_namespace(p[\'pid\']) == own_net' in src
 
 
 def test_orphan_sweep_reuses_project_rules():

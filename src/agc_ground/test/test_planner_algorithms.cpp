@@ -68,7 +68,7 @@ struct Grid
     g.resolution = kRes;
     g.origin_x = kOrigin;
     g.origin_y = kOrigin;
-    g.frame = "world";
+    g.frame = "agc_world";
     g.stamp_s = 10.0;
     return g;
   }
@@ -291,7 +291,7 @@ TEST(PlannerFootprint, RotationSweepsCornerIntoObstacle)
   g.resolution = kR;
   g.origin_x = kO;
   g.origin_y = kO;
-  g.frame = "world";
+  g.frame = "agc_world";
   g.stamp_s = 10.0;
 
   const PlannerParams p;
@@ -680,6 +680,36 @@ TEST(PlannerScenario, UnknownGoalPublishesPartialPathIntoExploredArea)
   }
 }
 
+TEST(PlannerScenario, GoalFreeCellOnUnknownEdgeUsesFrontierNotCollision)
+{
+  Grid grid;
+  // x < 8 m 自由、x >= 8 m 未知，但在目标 (15.0, 0.0) 恰好有孤立自由格（如稀疏激光回波）：
+  // footprint 仅触及未知前沿、无真实障碍，应走部分路径而非误报 goal_collision（ADR-0048）。
+  for (int ix = 0; ix < kDim; ++ix) {
+    const double wx = kOrigin + (static_cast<double>(ix) + 0.5) * kRes;
+    if (wx < 8.0) {continue;}
+    for (int iy = 0; iy < kDim; ++iy) {
+      grid.setCell(ix, iy, -1);
+    }
+  }
+  const int gx = static_cast<int>((15.0 - kOrigin) / kRes);
+  const int gy = static_cast<int>((0.0 - kOrigin) / kRes);
+  grid.setCell(gx, gy, 0);
+  auto snap = makeSnapshot(grid, 0.0, 0.0, 15.0, 0.0);
+  snap.params.search_time_budget_s = 3.0;
+  auto planner = createPlanner();
+  const PathResult r = planner->plan(snap);
+  ASSERT_TRUE(r.success) << "failure=" << planner::toString(r.failure) << " " << r.detail;
+  EXPECT_EQ(r.outcome, PlanOutcome::kBestApproach);
+  EXPECT_GT(r.poses.back().x, 3.0);
+
+  // 若目标 footprint 触及真实障碍（100），仍严格报 kGoalCollision。
+  grid.setCell(gx + 1, gy, 100);
+  const PathResult blocked = planner->plan(snap);
+  EXPECT_FALSE(blocked.success);
+  EXPECT_EQ(blocked.failure, PlanFailure::kGoalCollision);
+}
+
 // 目标落在**真实障碍**里（不是未观测）：仍然明确失败，不得伪装成"部分路径"。
 TEST(PlannerScenario, BlockedGoalStillFailsExplicitly)
 {
@@ -824,6 +854,69 @@ TEST(PlannerOptimization, OptimizationNeverChangesEndpoints)
   // 末端必须精确等于 goal（消费侧的 goal_consistency_m 依赖它）
   EXPECT_NEAR(r.poses.back().x, 2.5, 0.3);
   EXPECT_NEAR(r.poses.back().y, 2.5, 0.3);
+}
+
+TEST(PlannerOptimization, OptimizedUnknownFrontierKeepsBestApproachOutcome)
+{
+  Grid grid;
+  for (int ix = 24; ix < kDim; ++ix) {
+    for (int iy = 0; iy < kDim; ++iy) {grid.setCell(ix, iy, -1);}
+  }
+  auto snap = makeSnapshot(grid, 0.0, 0.0, 15.0, 0.0);
+  snap.params.smoothing_passes = 0;
+  snap.params.lambda_clearance = 0.0;
+  DistanceField2D field;
+  field.build(snap.grid);
+  SearchOutput search;
+  search.failure = PlanFailure::kNone;
+  search.outcome = PlanOutcome::kSearchPath;
+  search.goal_was_unknown = true;
+  for (int i = 0; i <= 32; ++i) {
+    const double x = i * 0.2;
+    search.poses.push_back({x, 0.45 * std::sin(0.7 * x), std::atan(0.45 * 0.7 * std::cos(0.7 * x))});
+  }
+  const auto result = HybridAstarSe2Planner::finishSearch(
+    snap, search, field, std::chrono::steady_clock::now(), 2.0);
+  ASSERT_TRUE(result.success) << result.detail;
+  ASSERT_TRUE(result.optimization_ran) << result.detail;
+  ASSERT_EQ(result.detail, "truncated before unexplored area (partial path)");
+  EXPECT_EQ(result.outcome, PlanOutcome::kBestApproach);
+  EXPECT_GT(result.poses.back().x, 3.0);
+  EXPECT_LT(result.poses.back().x, search.poses.back().x);
+
+  // 搜索层直接输出 kBestApproach 时，优化成功同样保留 kBestApproach；普通完整路径仍记 kOptimizedPath。
+  Grid open_grid;
+  auto open_snap = makeSnapshot(open_grid, 0.0, 0.0, 6.4, 0.0);
+  open_snap.params.smoothing_passes = 0;
+  open_snap.params.lambda_clearance = 0.0;
+  DistanceField2D open_field;
+  open_field.build(open_snap.grid);
+
+  SearchOutput approach_search;
+  approach_search.failure = PlanFailure::kNone;
+  approach_search.outcome = PlanOutcome::kBestApproach;
+  approach_search.goal_was_unknown = false;
+  for (int i = 0; i <= 32; ++i) {
+    const double x = i * 0.2;
+    const double y = 0.45 * std::sin(M_PI * x / 6.4);
+    const double dy = 0.45 * (M_PI / 6.4) * std::cos(M_PI * x / 6.4);
+    approach_search.poses.push_back({x, y, std::atan(dy)});
+  }
+  const auto approach_res = HybridAstarSe2Planner::finishSearch(
+    open_snap, approach_search, open_field, std::chrono::steady_clock::now(), 2.0);
+  ASSERT_TRUE(approach_res.success) << approach_res.detail;
+  ASSERT_TRUE(approach_res.optimization_ran) << approach_res.detail;
+  EXPECT_TRUE(approach_res.detail.empty()) << approach_res.detail;
+  EXPECT_EQ(approach_res.outcome, PlanOutcome::kBestApproach);
+
+  SearchOutput full_search = approach_search;
+  full_search.outcome = PlanOutcome::kSearchPath;
+  const auto full_res = HybridAstarSe2Planner::finishSearch(
+    open_snap, full_search, open_field, std::chrono::steady_clock::now(), 2.0);
+  ASSERT_TRUE(full_res.success) << full_res.detail;
+  ASSERT_TRUE(full_res.optimization_ran) << full_res.detail;
+  EXPECT_TRUE(full_res.detail.empty()) << full_res.detail;
+  EXPECT_EQ(full_res.outcome, PlanOutcome::kOptimizedPath);
 }
 
 // ---------------------------------------------------------------------------------
@@ -1360,11 +1453,12 @@ TEST(PlannerFailures, FrameMismatchFailsWithExplicitReason)
 {
   Grid grid;
   auto snap = makeSnapshot(grid, -3.0, 0.0, 3.0, 0.0);
-  snap.grid.frame = "map";
+  snap.grid.frame = "world";
   auto planner = createPlanner();
   const PathResult r = planner->plan(snap);
   EXPECT_FALSE(r.success);
   EXPECT_EQ(r.failure, PlanFailure::kFrameMismatch);
+  EXPECT_EQ(r.detail, "frame='world' expected 'agc_world'");
 }
 
 TEST(PlannerFailures, UnauthorizedFailsWithExplicitReason)
@@ -2079,6 +2173,55 @@ TEST(PlannerSearchBudget, TimeoutNeverFallsBackToDirectLink)
   EXPECT_TRUE(r.poses.empty()) << "超时不得发布兜底路径";
 }
 
+TEST(PlannerSearchBudget, ExpansionsUseAnalyticGateDespiteZeroWallBudget)
+{
+  Grid grid;
+  auto snap = makeSnapshot(grid, -1.5, 0.0, 1.5, 0.0);
+  snap.params.budget_mode = planner::BudgetMode::kExpansions;
+  snap.params.search_time_budget_s = 0.0;
+  snap.params.optimization_time_budget_s = 0.0;
+  snap.params.max_expanded_nodes = 1;
+  auto engine = createPlanner();
+  const auto result = engine->plan(snap);
+  ASSERT_TRUE(result.success) << result.detail;
+  EXPECT_EQ(result.expanded_nodes, 1);
+  EXPECT_TRUE(result.optimization_ran);
+  EXPECT_NE(result.optimization_stopped_reason, "time_budget");
+
+  snap.params.search_time_budget_s = 10.0;
+  snap.params.optimization_time_budget_s = 10.0;
+  const auto repeat = engine->plan(snap);
+  ASSERT_TRUE(repeat.success) << repeat.detail;
+  EXPECT_EQ(repeat.expanded_nodes, result.expanded_nodes);
+  EXPECT_EQ(repeat.outcome, result.outcome);
+  EXPECT_EQ(repeat.optimization_iterations, result.optimization_iterations);
+  EXPECT_EQ(repeat.optimization_stopped_reason, result.optimization_stopped_reason);
+  ASSERT_EQ(repeat.poses.size(), result.poses.size());
+  for (size_t i = 0; i < result.poses.size(); ++i) {
+    EXPECT_DOUBLE_EQ(repeat.poses[i].x, result.poses[i].x);
+    EXPECT_DOUBLE_EQ(repeat.poses[i].y, result.poses[i].y);
+    EXPECT_DOUBLE_EQ(repeat.poses[i].yaw, result.poses[i].yaw);
+  }
+}
+
+TEST(PlannerSearchBudget, ExpansionsStopAtTheLimitWithoutWallTimeout)
+{
+  Grid grid;
+  auto snap = makeSnapshot(grid, -3.0, -3.0, 3.0, 3.0);
+  snap.params.budget_mode = planner::BudgetMode::kExpansions;
+  snap.params.search_time_budget_s = 0.0;
+  snap.params.max_expanded_nodes = 2;
+  snap.params.frontier_min_expansions = 1;
+  auto engine = createPlanner();
+  const auto result = engine->plan(snap);
+  EXPECT_FALSE(result.success);
+  EXPECT_EQ(result.failure, PlanFailure::kSearchExhausted);
+  EXPECT_EQ(result.strict_search_failure, PlanFailure::kSearchExhausted);
+  EXPECT_EQ(result.expanded_nodes, 2);
+  EXPECT_EQ(result.detail, "expanded node limit reached");
+  EXPECT_TRUE(result.poses.empty());
+}
+
 // 停车位姿贴在门 0 边上：该格心的零航向足迹判碰撞，但格档本身可通行。
 // 引导不得因此关闭起始格（否则两门引导皆空、SE(2) 一次都不扩展）。
 TEST(GuidedChannel, StartCellStaysOpenWhenCellCenterFootprintCollides)
@@ -2102,7 +2245,7 @@ TEST(GuidedChannel, StartCellStaysOpenWhenCellCenterFootprintCollides)
     }
   }
   PlannerSnapshot snapshot;
-  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "world", 0.0};
+  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "agc_world", 0.0};
   snapshot.start = {24.165271574326606, 5.092528219241841, -0.27435100699257375};
   snapshot.goal = {45.0, 15.25, 0.0};
   snapshot.goal_valid = snapshot.authorized = true;
@@ -2157,7 +2300,7 @@ TEST(GuidedChannel, ReplansThroughRequestedGateFromStoppedPose)
     }
   }
   PlannerSnapshot snapshot;
-  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "world", 0.0};
+  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "agc_world", 0.0};
   snapshot.start = {20.709730037293767, 11.076637676783577, -1.3005498356114489};
   snapshot.goal = {45.0, 15.25, 0.0};
   snapshot.goal_valid = snapshot.authorized = true;
@@ -2199,7 +2342,7 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
     }
   }
   PlannerSnapshot snapshot;
-  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "world", 0.0};
+  snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "agc_world", 0.0};
   snapshot.start = {20.978158731306483, 13.210062502312862, -0.5293429318097043};
   snapshot.goal = {45.0, 15.25, 0.0};
   snapshot.goal_valid = snapshot.authorized = true;
@@ -2435,6 +2578,27 @@ TEST(PlannerOptimization, TimeBudgetExitIsObservable)
   EXPECT_FALSE(res.ok) << "零迭代不能算优化成功";
 }
 
+TEST(PlannerOptimization, ExpansionsIgnoreWallTimeAndObeyIterationLimit)
+{
+  Grid grid;
+  const auto g = grid.view();
+  DistanceField2D df;
+  df.build(g);
+  PlannerParams p;
+  p.budget_mode = planner::BudgetMode::kExpansions;
+  p.optimization_time_budget_s = 0.0;
+  p.optimization_max_iterations = 1;
+  std::vector<Pose2D> in;
+  for (int i = 0; i <= 20; ++i) {
+    in.push_back({-2.5 + 0.25 * i, 0.4 * std::sin(0.4 * i), 0.0});
+  }
+  const auto res = SplineOptimizer2D{}.optimize(in, df, g, p);
+  EXPECT_FALSE(res.timed_out);
+  EXPECT_EQ(res.stopped_reason, "max_iterations");
+  EXPECT_EQ(res.iterations, 1);
+  EXPECT_TRUE(res.ok);
+}
+
 TEST(PlannerLayered, DefaultWeightsStillLowerTheTotalCost)
 {
   // 分层判据②：优化层必须**可观测地降低总代价**，而不是只看端到端成功。
@@ -2550,9 +2714,13 @@ TEST(PlannerDeterminism, RepeatedRunsAgreeOnEveryField)
     grid.setCell(8, iy, 100);
   }
   auto snap = makeSnapshot(grid, -3.0, 0.0, 3.0, 0.0);
-  snap.params.search_time_budget_s = 10.0;
+  snap.params.budget_mode = planner::BudgetMode::kExpansions;
+  snap.params.search_time_budget_s = 0.0;
+  snap.params.optimization_time_budget_s = 0.0;
   auto planner = createPlanner();
   const PathResult a = planner->plan(snap);
+  snap.params.search_time_budget_s = 10.0;
+  snap.params.optimization_time_budget_s = 10.0;
   const PathResult b = planner->plan(snap);
   ASSERT_EQ(a.success, b.success);
   EXPECT_EQ(a.failure, b.failure);
@@ -2629,12 +2797,16 @@ TEST(PlannerLayered, RecoversWhenDefaultSmoothingInvalidatesADetour)
   snap.grid.resolution = 0.5;
   snap.grid.origin_x = -30.0;
   snap.grid.origin_y = -12.0;
-  snap.grid.frame = "world";
+  snap.grid.frame = "agc_world";
   snap.start = {-26.267, -5.274, 0.065};
   snap.goal = {-2.5, 0.0, 0.0};
   snap.goal_valid = true;
   snap.authorized = true;
   snap.params.optimization_enabled = false;
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+  // Sanitizer 插桩引入 3–5× 墙钟开销，仅放宽单测墙钟上限、保持算法与断言完全不变。
+  snap.params.search_time_budget_s = 15.0;
+#endif
 
   const auto result = createPlanner()->plan(snap);
   ASSERT_TRUE(result.success) << result.detail;

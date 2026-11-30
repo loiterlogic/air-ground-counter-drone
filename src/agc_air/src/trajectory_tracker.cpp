@@ -1,5 +1,4 @@
-// trajectory_tracker —— 轨迹跟踪 + setpoint 唯一发布者 + 冲突检测。
-// 唯一授权 + claim/ack 顺序）判定「本机是否唯一授权命令者」，发布者计数**仅作告警**（对齐契约 [唯一执行口]）。
+// trajectory_tracker —— 轨迹跟踪、安全修正及候选参考生成。
 // 见 ADR-0004。
 
 #include <algorithm>
@@ -17,17 +16,19 @@
 #include <builtin_interfaces/msg/time.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <pluginlib/class_loader.hpp>
-#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <rclcpp/qos.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
 #include <agc_msgs/msg/target_track_array.hpp>
+#include <agc_msgs/msg/air_control_permit.hpp>
+#include <agc_msgs/msg/air_trajectory_command.hpp>
 
 #include "agc_air/agc_lifecycle_node.hpp"
-#include "agc_air/offboard_interface.hpp"
 #include "agc_air/px4_conversions.hpp"
 #include "agc_air/reference_msg.hpp"
 #include "agc_air/safety_shield.hpp"
@@ -37,15 +38,19 @@
 #include "agc_control/trajectory_generator.hpp"
 
 using agc_air::AgcLifecycleNode;
-using agc_air::OffboardInterface;
-using agc_air::OffboardParams;
 using agc_air::SafetyShield;
+
+namespace agc_air
+{
 
 class TrajectoryTracker : public AgcLifecycleNode
 {
+  using Permit = agc_msgs::msg::AirControlPermit;
+  using Command = agc_msgs::msg::AirTrajectoryCommand;
+
 public:
-  TrajectoryTracker()
-  : AgcLifecycleNode("trajectory_tracker"),
+  explicit TrajectoryTracker(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : AgcLifecycleNode("trajectory_tracker", rclcpp::NodeOptions(options).use_clock_thread(false)),
     self_uid_(makeSelfUid()),
     traj_loader_("agc_control", "agc_control::TrajectoryGenerator"),
     ctrl_loader_("agc_control", "agc_control::Controller")
@@ -64,7 +69,7 @@ protected:
 
   CallbackReturn on_configure_impl() override
   {
-    world_frame_ = declare_param_idempotent<std::string>("world_frame", "world");
+    world_frame_ = declare_param_idempotent<std::string>("world_frame", "agc_world");
     traj_plugin_ = declare_param_idempotent<std::string>(
       "trajectory_plugin", "agc_control/HoverTrajectory");
     ctrl_plugin_ = declare_param_idempotent<std::string>("controller_plugin",
@@ -77,8 +82,6 @@ protected:
       declare_param_idempotent<std::string>("tracking_ref_topic", "/agc/air/tracking_ref");
     hold_before_tracking_ = declare_param_idempotent<bool>("hold_before_tracking", false);
     target_topic_ = declare_param_idempotent<std::string>("target_topic", "/agc/targets");
-    active_topic_ = declare_param_idempotent<std::string>("active_controller_topic",
-        "/agc/air/active_controller");
     conflict_topic_ = declare_param_idempotent<std::string>("conflict_topic",
       "/agc/air/control_conflict");
     rl_offset_topic_ = declare_param_idempotent<std::string>("rl_offset_topic",
@@ -123,13 +126,14 @@ protected:
       declare_param_idempotent<double>("yaw_search_amplitude_deg", 120.0);
     if (observe_yaw_mode_ == "target") {
       yaw_aim_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
-        yaw_aim_gt_topic_, rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+        yaw_aim_gt_topic_, agc_control::controlCmdQoS(),
         [this](geometry_msgs::msg::PoseStamped::SharedPtr m) {
           yaw_aim_pos_ = agc_air::Vector3(
             m->pose.position.x, m->pose.position.y, m->pose.position.z);
           yaw_aim_stamp_ = sourceStamp(m->header.stamp);
           have_yaw_aim_ = true;
-        });
+        },
+        makeSubOptions(yaw_aim_gt_topic_));
       RCLCPP_WARN(get_logger(),
         "observe_yaw_mode=target：已启用 **oracle 指向**（真值方位 %s）——本臂须如实标注为 oracle 臂"
         "（ADR-0022）；测量仍走真实感知通道", yaw_aim_gt_topic_.c_str());
@@ -137,12 +141,17 @@ protected:
     reset_phase_service_ = declare_param_idempotent<std::string>(
       "reset_phase_service", "/agc/air/reset_phase");
 
-    OffboardParams p;
-    p.odom_topic = declare_param_idempotent<std::string>("odom_topic", "/agc/air/odom");
-    p.status_topic = declare_param_idempotent<std::string>("status_topic", "/agc/air/status");
-    p.setpoint_dt = 1.0 / rate_hz_;
-    offboard_ = std::make_unique<OffboardInterface>(*this, p);
-    offboard_->configure();
+    const auto odom_topic = declare_param_idempotent<std::string>("odom_topic", "/agc/air/odom");
+    odom_timeout_s_ = declare_param_idempotent<double>("odom_timeout_s", 0.5);
+    agc_control::SubEventHooks odom_hooks;
+    odom_hooks.on_upstream_lost = [this]() {have_odom_ = false;};
+    odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+      odom_topic, agc_control::sensorStreamQoS(),
+      [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+        odom_ = *msg;
+        odom_stamp_ = now();
+        have_odom_ = true;
+      }, qosMonitor().subOptions(odom_topic, rclcpp::SubscriptionOptions{}, std::move(odom_hooks)));
 
     shield_.configure_parameters(get_node_parameters_interface(), "safety");
     RCLCPP_INFO(get_logger(),
@@ -165,22 +174,22 @@ protected:
     controller_->configure(ctrl_params);
 
     ref_pub_ = create_publisher<trajectory_msgs::msg::MultiDOFJointTrajectory>(
-      ref_topic_, rclcpp::QoS(1).reliable());
+      ref_topic_, agc_control::controlCmdQoS(), makePubOptions(ref_topic_));
     conflict_pub_ = create_publisher<std_msgs::msg::Bool>(
-      conflict_topic_, rclcpp::QoS(1).transient_local().reliable());
-    active_pub_ = create_publisher<std_msgs::msg::String>(
-      active_topic_, rclcpp::QoS(1).transient_local().reliable());
+      conflict_topic_, agc_control::stateLatchedQoS(), makePubOptions(conflict_topic_));
     // 配套诊断（参考来源 / 冻结 / 安全层介入 / offset 应用），**非**命令者 / 非 ABI。
     track_status_pub_ = create_publisher<std_msgs::msg::String>(
-      track_status_topic_, rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
-    // 控制许可 claim/ack（std_msgs/String JSON，transient_local + reliable；**非** ABI、**非**命令者）。
-    // 判据 = 显式 claim（不同 uid 且 by==own_name）；**从不**凭发布者计数决定权威。交权顺序 =
-    // takeoff 先 releaseSetpointPublishers 让出唯一发布者，再 publishActive("trajectory_tracker")。
-    permit_pub_ = create_publisher<std_msgs::msg::String>(
-      control_permit_topic_, rclcpp::QoS(1).transient_local().reliable());
-    permit_sub_ = create_subscription<std_msgs::msg::String>(
-      control_permit_topic_, rclcpp::QoS(1).transient_local().reliable(),
-      [this](std_msgs::msg::String::SharedPtr m) {onPermitClaim(*m);});
+      track_status_topic_, agc_control::eventReliableQoS(), makePubOptions(track_status_topic_));
+    permit_pub_ = create_publisher<Permit>(
+      control_permit_topic_, agc_control::stateLatchedQoS(), makePubOptions(control_permit_topic_));
+    permit_sub_ = create_subscription<Permit>(
+      control_permit_topic_, agc_control::stateLatchedQoS(),
+      [this](Permit::ConstSharedPtr m) {onPermit(*m);},
+      makeSubOptions(control_permit_topic_));
+    const auto command_topic = declare_param_idempotent<std::string>(
+      "tracking_command_topic", "/agc/air/tracking_command");
+    command_pub_ = create_publisher<Command>(
+      command_topic, agc_control::controlCmdQoS(), makePubOptions(command_topic));
 
     // 相位复位触发：episode 起始把轨迹相位归零；供起始时序调用）
     reset_phase_srv_ = create_service<std_srvs::srv::Trigger>(
@@ -191,16 +200,17 @@ protected:
 
     tracking_ref_sub_ =
       create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
-      tracking_ref_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
+      tracking_ref_topic_, agc_control::controlCmdQoS(),
       [this](trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr m) {
         tracking_ref_ = agc_air::fromMsg(*m);
         // 以**消息自身 header.stamp** 计参考年龄（不再以接收 now 覆盖 → 旧包重放不会"变新鲜"）。
         tracking_ref_stamp_ = sourceStamp(m->header.stamp);
         have_tracking_ref_ = true;
-      });
+      },
+      makeSubOptions(tracking_ref_topic_));
 
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
-      target_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
+      target_topic_, agc_control::controlCmdQoS(),
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
         // 空数组 = **本拍无新观测**（感知侧门控 / 丢包），**不是**目标消失（ADR-0009）。
         // 修正，与 `standoff_follower` 同款：旧实现 `have_target_=false` 把
@@ -212,25 +222,23 @@ protected:
           return;
         }
         const auto & tr = m->tracks.front();
-        const auto & p = tr.pose.pose.position;
-        target_pos_ = agc_air::Vector3(p.x, p.y, p.z);
+        const auto & pos = tr.pose.pose.position;
+        target_pos_ = agc_air::Vector3(pos.x, pos.y, pos.z);
         target_confidence_ = tr.confidence;                 // 目标门并检 confidence（ADR-0016）
         target_stamp_ = sourceStamp(tr.header.stamp);      // 以源时间计目标年龄（ADR-0016）
         have_target_ = true;
-      });
-
-    active_sub_ = create_subscription<std_msgs::msg::String>(
-      active_topic_, rclcpp::QoS(1).transient_local().reliable(),
-      [this](std_msgs::msg::String::SharedPtr m) {commanded_controller_ = m->data;});
+      },
+      makeSubOptions(target_topic_));
 
     rl_offset_sub_ = create_subscription<geometry_msgs::msg::Vector3Stamped>(
-      rl_offset_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
+      rl_offset_topic_, agc_control::controlCmdQoS(),
       [this](geometry_msgs::msg::Vector3Stamped::SharedPtr m) {
         rl_offset_ = agc_air::Vector3(m->vector.x, m->vector.y, m->vector.z);
         // 记录偏移**源时间**（寿命 / 生效窗口判据）。
         rl_offset_stamp_ = sourceStamp(m->header.stamp);
         have_rl_offset_ = true;
-      });
+      },
+      makeSubOptions(rl_offset_topic_));
 
     RCLCPP_INFO(get_logger(), "trajectory_tracker 就绪：轨迹 %s + 控制器 %s",
       traj_plugin_.c_str(), ctrl_plugin_.c_str());
@@ -239,26 +247,24 @@ protected:
 
   CallbackReturn on_activate_impl() override
   {
-    offboard_->activate();
     ref_pub_->on_activate();
     conflict_pub_->on_activate();
-    active_pub_->on_activate();
+    command_pub_->on_activate();
     track_status_pub_->on_activate();
     permit_pub_->on_activate();
 
     have_control_ = false;
-    conflict_since_ = now();
     last_yaw_ = 0.0;
     // 新 episode 起点重置"已获模式"与冻结状态。
     acquired_ = false;
     frozen_ = false;
     last_good_ref_ = agc_control::Reference();
-    // **重启不残留旧权威**——重置授权 / 冲突 / 竞争者与 claim；随后由当前 active_controller 指定推导。
     resetAuthorityState();
     publishConflict(false);   // 发布初值，便于观测（冲突置位时再翻转）
 
-    timer_ = create_wall_timer(
+    timer_ = create_timer(
       std::chrono::duration<double>(1.0 / rate_hz_), [this]() {tick();});
+    trackSimTimer(timer_);
     return CallbackReturn::SUCCESS;
   }
 
@@ -266,10 +272,9 @@ protected:
   {
     if (timer_) {timer_->cancel();}
     timer_.reset();
-    offboard_->deactivate();
     if (ref_pub_) {ref_pub_->on_deactivate();}
     if (conflict_pub_) {conflict_pub_->on_deactivate();}
-    if (active_pub_) {active_pub_->on_deactivate();}
+    if (command_pub_) {command_pub_->on_deactivate();}
     if (track_status_pub_) {track_status_pub_->on_deactivate();}
     if (permit_pub_) {permit_pub_->on_deactivate();}
     // 停发即重置授权 / 冲突 / 竞争者与 claim（重启不残留旧权威，见 ADR-0010）。
@@ -282,11 +287,12 @@ protected:
     timer_.reset();
     tracking_ref_sub_.reset();
     target_sub_.reset();
-    active_sub_.reset();
+    odom_sub_.reset();
+    have_odom_ = false;
     rl_offset_sub_.reset();
     ref_pub_.reset();
     conflict_pub_.reset();
-    active_pub_.reset();
+    command_pub_.reset();
     track_status_pub_.reset();
     permit_pub_.reset();
     permit_sub_.reset();
@@ -294,12 +300,49 @@ protected:
     trajectory_.reset();
     controller_.reset();
     resetAuthorityState();   // 完整清理并重置授权 / 冲突 / 竞争者与 claim（ADR-0010）
-    if (offboard_) {offboard_->cleanup();}
-    offboard_.reset();
+    authorized_epoch_ = 0;
+    tracking_enabled_ = false;
     return CallbackReturn::SUCCESS;
   }
 
+  void on_clock_jump(const agc_control::ClockJumpEvent & ev) override
+  {
+    if (!ev.backward) {return;}
+    have_odom_ = false;
+    have_tracking_ref_ = false;
+    have_target_ = false;
+    have_rl_offset_ = false;
+    have_yaw_aim_ = false;
+    tracking_ref_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    target_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    rl_offset_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    yaw_aim_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    t0_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    conflict_ = false;
+    competing_ = false;
+    competitor_uid_.clear();
+    competing_first_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    competing_last_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    frozen_ = false;
+    if (controller_) {controller_->reset();}
+  }
+
 private:
+  bool odomValid()
+  {
+    const double age = (now() - odom_stamp_).seconds();
+    return have_odom_ && age >= 0.0 && age < odom_timeout_s_;
+  }
+
+  static geometry_msgs::msg::Vector3 vectorMsg(const Vector3 & value)
+  {
+    geometry_msgs::msg::Vector3 msg;
+    msg.x = value.x();
+    msg.y = value.y();
+    msg.z = value.z();
+    return msg;
+  }
+
   /// /agc/air/odom 的 twist 为**机体系 FLU**（nav_msgs 约定）→ 还原世界 ENU 速度
   static agc_air::Vector3 worldVelFromOdom(const nav_msgs::msg::Odometry & o)
   {
@@ -359,18 +402,15 @@ private:
 
   void tick()
   {
-    if (!offboard_->odomValid()) {return;}
+    if (!odomValid()) {return;}
 
-    const auto & odom = offboard_->odom();
+    const auto & odom = odom_;
     agc_control::State state;
     state.pos = agc_air::Vector3(odom.pose.pose.position.x, odom.pose.pose.position.y,
         odom.pose.pose.position.z);   // 世界 ENU（px4_adapter 已含 EKF 原点平移）
     state.vel = worldVelFromOdom(odom);   // 机体系 FLU → 世界 ENU（ADR-0007）
 
-    // ① 显式唯一授权：仅由 active_controller 指定（交权路线：takeoff 先
-    // releaseSetpointPublishers 让出唯一发布者，**再** publishActive("trajectory_tracker")）。
-    // **不**凭发布者计数判定权威（计数含静默 publisher / DDS 发现延迟）。
-    is_authorized_ = (commanded_controller_ == own_name_);
+    is_authorized_ = tracking_enabled_;
 
     // ② 冲突裁决：显式竞争者 claim 持续 > conflict_persist_s_ → conflict_；消失 ≥ conflict_clear_s → 清。
     updateConflict();
@@ -379,7 +419,7 @@ private:
     const bool permit = is_authorized_ && !conflict_;
 
     // ④ 发布者计数：**仅作告警**（含静默 publisher / DDS 发现延迟；**不**单独决定权威）。
-    writers_warn_ = offboard_->countSetpointPublishers();
+    writers_warn_ = count_publishers("/fmu/in/trajectory_setpoint");
 
     // ⑤ 冲突 / 许可状态可观测（control_conflict）——冲突置位（若有）**先于**任何 setpoint 发布。
     publishConflict(conflict_);
@@ -409,7 +449,10 @@ private:
       RCLCPP_INFO(get_logger(), "接管控制权（唯一授权）：期望轨迹 %s", trajectory_->name().c_str());
     }
 
-    const double t = have_control_ ? (now() - t0_).seconds() : 0.0;
+    if (have_control_ && t0_.nanoseconds() == 0) {
+      t0_ = now();
+    }
+    const double t = have_control_ ? std::max(0.0, (now() - t0_).seconds()) : 0.0;
     const agc_control::Reference base_ref = trajectory_->sample(t);
 
     // ⑦ 始终发布基础参考（对外话题，——**非** setpoint（不构成命令者）。
@@ -533,13 +576,13 @@ private:
       // 到边界折返（三角波）。相对正弦的好处：角速度恒定、覆盖均匀、可预测——
       // 同一接管相位必然得到同一朝向（可复现），且**不用真值播种**。
       // 只输出**偏航**，平移由 `effective` 照常给出 → 平移参考 / 高度基准完全不变。
-      const double t = have_control_ ? (now() - t0_).seconds() : 0.0;
+      const double elapsed_s = have_control_ ? std::max(0.0, (now() - t0_).seconds()) : 0.0;
       const double amp = yaw_search_amplitude_deg_ * M_PI / 180.0;
       const double rate = std::max(yaw_search_rate_dps_, 1e-3) * M_PI / 180.0;
       const double span = 2.0 * amp;
       // 三角波：把一个完整的"扫出去 + 扫回来"周期归一化后折叠到 [0, span]。
       const double full_period = (span > 1e-6) ? (span / rate) * 2.0 : 1.0;
-      double u = std::fmod(t, full_period) * rate;      // 已扫过的角距
+      double u = std::fmod(elapsed_s, full_period) * rate;      // 已扫过的角距
       if (u > span) {u = 2.0 * span - u;}               // 折返
       const double offset = -amp + u;                   // [-amp, +amp]
       // 基准朝向取接管时的机头（`search_center_yaw_`），绕它摆动。
@@ -585,8 +628,19 @@ private:
     }
     last_yaw_ = yaw;
 
-    offboard_->publishControlMode();
-    offboard_->publishSetpoint(effective.pos, effective.vel, acc, yaw);
+    Command command;
+    command.header.stamp = freshness_time;
+    command.header.frame_id = world_frame_;
+    command.schema_version = Command::VERSION;
+    command.epoch_id = authorized_epoch_;
+    command.instance_id = self_uid_;
+    command.position.x = effective.pos.x();
+    command.position.y = effective.pos.y();
+    command.position.z = effective.pos.z();
+    command.velocity = vectorMsg(effective.vel);
+    command.acceleration = vectorMsg(acc);
+    command.yaw = yaw;
+    command_pub_->publish(command);
 
     // /：配套诊断（std_msgs/String，非 ABI、非命令者）——许可 / 冲突 / 参考来源 /
     // 安全层介入 / offset / 实际写入者与频率（claim 另发 control_permit）。
@@ -623,66 +677,65 @@ private:
     }
   }
 
-  /// ：许可 claim/ack 受理——**只有显式 claim**（`by==own_name` 且 `uid!=self_uid`）才算竞争者；
-  /// 对**合法静默 publisher**（从不 claim）不误报。重复节点检出：同名重复实例（不同 uid）互相检出。
-  void onPermitClaim(const std_msgs::msg::String & m)
+  void onPermit(const Permit & msg)
   {
-    const std::string & d = m.data;
-    if (claimField(d, "ev") != "claim") {return;}
-    if (claimField(d, "by") != own_name_) {return;}
-    const std::string uid = claimField(d, "uid");
-    if (uid.empty() || uid == self_uid_) {return;}
+    if (msg.schema_version != Permit::VERSION || msg.controller != own_name_ ||
+      msg.header.frame_id != world_frame_) {return;}
+    if (msg.mode == Permit::TRACK || msg.mode == Permit::HOLD) {
+      if (msg.epoch_id < authorized_epoch_) {return;}
+      if (msg.epoch_id != authorized_epoch_) {
+        resetAuthorityState();
+        if (tracking_enabled_) {
+          have_tracking_ref_ = false;
+          have_target_ = false;
+          have_rl_offset_ = false;
+          have_yaw_aim_ = false;
+        }
+      }
+      authorized_epoch_ = msg.epoch_id;
+      tracking_enabled_ = msg.mode == Permit::TRACK;
+      output_rate_hz_ = msg.setpoint_rate_hz;
+      return;
+    }
+    if (msg.mode != Permit::CLAIM || msg.epoch_id != authorized_epoch_ ||
+      msg.instance_id.empty() || msg.instance_id == self_uid_)
+    {
+      return;
+    }
     const auto t = now();
+    const double age = (t - sourceStamp(msg.header.stamp)).seconds();
+    if (age < 0.0 || age > conflict_clear_s_) {return;}
     if (!competing_) {competing_first_ = t;}
     competing_ = true;
     competing_last_ = t;
-    competitor_uid_ = uid;
+    competitor_uid_ = msg.instance_id;
   }
 
-  /// ：发布控制许可 claim（std_msgs/String JSON；transient_local + reliable，**非** ABI、**非**命令者）。
-  /// 状态变化或每 ~1s heartbeat 发一次（避免 50 Hz 刷屏）。
   void publishClaim(bool permit)
   {
-    if (!permit_pub_ || !permit_pub_->is_activated()) {return;}
+    if (!permit_pub_ || !permit_pub_->is_activated() || !tracking_enabled_) {return;}
     const auto t = now();
-    char buf[384];
-    std::snprintf(buf, sizeof(buf),
-      "{\"ev\":\"claim\",\"by\":\"%s\",\"uid\":\"%s\",\"epoch\":%u,\"permit\":%s,"
-      "\"conflict\":%s,\"writers\":%zu,\"sp_hz\":%.1f,\"competitor_uid\":\"%s\"}",
-      own_name_.c_str(), self_uid_.c_str(), claim_epoch_,
-      permit ? "true" : "false", conflict_ ? "true" : "false", writers_warn_,
-      offboard_ ? offboard_->setpointRateHz() : 0.0,
-      competitor_uid_.empty() ? "-" : competitor_uid_.c_str());
-    std_msgs::msg::String msg;
-    msg.data = buf;
-    const bool changed = (!last_claim_valid_ || msg.data != last_claim_);
-    if (changed || (t - last_claim_time_).seconds() >= 1.0) {
-      permit_pub_->publish(msg);
-      last_claim_ = msg.data;
-      last_claim_valid_ = true;
-      last_claim_time_ = t;
-      if (changed) {++claim_epoch_;}
-    }
-  }
-
-  /// ：claim JSON 字段解析（`"key": "value"` 或 `"key": value`；无空格 / 有空格均容错）。
-  static std::string claimField(const std::string & s, const std::string & key)
-  {
-    const auto kp = s.find("\"" + key + "\"");
-    if (kp == std::string::npos) {return std::string();}
-    const auto colon = s.find(':', kp + key.size() + 2);
-    if (colon == std::string::npos) {return std::string();}
-    auto vp = colon + 1;
-    while (vp < s.size() && s[vp] == ' ') {++vp;}
-    if (vp >= s.size()) {return std::string();}
-    if (s[vp] == '"') {
-      const auto e = s.find('"', vp + 1);
-      if (e == std::string::npos) {return std::string();}
-      return s.substr(vp + 1, e - vp - 1);
-    }
-    auto e = s.find_first_of(",}", vp);
-    if (e == std::string::npos) {e = s.size();}
-    return s.substr(vp, e - vp);
+    const bool changed = !last_claim_valid_ || permit != last_claim_permitted_ ||
+      conflict_ != last_claim_conflict_;
+    const double age = (t - last_claim_time_).seconds();
+    if (!changed && age >= 0.0 && age < 1.0) {return;}
+    Permit msg;
+    msg.header.stamp = t;
+    msg.header.frame_id = world_frame_;
+    msg.schema_version = Permit::VERSION;
+    msg.epoch_id = authorized_epoch_;
+    msg.mode = Permit::CLAIM;
+    msg.controller = own_name_;
+    msg.instance_id = self_uid_;
+    msg.allowed = permit;
+    msg.conflict = conflict_;
+    msg.writers = writers_warn_;
+    msg.setpoint_rate_hz = output_rate_hz_;
+    permit_pub_->publish(msg);
+    last_claim_valid_ = true;
+    last_claim_permitted_ = permit;
+    last_claim_conflict_ = conflict_;
+    last_claim_time_ = t;
   }
 
   /// ：重置授权 / 冲突 / 竞争者与 claim 状态（on_activate / deactivate / cleanup / shutdown / error）。
@@ -694,9 +747,6 @@ private:
     competitor_uid_.clear();
     frozen_ = false;   // 复用 hold 内部状态（ADR-0016）
     have_control_ = false;
-    conflict_since_ = now();
-    claim_epoch_ = 0;
-    last_claim_.clear();
     last_claim_valid_ = false;
     last_conflict_pub_valid_ = false;
   }
@@ -755,7 +805,7 @@ private:
       shield_active ? "true" : "false", shield_infeasible ? "true" : "false",
       shield_reason.c_str(), shield_action.c_str(),
       permit ? "true" : "false", conflict_ ? "true" : "false", writers_warn_,
-      offboard_ ? offboard_->setpointRateHz() : 0.0, self_uid_.c_str(),
+      output_rate_hz_, self_uid_.c_str(),
       competitor_uid_.empty() ? "-" : competitor_uid_.c_str(),
       z_offset_, "world_enu",
       static_cast<unsigned long long>(diag_empty_),
@@ -777,8 +827,8 @@ private:
       return;
     }
     agc_control::State state;
-    if (offboard_ && offboard_->odomValid()) {
-      const auto & odom = offboard_->odom();
+    if (odomValid()) {
+      const auto & odom = odom_;
       state.pos = agc_air::Vector3(
         odom.pose.pose.position.x, odom.pose.pose.position.y, odom.pose.pose.position.z);
       state.vel = worldVelFromOdom(odom);   // 机体系 FLU → 世界 ENU（ADR-0007）
@@ -801,7 +851,7 @@ private:
   }
 
   std::string world_frame_, traj_plugin_, ctrl_plugin_, traj_ns_, ctrl_ns_;
-  std::string ref_topic_, tracking_ref_topic_, target_topic_, active_topic_, conflict_topic_;
+  std::string ref_topic_, tracking_ref_topic_, target_topic_, conflict_topic_;
   std::string rl_offset_topic_, own_name_, reset_phase_service_, track_status_topic_;
   std::string control_permit_topic_;   // 控制许可 claim/ack 话题（配套诊断，非 ABI；ADR-0010）
   std::string self_uid_;               // 进程实例唯一标识（区分同名重复节点；ADR-0010）
@@ -829,20 +879,23 @@ private:
   agc_control::Controller::Ptr controller_;
   SafetyShield shield_;
 
-  std::unique_ptr<OffboardInterface> offboard_;
+  nav_msgs::msg::Odometry odom_;
+  rclcpp::Time odom_stamp_{0, 0, RCL_ROS_TIME};
+  double odom_timeout_s_{0.5};
+  bool have_odom_{false};
   rclcpp_lifecycle::LifecyclePublisher<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr
     ref_pub_;
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Bool>::SharedPtr conflict_pub_;
-  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::String>::SharedPtr active_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<Command>::SharedPtr command_pub_;
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::String>::SharedPtr track_status_pub_;
-  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::String>::SharedPtr permit_pub_;   // ADR-0010
+  rclcpp_lifecycle::LifecyclePublisher<Permit>::SharedPtr permit_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_phase_srv_;
 
   rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr tracking_ref_sub_;
   rclcpp::Subscription<agc_msgs::msg::TargetTrackArray>::SharedPtr target_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr active_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr rl_offset_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr permit_sub_;   // ADR-0010
+  rclcpp::Subscription<Permit>::SharedPtr permit_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 
   agc_control::Reference tracking_ref_;
@@ -865,7 +918,9 @@ private:
   agc_air::Vector3 rl_offset_{agc_air::Vector3::Zero()};
   rclcpp::Time rl_offset_stamp_{0, 0, RCL_ROS_TIME};   // RL offset 源时间（ADR-0016）
   bool have_rl_offset_{false};
-  std::string commanded_controller_;
+  uint64_t authorized_epoch_{0};
+  bool tracking_enabled_{false};
+  double output_rate_hz_{0.0};
 
   // 已获模式 / 冻结 / 最后有效跟踪参考（供 hold 用）
   bool acquired_{false};
@@ -878,32 +933,20 @@ private:
   double last_yaw_{0.0};
   // 控制许可状态
   bool conflict_{false};
-  rclcpp::Time conflict_since_{0, 0, RCL_ROS_TIME};
-  bool is_authorized_{false};                 // 本机是否为被指定的授权命令者（active_controller==own_name）
+  bool is_authorized_{false};
   bool competing_{false};                     // 观察到显式竞争者 claim（不同 uid 且 by==own_name）
   std::string competitor_uid_;                // 竞争者 uid（无则空）
   rclcpp::Time competing_first_{0, 0, RCL_ROS_TIME};   // 首次观察竞争者的时刻
   rclcpp::Time competing_last_{0, 0, RCL_ROS_TIME};    // 最近一次竞争者 claim 刷新的时刻
   std::size_t writers_warn_{0};               // setpoint 发布者计数（**仅告警**）
-  std::string last_claim_;                    // 最近 claim JSON（状态变化节流）
   bool last_claim_valid_{false};
+  bool last_claim_permitted_{false};
+  bool last_claim_conflict_{false};
   rclcpp::Time last_claim_time_{0, 0, RCL_ROS_TIME};
-  unsigned claim_epoch_{0};                   // claim 状态变化序号
   bool last_conflict_pub_{false};             // 最近发布的 control_conflict 值
   bool last_conflict_pub_valid_{false};
 };
 
-int main(int argc, char ** argv)
-{
-  rclcpp::init(argc, argv);
-  rclcpp::executors::SingleThreadedExecutor exe;
-  auto node = std::make_shared<TrajectoryTracker>();
-  exe.add_node(node->get_node_base_interface());
-  try {
-    exe.spin();
-  } catch (const rclcpp::exceptions::RCLError & error) {
-    if (rclcpp::ok() || error.ret != RCL_RET_NOT_INIT) {throw;}
-  }
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace agc_air
+
+RCLCPP_COMPONENTS_REGISTER_NODE(agc_air::TrajectoryTracker)

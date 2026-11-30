@@ -1,0 +1,6 @@
+# Third-party uninstrumented system libraries that use internal thread pools
+# (Intel TBB / OpenCV parallel_for) whose synchronization edges are invisible to TSan.
+# NEVER add any AGC project library or symbol here.
+called_from_lib:libtbb.so
+called_from_lib:libopencv_core.so
+called_from_lib:libopencv_imgproc.so

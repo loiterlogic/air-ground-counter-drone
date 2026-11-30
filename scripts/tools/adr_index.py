@@ -3,12 +3,12 @@
 
 为什么自动生成
 --------------
-ADR 是"只追加、不重写"的决策记录，手写索引必然漂移。索引只从**文件本身**读：
+ADR 按主题维护当前态，手写索引必然漂移。索引只从**文件本身**读：
 
  * 编号：文件名前缀 `NNNN-`
  * 标题：文件内第一个 `# ` 一级标题
  * Status：`## Status` 节的第一段非空正文（保留完整原文，含括号里的日期/来源/限定）
- * 结论：`## 决策` / `## 背景与决策` / `## Decision` 节的首段（截断到一行），缺失则留空
+ * 结论：优先取一级标题下方的 `> **结论**：…` 导语；缺失时回退到 `## 决策` / `## 背景与决策` / `## Decision` 节的首段（截断到一行）
 
 **不猜状态**：状态就是 `## Status` 里写的原文；脚本不从标题或正文推断
 `accepted`，也不把"暂停"当成"废止"（暂停事实由对应 ADR 承载，不改变 Status）。
@@ -25,7 +25,7 @@ ADR 是"只追加、不重写"的决策记录，手写索引必然漂移。索�
   1  校验不一致（`--check`）
  2 用法或环境错误
 
-归属：`scripts/`（长期工具，可重跑、结果确定），见 `docs/conventions/目录与命名规范.md#10-产物分类与生命周期`。
+归属：`scripts/tools/`（长期工具，可重跑、结果确定），见 ADR-0052。
 """
 
 from __future__ import annotations
@@ -42,8 +42,35 @@ H2_RE = re.compile(r"^## +(.+?)\s*$")
 
 STATUS_HEADINGS = ("status",)
 DECISION_HEADINGS = ("决策", "背景与决策", "decision", "决策（已采纳 (b)）")
+CONCLUSION_CALLOUT_RE = re.compile(r"^>\s*\*\*结论\*\*[：:]\s*(.*)$")
 
-MAX_CONCLUSION = 150
+MAX_CONCLUSION = 72
+
+
+def extract_callout_conclusion(text: str) -> str:
+    """从首个二级标题之前的导语中提取 `> **结论**：…`（支持连续引用行）。"""
+    lines = text.splitlines()
+    chunks: list[str] = []
+    collecting = False
+    for raw in lines:
+        if H2_RE.match(raw):
+            break
+        stripped = raw.strip()
+        if not collecting:
+            m = CONCLUSION_CALLOUT_RE.match(stripped)
+            if m:
+                collecting = True
+                if m.group(1).strip():
+                    chunks.append(m.group(1).strip())
+        else:
+            if stripped.startswith(">"):
+                body = stripped[1:].strip()
+                if not body or body.startswith("**"):
+                    break
+                chunks.append(body)
+            else:
+                break
+    return " ".join(chunks)
 
 
 def read_sections(text: str) -> tuple[str, dict[str, str], list[str]]:
@@ -131,6 +158,7 @@ def clean_conclusion(text: str) -> str:
     if text.startswith("|"):
         cells = [c.strip() for c in text.strip("|").split("|")]
         text = " · ".join(c for c in cells if c and not set(c) <= {"-", ":"})
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = text.replace("|", "\\|")
     if len(text) > MAX_CONCLUSION:
         text = text[: MAX_CONCLUSION - 1].rstrip() + "…"
@@ -146,7 +174,8 @@ def collect(adr_dir: Path) -> list[dict[str, str]]:
         if not match:
             continue
         number, slug = match.group(1), match.group(2)
-        title, sections, order = read_sections(path.read_text(encoding="utf-8", errors="replace"))
+        raw_text = path.read_text(encoding="utf-8", errors="replace")
+        title, sections, order = read_sections(raw_text)
 
         status = ""
         for heading in order:
@@ -154,12 +183,13 @@ def collect(adr_dir: Path) -> list[dict[str, str]]:
                 status = clean_status(first_paragraph(sections[heading]))
                 break
 
-        conclusion = ""
-        for heading in order:
-            if heading.lower() in DECISION_HEADINGS:
-                conclusion = clean_conclusion(first_paragraph(sections[heading]))
-                if conclusion:
-                    break
+        conclusion = clean_conclusion(extract_callout_conclusion(raw_text))
+        if not conclusion:
+            for heading in order:
+                if heading.lower() in DECISION_HEADINGS:
+                    conclusion = clean_conclusion(first_paragraph(sections[heading]))
+                    if conclusion:
+                        break
         if not conclusion:
             # 没有决策节：取第一段（单段式 ADR 的正文）
             for heading in order:
@@ -184,12 +214,7 @@ def collect(adr_dir: Path) -> list[dict[str, str]]:
 
 
 def _ceiling(entries: list[dict[str, str]]) -> str:
-    """本表里**最大**的 ADR 编号（4 位补零）—— 供索引头部"现行有效编号 0001–NNNN"用。
-
- 为什么算而不是写死：写死会让"加了 ADR 却忘了改这句"静默漂移，而
- `scripts/checks/check_doc_counts.py` 判据 d 正是拿这句里的数字与实况对账（ADR-0037 时踩过）。
- 取**最大**而非"条数"：编号不连续时（历史上有退役/合并留下的空号），条数会算错。
-    """
+    """本表里**最大**的 ADR 编号（4 位补零）—— 取**最大**而非"条数"（历史并入/删除会留空号）。"""
     nums = []
     for e in entries:
         m = re.match(r"(\d{4})", str(e.get("number") or e.get("file") or ""))
@@ -209,9 +234,9 @@ def render(entries: list[dict[str, str]]) -> str:
         "> **本文件由 `scripts/tools/adr_index.py` 生成，请勿手改**；改了会被 `--check` 抓到。",
         "> 规则：编号与标题取自文件名与一级标题，`Status` 与「结论」取自各篇正文，**不推断、不改写**。",
         "> 用法：查决策先扫本表 → 只打开命中的 1–2 篇；**不要**靠 `grep` 全目录。",
-        "> 全量决策仍以各 ADR 正文为准；本表只是索引。状态说明见 [目录与命名规范](../conventions/目录与命名规范.md#10-产物分类与生命周期)。",
+        "> 全量决策仍以各 ADR 正文为准；本表只是索引。状态与写法见 [ADR-0050](0050-adr-self-contained-and-proposal-rights.md#top)。",
         "> 本索引列出全部现行文件；被并入的编号留空、不重用，历史与合并关系由 git 回答。",
-        "> **新裁定优先并进现有 ADR 的一节，不单开一页**（并入即删页；门槛见 [ADR-0050](0050-adr-self-contained-and-proposal-rights.md#top) (c)(g)）。ADR 随主题增长，不随裁定次数增长。",
+        "> **新裁定优先并进现有 ADR 并压缩重写，不单开一页**（并入即删页；写法与并入见 [ADR-0050](0050-adr-self-contained-and-proposal-rights.md#top)）。ADR 随主题增长，不随裁定次数增长。",
         "",
         "## 怎么用",
         "",
@@ -239,7 +264,7 @@ def render(entries: list[dict[str, str]]) -> str:
     lines.append("")
     lines.append("- 文档分层、当前态与引用纪律："
                  "[ADR-0002](./0002-docs-source-of-truth-and-reference-discipline.md#top)")
-    lines.append("- ADR 写法、取代压缩与提案权："
+    lines.append("- ADR 写法、精简自足与提案权："
                  "[ADR-0050](./0050-adr-self-contained-and-proposal-rights.md#top)")
     lines.append("- 新增 ADR 的模板：[`.agents/skills/domain-modeling/ADR-FORMAT.md`](../../.agents/skills/domain-modeling/ADR-FORMAT.md)")
     lines.append("")

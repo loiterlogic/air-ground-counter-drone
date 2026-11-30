@@ -8,7 +8,7 @@
 # * 本文件**已新增** `hybrid_astar_se2_planner` 段（节点本地 config）；
 # * **未新增契约全局入口**：`#params` 清单无新条目，这些键由既有 launch 透传。
 # * “没改契约文件”不等于“没有新增入口”——两者须分开表述。
-# `/agc/ground/path`（`nav_msgs/Path`，`frame_id=world`）是局部策略的**输入数据**，不是命令；
+# `/agc/ground/path`（`nav_msgs/Path`，`frame_id=agc_world`）是局部策略的**输入数据**，不是命令；
 # 它**不进** `command_source` 互斥域，也不改变唯一执行口。质量门（从未收到/空/单点/帧不一致/过期）
 # 与失效零速由消费侧执行（ADR-0013）。
 #
@@ -68,13 +68,11 @@ ground_safety_filter:
     cmd_in_topic: "/agc/ground/cmd_vel_raw"
     cmd_out_topic: "/agc/ground/cmd_vel"
     map_topic: "/agc/map"
-    map_valid_topic: "/agc/map/valid"
-    odom_topic: "/agc/ground/odom"
-    odom_valid_topic: "/agc/ground/odom_valid"
+    odom_state_topic: "/agc/ground/odom_state"
     state_topic: "/agc/task/state"
     status_topic: "/agc/ground/safety_status"
     expected_cmd_frame: "car/base_link"
-    expected_map_frame: "world"
+    expected_map_frame: "agc_world"
     rate_hz: 20.0
     # 单拍预算（ms）：超限记 BUDGET_EXCEEDED 并零速（显式状态，不静默变慢）。
     budget_ms: 20.0
@@ -94,6 +92,7 @@ ground_safety_filter:
     # ——输入超时（按各自发布周期，见文件头）——
     t_cmd_timeout: 0.5
     t_body_timeout: 0.5
+    realtime_input_watchdog_s: 0.35  # steady-clock progress; zero-only, not used in lockstep
     t_map_timeout: 2.0
     t_permit_timeout: 3.0
     # ——速度上限（与 src/agc_sim/config/car.yaml 共享同一事实）——
@@ -167,9 +166,7 @@ hybrid_astar_se2_planner:
   ros__parameters:
     planner_algorithm: "hybrid_astar_se2"
     map_topic: "/agc/map"
-    map_valid_topic: "/agc/map/valid"
-    odom_topic: "/agc/ground/odom"
-    odom_valid_topic: "/agc/ground/odom_valid"
+    odom_state_topic: "/agc/ground/odom_state"
     goal_topic: "/agc/ground/goal"
     goal_info_topic: "/agc/ground/goal_info"
     state_topic: "/agc/task/state"
@@ -178,7 +175,7 @@ hybrid_astar_se2_planner:
     # 非命令型请求（ADR-0054）：命令源判定卡死后请求一次「从当前位姿重算」。
     # 只触发一次重规划，不携带速度/方向语义；规划器不发布任何响应话题。
     replan_request_topic: "/agc/ground/replan_request"
-    world_frame: "world"
+    world_frame: "agc_world"
     rate_hz: 5.0
     # 输入时效：地图 2 Hz -> 2.0 s（≈4 拍）；odom 30 Hz -> 0.5 s；goal 1 Hz -> 2.0 s。
     map_timeout_s: 2.0
@@ -191,14 +188,15 @@ hybrid_astar_se2_planner:
     replan_period_s: 4.0
     replan_displacement_m: 1.0
     max_path_age_s: 9.0
-    # 端到端**硬预算**（单调墙钟）：快照 / 地图预处理 / 搜索 / 优化 / 锚点回退 / 提交复核
-    # 共用一个 deadline。内部两段预算只是分配；整次超时即**不发布**、不刷新旧路径戳。
-    # 首轮配额 3.0 + 0.35 + 0.25，余下为调度与交接余量。
+    # 实时模式保留端到端墙钟预算，超时不发布；锁步 launch 改用确定性的扩展/迭代上限。
+    # expansions 是启动参数，只支持内建规划器，且需要 use_sim_time=true。
+    budget_mode: wall_time
+    # plan_budget_s 在两种模式下均用于锚点提前量；只在 wall_time 模式下约束计算耗时。
     plan_budget_s: 3.6
     plan_budget_search_s: 3.0
     plan_budget_optimization_s: 0.35
     plan_budget_commit_s: 0.25
-    # 起步证据等待的**独立**上限（ADR-0057 (a) / ADR-0063 决策 6）：等配套自车遮挡
+    # 仿真钟上的独立证据等待上限（ADR-0057 (a) / ADR-0063 决策 6）：等配套自车遮挡
     # 证据不占整段规划预算；等到上限仍不可用 → 失败码 `start_evidence_missing`，
     # 不记成 `search_timeout`（那是「算了没算完」，这是「没东西可算」）。
     start_evidence_wait_s: 0.6
@@ -208,6 +206,10 @@ hybrid_astar_se2_planner:
     # 让「搜索时通过的路径」在提交复核被判 footprint collision（实测 sparse_map 首跑）。
     map_growth_free_delta_cells: 200
     map_growth_search_budget_s: 1.0
+    # 0 = floor(max_expanded_nodes × min(1, growth wall allocation / normal wall allocation))
+    # with a minimum of 1. The current defaults give 20,000; this is not a measured throughput.
+    # Positive values explicitly set the growth limit, capped at max_expanded_nodes.
+    map_growth_max_expanded_nodes: 0
     # 双判据的第二个：已知自由格数变化超过它才触发重规划。
     # 实测探索步进的自由格增量是 +1433..+2403，而 publish_deadband=5 的噪声只动几十格。
     signature_free_delta_cells: 200
@@ -397,3 +399,10 @@ ground_drive_relay:
 # 注：命令源自 `agc_rl` 的 ground_policy_rl 提供，其参数在 `agc_rl/config/rl.yaml`；
 # 离线对照基线自 `ground_baseline` 提供，其参数在 `config/baseline.yaml`。
 # 二者**互斥**由 ground_bringup 的 `command_source` 单一选择（同一时刻仅一路下发）。
+
+ground_costmap:
+  ros__parameters:
+    risk_enabled: true
+    risk_cost_scaling: 3.0
+    inflation_robot_radius_m: 0.6
+    inflation_radius_m: 1.0

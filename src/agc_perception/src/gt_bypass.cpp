@@ -12,15 +12,22 @@
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+
+#include "agc_control/qos_profiles.hpp"
+
+namespace agc_perception
+{
 
 class GtBypass : public rclcpp::Node
 {
 public:
-  GtBypass()
-  : Node("gt_bypass")
+  explicit GtBypass(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("gt_bypass", options),
+    qos_monitor_(get_logger())
   {
-    world_frame_ = declare_parameter<std::string>("world_frame", "world");
+    world_frame_ = declare_parameter<std::string>("world_frame", "agc_world");
     world_name_ = declare_parameter<std::string>("world_name", "agc_world");
     gz_topic_ = declare_parameter<std::string>(
       "gz_topic", "/world/" + world_name_ + "/dynamic_pose/info");
@@ -30,8 +37,9 @@ public:
     rate_hz_ = declare_parameter<double>("rate_hz", 30.0);
 
     for (const auto & e : entities_) {
+      const auto topic = out_prefix_ + e;
       pubs_[e] = create_publisher<geometry_msgs::msg::PoseStamped>(
-        out_prefix_ + e, rclcpp::QoS(10));
+        topic, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(topic));
     }
 
     subscribed_ = gz_node_.Subscribe(
@@ -86,7 +94,9 @@ private:
     std::lock_guard<std::mutex> lock(mtx_);
     for (auto & kv : latest_) {
       auto pub_it = pubs_.find(kv.first);
-      if (pub_it != pubs_.end()) {pub_it->second->publish(kv.second);}
+      if (pub_it != pubs_.end()) {
+        pub_it->second->publish(std::make_unique<geometry_msgs::msg::PoseStamped>(kv.second));
+      }
     }
   }
 
@@ -101,12 +111,9 @@ private:
   std::unordered_map<std::string, geometry_msgs::msg::PoseStamped> latest_;
   std::mutex mtx_;
   rclcpp::TimerBase::SharedPtr timer_;
+  agc_control::QosEventMonitor qos_monitor_;
 };
 
-int main(int argc, char ** argv)
-{
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<GtBypass>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace agc_perception
+
+RCLCPP_COMPONENTS_REGISTER_NODE(agc_perception::GtBypass)

@@ -1,0 +1,17 @@
+build:
+  fast-ninja:
+    cmake-args:
+      - -GNinja
+      - -DCMAKE_C_COMPILER_LAUNCHER=ccache
+      - -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  linker-mold:
+    cmake-args:
+      - -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold
+      - -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold
+      - -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=mold
+  linker-lld:
+    cmake-args:
+      - -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
+      - -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
+      - -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld

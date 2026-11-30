@@ -1,0 +1,14 @@
+**
+!docker/
+!docker/toolchain.Dockerfile
+!docker/build-toolchain.py
+!docker/dpkg-inventory.sh
+!docs/
+!docs/toolchain/
+!docs/toolchain/fmt_compat.hpp
+!docs/toolchain/px4-gps-seed-v1.patch
+!scripts/
+!scripts/tools/
+!scripts/tools/toolchain_pin_check.py
+!toolchain/
+!toolchain/README.md

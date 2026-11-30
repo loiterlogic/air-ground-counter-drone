@@ -95,6 +95,9 @@ const FIELD_UNITS = {
 
 let options;
 let state = {stage: 'idle'};
+let dashboard = null;
+let activeDashView = 'preflight';
+let dashPollCounter = 0;
 let busy = false;
 let syncedConfig = false;
 let revision = 0;
@@ -183,7 +186,7 @@ function previewConfig() {
   showText($('entities-note'), entities === 'target' ? '观察目标运动，使用「停止本次运行」结束。'
     : entities === 'air' ? '观察空中感知，使用「停止本次运行」结束。' : '');
   setText($('rviz-note'), entities === 'target' ? '仅目标模式请开启 Gazebo GUI 观察运动。'
-    : 'Gazebo GUI 开关独立于 RViz。');
+    : '开启 Gazebo GUI 时默认启动 RViz；无头模式默认关闭 RViz。');
   $('mode-note').hidden = windowMode.value !== 'headless';
 }
 
@@ -473,6 +476,226 @@ function render() {
     renderModule(module, (entities === 'target' || (entities === 'air' && name !== 'map'))
       ? null : data);
   }
+  renderDashboard();
+}
+
+const DDS_CATEGORY_LABELS = {
+  camera: '相机', footprint: '足迹', lidar: '激光', grid: '栅格', control: '控制', other: '其他',
+};
+
+function selectDashView(view) {
+  activeDashView = view;
+  for (const btn of document.querySelectorAll('[data-dash-view]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.dashView === view ? 'true' : 'false');
+  }
+  for (const panel of document.querySelectorAll('[data-dash-panel]')) {
+    panel.hidden = panel.dataset.dashPanel !== view;
+  }
+}
+
+function setKpiTone(id, isDanger) {
+  const el = $(id);
+  if (!el) return;
+  if (isDanger) el.dataset.tone = 'danger';
+  else delete el.dataset.tone;
+}
+
+function setDashProblemDot(view, hasProblem) {
+  const btn = document.querySelector(`[data-dash-view="${view}"]`);
+  if (!btn) return;
+  if (hasProblem) btn.dataset.severity = 'problem';
+  else delete btn.dataset.severity;
+}
+
+function renderDashboard() {
+  if (!$('perf-dashboard')) return;
+  const perf = state.perf || dashboard?.perf || null;
+  const preflight = dashboard?.preflight || null;
+  const checks = preflight?.checks || [];
+  const active = Boolean(state.active);
+
+  const rtf = perf?.clock?.rtf;
+  const rtfProblem = active && isNum(rtf) && rtf < 0.5;
+  setText($('dash-rtf'), isNum(rtf) ? `${rtf.toFixed(2)}x` : '—');
+  setKpiTone('kpi-rtf', rtfProblem);
+
+  const renderCheck = checks.find(c => c.key === 'render_accel');
+  const liveRenderer = perf?.renderer?.renderer;
+  const preflightRenderer = renderCheck?.data?.primary_renderer;
+  const rendererName = liveRenderer || preflightRenderer || (state.config?.mode === 'headless' ? 'headless' : '—');
+  const rendererProblem = Boolean(perf?.renderer?.is_software)
+    || renderCheck?.status === 'FAIL';
+  setText($('dash-renderer'), rendererName.length > 26 ? `${rendererName.slice(0, 25)}…` : rendererName);
+  setKpiTone('kpi-renderer', rendererProblem);
+
+  const procTotals = perf?.processes?.totals;
+  const cpuText = procTotals && procTotals.count > 0
+    ? `${procTotals.cpu_pct.toFixed(0)}% · ${procTotals.rss_mb.toFixed(0)} MB`
+    : '空闲';
+  setText($('dash-cpu-rss'), cpuText);
+  setKpiTone('kpi-cpu', false);
+
+  const dds = perf?.dds;
+  const ddsTotal = dds?.total_mb_s;
+  setText($('dash-dds-bw'), isNum(ddsTotal) && ddsTotal > 0 ? `${ddsTotal.toFixed(2)} MB/s` : '—');
+  setKpiTone('kpi-dds', false);
+
+  const preflightFail = preflight ? !preflight.ok : false;
+  const okCount = preflight?.counts?.OK || 0;
+  const failCount = preflight?.counts?.FAIL || 0;
+  const preflightText = !preflight ? '读取中…'
+    : preflightFail ? `未通过（${failCount} 项失败）` : `通过（${okCount}/${checks.length}）`;
+  setText($('dash-preflight-summary'), preflightText);
+  setKpiTone('kpi-preflight', preflightFail);
+  setDashProblemDot('preflight', preflightFail || rendererProblem);
+  setDashProblemDot('processes', rtfProblem);
+
+  // 1) 环境与渲染自检列表
+  const checkList = $('dash-checks');
+  const checkSig = JSON.stringify(checks.map(c => [c.key, c.status, c.detail]));
+  if (checkList && checkList.dataset.signature !== checkSig) {
+    checkList.dataset.signature = checkSig;
+    checkList.replaceChildren(...checks.map(c => {
+      const li = document.createElement('li');
+      if (c.status === 'FAIL') li.dataset.tone = 'danger';
+      const st = document.createElement('span');
+      st.className = 'chk-status';
+      st.textContent = c.status;
+      const name = document.createElement('span');
+      name.className = 'chk-name';
+      name.textContent = c.name;
+      const detail = document.createElement('span');
+      detail.className = 'chk-detail';
+      detail.textContent = c.detail;
+      li.append(st, name, detail);
+      if (c.status === 'FAIL' && c.hints?.length) {
+        const hint = document.createElement('span');
+        hint.className = 'chk-hints';
+        hint.textContent = c.hints.join('；');
+        li.append(hint);
+      }
+      return li;
+    }));
+  }
+
+  // 2) 进程热点表
+  const procRows = perf?.processes?.processes || [];
+  const activeRows = procRows.filter(r => r.count > 0);
+  const procNote = $('dash-proc-note');
+  setText(procNote, activeRows.length
+    ? `采样 ${procTotals.count} 个 AGC 进程（合计 CPU ${procTotals.cpu_pct.toFixed(1)}% · RSS ${procTotals.rss_mb.toFixed(1)} MB）`
+    : '当前无仿真进程运行，启动仿真后自动显示各节点 CPU% 与 RSS 内存。');
+  const procBody = $('dash-proc-body');
+  const sortedRows = [...(activeRows.length ? activeRows : procRows)]
+    .sort((a, b) => (b.cpu_pct - a.cpu_pct) || (b.rss_mb - a.rss_mb));
+  const procSig = JSON.stringify(sortedRows.map(r => [r.key, r.count, r.cpu_pct, r.rss_mb]));
+  if (procBody && procBody.dataset.signature !== procSig) {
+    procBody.dataset.signature = procSig;
+    const scale = Math.max(100, ...sortedRows.map(r => r.cpu_pct || 0));
+    procBody.replaceChildren(...sortedRows.map(r => {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.textContent = r.label;
+      const tdCount = document.createElement('td');
+      tdCount.className = 'num';
+      tdCount.textContent = String(r.count);
+      const tdCpu = document.createElement('td');
+      tdCpu.className = 'num';
+      const wrap = document.createElement('span');
+      wrap.className = 'cpu-bar-cell';
+      const bar = document.createElement('span');
+      bar.className = 'cpu-bar';
+      const fill = document.createElement('span');
+      fill.className = 'cpu-bar-fill';
+      fill.style.width = `${Math.min(100, Math.round((r.cpu_pct / scale) * 100))}%`;
+      bar.append(fill);
+      const val = document.createElement('span');
+      val.textContent = r.count > 0 ? `${r.cpu_pct.toFixed(1)}%` : '—';
+      wrap.append(bar, val);
+      tdCpu.append(wrap);
+      const tdRss = document.createElement('td');
+      tdRss.className = 'num';
+      tdRss.textContent = r.count > 0 ? r.rss_mb.toFixed(1) : '—';
+      tr.append(tdName, tdCount, tdCpu, tdRss);
+      return tr;
+    }));
+  }
+
+  // 3) DDS 话题带宽表
+  const ddsTopics = dds?.topics || [];
+  const ddsNote = $('dash-dds-note');
+  if (dds && ddsTopics.some(t => t.msg_count > 0)) {
+    const cats = Object.entries(dds.by_category_mb_s || {})
+      .filter(([, v]) => v > 0)
+      .map(([k, v]) => `${DDS_CATEGORY_LABELS[k] || k} ${v.toFixed(2)} MB/s`)
+      .join(' · ');
+    setText(ddsNote, `滑动窗口 ${dds.window_s} s · 合计 ${dds.total_mb_s.toFixed(3)} MB/s${cats ? `（${cats}）` : ''}`);
+  } else {
+    setText(ddsNote, '仿真运行并开始发布深度图 / LiDAR / 栅格后显示实时 DDS 带宽（raw 零反序列化采样）。');
+  }
+  const ddsBody = $('dash-dds-body');
+  const sortedTopics = [...ddsTopics].sort((a, b) => (b.mb_s - a.mb_s) || (b.msg_count - a.msg_count));
+  const ddsSig = JSON.stringify(sortedTopics.map(t => [t.topic, t.mb_s, t.hz, t.avg_kb]));
+  if (ddsBody && ddsBody.dataset.signature !== ddsSig) {
+    ddsBody.dataset.signature = ddsSig;
+    ddsBody.replaceChildren(...sortedTopics.map(t => {
+      const tr = document.createElement('tr');
+      const tdTopic = document.createElement('td');
+      tdTopic.textContent = t.label;
+      tdTopic.title = t.topic;
+      const tdCat = document.createElement('td');
+      tdCat.textContent = DDS_CATEGORY_LABELS[t.category] || t.category;
+      const tdMb = document.createElement('td');
+      tdMb.className = 'num';
+      tdMb.textContent = t.msg_count > 0 ? t.mb_s.toFixed(3) : '—';
+      const tdHz = document.createElement('td');
+      tdHz.className = 'num';
+      tdHz.textContent = t.msg_count > 0 ? t.hz.toFixed(1) : '—';
+      const tdKb = document.createElement('td');
+      tdKb.className = 'num';
+      tdKb.textContent = t.msg_count > 0 ? t.avg_kb.toFixed(1) : '—';
+      tr.append(tdTopic, tdCat, tdMb, tdHz, tdKb);
+      return tr;
+    }));
+  }
+
+  // 4) 历史性能基线表
+  const baselines = dashboard?.baselines || [];
+  const flatEntries = baselines.flatMap(b => (b.entries || []).map(e => ({batch: b.id, ...e})));
+  const baseTable = $('dash-baseline-table');
+  const baseNote = $('dash-baseline-note');
+  if (baseTable && baseNote) {
+    baseTable.hidden = flatEntries.length === 0;
+    setText(baseNote, flatEntries.length
+      ? `已加载 ${baselines.length} 批性能基线（experiments/perf-baseline/）。`
+      : '暂无性能基线记录。运行 python3 scripts/tools/perf_baseline.py --scenarios dense_map,s08 --modes headless,gui 采集后自动展示。');
+    const baseBody = $('dash-baseline-body');
+    const baseSig = JSON.stringify(flatEntries);
+    if (baseBody && baseBody.dataset.signature !== baseSig) {
+      baseBody.dataset.signature = baseSig;
+      baseBody.replaceChildren(...flatEntries.map(e => {
+        const tr = document.createElement('tr');
+        if (e.status && e.status !== 'ok' && e.status !== 'dry_run') tr.dataset.tone = 'danger';
+        const cells = [
+          e.batch,
+          e.scenario || '—',
+          e.mode || '—',
+          e.ablation || '—',
+          isNum(e.rtf_mean) ? `${e.rtf_mean.toFixed(2)}x` : (e.status || '—'),
+          isNum(e.total_cpu_pct) ? `${e.total_cpu_pct.toFixed(1)}%` : '—',
+          isNum(e.total_rss_mb) ? e.total_rss_mb.toFixed(0) : '—',
+          isNum(e.dds_total_mb_s) ? e.dds_total_mb_s.toFixed(2) : '—',
+        ];
+        cells.forEach((txt, idx) => {
+          const td = document.createElement('td');
+          if (idx >= 4) td.className = 'num';
+          td.textContent = txt;
+          tr.append(td);
+        });
+        return tr;
+      }));
+    }
+  }
 }
 
 function update(data) {
@@ -507,12 +730,25 @@ async function change(path, payload) {
   }
 }
 
+async function refreshDashboard(force) {
+  try {
+    dashboard = force ? await api('/api/dashboard/refresh', {}) : await api('/api/dashboard');
+    renderDashboard();
+  } catch {
+    // 仪表盘为辅助观测，单次读取失败不覆盖主状态通知。
+  }
+}
+
 async function poll() {
   const seen = revision;
   if (!busy) {
     try {
       const data = await api('/api/status');
       if (seen === revision) update(data);
+      dashPollCounter += 1;
+      if (!dashboard || dashPollCounter % 2 === 0) {
+        await refreshDashboard(false);
+      }
       if ($('notice').dataset.connection) {
         delete $('notice').dataset.connection;
         showText($('notice'), '');
@@ -605,6 +841,20 @@ document.querySelector('.module-section').addEventListener('click', event => {
   else expandedModules.add(name);
   render();
 });
+document.querySelector('.dash-views')?.addEventListener('click', event => {
+  const button = event.target.closest('[data-dash-view]');
+  if (button) selectDashView(button.dataset.dashView);
+});
+$('dash-refresh')?.addEventListener('click', async () => {
+  const btn = $('dash-refresh');
+  btn.disabled = true;
+  try {
+    await refreshDashboard(true);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
+selectDashView(activeDashView);
 selectModule(activeModule, false);
 init();

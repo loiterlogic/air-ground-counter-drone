@@ -1,0 +1,16 @@
+services:
+  demo:
+    environment:
+      AGC_CONTAINER_RENDER_MODE: gui
+      DISPLAY: "${AGC_X11_DISPLAY:?set by the host X11 probe}"
+      XAUTHORITY: /tmp/agc.Xauthority
+      XAUTHLOCALHOSTNAME: "${AGC_X11_HOSTNAME:?set by the host X11 probe}"
+      QT_X11_NO_MITSHM: "1"
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - type: bind
+        source: "${AGC_X11_COOKIE:?set by the host X11 probe}"
+        target: /tmp/agc.Xauthority
+        read_only: true
+        bind:
+          create_host_path: false

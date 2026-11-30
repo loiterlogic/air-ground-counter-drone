@@ -62,7 +62,7 @@ accepted（2026-11-02）
 
 - **目标运动** `static|linear|maneuver` → 目标机驱动（需空中链路）；
 - **障碍** `none|static` → 按所选地图的几何派生，只用于运行覆盖登记；`dynamic` → `supported: false`；
-- **感知** 三档 → 曾由融合节点 + 传感器通道文件承载；该节点与整条轴**已删除**（档位行为本就相同），登记一并移除（台账见[路线分支治理](../conventions/路线分支治理.md#rule)、[ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）；
+- **感知** 三档 → 曾由融合节点 + 传感器通道文件承载；该节点与整条轴**已删除**（档位行为本就相同），登记一并移除（见 [ADR-0009](0009-perception-truth-derived-and-vision-path.md#top)）；
 - **结局** → 任务层（+ 链路中断监测节点）。
 
 场景以 `support_status`（`supported` / `unsupported:<axis>`）登记完整配置是否有承载者。

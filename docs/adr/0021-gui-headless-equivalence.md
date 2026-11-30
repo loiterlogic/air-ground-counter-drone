@@ -41,11 +41,7 @@ accepted（2026-11-02，P1 专用等价口径于 2026-11-27 裁定）
 
 ### (d) GUI 渲染后端：默认 `auto`，但只是部署默认
 
-`gui_render_backend=auto|d3d12|software`，默认 **`auto`**；只在 GUI（`gz sim -r`）生效，headless 忽略。注入点为 `main.launch.py` → `world_bringup.launch.py` 的 gz 启动前 `SetEnvironmentVariable`，选择逻辑单一来源 `src/agc_sim/launch/gui_render_backend.py`。
-
-- **`auto`**：WSL2（内核串含 `microsoft`/`wsl`）+ `/dev/dxg` + X11（`DISPLAY` 含 `:`）→ 注入 `MESA_LOADER_DRIVER_OVERRIDE=d3d12` + `GALLIUM_DRIVER=d3d12`；原生 Linux 保持系统默认 GL；无 `/dev/dxg` 或非 X11 不强行 D3D12。
-- **`d3d12`**：显式强制 Mesa D3D12 + X11（不支持时 GUI 可能起不来）。
-- **`software`**：显式强制 llvmpipe（`LIBGL_ALWAYS_SOFTWARE=1` + `MESA_LOADER_DRIVER_OVERRIDE=swrast` + `GALLIUM_DRIVER=llvmpipe`）。
+`gui_render_backend=auto|software`，默认 **`auto`**。原生 Linux GUI 的 `auto` 使用系统默认 GL；`software` 显式选择 llvmpipe，仅供调试。无头仿真使用 EGL；容器默认探测 NVIDIA runtime 或 Mesa DRI，GUI 则透传仅当前 DISPLAY 的 X11 授权。不静默回退软件渲染。部署与参数用法见 [Worker 容器](../../docker/README.md)。
 
 **实际 renderer 必须逐 run 记录**：`episode_runner` 在 GUI 启动前记 OGRE 日志游标，启动后 / 结束后只解析**本 run 窗口内**新增的 `Device Name` / `GL_RENDERER`，写入 `arms.json` 与 `attempts.json`；读取失败 / 轮转 / 多值 → `null` + 状态，**不以批次 `render_backend` 回填**。
 
@@ -67,12 +63,12 @@ accepted（2026-11-02，P1 专用等价口径于 2026-11-27 裁定）
 <a id="measurement-amendment"></a>
 ### (f) co-primary 集合的现行口径
 
-co-primary = **固定预算任务机会占比、任务成功率、超时率**；active 可见率降为 secondary（见 (i)）。新规格须先实现新记录器，再预声明新设计、界限、n 与成本；headless 规模统计**不授权**。
+co-primary = **固定预算任务机会占比、任务成功率、超时率**；active 可见率降为 secondary（见 (i)）。记录器不替代重新预声明的设计、界限、n 与成本；全平台 headless 规模统计仍**不授权**。
 
 <a id="metric"></a>
-### (g) 固定预算任务机会的度量口径（**记录器待建**）
+### (g) 固定预算任务机会的度量口径
 
-> 现行实现中**没有**该记录器。下列口径是该指标**建成后**的规格，正式等价设计须先实现记录器再预声明，不得以规格代替实现。
+`run_logger` 将此度量记录到 `summary.json` 的 `mission_opportunity_v1`；连续性或任务身份不可核验时，不填点估计。该字段不改变既有可见率指标。
 
 - `t0` = 首个 `GROUND_APPROACH` 状态转换的仿真时刻；缺少可验证转换则不可计算。
 - 固定评估预算 **T=60 仿真秒**，区间 `[t0, t0+T)`；这是**任务机会预算**，**并非**声称所有任务能存活 60 s。
@@ -85,16 +81,16 @@ co-primary = **固定预算任务机会占比、任务成功率、超时率**；
 
 积分必须按**仿真时间**加权，不能把逐拍到数 / `window_s` 当秒数（那是受 timer 频率影响的「采样拍/秒」）。
 
-实现须记录 `t0`、τ、T、逐区间起止仿真时间、各源时间戳与谓词已知性；区间跨新鲜度到期时刻、终态或 T 时必须截断，**不得跨长间隙无限前向保持**。源过期而监听链仍正常是可观测的「不可用」，按既有谓词计 0；logger 掉线、时钟回退、源流 / 终态证据无法核验则属**测量缺失**。
+记录器保存 `t0`、τ、T、逐区间起止仿真时间、各源时间戳与谓词已知性；源连续性要求同一发布端连续的序列号与有界仿真时间间隔。区间跨新鲜度到期时刻、终态或 T 时必须截断，**不得跨长间隙无限前向保持**。源过期而监听链仍正常是可观测的「不可用」，按既有谓词计 0；logger 掉线、时钟回退、源流 / 终态证据无法核验则属**测量缺失**。
 
-记录 `known_preterminal_s`、`missing_preterminal_s`、`post_terminal_budget_s`，三者须覆盖固定 T，时序或覆盖不一致则拒绝计算。存在未知区间时点估计为 `null` 并给出识别界，**不能删除缺测回合再宣称等价**；**禁止事后决定**。新增指标须用带版本的独立字段，保留 `visibility_metrics` / `episode_window_metrics` 原语义。
+记录 `known_preterminal_s`、`missing_preterminal_s`、`post_terminal_budget_s`，三者须覆盖固定 T，时序或覆盖不一致则拒绝计算。存在未知区间时点估计为 `null` 并给出识别界，**不能删除缺测回合再宣称等价**；**禁止事后决定**。指标使用带版本的独立字段，保留 `visibility_metrics` / `episode_window_metrics` 原语义。批次报告逐回合等权：不可计算的尝试仅以未知的 `[0, 1]` 进入批次识别界，不产生点估计，也不改写逐回合缺测或 infra 分类。
 
 
 ### (i) 等价门的指标集合
 
 | 地位 | 指标 | 分母 / 角色 |
 |---|---|---|
-| co-primary | `mission_opportunity_fraction`（**未实现**） | 固定 60 仿真秒；定义见 (g)。记录器未建，正式等价前须先实现 |
+| co-primary | `mission_opportunity_fraction` | 固定 60 仿真秒；仅以可核验的仿真时间区间计算，缺测保留识别界 |
 | co-primary | 任务成功率 | 完整任务的全部 mission attempts，含失败；不按结果筛选 |
 | co-primary | 超时率 | 同一组全部 mission attempts；超时按既有契约裁决 |
 | secondary | active 可见率、首次可见时刻 | 过程解释；不单独宣布等价 |
@@ -105,7 +101,7 @@ co-primary = **固定预算任务机会占比、任务成功率、超时率**；
 <a id="next"></a>
 ### (j) 现行出口状态（deferred）
 
-平台冻结的 gate 为 **`not_evaluable_as_specified`**，整体 **`deferred`**。解除阻塞需要：实现并验证 (g)(h) 的记录器 → 预声明新 seed 网格与 seed 内执行重复的建模方式 → 选择等价界限、缺测规则与多指标推断方法 → 重新规划 n 与成本。
+全平台冻结的 gate 为 **`not_evaluable_as_specified`**，整体 **`deferred`**。启用新口径前须先核对 GUI 与 headless 实跑的记录完整性，然后预声明种子网格、种子内重复、等价界限、缺测规则、多指标推断方法与样本预算。不得用代码或单测通过替代实跑证据；P1 专用授权不变。
 
 <a id="p1-mode-equivalence"></a>
 #### P1 主实验的模式等价
@@ -165,13 +161,13 @@ co-primary = **固定预算任务机会占比、任务成功率、超时率**；
 - **正面**：两个问题不再混用证据；等价判定从「单次对比」升级为预声明等价检验；headless 规模统计有明确授权条件；infra 不再被误读为模式效应；平台冻结有明确的可比行为事实。
 - **代价 / 限制**：pilot 至少 20 次整链 run，正式等价可能需要更多；GUI 墙钟与环境噪声可能使等价不可判定，需回退到 GUI 验证并记录成本；原始 live 对照目标未达成。
 - **风险**：conditional freeze 容易被误读成「本平台已通过」——相关记录必须显式写 `not_established`。
-- **已知混杂（已处理）**：默认 GUI 曾走 llvmpipe 软件渲染（`gz sim` CPU 267–281% vs headless 22%），强制 D3D12 + X11 后为真实 GPU、RTF 0.80–0.87；Wayland + D3D12 失败，本机 GPU-GUI 只能走 X11。软件渲染 + CPU 争抢是**已确认的性能混杂**，故修正前 pilot 的 `mode` 变量同时混入「渲染后端 + CPU 负载」，其数值不能用于冻结 δ / n，也不能读作语义不等价。
+- **已知混杂**：软件渲染与 CPU 争用曾混入 GUI/headless pilot；未控制实际 renderer 的数据不能用于冻结 δ / n，也不能读作语义不等价。
 - **验证**：`scripts/checks/self/test_gui_headless_pilot.py`（预声明顺序、attempt 分类、未发生事件、等价判定、`--dry-run`）；`scripts/checks/self/test_gui_renderer_evidence.py`（逐 run renderer 证据）；`scripts/checks/self/test_gui_render_backend.py`（后端选择逻辑）。
 
 ## 代码位置
 
 - 预声明与流程：`src/agc_rl/config/gui_headless_plan.yaml`、`gui_headless_gpu_plan.yaml`
-- 渲染后端选择：`src/agc_sim/launch/gui_render_backend.py`
+- 渲染后端选择：`src/agc_sim/agc_sim/gui_render_backend.py`
 - 逐 run renderer 证据：`scripts/tools/gui_renderer_evidence.py`（snapshot + probe）
 - 记录器与判定：`scripts/tools/episode_runner.py`、`src/agc_rl/agc_rl/`（obs / 终止 / 种子）
 

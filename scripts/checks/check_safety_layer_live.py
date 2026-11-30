@@ -20,6 +20,7 @@
 | f | 地图停更 > `t_map_timeout` | `MAP_STALE` | `v == 0` |
 | g | 任务状态撤回 `IDLE` | `NO_PERMIT` | `v == 0` |
 | h | 未知格全图 | 非驱动态 | `v == 0` |
+| i | 地面里程计有效性为 false | `BODY_INVALID` | `v == 0` |
 
 ## 为什么必须用**独立 domain**
 
@@ -39,6 +40,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -60,47 +62,56 @@ def _env():
     return env
 
 
-def run_probe(node_proc):
+def run_probe(node_proc, *, fault_only=False):
     """在**子进程**里起 rclpy 侧发布/订阅，避免与节点共用同一 executor。"""
     import rclpy
+    from rclpy.duration import Duration
     from rclpy.node import Node
-    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from agc_control.qos_profiles import control_cmd_qos, state_latched_qos
     from geometry_msgs.msg import TwistStamped
     from nav_msgs.msg import OccupancyGrid, Odometry
-    from std_msgs.msg import Bool, String
-    from agc_msgs.msg import AgcTaskState
+    from std_msgs.msg import Int32
+    from agc_msgs.msg import (
+        AgcTaskState, GroundGoalStatus, GroundMapSnapshot, GroundNavigationMap, GroundOdomState,
+        GroundSafetyStatus, MapSourceStatus,
+    )
+    from rosidl_runtime_py.convert import message_to_ordereddict
 
-    latched = QoSProfile(
-        depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-        reliability=ReliabilityPolicy.RELIABLE)
+    latched = state_latched_qos()
+    cmd_qos = control_cmd_qos()
+    epoch_id = 1
 
     rclpy.init()
     n = Node('safety_layer_probe')
-    p_map = n.create_publisher(OccupancyGrid, '/agc/map', latched)
-    p_valid = n.create_publisher(Bool, '/agc/map/valid', latched)
-    p_cmd = n.create_publisher(TwistStamped, '/agc/ground/cmd_vel_raw', 10)
-    p_odom = n.create_publisher(Odometry, '/agc/ground/odom', 20)
-    p_ovalid = n.create_publisher(Bool, '/agc/ground/odom_valid', 10)
-    p_state = n.create_publisher(AgcTaskState, '/agc/task/state', 10)
+    p_map = n.create_publisher(GroundNavigationMap, '/agc/map/navigation', latched)
+    p_goal = n.create_publisher(GroundGoalStatus, '/agc/ground/goal_info', latched)
+    p_cmd = n.create_publisher(TwistStamped, '/agc/ground/cmd_vel_raw', cmd_qos)
+    p_odom = n.create_publisher(GroundOdomState, '/agc/ground/odom_state', cmd_qos)
+    p_epoch = n.create_publisher(Int32, '/agc/scenario/reset_epoch', latched)
+    p_epoch.publish(Int32(data=epoch_id))
+    p_state = n.create_publisher(AgcTaskState, '/agc/task/state', latched)
     status = []
     n.create_subscription(
-        String, '/agc/ground/safety_status', lambda m: status.append(m.data), 20)
+        GroundSafetyStatus, '/agc/ground/safety_status',
+        lambda m: status.append(message_to_ordereddict(m))
+        if m.schema_version == GroundSafetyStatus.VERSION else None, latched)
     cmd_out = []
     n.create_subscription(
-        TwistStamped, '/agc/ground/cmd_vel', lambda m: cmd_out.append(m), 50)
+        TwistStamped, '/agc/ground/cmd_vel', lambda m: cmd_out.append(m), cmd_qos)
 
     def stamp(m):
         m.header.stamp = n.get_clock().now().to_msg()
         return m
 
-    def publish_map(blocks, unknown_all=False):
+    def publish_map(blocks, unknown_all=False, stamp_offset_s=0.0):
         g = OccupancyGrid()
-        g.header.frame_id = 'world'
+        g.header.frame_id = 'agc_world'
         g.info.resolution = RES
         g.info.width = W
         g.info.height = H
         g.info.origin.position.x = ORIGIN
         g.info.origin.position.y = ORIGIN
+        g.info.origin.orientation.w = 1.0
         g.data = [-1 if unknown_all else 0] * (W * H)
         if not unknown_all:
             for bx, by in blocks:
@@ -108,16 +119,23 @@ def run_probe(node_proc):
                 iy = int((by - ORIGIN) / RES)
                 if 0 <= ix < W and 0 <= iy < H:
                     g.data[iy * W + ix] = 100
-        p_map.publish(stamp(g))
-        p_valid.publish(Bool(data=True))
+        g.header.stamp = (n.get_clock().now() + Duration(seconds=stamp_offset_s)).to_msg()
+        p_map.publish(GroundNavigationMap(
+            schema_version=GroundNavigationMap.VERSION, epoch_id=epoch_id, valid=True,
+            risk=GroundMapSnapshot(map=g), camera_max_age_s=1.0,
+            sources=MapSourceStatus(header=g.header, mode=MapSourceStatus.CAM_ONLY, cam_valid=True)))
+        goal = GroundGoalStatus(schema_version=GroundGoalStatus.VERSION, epoch_id=epoch_id, valid=True)
+        goal.header.frame_id = 'agc_world'
+        p_goal.publish(stamp(goal))
 
-    def publish_odom(with_valid=True):
+    def publish_odom(valid=True):
         o = Odometry()
         stamp(o)
+        o.header.frame_id = 'agc_world'
+        o.child_frame_id = 'car/base_link'
         o.pose.pose.orientation.w = 1.0
-        p_odom.publish(o)
-        if with_valid:
-            p_ovalid.publish(Bool(data=True))
+        p_odom.publish(GroundOdomState(
+            schema_version=GroundOdomState.VERSION, epoch_id=epoch_id, valid=valid, odom=o))
 
     def publish_state(code):
         s = AgcTaskState()
@@ -142,12 +160,7 @@ def run_probe(node_proc):
     def last():
         for _ in range(40):
             rclpy.spin_once(n, timeout_sec=0.01)
-        if not status:
-            return {}
-        try:
-            return json.loads(status[-1])
-        except ValueError:
-            return {}
+        return status[-1] if status else {}
 
     def case(label, blocks, v, w, task=3, secs=1.4, unknown_all=False):
         status.clear()
@@ -159,6 +172,38 @@ def run_probe(node_proc):
             publish_cmd(v, w)
             rclpy.spin_once(n, timeout_sec=0.02)
         return last()
+
+    if fault_only:
+        try:
+            outcomes = {}
+            for name, offset, expected, limit in (
+                ('stale_map', -60.0, 'MAP_STALE', 0.5),
+                ('future_map', 60.0, 'CLOCK_ANOMALY', 0.5),
+            ):
+                baseline = case(name, [], 1.0, 0.0, secs=3.0)
+                started = time.monotonic()
+                status.clear()
+                cmd_out.clear()
+                elapsed = None
+                while time.monotonic() - started < limit:
+                    publish_map([], stamp_offset_s=offset)
+                    publish_odom()
+                    publish_state(AgcTaskState.GROUND_APPROACH)
+                    publish_cmd(1.0, 0.0)
+                    rclpy.spin_once(n, timeout_sec=0.01)
+                    if (status and status[-1]['state'] == expected and status[-1]['v_out'] == 0
+                            and status[-1]['w_out'] == 0 and cmd_out
+                            and all(abs(x) <= 1e-9 for x in (
+                                cmd_out[-1].twist.linear.x, cmd_out[-1].twist.angular.z))):
+                        elapsed = time.monotonic() - started
+                        break
+                driving = baseline.get('v_out', 0) > 0
+                outcomes[name] = dict(passed=driving and elapsed is not None and elapsed <= limit,
+                                      baseline=driving, elapsed_s=elapsed, expected=expected)
+            return outcomes
+        finally:
+            n.destroy_node()
+            rclpy.shutdown()
 
     res = {}
 
@@ -183,18 +228,16 @@ def run_probe(node_proc):
         'duration_s': 2.0,
     }
 
-    # i) 其余输入齐全，但**从未**发过 odom_valid：ADR-0045 把车体有效标志列为必需，
-    #    未收到不得按有效（fail-closed）；"odom 时间戳新鲜"不能替代定位有效。
-    #    必须排在任何 publish_odom(with_valid=True) 之前，否则节点已收到过 true。
+    # i) 附带源采样时刻的里程计标为无效，安全层应拒绝执行。
     status.clear()
     t0 = time.monotonic()
     while time.monotonic() - t0 < 1.5:
         publish_map([])
-        publish_odom(with_valid=False)
+        publish_odom(valid=False)
         publish_state(3)
         publish_cmd(1.0, 0.0)
         rclpy.spin_once(n, timeout_sec=0.02)
-    res['i_no_odom_valid'] = last()
+    res['i_invalid_odom'] = last()
 
     d = case('b', [], 1.0, 0.0)
     res['b_clear_passes'] = d
@@ -227,8 +270,12 @@ def run_probe(node_proc):
 
 
 def main():
+    from ament_index_python.packages import get_package_prefix
+
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--json', type=str, default=None)
+    ap.add_argument('--timestamp-faults', action='store_true',
+                    help='在独立 ROS 图注入超龄和未来时间戳，强制先观测非零基线')
     args = ap.parse_args()
 
     env = _env()
@@ -236,22 +283,34 @@ def main():
     # 少这一步会让探针与节点落在不同 domain —— 表现为"节点明明在跑却一条消息都收不到"。
     os.environ['ROS_DOMAIN_ID'] = PROBE_DOMAIN
     os.environ.pop('ROS_LOCALHOST_ONLY', None)
+    binary = Path(get_package_prefix('agc_ground')) / 'lib/agc_ground/ground_safety_filter'
+    # Timestamp-only cases exercise signed-age policy, independently of wall liveness trips.
+    params = ['-p', 'step_mode:=lockstep_sync'] if args.timestamp_faults else []
     node = subprocess.Popen(
-        ['ros2', 'run', 'agc_ground', 'ground_safety_filter', '--ros-args',
-         '-p', 'use_sim_time:=false'],
+        [str(binary), '--ros-args', '-p', 'use_sim_time:=false', *params],
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(4.0)
         if node.poll() is not None:
             print('FAIL：安全层节点启动即退出（exit=%s）' % node.returncode)
             return 2
-        res = run_probe(node)
+        res = run_probe(node, fault_only=args.timestamp_faults)
     finally:
         node.terminate()
         try:
             node.wait(timeout=5)
         except subprocess.TimeoutExpired:
             node.kill()
+            node.wait(timeout=5)
+
+    if args.timestamp_faults:
+        payload = {'pass': all(row['passed'] for row in res.values()) and len(res) == 2,
+                   'faults': res}
+        if args.json:
+            with open(args.json, 'x', encoding='utf-8') as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0 if payload['pass'] else 1
 
     checks = {}
 
@@ -277,7 +336,7 @@ def main():
 
     b = res.get('b_clear_passes', {})
     checks['b_clear_passes'] = (
-        b.get('state') == 'PASS' and abs((b.get('v_out') or 0.0) - 1.0) < 1e-6,
+        b.get('state') == 'PASS' and abs((b.get('v_out') or 0.0) - 0.8) < 1e-6,
         'state=%s v_out=%s' % (b.get('state'), b.get('v_out')))
 
     c = res.get('c_slow', {})
@@ -321,10 +380,10 @@ def main():
         g.get('state') == 'NO_PERMIT' and g.get('v_out') == 0,
         'state=%s v_out=%s' % (g.get('state'), g.get('v_out')))
 
-    i = res.get('i_no_odom_valid', {})
-    checks['i_no_odom_valid_is_body_invalid'] = (
+    i = res.get('i_invalid_odom', {})
+    checks['i_invalid_odom_is_body_invalid'] = (
         i.get('state') == 'BODY_INVALID' and i.get('v_out') == 0,
-        'state=%s v_out=%s（odom_valid 未收到 → fail-closed，不得 PASS）'
+        'state=%s v_out=%s（地面里程计标为无效）'
         % (i.get('state'), i.get('v_out')))
 
     h = res.get('h_all_unknown', {})

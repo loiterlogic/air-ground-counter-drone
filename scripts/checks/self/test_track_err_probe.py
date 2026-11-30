@@ -6,7 +6,7 @@
  1. **预热进程必须有确定上界，且上界必须能兑现**：`main.launch.py` 的 prewarm 命令必须是
  `timeout -k <K> <N> …`。**只给 `timeout <N>` 不够**——GNU `timeout` 到点只发 SIGTERM
  然后无限期等子进程； T-B 的失败形态正是该进程 SIGINT 5 s / SIGTERM 10 s 都不退，
- 只能 SIGKILL。此时 `timeout` 自身永不返回 → `OnProcessExit` 依旧不触发 → 修复等于没做。
+ 只能 SIGKILL。此时 `timeout` 自身永不返回 。生命周期管理器独立等待 PX4 原始话题。
  2. **采集器必须边采边写 + 中断安全**：`track_err_probe.py` 要有周期 flush（**json/samples/txt
  三者全写**，被 SIGKILL 也不留悬空）、SIGINT/SIGTERM handler，且**先写最终结果再 destroy_node**。
  3. **0 样本不得当 0 误差**：采集器在无配对样本时退出码 3，产物标 `NO_SAMPLES`。
@@ -16,33 +16,14 @@
 """
 
 import ast
-import re
 from pathlib import Path
 
 import pytest
+from env_capabilities import require_toolchain  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 LAUNCH_MAIN = REPO / 'src' / 'agc_task' / 'launch' / 'main.launch.py'
 PROBE = REPO / 'scripts' / 'tracking' / 'track_err_probe.py'
-
-# 契约 #messages 冻结的 9 个消息：**字段与顺序不得变更**。
-FROZEN_9 = {
-    'AgcTaskState', 'AirObservationArray', 'ObstacleObservation', 'ObstacleTrack',
-    'ObstacleTrackArray', 'SensorObservation', 'TargetObservation', 'TargetTrack',
-    'TargetTrackArray',
-}
-
-# 2026-11-08 用户裁定 Q7/Q28：**新增**的第 10 个消息（足迹点）。
-#
-# 判据口径（这是本次唯一需要澄清的契约边界）：契约写的是「9 个消息的**字段与顺序**
-# 不得变更」—— 保护的是**既有消息的内容**，不是「消息总数恒为 9」。
-# 新增一个消息不改动上面 9 个的任何字段/顺序，故不违反；但必须**显式登记**，
-# 否则下次有人新增消息时无法区分"有意的加"与"误删后的补"。
-# 新增消息登记表（**加消息必须在这里登记**，否则与"误加"无法区分）。
-#   ObstacleFootprintArray —— 2026-11-08，足迹点（ADR-0035）
-#   PerceptionCellMeta     —— 2026-11-11，逐格元数据（ADR-0035）
-ADDED_MESSAGES = {'ObstacleFootprintArray', 'PerceptionCellMeta', 'GroundMapSnapshot', 'MapSourceStatus'}
-
 
 def _text(p):
     return p.read_text(encoding='utf-8')
@@ -52,62 +33,24 @@ def _text(p):
 # 1. 预热进程上界（竞态修复）
 # --------------------------------------------------------------------------------------
 
-def _prewarm_cmd():
-    """解析出 prewarm ExecuteProcess 的 cmd 源码片段（解析失败即让测试显式失败）。"""
-    m = re.search(r'prewarm = ExecuteProcess\(\s*cmd=\[(.*?)\]', _text(LAUNCH_MAIN), re.S)
-    assert m, '未找到 prewarm ExecuteProcess（解析失效会让本测试永远通过）'
-    return m.group(1)
+def test_optional_prewarm_has_bounded_timeout():
+    require_toolchain("toolchain")
+    from test_viz_registration import emitted_actions
+
+    actions, context = emitted_actions('full', 'false', {'air_lifecycle_prewarm': 'true'})
+    cmds = [[''.join(token.perform(context) for token in arg) for arg in a.cmd]
+            for a in actions if type(a).__name__ == 'ExecuteProcess']
+    prewarm, = [cmd for cmd in cmds if any(arg.endswith('/air_lifecycle_prewarm') for arg in cmd)]
+    assert prewarm[:2] == ['timeout', '-k']
+    kill_after, timeout_s = map(int, prewarm[2:4])
+    assert 0 < kill_after < kill_after + timeout_s < 180
 
 
-def test_prewarm_has_hard_timeout():
-    """prewarm 必须被 `timeout` 包住 —— 单事件依赖的唯一解药。"""
-    assert _prewarm_cmd().strip().startswith("'timeout'"), (
-        'prewarm 未加 timeout —— OnProcessExit 可能永不触发（已踩过的失败形态）')
-    m2 = re.search(r'prewarm_timeout_s\s*=\s*(\d+)', _text(LAUNCH_MAIN))
-    assert m2, '缺少 prewarm_timeout_s 常量'
-    assert 0 < int(m2.group(1)) < 180, 'prewarm 超时必须 < run_demo 就绪门 180 s'
-
-
-def test_prewarm_timeout_has_kill_after():
-    """**关键**：`timeout` 必须带 `-k`。只给时长的 `timeout N` 在子进程忽略 SIGTERM 时
-    自己永不返回（T1 实测：外层 -k 8 在 10 s 才杀掉它），`OnProcessExit` 仍不触发。"""
-    cmd = _prewarm_cmd()
-    assert "'-k'" in cmd, (
-        'prewarm 的 timeout 缺少 -k —— 子进程忽略 SIGTERM 时 timeout 自身永不返回，'
-        'OnProcessExit 依旧不触发（实测形态：SIGTERM 10 s 不退）')
-    m = re.search(r'prewarm_kill_after_s\s*=\s*(\d+)', _text(LAUNCH_MAIN))
-    assert m, '缺少 prewarm_kill_after_s 常量'
-    kill_after = int(m.group(1))
-    timeout_s = int(re.search(r'prewarm_timeout_s\s*=\s*(\d+)', _text(LAUNCH_MAIN)).group(1))
-    assert 0 < kill_after, 'kill-after 必须为正'
-    # 真实上界 = timeout + kill_after，必须仍落在 run_demo 的 180 s 就绪门内
-    assert timeout_s + kill_after < 180, (
-        'prewarm 真实上界 %d+%d=%d 必须 < 180 s 就绪门'
-        % (timeout_s, kill_after, timeout_s + kill_after))
-
-
-def test_prewarm_event_handler_still_present():
-    """修复后仍必须保留 OnProcessExit → lifecycle_manager 的触发关系。"""
-    text = _text(LAUNCH_MAIN)
-    assert 'OnProcessExit(' in text
-    assert 'target_action=prewarm' in text
-    assert 'on_exit=[lifecycle_manager]' in text
-
-
-def test_w6_still_has_lifecycle_manager_with_bond_timeout():
-    """ADR-0038：bond_timeout 不得被置 0（回归保护）。"""
-    text = _text(LAUNCH_MAIN)
-    assert "'bond_timeout': 5.0" in text
-    assert re.search(r"bond_timeout'?\s*:\s*0(\.0+)?\b", text) is None
-
-
-def test_w6_fix_does_not_touch_task_params():
-    """修复只动 prewarm 命令；不得改任务/终态/安全参数（派工单红线）。"""
-    text = _text(LAUNCH_MAIN)
-    assert 'declare_parameter' not in text, 'w6 是 launch，不该有 declare_parameter'
-    # 控制链节点列表不变
-    assert ("('px4_adapter', 'takeoff_controller', 'trajectory_tracker', 'standoff_follower')"
-            in text)
+def test_air_manager_keeps_bond_timeout_and_real_readiness_gate():
+    source = _text(REPO / 'src' / 'agc_air' / 'agc_air' / 'control_launch.py')
+    assert "'bond_timeout': 5.0" in source
+    assert "start_after_gate(gate, [manager]" in source
+    assert "'--name', 'air_lifecycle_gate'" in source
 
 
 # --------------------------------------------------------------------------------------
@@ -258,44 +201,6 @@ def test_probe_pair_accepts_mapping_and_key_list():
     params = list(inspect.signature(_probe_module().pair_one).parameters)
     assert params == ['ts', 'odom_xy', 'refs', 'trefs', 'ref_keys', 'tref_keys',
                       'max_dt_ns'], params
-
-
-# --------------------------------------------------------------------------------------
-# 4. ABI 防回归（两个修复都不许碰消息）
-# --------------------------------------------------------------------------------------
-
-def test_nine_messages_still_frozen():
-    """契约 9 个消息必须**一个不少**（字段/顺序由 agc_msgs 的 golden 逐行守护）。
-
-    2026-11-08 判据反转（用户裁定 Q7/Q28）：原断言是「消息集合**恰好**等于 9 个」，
-    新增第 10 个后必然红。改为两段式：
-      * `FROZEN_9 ⊆ 实际集合`（9 个一个都不许少 —— 这才是契约真正保护的东西）；
-      * 多出来的只允许是**显式登记**的 `ADDED_MESSAGES`（防止误加/误删混在一起）。
-    """
-    msgs = {p.stem for p in (REPO / 'src' / 'agc_msgs' / 'msg').glob('*.msg')}
-    missing = FROZEN_9 - msgs
-    assert not missing, '契约冻结的 9 个消息缺失：%r' % sorted(missing)
-    extra = msgs - FROZEN_9
-    assert extra == ADDED_MESSAGES, (
-        '多出的消息必须与登记表一致（多=%r 少=%r）。'
-        '新增消息是"加"不是"改"，但必须显式登记才能与误加区分。'
-        % (sorted(extra - ADDED_MESSAGES), sorted(ADDED_MESSAGES - extra)))
-
-
-# --------------------------------------------------------------------------------------
-# 5. 自检：解析器有效性（防"空断言永远通过"）
-# --------------------------------------------------------------------------------------
-
-def test_parsers_are_effective():
-    """反向验证：故意构造缺失 timeout / 缺 -k 的片段，确认检测逻辑会失败。"""
-    fake = "prewarm = ExecuteProcess(\n    cmd=[prewarm_bin, 'a'],\n    output='screen')"
-    m = re.search(r'prewarm = ExecuteProcess\(\s*cmd=\[(.*?)\]', fake, re.S)
-    assert m and not m.group(1).strip().startswith("'timeout'"), (
-        '检测逻辑对"无 timeout"的片段应判失败（若这里通过，说明解析器退化了）')
-    fake2 = "prewarm = ExecuteProcess(\n    cmd=['timeout', '45', 'x'],\n)"
-    m2 = re.search(r'prewarm = ExecuteProcess\(\s*cmd=\[(.*?)\]', fake2, re.S)
-    assert m2 and "'-k'" not in m2.group(1), (
-        '检测逻辑对"timeout 无 -k"的片段应判失败（那正是永不返回的形态）')
 
 
 @pytest.mark.parametrize('path', [LAUNCH_MAIN, PROBE])

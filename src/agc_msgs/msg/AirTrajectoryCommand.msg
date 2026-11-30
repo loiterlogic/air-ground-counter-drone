@@ -1,0 +1,9 @@
+std_msgs/Header header
+uint16 VERSION=1
+uint16 schema_version
+uint64 epoch_id
+string instance_id
+geometry_msgs/Point position
+geometry_msgs/Vector3 velocity
+geometry_msgs/Vector3 acceleration
+float64 yaw

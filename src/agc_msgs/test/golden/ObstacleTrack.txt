@@ -1,10 +1,10 @@
-std_msgs/Header header                 # 最后一次真实观测时刻；frame_id=world
+std_msgs/Header header                 # 最后一次真实观测时刻；frame_id=agc_world
 	builtin_interfaces/Time stamp
 		int32 sec
 		uint32 nanosec
 	string frame_id
 string obstacle_id                     # 障碍标识
-geometry_msgs/Pose pose                # world 系障碍中心位姿
+geometry_msgs/Pose pose                # agc_world 系障碍中心位姿
 	Point position
 		float64 x
 		float64 y

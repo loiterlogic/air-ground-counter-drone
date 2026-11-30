@@ -3,7 +3,7 @@
 """ground_bringup —— 地面链路一键启动。
 
 起：静态 TF（`car/base_link → car/lidar_link`）+ **自研安全层** `ground_safety_filter`
-+ 地面执行中继（唯一执行口）+ **命令源**（`command_source` 单一选择，二者互斥）。
++ 地面执行中继（唯一执行口）+ **命令源**（`command_source` 单一选择）。
 
 链路：命令源 → `/agc/ground/cmd_vel_raw` → `ground_safety_filter` → `/agc/ground/cmd_vel`
  → `ground_drive_relay` → GZ（`/model/agc_car/cmd_vel`）。
@@ -15,11 +15,7 @@
  仅安全层 + 唯一执行口中继。
  * `baseline` —— `agc_ground` 的离线对照基线（Nav2 planner 插件 + `agc_control` LQR 插件）；
  基线自持内建 costmap（同一 `config/costmap.yaml` 参数源），故不再单起 costmap 节点。
- * ~~`train`~~ / ~~`rl_high`~~ —— **2026-11-04 已删除**：两者都服务 / 的研究臂，
- 而 已结档（[ADR-0022](../../../docs/adr/0022-research-propositions-and-decision-rule.md#top)：
- P1 inconclusive / P2 falsified）。研究复跑须在临时脚本里自带参数文件，
- **不得**在主链保留"外部进程作命令源"的分支。见
- [路线分支治理](../../../docs/conventions/路线分支治理.md#rule) 5.3。
+ * `rl_external` —— 隔离仿真采样的单一外部原始命令源；不启动推理或基线，安全层强制执行。
 
 安全层（`shield`）：**2026-11-04 起恒定启用**，launch 开关已删除。
 安全层：**自研 `ground_safety_filter`**（[ADR-0045](../../../docs/adr/0045-ground-safety-layer-self-owned.md#top)），
@@ -30,7 +26,7 @@
 `config/baseline.yaml`（基线）、`agc_rl/config/rl.yaml`（RL）（../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#params）。
 
 路径输入与命令源的关系（2026-11-01，ADR-0013）：
- * `/agc/ground/path`（`nav_msgs/Path`，`frame_id=world`）是地面侧规划器发布的**路径数据**，
+ * `/agc/ground/path`（`nav_msgs/Path`，`frame_id=agc_world`）是地面侧规划器发布的**路径数据**，
  不是命令，因此**不进** `command_source` 的互斥域。
  **参数边界**：路径相关参数全部是**节点本地 config**（`agc_rl/config/rl.yaml` 的 `path.*`、
  `agc_ground/config/ground.yaml` 的 `hybrid_astar_se2_planner.*`），由既有 launch 透传；
@@ -50,6 +46,7 @@ import xml.etree.ElementTree as ET
 
 import yaml
 
+from agc_control import DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
@@ -61,11 +58,7 @@ from launch.actions import (
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-
-# gz 点云/LaserScan 的 header.frame_id 为 gz 作用域名（`<model>/<link>/<sensor>`），非契约帧名；
-# 以单位静态 TF 将其接到契约帧 `car/lidar_link`（见 。
-GZ_LIDAR_FRAME = 'agc_car/car/lidar_link/lidar3d'
-
+from launch_ros.parameter_descriptions import ParameterValue
 
 def _nodes(context, *args, **kwargs):
     command_source = LaunchConfiguration('command_source').perform(context)
@@ -81,38 +74,24 @@ def _nodes(context, *args, **kwargs):
     car = yaml.safe_load((sim / 'config/car.yaml').read_text())['agc_sim']['car']
     model = car['model']
     sdf = ET.parse(sim / 'models/agc_car/agc_car.sdf.xacro')
-    mount = [float(x) for x in sdf.findtext(".//link[@name='car/lidar_link']/pose").split()]
-    if len(mount) != 6 or any(mount[i] != 0.0 for i in (0, 1, 3, 4, 5)):
-        raise RuntimeError('lidar consumers require a level, centered sensor mount')
+    extrinsics = yaml.safe_load((sim / 'config/sensor_extrinsics.yaml').read_text())
+    lidar = extrinsics['car_lidar']
+    mount = lidar['pose']
+    scan = sdf.find(".//link[@name='car/lidar_link']//sensor[@name='lidar3d']/lidar/scan")
+    max_points = int(scan.findtext('horizontal/samples')) * int(scan.findtext('vertical/samples'))
     roof_height = float(car['spawn']['z']) + mount[2]
-    lidar_params = {'lidar_mount_z_m': mount[2],
+    lidar_params = {'lidar_topic': lidar['points_topic'],
+                     'lidar_frame': lidar['cloud_frame'],
+                     'lidar_body_frame': lidar['body_frame'],
+                     'lidar_max_points': max_points,
                     'lidar_h_top_m': roof_height,
                     'lidar_h_min_m': float(car['perception']['min_obstacle_height_m'])}
     common = [params_file, {'use_sim_time': use_sim_time}]
 
-    actions = [
-        # 传感器系静态 TF（costmap / RL 策略需将扫描变换到 base_frame；安全层不用 scan）
-        Node(
-            package='tf2_ros', executable='static_transform_publisher',
-            name='car_lidar_tf',
-            arguments=[
-                '--x', str(mount[0]), '--y', str(mount[1]), '--z', str(mount[2]),
-                '--roll', '0', '--pitch', '0', '--yaw', '0',
-                '--frame-id', 'car/base_link', '--child-frame-id', 'car/lidar_link',
-            ],
-            parameters=[{'use_sim_time': use_sim_time}], output='screen',
-        ),
-        Node(
-            package='tf2_ros', executable='static_transform_publisher',
-            name='car_lidar_gz_frame_tf',
-            arguments=[
-                '--x', '0', '--y', '0', '--z', '0',
-                '--roll', '0', '--pitch', '0', '--yaw', '0',
-                '--frame-id', 'car/lidar_link', '--child-frame-id', GZ_LIDAR_FRAME,
-            ],
-            parameters=[{'use_sim_time': use_sim_time}], output='screen',
-        ),
-    ]
+    actions = [Node(
+        package='agc_ground', executable='ground_costmap',
+        name='ground_costmap', parameters=common, output='screen',
+    )]
 
     # 安全层：**自研** `ground_safety_filter`（ADR-0045）。恒定启用、无 launch 开关。
     # 它**不**是 Nav2 组件、**不**链接 nav2_*，放行只读 `/agc/map`；原始点云只用于否决。
@@ -127,6 +106,10 @@ def _nodes(context, *args, **kwargs):
         package='agc_ground', executable='ground_safety_filter',
         name='ground_safety_filter',
         parameters=common + [lidar_params, {'enforce': safety_enforce,
+                              'clock_skew_tolerance_s': ParameterValue(
+                                  LaunchConfiguration('clock_skew_tolerance_s'), value_type=float),
+                              'step_mode': ParameterValue(LaunchConfiguration('step_mode'), value_type=str),
+                              'trace_path': ParameterValue(LaunchConfiguration('trace_path'), value_type=str),
                               'footprint_half_length': model['body_length'] / 2,
                               'footprint_half_width': model['body_width'] / 2}],
         output='screen',
@@ -137,7 +120,11 @@ def _nodes(context, *args, **kwargs):
         name='ground_drive_relay', parameters=common, output='screen',
     ))
 
-    if command_source == 'baseline':
+    if command_source == 'rl_external':
+        if safety_enforce.perform(context) != 'true':
+            raise ValueError('rl_external requires the enforced safety layer')
+        # The external environment owns cmd_vel_raw; never start a second publisher.
+    elif command_source == 'baseline':
         actions.append(Node(package='agc_ground', executable='scan_self_filter',
                             name='scan_self_filter', parameters=common, output='screen'))
         # 离线对照基线；自持内建 costmap（参数取 costmap.yaml 的 `costmap:` 段）
@@ -179,6 +166,9 @@ def _nodes(context, *args, **kwargs):
                 p_params.append(planner_extra)
             if planner_algorithm:
                 p_params.append({'planner_algorithm': planner_algorithm})
+            # The built-in host owns this parameter; external planners keep their own contract.
+            if LaunchConfiguration('step_mode').perform(context) == 'lockstep_sync':
+                p_params.append({'budget_mode': 'expansions'})
             actions.append(Node(
                 package='agc_ground', executable='hybrid_astar_se2_planner',
                 name='hybrid_astar_se2_planner', parameters=p_params, output='screen',
@@ -218,11 +208,15 @@ def _nodes(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('clock_skew_tolerance_s',
+                              default_value=DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S),
+        DeclareLaunchArgument('step_mode', default_value='realtime',
+                              choices=['realtime', 'lockstep_sync']),
+        DeclareLaunchArgument('trace_path', default_value='',
+                              description='可选的安全层逐拍 JSONL 跟踪文件'),
         DeclareLaunchArgument(
-            'command_source', default_value='rl',
-            description='命令源（互斥）：rl（RL 主控，ADR-0004）| baseline（离线对照基线）'
-                        '（train / rl_high 已于 2026-11-04 随研究结档清退，'
-                        '见 docs/conventions/路线分支治理.md 5.3）'),
+            'command_source', default_value='rl', choices=['rl', 'baseline', 'rl_external'],
+            description='命令源（互斥）：rl | baseline | rl_external（外部采样，强制安全层）'),
         # 清退：`shield` 开关已删除——安全层恒定启用。
         # 现存的是**执行开关**（ADR-0045 (k)），不是"启用/停用安全层"：判定恒开、执行可关。
         DeclareLaunchArgument(

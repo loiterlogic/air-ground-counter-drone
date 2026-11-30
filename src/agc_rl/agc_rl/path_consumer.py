@@ -51,7 +51,7 @@ def check_path_gate(path, expected_frame, age_s, max_age_s, ever_received):
  参数
  ----
  path : nav_msgs/Path 或 None
- expected_frame : str，期望的顶层坐标系（本仓为 `world`）
+ expected_frame : str，期望的顶层坐标系（本仓为 `agc_world`）
  age_s : float 或 None，源 stamp 与**仿真时钟当前值**之差（秒）；`None` = 无法计算
  max_age_s : float，有效期（秒）；`<= 0` 表示不做过期检查（显式关闭）
  ever_received : bool，启动后是否曾收到过路径

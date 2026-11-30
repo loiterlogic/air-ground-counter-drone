@@ -1,7 +1,7 @@
 ---
 name: token-hygiene
 description: 本仓的上下文与工具使用纪律：读文件先用 CodeGraph/grep 定位再按区间读，长输出在命令里就掐掉，宽探索交给子代理，最后只把结论留在主上下文。当任务要跨多文件/多包读代码、跑构建或测试、翻日志、做大范围检索时使用。
-whenToUse: 需要读 >2 个文件、跑 colcon/pytest/ros2 之类会吐大量输出的命令、或跨 9 个包做检索/排障时。
+whenToUse: 需要读 >2 个文件、跑 colcon/pytest/ros2 之类会吐大量输出的命令、或跨多包做检索/排障时。
 ---
 
 # 上下文与工具纪律（本仓实测版）
@@ -10,8 +10,8 @@ whenToUse: 需要读 >2 个文件、跑 colcon/pytest/ros2 之类会吐大量输
 
 ## 1. 读文件：先定位，再按区间读
 
-- 先在 **CodeGraph** 里问（`mcp__codegraph__codegraph_explore`），`query` 写符号名/文件名，`maxFiles` 压到 **3–4**（默认 12 会整段吐源码）。结果按「已 Read」处理，不要重复打开同一文件。
-- 只知道字面量就 `grep -n`；拿到行号后 `read offset=行-40 limit=120`，**别整文件读**。本仓 191 次 `read` 里 139 次是整文件读，平均 7.9k 字符。
+- 先在 **CodeGraph** 里查：已挂载 CodeGraph MCP 时调 `codegraph_explore`（`maxFiles` 压到 **3–4**，默认 12 会整段吐源码）；无 MCP 时直接跑终端 `codegraph explore "<query>"`。结果按「已读」处理，不要重复打开同一文件。
+- 只知道字面量就 `grep -n` / `rg -n`；拿到行号后按区间读（约 `[行-40, 行+80]`），**别整文件读**。本仓 191 次读文件里 139 次是整文件读，平均 7.9k 字符。
 - 整文件读只在两种情况下允许：文件 < 400 行，或你要逐字重写整个文件。
 - 看日志/数据用窄切片：`sed -n '1,80p'`、`head/tail`、`grep -n`，不要 `cat` 大文件。
 
@@ -27,23 +27,24 @@ git log --oneline -5        # 不要 git log
 rg -n "pattern" src | head -30
 ```
 
-- 构建/仿真/训练超过 ~2 分钟就 `run_in_background` + `job_output`，不要前台干等。
+- 构建/仿真/训练超过 ~2 分钟使用宿主后台执行能力（勿前台干等、勿手写 `sleep` 轮询）。
 - 需要完整日志时写文件（`| tee /tmp/xxx.log`），后续用 `grep -n` 取证，不要把全文读回上下文。
-- **不要把 >20 行脚本塞进 bash 参数**（本仓 524 次 heredoc、1.45M 字符）：写到 `scripts/temp/`（项目规则 5）或用 `edit` hunk。命令参数会留在历史里，每一步都被重放。
+- **不要把 >20 行脚本塞进 shell 命令参数**（本仓 524 次 heredoc、1.45M 字符）：写到 `scripts/temp/`（本地忽略、不入库）或用局部编辑工具。命令参数会留在历史里，每一步都被重放。
 
-## 3. 宽探索：交给子代理，只要结论
+## 3. 宽探索：交给只读子代理，只要结论
 
 何时下放：要跨 >2 个包找实现、要读 >5 个文件才能回答、要按类别翻一屏日志。主会话只保留结论，子会话的读量随它结束消失。
 
+调用当前宿主的只读子代理（如 DSH 的 `subagent` / `worker`、反重力的 `invoke_subagent(TypeName="research")`、Codex 的子代理），在 prompt 中写死边界与返回格式：
+
 ```text
-subagent(description="定位 X 的实现与调用链",
-  prompt="目标：回答 <一句话问题>。范围：src/agc_*。只读，不改文件。
-         先用 codegraph_explore（maxFiles=3），再按行号读区间；不要整文件读、不要 cat。
-         返回：≤15 行结论 + 每条结论的 文件:行 证据 + 你排除掉的假设（≤5 行）。")
+目标：回答 <一句话问题>。范围：src/agc_*。只读，不改文件。
+先用 CodeGraph（MCP 或 `codegraph explore`），再按行号读区间；不要整文件读、不要 cat。
+返回：≤15 行结论 + 每条结论的 文件:行 证据 + 你排除掉的假设（≤5 行）。
 ```
 
 - 子代理的 prompt 里写死「返回格式」和「不许改文件」，否则它会把中间过程回吐回来。
-- 线程/分支式分析用 `subagent_fork` 没有时就 `subagent`；同一问题不要开两个子代理重复读同一批文件。
+- 同一问题不要开两个子代理重复读同一批文件。
 
 ## 4. 留档而不是留话
 
@@ -52,7 +53,7 @@ subagent(description="定位 X 的实现与调用链",
 ## 度量
 
 ```bash
-dsh-fast-mode-report --since 1d      # 输入/步、步/轮、TTFT
+dsh-fast-mode-report --since 1d      # 仅 DSH 宿主：输入/步、步/轮、TTFT
 ```
 
 看三个数就够：每会话输入 token、>150k 上下文步占比、同一事实重复读的次数。前两个降下来才算有效。

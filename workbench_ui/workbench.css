@@ -272,6 +272,129 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .64; }
 
 .notice { padding: .65rem .8rem; margin-bottom: .75rem; color: var(--warn); background: var(--selected); border: 1px solid var(--line); border-radius: .4rem; }
 
+/* P0-1 性能与渲染仪表盘：全量使用主题派生变量，仅问题单行标 --danger 红。 */
+.dashboard-section {
+  padding: var(--unit);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+}
+.dashboard-section .section-bar { margin-bottom: 1rem; }
+.dash-refresh { min-height: 2.1rem; padding: .25rem .7rem; font-size: .8125rem; }
+.dash-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: .65rem 1rem;
+  margin-bottom: 1rem;
+}
+.dash-kpis div {
+  border-top: 1px solid var(--hairline);
+  padding-top: .45rem;
+  min-width: 0;
+}
+.dash-kpis dt { color: var(--muted); font-size: .8125rem; }
+.dash-kpis dd {
+  margin-top: .15rem;
+  font: 600 .9375rem/1.35 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.dash-kpis div[data-tone="danger"] { border-top-color: var(--danger); }
+.dash-kpis div[data-tone="danger"] dt,
+.dash-kpis div[data-tone="danger"] dd { color: var(--danger); }
+
+.dash-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  border-bottom: 1px solid var(--line);
+}
+.dash-view-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 2.3rem;
+  margin-bottom: -1px;
+  padding: .35rem .75rem;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: .3rem .3rem 0 0;
+  background: none;
+  color: var(--muted);
+  font-size: .85rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.dash-view-btn:hover { color: var(--text); background: var(--selected); }
+.dash-view-btn[aria-pressed="true"] {
+  color: var(--accent-text);
+  border-bottom-color: var(--accent);
+  background: var(--control);
+}
+.dash-view-btn[data-severity="problem"]::after {
+  content: "";
+  width: .4rem;
+  height: .4rem;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.dash-panel { padding-top: .85rem; }
+.dash-note { color: var(--muted); font-size: .8125rem; margin-bottom: .6rem; }
+.dash-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.dash-checks li {
+  display: grid;
+  grid-template-columns: 3.2rem minmax(7.5rem, 9.5rem) minmax(0, 1fr);
+  gap: .2rem .75rem;
+  align-items: baseline;
+  border-top: 1px solid var(--hairline);
+  padding-top: .5rem;
+  font-size: .85rem;
+}
+.dash-checks .chk-status { font: 600 .75rem/1.4 var(--mono); color: var(--muted); }
+.dash-checks .chk-name { font-weight: 550; color: var(--text); }
+.dash-checks .chk-detail { font-family: var(--mono); font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.dash-checks .chk-hints {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: .78rem;
+  margin-top: .15rem;
+}
+.dash-checks li[data-tone="danger"] { border-top-color: var(--danger); }
+.dash-checks li[data-tone="danger"] .chk-status,
+.dash-checks li[data-tone="danger"] .chk-name,
+.dash-checks li[data-tone="danger"] .chk-detail { color: var(--danger); }
+
+.dash-table-wrap { overflow-x: auto; }
+.dash-table { width: 100%; border-collapse: collapse; font-size: .825rem; }
+.dash-table th, .dash-table td {
+  text-align: start;
+  padding: .42rem .55rem;
+  border-top: 1px solid var(--hairline);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dash-table th { color: var(--muted); font-weight: 550; border-top: 0; border-bottom: 1px solid var(--line); }
+.dash-table td.num { font-family: var(--mono); }
+.dash-table tr[data-tone="danger"] td { color: var(--danger); }
+.cpu-bar-cell { display: inline-flex; align-items: center; gap: .45rem; }
+.cpu-bar {
+  display: inline-block;
+  width: 4.5rem;
+  height: .38rem;
+  border-radius: .2rem;
+  background: var(--hairline);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.cpu-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.dash-table tr[data-tone="danger"] .cpu-bar-fill { background: var(--danger); }
+
 .manuals-layout {
   display: grid;
   grid-template-columns: minmax(14rem, 16rem) minmax(0, 1fr);

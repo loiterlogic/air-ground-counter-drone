@@ -35,12 +35,31 @@
 """
 
 import os
+import shlex
 import sys
+import tempfile
+from pathlib import Path
 
-# 策略取值：auto（按探测）/ localhost-udp / subnet-shm / subnet-udp / 自定义 dict 不走这里
-POLICIES = ('auto', 'localhost-udp', 'subnet-shm', 'subnet-udp')
+# 策略取值：auto（按探测）/ localhost-udp / subnet-shm / subnet-udp / discovery-server
+POLICIES = ('auto', 'localhost-udp', 'subnet-shm', 'subnet-udp', 'discovery-server')
 
 ENV_POLICY = 'AGC_DDS_TRANSPORT_POLICY'
+ENV_DISCOVERY_PORT = 'AGC_DDS_DISCOVERY_PORT'
+ENV_DISCOVERY_ID = 'AGC_DDS_DISCOVERY_ID'
+
+DEFAULT_DISCOVERY_HOST = '127.0.0.1'
+DEFAULT_DISCOVERY_PORT = 11811
+DEFAULT_DISCOVERY_ID = 0
+UDP_BUFFER_BYTES = 4 * 1024 * 1024
+
+# 切换策略时需要清理的受管环境变量，避免旧 profile 或 discovery server 残留冲突。
+MANAGED_ENV_KEYS = (
+    'ROS_AUTOMATIC_DISCOVERY_RANGE',
+    'FASTDDS_BUILTIN_TRANSPORTS',
+    'FASTRTPS_DEFAULT_PROFILES_FILE',
+    'ROS_DISCOVERY_SERVER',
+    'ROS_SUPER_CLIENT',
+)
 
 LO_FLAGS = '/sys/class/net/lo/flags'
 IFF_MULTICAST = 0x1000
@@ -110,52 +129,277 @@ SHM_PROFILE_XML = """<?xml version="1.0" encoding="UTF-8" ?>
 </profiles>
 """
 
+DISCOVERY_SERVER_PROFILE_XML = """<?xml version="1.0" encoding="UTF-8" ?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>agc_shm</transport_id>
+      <type>SHM</type>
+      <segment_size>%(shm_bytes)d</segment_size>
+      <port_queue_capacity>512</port_queue_capacity>
+    </transport_descriptor>
+    <transport_descriptor>
+      <transport_id>agc_udp_lo</transport_id>
+      <type>UDPv4</type>
+      <interfaceWhiteList>
+        <address>%(host)s</address>
+      </interfaceWhiteList>
+      <sendBufferSize>%(udp_buf)d</sendBufferSize>
+      <receiveBufferSize>%(udp_buf)d</receiveBufferSize>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="agc_ds_shm" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>agc_shm</transport_id>
+        <transport_id>agc_udp_lo</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+  <participant profile_name="px4_participant">
+    <rtps>
+      <builtin>
+        <discovery_config>
+          <discoveryProtocol>CLIENT</discoveryProtocol>
+          <discoveryServersList>
+            <RemoteServer prefix="%(guid_prefix)s">
+              <metatrafficUnicastLocatorList>
+                <locator>
+                  <udpv4>
+                    <address>%(host)s</address>
+                    <port>%(port)d</port>
+                  </udpv4>
+                </locator>
+              </metatrafficUnicastLocatorList>
+            </RemoteServer>
+          </discoveryServersList>
+        </discovery_config>
+      </builtin>
+      <userTransports>
+        <transport_id>agc_shm</transport_id>
+        <transport_id>agc_udp_lo</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>
+"""
+
+
+DISCOVERY_SERVER_UDPV4_PROFILE_XML = """<?xml version="1.0" encoding="UTF-8" ?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>agc_udp_lo</transport_id>
+      <type>UDPv4</type>
+      <interfaceWhiteList>
+        <address>%(host)s</address>
+      </interfaceWhiteList>
+      <sendBufferSize>%(udp_buf)d</sendBufferSize>
+      <receiveBufferSize>%(udp_buf)d</receiveBufferSize>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="agc_ds_udp" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>agc_udp_lo</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+  <participant profile_name="px4_participant">
+    <rtps>
+      <builtin>
+        <discovery_config>
+          <discoveryProtocol>CLIENT</discoveryProtocol>
+          <discoveryServersList>
+            <RemoteServer prefix="%(guid_prefix)s">
+              <metatrafficUnicastLocatorList>
+                <locator>
+                  <udpv4>
+                    <address>%(host)s</address>
+                    <port>%(port)d</port>
+                  </udpv4>
+                </locator>
+              </metatrafficUnicastLocatorList>
+            </RemoteServer>
+          </discoveryServersList>
+        </discovery_config>
+      </builtin>
+      <userTransports>
+        <transport_id>agc_udp_lo</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>
+"""
+
+
+def _resolve_tmpdir(tmpdir=None):
+    import tempfile
+    if tmpdir is not None:
+        return tmpdir
+    base = os.path.join(os.environ.get('TMPDIR') or tempfile.gettempdir(),
+                        'agc-fastdds-%d' % os.getuid())
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    info = os.lstat(base)
+    if not os.path.isdir(base) or os.path.islink(base) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('unsafe Fast DDS profile directory: %s' % base)
+    return base
+
+
+def discovery_server_guid_prefix(server_id=DEFAULT_DISCOVERY_ID):
+    """FastDDS `fastdds discovery -i <id>` 的确定性 Server GUID 前缀。"""
+    sid = int(server_id)
+    if not (0 <= sid <= 255):
+        raise ValueError('Discovery Server id 越界（需 0..255）：%r' % (server_id,))
+    return '44.53.%02x.5f.45.50.52.4f.53.49.4d.41' % sid
+
+
+def resolve_discovery_server_port(port=None):
+    raw = port if port is not None else os.environ.get(ENV_DISCOVERY_PORT)
+    if raw is None or str(raw).strip() == '':
+        return DEFAULT_DISCOVERY_PORT
+    val = int(raw)
+    if not (1024 <= val <= 65535):
+        raise ValueError('Discovery Server 端口越界（需 1024..65535）：%r' % (raw,))
+    return val
+
+
+def resolve_discovery_server_id(server_id=None):
+    raw = server_id if server_id is not None else os.environ.get(ENV_DISCOVERY_ID)
+    if raw is None or str(raw).strip() == '':
+        return DEFAULT_DISCOVERY_ID
+    val = int(raw)
+    if not (0 <= val <= 255):
+        raise ValueError('Discovery Server id 越界（需 0..255）：%r' % (raw,))
+    return val
+
+
+def parse_local_discovery_server(addr):
+    """解析 `ROS_DISCOVERY_SERVER` 首条目；若指向本机回环则返回 (host, port, server_id)。"""
+    if not addr:
+        return None
+    parts = [p.strip() for p in str(addr).split(';')]
+    for idx, entry in enumerate(parts):
+        if not entry:
+            continue
+        if ':' not in entry:
+            return None
+        host, port_s = entry.rsplit(':', 1)
+        if host not in ('127.0.0.1', 'localhost'):
+            return None
+        try:
+            port = int(port_s)
+        except ValueError:
+            return None
+        if not (1024 <= port <= 65535):
+            return None
+        return (DEFAULT_DISCOVERY_HOST, port, idx)
+    return None
+
+
+def _write_profile(base, prefix, xml):
+    # The parent can be shared /tmp: use exclusive creation and mode 0600, not a
+    # predictable filename that can be replaced with a symlink by another user.
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=base,
+                            prefix=prefix, suffix='.tmp', delete=False) as fh:
+        fh.write(xml)
+        name = fh.name
+    path = os.path.join(base, prefix.rstrip('_') + '.xml')
+    os.replace(name, path)  # Replace the link itself, never write through it.
+    return path
+
 
 def shm_profile_path(tmpdir=None):
-    """写出 SHM profile XML 并返回路径（进程内缓存，避免每次重复写盘）。
+    """写出 SHM profile XML 并返回路径（按目录缓存，避免跨 worker 或切换 TMPDIR 复用旧路径）。
 
  为什么必须落盘而不是用环境变量直接调：FastDDS 的 `segment_size` **只能**通过
  XML profile 设置，没有对应的环境变量（`FASTDDS_BUILTIN_TRANSPORTS=SHM` 只选传输，
  不改段大小）。所以本模块负责生成并指向一个 profile 文件。
     """
-    global _SHM_PROFILE_CACHE
-    if _SHM_PROFILE_CACHE and os.path.isfile(_SHM_PROFILE_CACHE):
-        return _SHM_PROFILE_CACHE
-    import tempfile
-    base = tmpdir or os.environ.get('TMPDIR') or tempfile.gettempdir()
-    path = os.path.join(base, 'agc_fastdds_shm_%dmb.xml' % SHM_SEGMENT_MB)
-    with open(path, 'w', encoding='utf-8') as fh:
-        fh.write(SHM_PROFILE_XML % {'bytes': SHM_SEGMENT_MB * 1024 * 1024})
-    _SHM_PROFILE_CACHE = path
+    base = _resolve_tmpdir(tmpdir)
+    cached = _SHM_PROFILE_CACHE.get(base)
+    if cached and os.path.isfile(cached):
+        return cached
+    path = _write_profile(base, 'agc_fastdds_shm_',
+                          SHM_PROFILE_XML % {'bytes': SHM_SEGMENT_MB * 1024 * 1024})
+    _SHM_PROFILE_CACHE[base] = path
     return path
 
 
-_SHM_PROFILE_CACHE = None
-SHM_PROFILE_PATH = shm_profile_path()
+def discovery_server_profile_path(port=None, server_id=None, tmpdir=None, enable_shm=True):
+    """写出 Discovery Server XML profile（默认含 16MB SHM + loopback UDPv4；无隔离宿主可关 SHM）。"""
+    base = _resolve_tmpdir(tmpdir)
+    resolved_port = resolve_discovery_server_port(port)
+    resolved_id = resolve_discovery_server_id(server_id)
+    shm_flag = bool(enable_shm)
+    key = (base, resolved_id, resolved_port, shm_flag)
+    cached = _DS_PROFILE_CACHE.get(key)
+    if cached and os.path.isfile(cached):
+        return cached
+    suffix = ('%dmb' % SHM_SEGMENT_MB) if shm_flag else 'udpv4'
+    prefix = 'agc_fastdds_ds_i%d_p%d_%s_' % (resolved_id, resolved_port, suffix)
+    template = DISCOVERY_SERVER_PROFILE_XML if shm_flag else DISCOVERY_SERVER_UDPV4_PROFILE_XML
+    xml = template % {
+        'shm_bytes': SHM_SEGMENT_MB * 1024 * 1024,
+        'host': DEFAULT_DISCOVERY_HOST,
+        'port': resolved_port,
+        'udp_buf': UDP_BUFFER_BYTES,
+        'guid_prefix': discovery_server_guid_prefix(resolved_id),
+    }
+    path = _write_profile(base, prefix, xml)
+    _DS_PROFILE_CACHE[key] = path
+    return path
+
+
+_SHM_PROFILE_CACHE = {}
+_DS_PROFILE_CACHE = {}
 
 
 # 策略 → 要注入的环境变量。值为 None 表示**删除**该变量（继承 rmw 默认）。
 #
-# `subnet-shm` 是**本机唯一可用**组合（2026-11-04 实测：SUBNET+默认/UDPv4 均零送达，
-# SUBNET+SHM 238/238）。`localhost-udp` 保留为 `lo` 有组播时的既有行为（原生 Linux）。
-_POLICY_ENV = {
-    'localhost-udp': {
-        'ROS_AUTOMATIC_DISCOVERY_RANGE': 'LOCALHOST',
-        'FASTDDS_BUILTIN_TRANSPORTS': None,   # 不干预：与历史行为一致
-    },
-    'subnet-shm': {
-        'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SUBNET',
-        'FASTDDS_BUILTIN_TRANSPORTS': 'SHM',
-        # **2026-11-08 实测（用户裁定 Q33）**：默认 SHM segment 太小，
-        # 大消息（≥9 MB）订阅端吞吐会崩到 1.55 Hz / 0.44 Hz。调大后 20–22 Hz。
-        # 详见 SHM_SEGMENT_MB 的说明。
-        'FASTRTPS_DEFAULT_PROFILES_FILE': SHM_PROFILE_PATH,
-    },
-    'subnet-udp': {
-        'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SUBNET',
-        'FASTDDS_BUILTIN_TRANSPORTS': None,
-    },
-}
+# `subnet-shm` 是本机（`lo` 无组播）默认组合；`localhost-udp` 保留为原生 Linux 既有行为；
+# `discovery-server` 启用 FastDDS Discovery Server（消除 O(N^2) PDP 组播风暴）+
+# 16 MB SHM 本地数据面 + loopback 4 MB UDPv4 白名单 + `px4_participant` 专配。
+def _build_policy_env(
+    resolved, tmpdir=None, discovery_port=None, server_id=None, enable_shm=True
+):
+    if resolved == 'localhost-udp':
+        return {
+            'ROS_AUTOMATIC_DISCOVERY_RANGE': 'LOCALHOST',
+            'FASTDDS_BUILTIN_TRANSPORTS': None,   # 不干预：与历史行为一致
+        }
+    if resolved == 'subnet-shm':
+        return {
+            'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SUBNET',
+            'FASTDDS_BUILTIN_TRANSPORTS': 'SHM',
+            # **2026-11-08 实测（用户裁定 Q33）**：默认 SHM segment 太小，
+            # 大消息（≥9 MB）订阅端吞吐会崩到 1.55 Hz / 0.44 Hz。调大后 20–22 Hz。
+            # 详见 SHM_SEGMENT_MB 的说明。
+            'FASTRTPS_DEFAULT_PROFILES_FILE': shm_profile_path(tmpdir),
+        }
+    if resolved == 'subnet-udp':
+        return {
+            'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SUBNET',
+            'FASTDDS_BUILTIN_TRANSPORTS': None,
+        }
+    if resolved == 'discovery-server':
+        port = resolve_discovery_server_port(discovery_port)
+        sid = resolve_discovery_server_id(server_id)
+        prefix_slots = ';' * sid
+        return {
+            'ROS_AUTOMATIC_DISCOVERY_RANGE': None,
+            'FASTDDS_BUILTIN_TRANSPORTS': None,
+            'ROS_DISCOVERY_SERVER': '%s%s:%d' % (prefix_slots, DEFAULT_DISCOVERY_HOST, port),
+            'ROS_SUPER_CLIENT': 'TRUE',
+            'FASTRTPS_DEFAULT_PROFILES_FILE': discovery_server_profile_path(
+                port=port, server_id=sid, tmpdir=tmpdir, enable_shm=enable_shm),
+        }
+    raise ValueError('未知 DDS 传输策略 %r' % (resolved,))
 
 
 def select(flags=None):
@@ -177,34 +421,65 @@ def resolve(policy=None, flags=None):
     return policy
 
 
-def env_for(policy=None, flags=None):
+def env_for(policy=None, flags=None, tmpdir=None, discovery_port=None, server_id=None, enable_shm=True):
     """返回要注入的环境 dict（值 None = 需从环境中删除）。
 
  供 shell（`run_demo.sh`）与 Python（`episode_runner` / 测试）共用，
  保证"谁选都一样"。
     """
-    return dict(_POLICY_ENV[resolve(policy, flags)])
+    resolved = resolve(policy, flags)
+    return _build_policy_env(
+        resolved, tmpdir=tmpdir, discovery_port=discovery_port, server_id=server_id,
+        enable_shm=enable_shm)
 
 
-def apply(target=None, policy=None, flags=None):
-    """把选择结果**就地**写入给定环境 dict（默认 `os.environ`）。返回策略名。"""
+def apply(target=None, policy=None, flags=None, tmpdir=None, discovery_port=None, server_id=None, enable_shm=True):
+    """把选择结果**就地**写入给定环境 dict（默认 `os.environ`），并清理旧策略残留。返回策略名。"""
     resolved = resolve(policy, flags)
     env = os.environ if target is None else target
-    for key, value in _POLICY_ENV[resolved].items():
-        if value is None:
+    desired = _build_policy_env(
+        resolved, tmpdir=tmpdir, discovery_port=discovery_port, server_id=server_id,
+        enable_shm=enable_shm)
+    for key in MANAGED_ENV_KEYS:
+        if key not in desired or desired[key] is None:
             env.pop(key, None)
-        else:
+    for key, value in desired.items():
+        if value is not None:
             env[key] = value
     return resolved
 
 
-def describe(policy=None, flags=None):
+def write_debug_env(run_dir, env):
+    """Export only this run's Discovery Server client settings, in a private path."""
+    if not env.get('ROS_DISCOVERY_SERVER'):
+        return None
+    # Never place executable shell text at a shared predictable /tmp path.
+    directory = Path(tempfile.mkdtemp(prefix='dds-debug-', dir=run_dir))
+    path = directory / 'agc_dds_env.sh'
+    names = (*MANAGED_ENV_KEYS, 'ROS_DOMAIN_ID')
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+        for name in names:
+            if name in env:
+                stream.write(f'export {name}={shlex.quote(env[name])}\n')
+            else:
+                stream.write(f'unset {name}\n')
+    return path
+
+
+def describe(policy=None, flags=None, discovery_port=None, server_id=None):
     """人类可读摘要（用于启动日志 / doctor）。"""
     resolved = resolve(policy, flags)
-    env = _POLICY_ENV[resolved]
+    env = _build_policy_env(resolved, discovery_port=discovery_port, server_id=server_id)
     if flags is None:
         flags = lo_flags()
     mc = 'unknown' if flags is None else ('yes' if flags & IFF_MULTICAST else 'no')
+    if resolved == 'discovery-server':
+        return ('dds policy=%s (lo multicast=%s, flags=%s) -> '
+                'ROS_DISCOVERY_SERVER=%s profile=%s'
+                % (resolved, mc, '?' if flags is None else hex(flags),
+                   env.get('ROS_DISCOVERY_SERVER'),
+                   os.path.basename(env.get('FASTRTPS_DEFAULT_PROFILES_FILE', ''))))
     transport = env.get('FASTDDS_BUILTIN_TRANSPORTS') or 'default'
     return ('dds policy=%s (lo multicast=%s, flags=%s) -> '
             'ROS_AUTOMATIC_DISCOVERY_RANGE=%s FASTDDS_BUILTIN_TRANSPORTS=%s'

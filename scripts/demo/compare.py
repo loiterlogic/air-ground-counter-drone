@@ -21,6 +21,9 @@ import sys
 
 import common
 
+sys.path.insert(0, os.path.join(common.ROOT, 'scripts', 'lib'))
+from summary_schema import SummarySchemaError, require_summary_schema  # noqa: E402
+
 PREREG_DEFAULT = os.path.join(common.ROOT, 'experiments', 'gui-headless-parity',
                              'preregistration', 'gui-headless-equivalence.json')
 
@@ -57,7 +60,7 @@ def _derived(sum_doc, name):
     return None
 
 
-def load_run(run_dir):
+def load_run(run_dir, *, allow_legacy=False):
     """读一臂的 `result.json`（含 summary 切片）。缺文件 → `(None, 原因)`。"""
     path = os.path.join(run_dir, 'result.json')
     doc = common.read_json(path)
@@ -66,6 +69,10 @@ def load_run(run_dir):
     if not doc.get('summary'):
         return doc, '该 run 没有关联到 metrics/summary.json（summary_error=%r）' % (
             doc.get('summary_error'),)
+    try:
+        require_summary_schema(doc['summary'], f'{path}: summary', allow_legacy=allow_legacy)
+    except SummarySchemaError as exc:
+        return None, str(exc)
     return doc, ''
 
 
@@ -89,6 +96,27 @@ def _abs_ok(a, b, tol):
 def compare(gui, head, prereg):
     """返回 `{verdict, primary: [...], secondary: [...], report_only: {...}, reasons: [...]}`。"""
     primary, secondary, reasons = [], [], []
+
+    profiles = [_dig(run, 'summary.fidelity') for run in (gui, head)]
+    comparable = True
+    if any(profile is not None for profile in profiles):
+        # Mode and presentation may differ; the physical/observation configuration may not.
+        exempt = {'headless', 'viz', 'visualize_nadir', 'acceptance_tier'}
+        comparable = all(isinstance(profile, dict) and bool(profile) for profile in profiles)
+        if comparable:
+            pair = tuple(profile.get('fidelity_preset') for profile in profiles)
+            if 'train_headless' in pair:
+                comparable = False  # A training profile cannot establish evaluation equivalence.
+            if pair == ('accept_gui', 'eval_headless'):
+                # New evaluation tiers are a matched pair, not a general exemption for preset drift.
+                comparable = profiles[0].get('headless') is False and profiles[1].get('headless') is True
+                # The Gazebo camera's visualization flag is client-only; RViz is not exempt.
+                exempt = {'fidelity_preset', 'headless', 'acceptance_tier', 'visualize_nadir'}
+            comparable = comparable and (
+                {k: v for k, v in profiles[0].items() if k not in exempt}
+                == {k: v for k, v in profiles[1].items() if k not in exempt})
+        if not comparable:
+            reasons.append('两臂缺少一致的保真配置；不得把不同档位或传感消融视为 GUI/headless 等价')
 
     for item in prereg.get('primary_criteria', {}).get('items', []):
         iid = item['id']
@@ -140,7 +168,7 @@ def compare(gui, head, prereg):
 
     if any(not p['ok'] for p in primary):
         verdict = 'NOT_EQUIVALENT'
-    elif any(not s['ok'] for s in secondary):
+    elif not comparable or any(not s['ok'] for s in secondary):
         verdict = 'NOT_COMPARABLE'
     else:
         verdict = 'EQUIVALENT'
@@ -169,23 +197,25 @@ def render(doc, stream=None):
     out = ['=' * 78,
            '[compare] GUI ↔ headless 等价核验（口径来自预登记文件，不在本脚本里改）',
            '=' * 78]
-    for label, rows in (('PRIMARY（硬门）', doc['primary']), ('SECONDARY（容差）', doc['secondary'])):
+    for label, rows in (('PRIMARY（硬门）', doc.get('primary', ())),
+                        ('SECONDARY（容差）', doc.get('secondary', ()))):
         out.append('[compare] %s' % label)
         for r in rows:
             mark = 'OK  ' if r['ok'] else 'FAIL'
             out.append('[compare]   %s %-*s gui=%-12s headless=%-12s %s'
                        % (mark, w, r['id'], r['gui'], r['headless'], r['detail']))
     out.append('[compare] REPORT-ONLY（不作等价硬门）')
-    for k, v in doc['report_only'].items():
+    for k, v in doc.get('report_only', {}).items():
         out.append('[compare]         %-*s gui=%-14s headless=%s' % (w, k, v['gui'], v['headless']))
     g = doc.get('gui_evidence') or {}
     out.append('[compare] GUI 证据核对：%s（%s）' % (g.get('verdict'), g.get('reason') or '-'))
     if g.get('rviz_singletons'):
         rs = g['rviz_singletons']
-        out.append('[compare]   RViz 叠加份数：rviz2=%s viz_markers=%s world_frame_tf=%s'
-                   % (rs.get('rviz2'), rs.get('viz_markers'), rs.get('world_frame_tf')))
+        out.append('[compare]   RViz 叠加份数：rviz2=%s viz_markers=%s；静态 TF 进程=%s'
+                   % (rs.get('rviz2'), rs.get('viz_markers'),
+                      rs.get('sensor_transforms', rs.get('world_frame_tf'))))
     out.append('[compare] ------ 结论：%s' % doc['verdict'])
-    for r in doc.get('reasons') or []:
+    for r in (doc.get('reasons') or doc.get('errors') or []):
         out.append('[compare]   · %s' % r)
     out.append('=' * 78)
     print('\n'.join(out), file=stream, flush=True)
@@ -200,8 +230,11 @@ def main(argv):
     prereg = common.read_json(PREREG_DEFAULT)
     if prereg is None:
         return common.fail('找不到等价预登记文件', [PREREG_DEFAULT])
-    gui, g_err = load_run(gui_dir)
-    head, h_err = load_run(head_dir)
+    legacy = '--allow-legacy-summary' in argv[3:]
+    gui, g_err = load_run(gui_dir, allow_legacy=legacy)
+    head, h_err = load_run(head_dir, allow_legacy=legacy)
+    if not (g_err or h_err) and ('schema_version' in gui['summary']) != ('schema_version' in head['summary']):
+        g_err = '历史无版本摘要与现行摘要不允许直接比较'
     if g_err or h_err:
         for err in (g_err, h_err):
             if err:

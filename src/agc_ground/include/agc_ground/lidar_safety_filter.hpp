@@ -2,11 +2,77 @@
 #define AGC_GROUND__LIDAR_SAFETY_FILTER_HPP_
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
+#include <deque>
+#include <optional>
 #include <stdexcept>
+#include <vector>
+
+#include "agc_ground/safety_policy.hpp"
 
 namespace agc_ground
 {
+
+enum class MapSourceMode : uint8_t
+{
+  kInvalid = 0,
+  kCamOnly = 1,
+  kLidarOnly = 2,
+  kFull = 3,
+};
+
+struct MapSourceStatusRecord
+{
+  int64_t stamp_ns{0};
+  bool frame_ok{false};
+  bool cam_valid{false};
+  bool lidar_valid{false};
+  double cam_age_s{-1.0};
+  double lidar_age_s{-1.0};
+  uint8_t mode{0};
+  double cam_max_age_s{1.0};
+  double lidar_max_age_s{0.5};
+};
+
+struct LidarWorldFrame
+{
+  using Points = std::vector<std::array<double, 2>>;
+  double stamp{0.0};
+  Points points;
+  // Optional conservative radius (m) when points were voxel-deduplicated on ingest.
+  // Zero for exact raw point clouds (e.g. offline golden replay).
+  double voxel_radius_m{0.0};
+};
+
+struct DualSourceSafetyConfig
+{
+  double lidar_max_age_s{0.3};
+  double lidar_memory_s{2.0};
+  double lidar_stale_cap_mps{0.8};
+  double camera_stale_cap_mps{1.0};
+  double lidar_sweep_margin_m{0.10};
+  double map_publish_window_s{0.6};
+  double goal_max_age_s{3.0};
+  double lidar_voxel_size_m{0.05};
+};
+
+struct DualSourceSafetyInputs
+{
+  int64_t map_stamp_ns{0};
+  double last_lidar_stamp_s{-1.0};
+  double lidar_rx_age_s{0.0};
+  bool goal_valid{false};
+  double goal_update_s{-1.0};
+};
+
+struct DualSourceSafetyResult
+{
+  MapSourceMode effective_mode{MapSourceMode::kInvalid};
+  bool lidar_stale{true};
+  bool cam_degraded{false};
+};
 
 struct LidarSafetyParams
 {
@@ -49,6 +115,395 @@ inline bool lidarSweptPoint(double x, double y, double v, double w, double dista
       std::abs(-s * x + c * y) <= half_width + band) {return true;}
   }
   return false;
+}
+
+// Reusable generation-stamped hash table for O(N) 2D voxel deduplication on LiDAR ingest.
+struct LidarVoxelDedupWorkspace
+{
+  static constexpr size_t kTableSize = 32768;  // power of two, > 2x 15,840 points
+  static constexpr size_t kTableMask = kTableSize - 1;
+  std::vector<uint64_t> keys;
+  std::vector<uint32_t> gens;
+  uint32_t cur_gen{0};
+
+  void nextGeneration()
+  {
+    if (keys.size() != kTableSize) {
+      keys.assign(kTableSize, 0);
+      gens.assign(kTableSize, 0);
+      cur_gen = 1;
+      return;
+    }
+    if (++cur_gen == 0) {
+      std::fill(gens.begin(), gens.end(), 0);
+      cur_gen = 1;
+    }
+  }
+
+  static inline uint64_t packCell(int32_t ix, int32_t iy)
+  {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(ix)) << 32) |
+           static_cast<uint64_t>(static_cast<uint32_t>(iy));
+  }
+
+  static inline size_t hashKey(uint64_t k)
+  {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    k ^= k >> 33;
+    return static_cast<size_t>(k) & kTableMask;
+  }
+
+  // Returns true if cell (ix, iy) was newly inserted in the current generation.
+  bool tryInsert(int32_t ix, int32_t iy)
+  {
+    const uint64_t key = packCell(ix, iy);
+    size_t slot = hashKey(key);
+    for (size_t probe = 0; probe < kTableSize; ++probe) {
+      if (gens[slot] != cur_gen) {
+        gens[slot] = cur_gen;
+        keys[slot] = key;
+        return true;
+      }
+      if (keys[slot] == key) {return false;}
+      slot = (slot + 1) & kTableMask;
+    }
+    // Table unexpectedly saturated: fall back to keeping the point conservatively.
+    return true;
+  }
+};
+
+// Deduplicates world-frame 2D obstacle points into voxel cell centers and sets
+// conservative voxel_radius_m = 0.5 * sqrt(2) * voxel_size_m so no raw point can be missed.
+inline void deduplicateLidarWorldFrame(
+  LidarWorldFrame & frame, double voxel_size_m, LidarVoxelDedupWorkspace & ws)
+{
+  if (!(voxel_size_m > 0.0) || !std::isfinite(voxel_size_m) || frame.points.empty()) {
+    frame.voxel_radius_m = 0.0;
+    return;
+  }
+  const double inv = 1.0 / voxel_size_m;
+  ws.nextGeneration();
+  size_t write_idx = 0;
+  for (size_t i = 0; i < frame.points.size(); ++i) {
+    const double wx = frame.points[i][0];
+    const double wy = frame.points[i][1];
+    if (!std::isfinite(wx) || !std::isfinite(wy)) {continue;}
+    const int32_t ix = static_cast<int32_t>(std::floor(wx * inv));
+    const int32_t iy = static_cast<int32_t>(std::floor(wy * inv));
+    if (ws.tryInsert(ix, iy)) {
+      frame.points[write_idx++] = {
+        (static_cast<double>(ix) + 0.5) * voxel_size_m,
+        (static_cast<double>(iy) + 0.5) * voxel_size_m};
+    }
+  }
+  frame.points.resize(write_idx);
+  frame.voxel_radius_m = 0.5 * std::sqrt(2.0) * voxel_size_m;
+}
+
+// Keep at most one discarded point buffer without changing which frames are retained.
+inline void discardOldestLidarFrame(
+  std::deque<LidarWorldFrame> & frames, LidarWorldFrame::Points * recycled_points)
+{
+  if (recycled_points && frames.front().points.capacity() > recycled_points->capacity()) {
+    recycled_points->swap(frames.front().points);
+    recycled_points->clear();
+  }
+  frames.pop_front();
+}
+
+inline void rememberLidarFrame(
+  std::deque<LidarWorldFrame> & frames, LidarWorldFrame frame, double voxel_size_m,
+  LidarVoxelDedupWorkspace & workspace, LidarWorldFrame::Points * recycled_points = nullptr)
+{
+  if (voxel_size_m > 0.0) {deduplicateLidarWorldFrame(frame, voxel_size_m, workspace);}
+  frames.push_back(std::move(frame));
+  if (frames.size() > 24) {discardOldestLidarFrame(frames, recycled_points);}
+}
+
+// Reusable local 2D occupancy grid workspace for O(N_poses * K_footprint) swept checks.
+// Generation-stamped for O(1) per-tick reset and zero heap allocations on steady-state ticks.
+struct LidarSweepWorkspace
+{
+  struct SweptPose
+  {
+    double c;
+    double s;
+    double travel;
+  };
+
+  struct CellBox
+  {
+    double min_x{0.0};
+    double max_x{0.0};
+    double min_y{0.0};
+    double max_y{0.0};
+    double max_pad{0.0};
+  };
+
+  std::vector<SweptPose> poses;
+  std::vector<uint32_t> cell_gen;
+  std::vector<CellBox> cells;
+  std::vector<int> active_cells;
+  int grid_dim{0};
+  uint32_t cur_gen{0};
+
+  void prepareGrid(int dim)
+  {
+    const size_t total = static_cast<size_t>(dim) * static_cast<size_t>(dim);
+    if (grid_dim != dim || cell_gen.size() != total) {
+      grid_dim = dim;
+      cell_gen.assign(total, 0);
+      cells.resize(total);
+      cur_gen = 1;
+    } else if (++cur_gen == 0) {
+      std::fill(cell_gen.begin(), cell_gen.end(), 0);
+      cur_gen = 1;
+    }
+    active_cells.clear();
+  }
+};
+
+// Indexed swept collision check over rolling LiDAR frames.
+// Exact when frames have voxel_radius_m == 0 and cells hold a single point;
+// strictly conservative (zero false negatives) when multiple points share a 0.05 m cell
+// or frames were voxel-deduplicated on ingest.
+inline bool lidarFramesSweepBlocked(
+  const std::deque<LidarWorldFrame> & lidar_frames,
+  double body_x, double body_y, double body_yaw,
+  double v, double w, double distance, double stop_time,
+  double half_length, double half_width, double margin, int steps,
+  double cell_size_m, LidarSweepWorkspace & ws)
+{
+  if (lidar_frames.empty()) {return false;}
+  const double angle = w * stop_time;
+  const double travel = std::copysign(distance, v);
+  const int n = std::max(1, steps);
+  const double fp_diag = std::hypot(half_length, half_width);
+  const double band = margin + (distance + std::abs(angle) * (distance + fp_diag)) / n;
+
+  double max_frame_pad = 0.0;
+  for (const auto & frame : lidar_frames) {
+    if (frame.voxel_radius_m > max_frame_pad) {max_frame_pad = frame.voxel_radius_m;}
+  }
+  const double r_max_base = distance + fp_diag + 2.0 * band;
+  const double r_max = r_max_base + max_frame_pad;
+  const double r_max_sq = r_max * r_max;
+
+  const double c_body = std::cos(body_yaw), s_body = std::sin(body_yaw);
+
+  // Configure local ego-frame 2D occupancy grid covering [-r_max, +r_max]^2.
+  const double base_cell = (cell_size_m > 0.0 && std::isfinite(cell_size_m)) ? cell_size_m : 0.05;
+  const double grid_half = std::max(r_max + 2.0 * base_cell, 0.5);
+  const double eff_cell = std::max(base_cell, (2.0 * grid_half) / 510.0);
+  const double inv_cell = 1.0 / eff_cell;
+  const int dim = std::max(4, static_cast<int>(std::ceil((2.0 * grid_half) * inv_cell)) + 2);
+  ws.prepareGrid(dim);
+
+  for (const auto & frame : lidar_frames) {
+    const double fpad = std::max(0.0, frame.voxel_radius_m);
+    const double fr_max = r_max_base + fpad;
+    const double fr_max_sq = fr_max * fr_max;
+    for (const auto & q : frame.points) {
+      const double dx = q[0] - body_x;
+      const double dy = q[1] - body_y;
+      if (std::abs(dx) > fr_max || std::abs(dy) > fr_max) {continue;}
+      if (dx * dx + dy * dy > fr_max_sq) {continue;}
+      const double bx = c_body * dx + s_body * dy;
+      const double by = -s_body * dx + c_body * dy;
+      const int gx = static_cast<int>(std::floor((bx + grid_half) * inv_cell));
+      const int gy = static_cast<int>(std::floor((by + grid_half) * inv_cell));
+      if (gx < 0 || gx >= dim || gy < 0 || gy >= dim) {continue;}
+      const int idx = gy * dim + gx;
+      if (ws.cell_gen[idx] != ws.cur_gen) {
+        ws.cell_gen[idx] = ws.cur_gen;
+        ws.cells[idx] = {bx, bx, by, by, fpad};
+        ws.active_cells.push_back(idx);
+      } else {
+        auto & box = ws.cells[idx];
+        if (bx < box.min_x) {box.min_x = bx;}
+        if (bx > box.max_x) {box.max_x = bx;}
+        if (by < box.min_y) {box.min_y = by;}
+        if (by > box.max_y) {box.max_y = by;}
+        if (fpad > box.max_pad) {box.max_pad = fpad;}
+      }
+    }
+  }
+  if (ws.active_cells.empty()) {return false;}
+
+  // Precompute all n + 1 swept poses once per tick.
+  ws.poses.resize(static_cast<size_t>(n + 1));
+  for (int i = 0; i <= n; ++i) {
+    const double f = static_cast<double>(i) / n;
+    ws.poses[static_cast<size_t>(i)] = {
+      std::cos(angle * f), std::sin(angle * f), travel * f};
+  }
+
+  auto cellHitsPose = [&](const LidarSweepWorkspace::CellBox & box,
+      const LidarSweepWorkspace::SweptPose & pose) -> bool {
+      const double hx = half_length + band + box.max_pad;
+      const double hy = half_width + band + box.max_pad;
+      const double cx = 0.5 * (box.min_x + box.max_x);
+      const double cy = 0.5 * (box.min_y + box.max_y);
+      const double ex = 0.5 * (box.max_x - box.min_x);
+      const double ey = 0.5 * (box.max_y - box.min_y);
+      const double proj_x = pose.c * cx + pose.s * cy - pose.travel;
+      const double proj_y = -pose.s * cx + pose.c * cy;
+      const double abs_c = std::abs(pose.c);
+      const double abs_s = std::abs(pose.s);
+      return std::abs(proj_x) <= hx + abs_c * ex + abs_s * ey &&
+             std::abs(proj_y) <= hy + abs_s * ex + abs_c * ey;
+    };
+
+  // Sparse fast path: few occupied local cells -> direct check against precomputed poses.
+  constexpr size_t kSparseThreshold = 256;
+  if (ws.active_cells.size() <= kSparseThreshold) {
+    for (int idx : ws.active_cells) {
+      const auto & box = ws.cells[idx];
+      for (const auto & pose : ws.poses) {
+        if (cellHitsPose(box, pose)) {return true;}
+      }
+    }
+    return false;
+  }
+
+  // Dense fast path: O(N_poses * K_footprint) grid-lookup over the swept footprint cells.
+  const double hx_max = half_length + band + max_frame_pad;
+  const double hy_max = half_width + band + max_frame_pad;
+  for (const auto & pose : ws.poses) {
+    // Center of swept OBB in ego body frame: R(-theta_i) * (travel_i, 0) = (c * travel, s * travel).
+    const double ox = pose.c * pose.travel;
+    const double oy = pose.s * pose.travel;
+    const double abs_c = std::abs(pose.c);
+    const double abs_s = std::abs(pose.s);
+    const double aabb_hx = abs_c * hx_max + abs_s * hy_max + 1e-9;
+    const double aabb_hy = abs_s * hx_max + abs_c * hy_max + 1e-9;
+    const int gx0 = std::max(0, static_cast<int>(std::floor((ox - aabb_hx + grid_half) * inv_cell)));
+    const int gx1 = std::min(dim - 1, static_cast<int>(std::floor((ox + aabb_hx + grid_half) * inv_cell)));
+    const int gy0 = std::max(0, static_cast<int>(std::floor((oy - aabb_hy + grid_half) * inv_cell)));
+    const int gy1 = std::min(dim - 1, static_cast<int>(std::floor((oy + aabb_hy + grid_half) * inv_cell)));
+    for (int gy = gy0; gy <= gy1; ++gy) {
+      const int row = gy * dim;
+      for (int gx = gx0; gx <= gx1; ++gx) {
+        const int idx = row + gx;
+        if (ws.cell_gen[idx] != ws.cur_gen) {continue;}
+        if (cellHitsPose(ws.cells[idx], pose)) {return true;}
+      }
+    }
+  }
+  return false;
+}
+
+inline DualSourceSafetyResult applyDualSourceSafety(
+  const SafetyPolicy & policy,
+  const SafetyInputs & in,
+  const DualSourceSafetyConfig & cfg,
+  const DualSourceSafetyInputs & ds_in,
+  const std::optional<MapSourceStatusRecord> & source,
+  std::deque<LidarWorldFrame> & lidar_frames,
+  SafetyDecision & decision,
+  LidarSweepWorkspace & ws,
+  LidarWorldFrame::Points * recycled_points = nullptr)
+{
+  DualSourceSafetyResult res;
+  const auto & p = policy.params();
+  const double age = in.now_s - ds_in.last_lidar_stamp_s;
+  res.lidar_stale = ds_in.last_lidar_stamp_s < 0.0 ||
+    !(age >= 0.0 && age <= cfg.lidar_max_age_s) ||
+    ds_in.lidar_rx_age_s > cfg.lidar_max_age_s;
+
+  while (!lidar_frames.empty() && (in.now_s < lidar_frames.front().stamp ||
+    in.now_s - lidar_frames.front().stamp > cfg.lidar_memory_s))
+  {
+    discardOldestLidarFrame(lidar_frames, recycled_points);
+  }
+
+  uint8_t mode = static_cast<uint8_t>(MapSourceMode::kInvalid);
+  if (source && source->stamp_ns == ds_in.map_stamp_ns && source->frame_ok) {
+    const auto & status = *source;
+    const double elapsed = in.now_s - in.map.stamp_s;
+    const bool cam = status.cam_valid && status.cam_age_s >= 0.0 && elapsed >= 0.0 &&
+      status.cam_max_age_s > 0.0 &&
+      status.cam_age_s + elapsed <= status.cam_max_age_s + cfg.map_publish_window_s;
+    const bool lidar = status.lidar_valid && status.lidar_age_s >= 0.0 && elapsed >= 0.0 &&
+      status.lidar_max_age_s > 0.0 &&
+      status.lidar_age_s + elapsed <= status.lidar_max_age_s + cfg.map_publish_window_s;
+    if (status.mode == static_cast<uint8_t>(MapSourceMode::kFull) && cam) {
+      mode = lidar ? static_cast<uint8_t>(MapSourceMode::kFull)
+                   : static_cast<uint8_t>(MapSourceMode::kCamOnly);
+    }
+    if (status.mode == static_cast<uint8_t>(MapSourceMode::kCamOnly) && cam) {
+      mode = static_cast<uint8_t>(MapSourceMode::kCamOnly);
+    }
+    if (status.mode == static_cast<uint8_t>(MapSourceMode::kLidarOnly) && lidar) {
+      mode = static_cast<uint8_t>(MapSourceMode::kLidarOnly);
+    }
+  }
+
+  res.effective_mode = static_cast<MapSourceMode>(mode);
+  res.cam_degraded = (res.effective_mode == MapSourceMode::kLidarOnly);
+  if (!isDrivingState(decision.state)) {return res;}
+
+  const auto stop = [&](const char * reason) {
+    decision.state = SafetyState::kStopCollision;
+    decision.reason = reason;
+    if (p.enforce) {decision.out_v = 0.0; decision.out_w = 0.0;}
+  };
+
+  if (!(ds_in.goal_valid && in.now_s >= ds_in.goal_update_s &&
+    in.now_s - ds_in.goal_update_s <= cfg.goal_max_age_s))
+  {
+    stop("goal_invalid");
+    return res;
+  }
+  if (res.effective_mode == MapSourceMode::kInvalid || (res.lidar_stale && res.cam_degraded)) {
+    stop("lidar_or_source_status_missing");
+    return res;
+  }
+
+  const double v = std::clamp(in.command.v, -p.v_cap, p.v_cap);
+  const double w = std::clamp(in.command.w, -p.w_cap, p.w_cap);
+  const double distance = policy.brakingDistance(v) + std::abs(v) * cfg.lidar_max_age_s;
+  const double stop_time = p.t_react + std::abs(v) / p.a_brake + cfg.lidar_max_age_s;
+  if (lidarFramesSweepBlocked(
+      lidar_frames, in.body.x, in.body.y, in.body.yaw, v, w, distance, stop_time,
+      p.footprint_half_length, p.footprint_half_width, cfg.lidar_sweep_margin_m,
+      p.sweep_pose_samples, cfg.lidar_voxel_size_m, ws))
+  {
+    stop("lidar_braking_sweep");
+    return res;
+  }
+
+  double cap = p.v_cap;
+  if (res.cam_degraded) {cap = cfg.camera_stale_cap_mps;}
+  if (res.lidar_stale || res.effective_mode == MapSourceMode::kCamOnly) {
+    cap = std::min(cap, cfg.lidar_stale_cap_mps);
+  }
+  if (cap < std::abs(decision.out_v)) {
+    decision.reason = res.cam_degraded ? "camera_degraded_speed_cap" : "lidar_degraded_speed_cap";
+    if (p.enforce) {
+      decision.out_w *= cap / std::abs(decision.out_v);
+      decision.out_v = std::copysign(cap, decision.out_v);
+    }
+  }
+  return res;
+}
+
+inline SafetyDecision stepSafety(
+  SafetyPolicy & policy,
+  const SafetyInputs & in,
+  const DualSourceSafetyConfig & cfg,
+  const DualSourceSafetyInputs & ds_in,
+  const std::optional<MapSourceStatusRecord> & source,
+  std::deque<LidarWorldFrame> & lidar_frames,
+  LidarSweepWorkspace & workspace,
+  DualSourceSafetyResult & source_result,
+  LidarWorldFrame::Points * recycled_points = nullptr)
+{
+  auto decision = policy.step(in);
+  source_result = applyDualSourceSafety(
+    policy, in, cfg, ds_in, source, lidar_frames, decision, workspace, recycled_points);
+  return decision;
 }
 
 }  // namespace agc_ground

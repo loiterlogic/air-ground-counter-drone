@@ -10,7 +10,7 @@
   gz_type_name: "gz.msgs.Clock"
   direction: GZ_TO_ROS
 
-# 地面车里程计（GZ DiffDrive 插件输出 → ROS 原始 odom；由 的 ground_odom_adapter 归一）
+# 地面车原始里程计（GZ DiffDrive → ROS）；控制 odom 适配器另用 gt_bypass 的位姿。
 - ros_topic_name: "/agc/sim/ground_odom_raw"
   gz_topic_name: "/model/agc_car/odometry"
   ros_type_name: "nav_msgs/msg/Odometry"
@@ -77,6 +77,7 @@
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
+  lazy: true
 
 - ros_topic_name: "/agc/air/camera/camera_info"
   gz_topic_name: "/camera_info"
@@ -84,35 +85,12 @@
   gz_type_name: "gz.msgs.CameraInfo"
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
+  lazy: true
 
-# 机载**正下视（nadir）**相机（GZ → ROS；ADR-0035）。**默认机型**（`gz_agc_x500_nadir`）自带；
-# 显式换机型（`gz_agc_x500` / `gz_x500` / `gz_x500_mono_cam`）时 gz 侧无这些话题，
-# 桥条目等话题而不影响其它条目。
-#
-# ⚠ **RGB 图像仅取证/测绘**：`/agc/targets` 的发布者仍是 `gt_adapter`（真值），
-# 目标识别不依赖相机。视觉定位路径已于 2026-11-04 退役。
-# 深度图和 RGBD 内参供在线几何；分割标签仅供离线评价。
-#
-# **gz 侧话题名**（由模型 SDF 决定，见 src/agc_sim/models/agc_x500_nadir/model.sdf）：
-# 机型用 `rgbd_camera`，它**在 <topic> 后加后缀**（实测，与旧 `camera` 直接用 <topic> 不同）：
-#   <topic>agc/air/nadir</topic> ⇒
-#     /agc/air/nadir/image        （RGB，sensor_msgs/Image）
-#     /agc/air/nadir/depth_image  （深度，R_FLOAT32，**轴向深度**不是欧氏距离）
-#     /agc/air/nadir/points       （点云，不桥：本链不需要，少一条带宽）
-#     /agc/air/nadir/camera_info  （内参，由 <topic>/camera_info 派生）
-# 四者必须与 SDF 逐字一致；`scripts/checks/self/test_nadir_camera_contract.py` 静态守护这一点。
-#
-# ⚠ **话题存在 ≠ 有帧**（实测，见 experiments/camera-ownership/evidence/camera-ownership-finding.md）：
-# `gz topic -l` 会列出**只有订阅者**的话题，而本文件正是以订阅方式桥接——换回无相机机型
-# （`gz_agc_x500` / `gz_x500`）时 `/agc/air/nadir*` 照样会出现在 `gz topic -l` / `ros2 topic list`，
-# 但**一帧都没有**。
-# 判「相机是否真的在发布」必须用 `ros2 topic hz`（≥10 Hz）、累计帧数（≥30）、
-# 或 `gz topic -f -t /agc/air/nadir/image` 看到真实帧；**不得**只看话题列表。
-# **2026-11-09 退役：RGB 原图桥条目（用户裁定）**
-# 这条流**零订阅者**（ADR-0035 的「不接任务链」一节早已登记，`test_no_vision_consumer_of_nadir_image` 静态守护），
-# 却占 1152² 下 3.80 MB/帧 = 总感知带宽的 30%。删掉它不改变任何消费者行为。
-# 需要取证/测绘时**临时**加回即可（gz 侧 /agc/air/nadir/image 仍在，只是不桥到 ROS）。
-# 防复活：本段被删除是**有意的**，不得因为"看着少了一条"而顺手补回。
+# 正下视相机：Harmonic depth_camera 以显式 <topic> 原名发布深度，
+# rgbd_camera 对照档以 <topic>/depth_image 发布；两者的 camera_info 显式同名。
+# 话题列表可能只显示桥接订阅端，须用实际帧/内参验证。在线链不桥 RGB 或下视点云。
+# 目标识别仍由 gt_adapter 提供真值；分割标签仅供离线评价。
 
 # 深度图（GZ → ROS）：sensor_msgs/Image，encoding=32FC1，值 = **沿光轴的轴向深度**（米）。
 # 实测判据（平坦地面、相机高 10 m）：画面各处恒为 10.0000，而欧氏距离应随像素在
@@ -135,13 +113,14 @@
 
 # 语义分割标签图：gz 由 <topic>agc/air/nadir/seg</topic> 派生
 # /agc/air/nadir/seg/labels_map（B 通道 = label id；障碍统一 label=10，地面/背景不显影）。
-# 分割内参仅供离线评价；在线链独立使用 RGBD 内参。
+# 默认 SDF 无分割传感器；enable_nadir_seg:=true 加入它时，lazy 桥仍只为订阅者转发。
 - ros_topic_name: "/agc/air/nadir/seg/labels_map"
   gz_topic_name: "/agc/air/nadir/seg/labels_map"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
+  lazy: true
 
 - ros_topic_name: "/agc/air/nadir/seg/camera_info"
   gz_topic_name: "/agc/air/nadir/seg/camera_info"
@@ -149,6 +128,7 @@
   gz_type_name: "gz.msgs.CameraInfo"
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
+  lazy: true
 
 # 地面车速度命令（ROS→GZ；由 的执行中继发布）
 # （ADR-0010）：ROS 侧话题名**不变**（model/agc_car/cmd_vel，中继与验收脚本照旧），

@@ -28,7 +28,7 @@ struct GridView
   double resolution{0.0};
   double origin_x{0.0};
   double origin_y{0.0};
-  std::string frame;      // 必须是 `world`
+  std::string frame;      // 必须是 `agc_world`
   double stamp_s{0.0};
 };
 

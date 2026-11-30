@@ -14,11 +14,13 @@
   <depend>rosgraph_msgs</depend>
   <depend>std_srvs</depend>
   <depend>agc_msgs</depend>
+  <exec_depend>agc_control</exec_depend>
 
   <!-- 推理节点用 `get_package_share_directory` 解析策略路径；launch 起推理节点 -->
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

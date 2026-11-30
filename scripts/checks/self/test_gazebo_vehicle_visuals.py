@@ -7,6 +7,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 import pytest
+from env_capabilities import require_git_history, require_toolchain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 MODELS = Path('src/agc_sim/models')
@@ -42,6 +43,7 @@ def canonical(model):
 
 
 def test_car_has_visible_roof_mesh_and_preserves_physics(tmp_path):
+    require_toolchain("toolchain/PX4-Autopilot/Tools/simulation/gz/models")
     current = expand(ROOT / CAR)
     original = without_highlight(baseline(CAR, tmp_path), 'car/highlight')
     roof = "link[@name='car/base_link']/visual[@name='top_plate_visual']"
@@ -54,13 +56,22 @@ def test_car_has_visible_roof_mesh_and_preserves_physics(tmp_path):
     assert float(noise.findtext('mean')) == 0.0
     assert float(noise.findtext('stddev')) == pytest.approx(0.015)
     lidar.remove(noise)
+    # 雷达安装高度和垂直扫描由下方近场覆盖用例核对。
     for model in (original, current):
+        link = model.find("link[@name='car/lidar_link']")
+        pose = link.find('pose')
+        xyz_rpy = pose.text.split()
+        xyz_rpy[2] = '0'
+        pose.text = ' '.join(f'{float(value):g}' for value in xyz_rpy)
+        scan = link.find("sensor[@name='lidar3d']/lidar/scan")
+        scan.remove(scan.find('vertical'))
         visual = model.find(roof)
         visual.remove(visual.find('material'))
     assert canonical(current) == canonical(original)
 
 
 def test_target_keeps_px4_model_without_highlight(tmp_path):
+    require_git_history()
     current = expand(ROOT / TARGET, 'controlled:=true')
     original = without_highlight(baseline(TARGET, tmp_path, 'controlled:=true'),
                                  'target_highlight')
@@ -88,15 +99,24 @@ def test_controlled_target_resolves_px4_model(tmp_path):
     assert parsed.find("link[@name='target_highlight']/visual") is None
 
 
-def test_dual_source_mount_and_height_are_injected_from_model():
+def test_dual_source_mount_and_height_are_derived_from_calibration():
     car = expand(ROOT / CAR)
     mount = car.findtext("link[@name='car/lidar_link']/pose").split()
     assert len(mount) == 6 and all(float(mount[i]) == 0.0 for i in (0, 1, 3, 4, 5))
+    assert float(mount[2]) == pytest.approx(0.57)
+    vertical = car.find("link[@name='car/lidar_link']/sensor[@name='lidar3d']/lidar/scan/vertical")
+    low = float(vertical.findtext('min_angle'))
+    high = float(vertical.findtext('max_angle'))
+    samples = int(vertical.findtext('samples'))
+    assert low == pytest.approx(-0.750491578)
+    assert high == pytest.approx(-low)
+    assert samples == 44
+    assert (high - low) / (samples - 1) == pytest.approx(0.034906585)
     for pkg in ('agc_ground', 'agc_perception'):
         launch = ROOT / 'src' / pkg / 'launch' / (pkg.removeprefix('agc_') + '_bringup.launch.py')
         text = launch.read_text()
-        assert ".//link[@name='car/lidar_link']/pose" in text
-        assert "'lidar_mount_z_m': mount[2]" in text
+        assert "'config/sensor_extrinsics.yaml'" in text
+        assert "'lidar_max_points': max_points" in text
         assert "'lidar_h_top_m': roof_height" in text
         assert "car['perception']['min_obstacle_height_m']" in text
         assert 'parameters=common + [lidar_params,' in text

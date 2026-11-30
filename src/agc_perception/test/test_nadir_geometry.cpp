@@ -14,6 +14,7 @@
 #include "agc_perception/camera_geometry.hpp"
 #include "agc_perception/log_odds_grid.hpp"
 #include "agc_perception/nadir_geometry.hpp"
+#include "agc_perception/nadir_self_occlusion.hpp"
 #include "agc_perception/track_association.hpp"
 
 using agc_perception::aggregateObbs;
@@ -26,11 +27,27 @@ using agc_perception::smoothScalar;
 using agc_perception::TrackState;
 using agc_perception::CamIntrinsics;
 using agc_perception::CamPose;
-using agc_perception::kCamMountZ;
 using agc_perception::Obb;
 using agc_perception::pixelToGround;
 using agc_perception::Quat;
 using agc_perception::Vec3;
+
+TEST(NadirSelfOcclusion, RegisteredLateralToleranceKeepsAnchorInsideVehicle)
+{
+  const std::vector<agc_perception::CarVisualBox> boxes{
+    {{-0.5, -0.3, 0.1}, {0.5, 0.3, 0.4}}};
+  const auto match = [&](double x, double z, double lateral_tolerance) {
+      return agc_perception::matchCarVisualReturn(
+        {x, 0.0, z}, {x, 0.0, 3.0}, 0.01, boxes, lateral_tolerance);
+    };
+  const double tolerance = agc_perception::kCarRegistrationResolutionM;
+  EXPECT_FALSE(match(0.52, 0.3, 0.0));
+  const auto aligned = match(0.52, 0.3, tolerance);
+  ASSERT_TRUE(aligned);
+  EXPECT_DOUBLE_EQ(aligned->x, 0.5);
+  EXPECT_FALSE(match(0.56, 0.3, tolerance));
+  EXPECT_FALSE(match(0.52, 0.7, tolerance));
+}
 
 namespace
 {
@@ -108,8 +125,8 @@ TEST(NadirGeometry, OffCenterPixelsAreSymmetric)
   EXPECT_NEAR(c.x, -d.x, 1e-9);
   EXPECT_NEAR(c.y, d.y, 1e-9);
   // 净轴映射：world_x = −H·Δv/f，world_y = −H·Δu/f；
-  // H = 机体高度 + 相机安装高（nadir_cam_joint z=+kCamMountZ，相机在机体上方）。
-  const double H = 14.0 + kCamMountZ;
+  // H = 机体高度 + 下挂相机相对机体的有符号 z 偏移。
+  const double H = 14.0;
   EXPECT_NEAR(a.y, -H * du / k.fx, 1e-6);
   EXPECT_NEAR(c.x, -H * dv / k.fy, 1e-6);
 }
@@ -135,7 +152,7 @@ TEST(NadirGeometry, YawRotatesImageFrame)
   Vec3 a;
   ASSERT_TRUE(pixelToGround(k, k.cx + du, k.cy, pose, a));
   EXPECT_NEAR(a.y, 0.0, 1e-6);
-  EXPECT_NEAR(a.x, (14.0 + kCamMountZ) * du / k.fx, 1e-6);
+  EXPECT_NEAR(a.x, 14.0 * du / k.fx, 1e-6);
 }
 
 // 4b. gz GUI 靶点复现（最硬判据）：相机 (0,0,14) 正俯视，障碍顶面中心
@@ -255,14 +272,13 @@ TEST(NadirGeometry, AggregateObbSeparatesComponentsAndDropsNoise)
 // ---------------------------------------------------------------------------------
 
 // 正下视：相机在 (0,0,H) 时，中心像素深度 = H ⇒ 落点 (0,0,0)。
-// 注意 `body_pos` 是**机体**原点，相机在其上方 kCamMountZ —— 测试必须按真实外参摆位，
-// 否则会把"安装高度"误算进结果（第一版就是这么错的）。
+// `body_pos` 为机体原点，测试用相机安装偏移反推机体位置。
 TEST(NadirGeometry, DepthCenterPixelHitsGroundBelow)
 {
   CamIntrinsics k;
   CamPose pose;
   const double H = 10.0;
-  pose.body_pos = {0.0, 0.0, H - agc_perception::kCamMountZ};
+  pose.body_pos = {0.0, 0.0, H};
   Vec3 p;
   ASSERT_TRUE(pixelDepthToWorld(k, 320.0, 240.0, H, pose, p));
   EXPECT_NEAR(p.x, 0.0, 1e-6);
@@ -277,7 +293,7 @@ TEST(NadirGeometry, DepthIsAxialNotEuclidean)
   CamIntrinsics k;
   CamPose pose;
   const double H = 10.0;
-  pose.body_pos = {0.0, 0.0, H - agc_perception::kCamMountZ};
+  pose.body_pos = {0.0, 0.0, H};
   // 半视场边缘的像素
   const double u = 0.0, v = 240.0;
   // 轴向深度 d 使落点正好在 z=0：光轴朝下 ⇒ 世界 z = H − d
@@ -300,7 +316,7 @@ TEST(NadirGeometry, WallPointsStayAtWallNotSmearOutward)
   CamIntrinsics k;
   CamPose pose;
   const double camH = 14.242;
-  pose.body_pos = {0.0, 0.0, camH - agc_perception::kCamMountZ};
+  pose.body_pos = {0.0, 0.0, camH};
   const double wall_x = 4.7;
   const double wall_top = 10.0;
   // 墙顶某点的真实 3D 位置 → 反推它应落在哪个像素、深度是多少
@@ -1302,7 +1318,7 @@ TEST(LogOddsCarve, RayStopsAtOccupiedCellAndDoesNotEraseBehind)
 // 改造前投影端按机体姿态反投影，地图端只取 x/y/z 并把画幅当成轴对齐矩形 ——
 // 相机一转向，障碍点与 carve 射线就不在同一套几何里。
 
-// 判据：相机世界原点必须包含**姿态旋转后的安装偏移**，不是简单的 z+0.242。
+// 相机世界原点包含经机体姿态旋转后的安装偏移。
 // 机体倾斜 30° 时，安装偏移在 world 的 x/y 分量不再为 0。
 TEST(CameraGeometry, CameraOriginIncludesRotatedMountOffset)
 {
@@ -1310,23 +1326,26 @@ TEST(CameraGeometry, CameraOriginIncludesRotatedMountOffset)
   using agc_perception::CamPose;
   using agc_perception::Quat;
 
+  const double mount_z = -0.25;
+  const double half_sqrt2 = std::sqrt(0.5);
+  const CamPose mount{{0.0, 0.0, mount_z}, {0.0, half_sqrt2, 0.0, half_sqrt2}};
   CamPose level;
   level.body_pos = {1.0, 2.0, 10.0};
-  const auto o0 = cameraWorldOrigin(level);
+  const auto o0 = cameraWorldOrigin(agc_perception::nadirProjectionPose(level, mount));
   EXPECT_NEAR(o0.x, 1.0, 1e-12);
   EXPECT_NEAR(o0.y, 2.0, 1e-12);
-  EXPECT_NEAR(o0.z, 10.0 + agc_perception::kCamMountZ, 1e-12);
+  EXPECT_NEAR(o0.z, 10.0 + mount_z, 1e-12);
 
   // 绕 y 轴倾斜 30°：安装偏移 (0,0,h) 旋转后 x 分量 = h·sin30 = h/2
   const double a = 30.0 * M_PI / 180.0;
   CamPose tilted;
   tilted.body_pos = {1.0, 2.0, 10.0};
   tilted.body_q = Quat{0.0, std::sin(a / 2.0), 0.0, std::cos(a / 2.0)};
-  const auto o1 = cameraWorldOrigin(tilted);
-  EXPECT_NEAR(o1.x, 1.0 + agc_perception::kCamMountZ * std::sin(a), 1e-12)
+  const auto o1 = cameraWorldOrigin(agc_perception::nadirProjectionPose(tilted, mount));
+  EXPECT_NEAR(o1.x, 1.0 + mount_z * std::sin(a), 1e-12)
     << "安装偏移必须经过姿态旋转；只加 z 会让倾斜时的相机位置算错";
   EXPECT_NEAR(o1.y, 2.0, 1e-12);
-  EXPECT_NEAR(o1.z, 10.0 + agc_perception::kCamMountZ * std::cos(a), 1e-12);
+  EXPECT_NEAR(o1.z, 10.0 + mount_z * std::cos(a), 1e-12);
 }
 
 // 判据：yaw 旋转后画幅必须跟着转 —— 不能仍是"轴对齐矩形"。
@@ -1596,7 +1615,7 @@ TEST(FootprintGeometry, TrustedRadiusIsSmallerThanTiltedFootprintBbox)
 
   const auto fp = footprintFromCamera(p, k, 1152, 1152);
   ASSERT_TRUE(fp.valid);
-  const double r = trustedRadius(H + agc_perception::kCamMountZ, k.fx, 1152);
+  const double r = trustedRadius(H, k.fx, 1152);
   ASSERT_GT(r, 0.0);
   // 倾斜让 bbox 变大；可信半径不受姿态影响 ⇒ 必须更小
   EXPECT_LT(r, std::max(fp.half_x, fp.half_y))
@@ -1626,7 +1645,7 @@ TEST(FootprintGeometry, ImplausibleFootprintRejected)
   k.fx = k.fy = 268.6;
   k.cx = k.cy = 576.0;
   const double H = 14.0;
-  const double cam_h = H + agc_perception::kCamMountZ;
+  const double cam_h = H;
 
   // 正下视：必须可信
   CamPose level;

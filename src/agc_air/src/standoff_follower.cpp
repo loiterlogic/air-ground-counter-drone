@@ -7,10 +7,10 @@
 #include <memory>
 #include <string>
 
-#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <optional>
 #include <rclcpp/qos.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
 
 #include <agc_msgs/msg/target_track_array.hpp>
 
@@ -21,11 +21,14 @@
 
 using agc_air::AgcLifecycleNode;
 
+namespace agc_air
+{
+
 class StandoffFollower : public AgcLifecycleNode
 {
 public:
-  StandoffFollower()
-  : AgcLifecycleNode("standoff_follower")
+  explicit StandoffFollower(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : AgcLifecycleNode("standoff_follower", options)
   {
   }
 
@@ -34,7 +37,7 @@ protected:
   {
     follower_algorithm_ = declare_param_idempotent<std::string>(
       "follower_algorithm", agc_air::kDefaultAirFollowerId);
-    world_frame_ = declare_param_idempotent<std::string>("world_frame", "world");
+    world_frame_ = declare_param_idempotent<std::string>("world_frame", "agc_world");
     odom_topic_ = declare_param_idempotent<std::string>("odom_topic", "/agc/air/odom");
     target_topic_ = declare_param_idempotent<std::string>("target_topic", "/agc/targets");
     out_topic_ = declare_param_idempotent<std::string>("tracking_ref_topic",
@@ -61,17 +64,18 @@ protected:
     }
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      odom_topic_, rclcpp::SensorDataQoS(),
+      odom_topic_, agc_control::sensorStreamQoS(),
       [this](nav_msgs::msg::Odometry::SharedPtr m) {
         drone_pos_ = agc_air::Vector3(m->pose.pose.position.x, m->pose.pose.position.y,
             m->pose.pose.position.z);
         drone_vel_ = agc_air::Vector3(m->twist.twist.linear.x, m->twist.twist.linear.y,
             m->twist.twist.linear.z);
         have_odom_ = true;
-      });
+      },
+      makeSubOptions(odom_topic_));
 
     target_sub_ = create_subscription<agc_msgs::msg::TargetTrackArray>(
-      target_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable(),
+      target_topic_, agc_control::controlCmdQoS(),
       [this](agc_msgs::msg::TargetTrackArray::SharedPtr m) {
         if (m->tracks.empty()) {
           ++diag_empty_;
@@ -85,11 +89,12 @@ protected:
         target_conf_ = tr.confidence;
         target_stamp_ = rclcpp::Time(tr.header.stamp, RCL_ROS_TIME);
         have_target_ = true;
-      });
+      },
+      makeSubOptions(target_topic_));
 
     if (ground_cue_enabled) {
       ground_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-        "/agc/ground/odom", rclcpp::QoS(1).reliable(),
+        "/agc/ground/odom", agc_control::sensorStreamQoS(),
         [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
           const auto & p = m->pose.pose.position;
           const auto & stamp = m->header.stamp;
@@ -101,11 +106,12 @@ protected:
           }
           ground_position_ = agc_air::Vector3(p.x, p.y, 0.0);
           ground_stamp_ = rclcpp::Time(stamp, RCL_ROS_TIME);
-        });
+        },
+        makeSubOptions("/agc/ground/odom"));
     }
 
     ref_pub_ = create_publisher<trajectory_msgs::msg::MultiDOFJointTrajectory>(
-      out_topic_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
+      out_topic_, agc_control::controlCmdQoS(), makePubOptions(out_topic_));
 
     RCLCPP_INFO(get_logger(), "standoff_follower[%s] 就绪：距离带 [%.1f, %.1f] m，高度 %.1f m",
       follower_->name().c_str(), safe_min_, safe_max_, height_m_);
@@ -121,8 +127,9 @@ protected:
     last_ref_ = agc_control::Reference();
     last_ref_.pos = drone_pos_;
     last_ref_.pos.z() = height_m_;
-    timer_ = create_wall_timer(
+    timer_ = create_timer(
       std::chrono::duration<double>(1.0 / rate_hz_), [this]() {tick();});
+    trackSimTimer(timer_);
     return CallbackReturn::SUCCESS;
   }
 
@@ -143,6 +150,17 @@ protected:
     ground_position_.reset();
     ref_pub_.reset();
     return CallbackReturn::SUCCESS;
+  }
+
+  void on_clock_jump(const agc_control::ClockJumpEvent & ev) override
+  {
+    if (!ev.backward) {return;}
+    have_target_ = false;
+    target_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    ground_position_.reset();
+    ground_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    frozen_ = false;
+    if (follower_) {follower_->reset();}
   }
 
 private:
@@ -172,7 +190,9 @@ private:
       agc_control::Reference hold = last_ref_;
       hold.vel = agc_air::Vector3::Zero();
       hold.acc = agc_air::Vector3::Zero();
-      ref_pub_->publish(agc_air::toMsg(hold, world_frame_, now()));
+      ref_pub_->publish(
+        std::make_unique<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+          agc_air::toMsg(hold, world_frame_, now())));
       return;
     }
     acquired_ = true;
@@ -197,7 +217,9 @@ private:
     }
 
     last_ref_ = ref;
-    ref_pub_->publish(agc_air::toMsg(ref, world_frame_, now()));
+    ref_pub_->publish(
+      std::make_unique<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+        agc_air::toMsg(ref, world_frame_, now())));
   }
 
   agc_air::FollowerConfig followerConfig() const
@@ -242,17 +264,6 @@ private:
   agc_control::Reference last_ref_;
 };
 
-int main(int argc, char ** argv)
-{
-  rclcpp::init(argc, argv);
-  rclcpp::executors::SingleThreadedExecutor exe;
-  auto node = std::make_shared<StandoffFollower>();
-  exe.add_node(node->get_node_base_interface());
-  try {
-    exe.spin();
-  } catch (const rclcpp::exceptions::RCLError & error) {
-    if (rclcpp::ok() || error.ret != RCL_RET_NOT_INIT) {throw;}
-  }
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace agc_air
+
+RCLCPP_COMPONENTS_REGISTER_NODE(agc_air::StandoffFollower)

@@ -1,4 +1,4 @@
-std_msgs/Header header                 # world，/clock
+std_msgs/Header header                 # agc_world，/clock
 uint8 state
 string state_name
 string reason_code

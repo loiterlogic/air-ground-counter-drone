@@ -1,0 +1,16 @@
+uint16 VERSION=1
+
+std_msgs/Header header
+	builtin_interfaces/Time stamp
+		int32 sec
+		uint32 nanosec
+	string frame_id
+uint16 schema_version
+bool armed
+# True only when external control is active and the backend has not entered failsafe.
+bool offboard
+# False if readiness checks fail or the backend is in failsafe.
+bool preflight_pass
+# Position estimate is valid and current (synthetic for the kinematic backend).
+bool ekf_valid
+string backend_mode

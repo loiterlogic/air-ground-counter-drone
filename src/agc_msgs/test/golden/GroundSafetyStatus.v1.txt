@@ -1,0 +1,55 @@
+uint16 VERSION=1
+uint8 STARTUP=0
+uint8 NO_COMMAND=1
+uint8 NO_PERMIT=2
+uint8 BODY_INVALID=3
+uint8 MAP_MISSING=4
+uint8 MAP_STALE=5
+uint8 MAP_INVALID=6
+uint8 CLOCK_ANOMALY=7
+uint8 PARAM_INVALID=8
+uint8 BUDGET_EXCEEDED=9
+uint8 STOP_EMERGENCY=10
+uint8 STOP_COLLISION=11
+uint8 SLOW=12
+uint8 PASS=13
+
+std_msgs/Header header
+	builtin_interfaces/Time stamp
+		int32 sec
+		uint32 nanosec
+	string frame_id
+uint16 schema_version
+uint8 code
+string state
+string reason
+bool driving
+bool enforced
+bool enforce
+float64 v_raw
+float64 w_raw
+float64 v_out
+float64 w_out
+float64 map_age_s
+float64 cmd_age_s
+float64 body_age_s
+float64 permit_age_s
+float64 s_brake_m
+float64 d_min_m
+int32[2] d_min_cell
+float64 d_corridor_m
+int32[2] d_corridor_cell
+int64 swept_cells
+int64 swept_blocked
+int64 swept_unknown
+float64 unknown_ratio
+float64 budget_ms
+agc_msgs/GroundSafetyThresholds params
+	float64 d_emergency
+	float64 d_collision
+	float64 d_safety
+	float64 a_brake
+	float64 t_react
+bool lidar_stale
+bool cam_degraded
+uint64 qos_incompatible

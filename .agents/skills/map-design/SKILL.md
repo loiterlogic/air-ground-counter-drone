@@ -8,13 +8,10 @@ description: "设计或修改 AGC 场景地图（静态障碍几何真源）：�
 地图 = **一份 yaml 里的静态障碍几何 + 作业区**。物理世界、空中安全层、感知先验、感知栅格、
 复位校验**全部由它派生**。本技能是"怎么安全地改这份几何"的操作手册，**不是约束**：
 约束只引用 [契约真源](../../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，几何 schema 的唯一出口是
-[`world_map.py`](../../../src/agc_sim/launch/world_map.py)。
+[`world_map.py`](../../../src/agc_sim/agc_sim/world_map.py)。
 
 > **数字不许抄。** 本技能**不写**"现在有几个实体 / 覆盖多少 / 净空几米"—— 那些是随时漂移的实测值。
 > 现行值一律跑核查读 JSON：`python3 scripts/checks/check_scene_geometry.py --out /tmp/geom.json`。
-> 历史快照（2026-10-30 的完整演化与踩坑记录）在
-> [references/MAP_DESIGN_PLAYBOOK.md](./references/MAP_DESIGN_PLAYBOOK.md)，
-> **只在要追溯"为什么现在是这样"时按需加载**，不当规则用。
 
 ## 什么时候用 / 什么时候别用
 
@@ -70,7 +67,6 @@ description: "设计或修改 AGC 场景地图（静态障碍几何真源）：�
 | 判断布局可行性、算净空/环带/覆盖、写只读核验器 | [GATES.md](./GATES.md) |
 | 写 yaml、加地图、改材质、查派生链为何没跟上 | [SCHEMA-AND-DERIVATION.md](./SCHEMA-AND-DERIVATION.md) |
 | 取证、截图、判"为什么 GUI 不对"、踩运行/环境坑 | [EVIDENCE.md](./EVIDENCE.md) |
-| 追问"当初为什么设计成这样"、看历史实测数字 | [references/MAP_DESIGN_PLAYBOOK.md](./references/MAP_DESIGN_PLAYBOOK.md)（**历史快照**） |
 
 ## 失败处理（先看这里，别猜）
 

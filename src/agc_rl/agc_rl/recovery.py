@@ -84,14 +84,16 @@ class RecoveryInput:
     __slots__ = (
         'now_s', 'authorized', 'inputs_trusted', 'at_goal', 'path_end',
         'cmd_v', 'cmd_w', 'odom_xy', 'odom_yaw', 'body_speed_mps',
-        'safety_state', 'heading_err', 'path_id', 'episode_changed')
+        'safety_state', 'heading_err', 'path_id', 'episode_changed',
+        'degraded_perception')
 
     def __init__(self, **kw):
         d = dict(
             now_s=None, authorized=False, inputs_trusted=False, at_goal=False,
             path_end=False, cmd_v=0.0, cmd_w=0.0, odom_xy=(0.0, 0.0),
             odom_yaw=0.0, body_speed_mps=0.0, safety_state=None,
-            heading_err=0.0, path_id='', episode_changed=False)
+            heading_err=0.0, path_id='', episode_changed=False,
+            degraded_perception=False)
         for k, v in d.items():
             setattr(self, k, kw.pop(k, v))
         if kw:
@@ -152,6 +154,7 @@ class RecoveryFsm:
         self._verify_deadline_s = None
         self._cooldown_until_s = None
         self._latched = False
+        self._latched_degraded = False
         self._win_start_s = None
         self._win_xy = None
         self._win_yaw = 0.0
@@ -182,6 +185,7 @@ class RecoveryFsm:
         self._verify_deadline_s = None
         self._cooldown_until_s = None
         self._latched = False
+        self._latched_degraded = False
         self._win_start_s = None
         self._win_xy = None
         self._prev_xy = None
@@ -262,12 +266,21 @@ class RecoveryFsm:
         if not self._latched:
             self._events_failed += 1
         self._latched = True
+        self._latched_degraded = bool(inp.degraded_perception)
         self._state = FAILED_STOP
         self._cls = cls
         self._align_w = 0.0
         self._replan_deadline_s = None
         self._verify_deadline_s = None
         self._cooldown_until_s = None
+
+    def clear_degraded_latch(self):
+        """感知恢复 FULL 时释放降级期间触发的 FAILED_STOP 锁存（ADR-0064）。"""
+        if self._state == FAILED_STOP and self._latched_degraded:
+            self._reset_event()
+            self._cls = CLS_RECOVERED
+            return True
+        return False
 
     def _start_event(self, inp, cls):
         if self._event_start_s is None:

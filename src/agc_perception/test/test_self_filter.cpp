@@ -84,23 +84,39 @@ TEST(SelfFilter, MarksOnlyObservedFineCellsWhollyInsideBody)
 {
   const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
   std::vector<int8_t> cells(16, 0);
+  cells[0] = -1;
+  cells[1] = -1;
+  cells[2] = -1;
   const auto candidates = markObservedSelfOcclusion(
-    cells, geometry, {0, 4, 100}, 0.5, 0.0, 0.0, 0.5037, 0.28545);
-  // 粗格 0 是**车心所在格**（车心 0.5,0.0 落在 x∈[0,0.5), y∈[0,0.5)）：
-  // 修订后它无条件进入候选（格内车体外子格为未知也放行，ADR-0063）。
-  // 粗格 1（x∈[0.5,1.0)）不是车心格，其子格 100 在车体外 → 仍被拒。
-  ASSERT_EQ(candidates.size(), 2U) << "车心格必须进候选，另一格因车体外占据被拒";
+    cells, geometry, {0, 1, 2, 4, 100}, 0.5, 0.0, 0.0, 0.5037, 0.28545);
+  // 粗格 0 和粗格 1（车心格）内含未观测车体细格，均进入候选且保持 -1；
+  // 粗格 0 车体外的子格 4 保持自由 0。
+  ASSERT_EQ(candidates.size(), 2U);
   EXPECT_EQ(candidates.at(0), 3U);
   EXPECT_EQ(cells[0], -1);
   EXPECT_EQ(cells[1], -1);
   EXPECT_EQ(cells[4], 0);
 }
 
-TEST(SelfFilter, BodyPresenceMarksWithoutObservation)
+TEST(SelfFilter, ObservedFreeUnderBodyStaysFree)
 {
-  // 没有相机自车观测时，车体覆盖的细格仍可标记（车在那 = 该格自由）。
+  // 已观测自由（0）的细格在车体驶入后保持自由，不得被自车掩码改回 -1（ADR-0063）。
   const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
   std::vector<int8_t> cells(16, 0);
+  const auto candidates = markObservedSelfOcclusion(
+    cells, geometry, {0, 1, 2}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false, 0.3536);
+  EXPECT_TRUE(candidates.empty());
+  for (const int8_t v : cells) {EXPECT_EQ(v, 0);}
+}
+
+TEST(SelfFilter, BodyPresenceMarksWithoutObservation)
+{
+  // 没有相机自车观测时，车体覆盖的未观测细格仍可标记（车在那 = 该格自由）。
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+  std::vector<int8_t> cells(16, 0);
+  cells[0] = -1;
+  cells[1] = -1;
+  cells[2] = -1;
   const auto candidates = markObservedSelfOcclusion(
     cells, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false);
   ASSERT_FALSE(candidates.empty());
@@ -133,6 +149,22 @@ TEST(SelfFilter, BodyPresenceMarksWithoutObservation)
     occupied_all, geometry, {}, 0.5, 0.0, 0.0, kHLCar, kHWCar, false).empty());
 }
 
+TEST(SelfFilter, PartialCameraObservationDoesNotWithdrawBodyEvidence)
+{
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+  std::vector<int8_t> cells(16, 0);
+  cells[3] = -1;
+  const auto candidates = markObservedSelfOcclusion(
+    cells, geometry, {0}, 0.4, 0.2, 0.0, 0.5037, 0.28545, false, 0.3536);
+  EXPECT_EQ(candidates.count(1U), 1U);
+
+  cells[3] = 100;
+  const auto blocked = markObservedSelfOcclusion(
+    cells, geometry, {0}, 0.4, 0.2, 0.0, 0.5037, 0.28545, false, 0.3536);
+  EXPECT_EQ(blocked.count(1U), 0U);
+  EXPECT_EQ(cells[3], 100);
+}
+
 TEST(SelfFilter, MixedCoarseCellKeepsUnknownOrObstacle)
 {
   const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
@@ -142,11 +174,12 @@ TEST(SelfFilter, MixedCoarseCellKeepsUnknownOrObstacle)
   // 车心 (0.5,0.0) → 细格 (2,0) → 粗格 1（factor=2、coarse_width=2）；
   // 粗格 0 的细格是 0/1/4/5，粗格 1 的细格是 2/3/6/7。
 
-  // ① 邻格（粗格 0）有真实占据 → 该格被拒；车心格（粗格 1）不含占据，照常可标。
+  // ① 邻格（粗格 0）有真实占据 → 该格被拒；车心格（粗格 1）含未观测细格且不含占据，照常可标。
   {
     std::vector<int8_t> cells(16, 0);
     cells[1] = 100;
-    const auto c = markObservedSelfOcclusion(cells, geometry, {0, 1}, 0.5, 0.0, 0.0, kHL, kHW);
+    cells[2] = -1;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {0, 1, 2}, 0.5, 0.0, 0.0, kHL, kHW);
     EXPECT_EQ(c.count(0U), 0U) << "含真实占据的粗格不得标";
     EXPECT_EQ(c.count(1U), 1U) << "车心格不含占据，应可标";
     EXPECT_EQ(cells[1], 100) << "真实占据绝不被改写";
@@ -222,6 +255,38 @@ TEST(SelfFilter, MarginBandClaimsUnknownButNotObstacles)
     const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
         false, 0.3536);
     EXPECT_EQ(c.count(3U), 0U) << "误差带外未知仍否决";
+  }
+}
+
+TEST(SelfFilter, ExpiredUnknownDoesNotBlockButPositiveEvidenceDoes)
+{
+  const MultiResGeometry geometry{0.25, 4, 4, 0.0, 0.0, 2};
+  // 衰减至 unknown_floor_p（≤ p_init=30）无正证据，不应永久否决车心/误差带（ADR-0063）。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[3] = 20;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.3536, 30);
+    EXPECT_EQ(c.count(1U), 1U);
+    EXPECT_EQ(cells[3], -1);
+  }
+  // 新鲜未确认正证据（> 30）仍严格否决，不得抹掉。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[3] = 50;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.3536, 30);
+    EXPECT_EQ(c.count(1U), 0U);
+    EXPECT_EQ(cells[3], 50);
+  }
+  // 带外的衰减未知（非自由）照旧否决整格。
+  {
+    std::vector<int8_t> cells(16, 0);
+    cells[15] = 20;
+    const auto c = markObservedSelfOcclusion(cells, geometry, {}, 0.4, 0.2, 0.0, 0.5037, 0.28545,
+        false, 0.3536, 30);
+    EXPECT_EQ(c.count(3U), 0U);
+    EXPECT_EQ(cells[15], 20);
   }
 }
 

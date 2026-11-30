@@ -12,7 +12,7 @@ task_manager:
     goal_topic: "/agc/ground/goal"
     goal_x: 4.0
     goal_y: 3.0
-    odom_valid_topic: "/agc/ground/odom_valid"
+    odom_state_topic: "/agc/ground/odom_state"
     cmd_topic: "/agc/ground/cmd_vel"
     state_topic: "/agc/task/state"
     # 运行模式： 无空中链路 → 显式声明无空中域，相位复位门禁不适用

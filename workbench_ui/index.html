@@ -154,6 +154,62 @@
           </article>
         </section>
 
+        <section class="dashboard-section" id="perf-dashboard" aria-labelledby="dashboard-heading">
+          <div class="section-bar">
+            <h2 id="dashboard-heading">性能与渲染仪表盘</h2>
+            <button type="button" class="secondary dash-refresh" id="dash-refresh">重新自检</button>
+          </div>
+          <dl class="dash-kpis" aria-label="性能概览">
+            <div id="kpi-rtf"><dt>实时 RTF</dt><dd id="dash-rtf">—</dd></div>
+            <div id="kpi-renderer"><dt>渲染后端</dt><dd id="dash-renderer">—</dd></div>
+            <div id="kpi-cpu"><dt>栈 CPU / RSS</dt><dd id="dash-cpu-rss">—</dd></div>
+            <div id="kpi-dds"><dt>DDS 吞吐</dt><dd id="dash-dds-bw">—</dd></div>
+            <div id="kpi-preflight"><dt>环境自检</dt><dd id="dash-preflight-summary">—</dd></div>
+          </dl>
+          <div class="dash-views" role="group" aria-label="仪表盘视图">
+            <button type="button" class="dash-view-btn" data-dash-view="preflight" aria-pressed="true">环境与渲染自检</button>
+            <button type="button" class="dash-view-btn" data-dash-view="processes" aria-pressed="false">进程热点</button>
+            <button type="button" class="dash-view-btn" data-dash-view="dds" aria-pressed="false">DDS 带宽</button>
+            <button type="button" class="dash-view-btn" data-dash-view="baselines" aria-pressed="false">性能基线</button>
+          </div>
+          <div class="dash-panel" data-dash-panel="preflight">
+            <ul class="dash-checks" id="dash-checks" aria-label="启动前环境自检"></ul>
+          </div>
+          <div class="dash-panel" data-dash-panel="processes" hidden>
+            <p class="dash-note" id="dash-proc-note"></p>
+            <div class="dash-table-wrap">
+              <table class="dash-table" aria-label="关键进程 CPU 与内存">
+                <thead>
+                  <tr><th>进程组</th><th>数量</th><th>CPU%</th><th>RSS (MB)</th></tr>
+                </thead>
+                <tbody id="dash-proc-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="dash-panel" data-dash-panel="dds" hidden>
+            <p class="dash-note" id="dash-dds-note"></p>
+            <div class="dash-table-wrap">
+              <table class="dash-table" aria-label="DDS 话题带宽">
+                <thead>
+                  <tr><th>话题</th><th>类别</th><th>带宽 (MB/s)</th><th>频率 (Hz)</th><th>均帧 (KB)</th></tr>
+                </thead>
+                <tbody id="dash-dds-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="dash-panel" data-dash-panel="baselines" hidden>
+            <p class="dash-note" id="dash-baseline-note"></p>
+            <div class="dash-table-wrap">
+              <table class="dash-table" id="dash-baseline-table" aria-label="历史性能基线" hidden>
+                <thead>
+                  <tr><th>批次</th><th>场景</th><th>模式</th><th>消融</th><th>RTF</th><th>总 CPU%</th><th>RSS (MB)</th><th>DDS (MB/s)</th></tr>
+                </thead>
+                <tbody id="dash-baseline-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
       </div>
     </div>
   </main>

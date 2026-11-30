@@ -14,6 +14,7 @@ DV 缺值口径（失败/缺值记 0 并计入分母）的现行实现与判据�
 """
 
 import importlib.util
+import json
 import os
 import socket
 import sys
@@ -25,6 +26,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'tools'))
 
 import episode_runner as er  # noqa: E402
+
+
+def test_mission_opportunity_campaign_keeps_missing_attempts():
+    def episode(status, point, lower, upper):
+        return {'classification': 'mission', 'same_run_verified': True, 'state_run_verified': True,
+                'episode_id': 1, 'mission_opportunity_v1': {
+                    'definition_version': 'mission_opportunity_v1', 'episode_id': 1,
+                    'status': status, 'mission_opportunity_fraction': point,
+                    'lower_bound': lower, 'upper_bound': upper}}
+
+    scored = episode('computed', 0.25, 0.25, 0.25)
+    bounded = episode('bounded', None, 0.5, 0.75)
+    unassociated = {**scored, 'episode_id': 2}
+    out = er.summarize_mission_opportunity([scored, bounded, unassociated, {}])
+    assert out == {'n_episodes': 4, 'computed': 1, 'bounded': 1, 'not_computable': 2,
+                   'mission_opportunity_fraction': None, 'lower_bound': 0.1875, 'upper_bound': 0.75}
+    assert er.summarize_mission_opportunity([scored])['mission_opportunity_fraction'] == 0.25
 
 
 def test_second_runner_is_rejected_before_campaign(monkeypatch, capsys):
@@ -72,11 +90,38 @@ def test_runner_rejects_duplicate_episode_keys(monkeypatch, capsys, options):
     assert '场景和种子各自必须唯一' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(('start_reply', 'launch_exit'), [
-    (False, None), (None, None), (True, None), (False, 0), (False, 1),
+@pytest.mark.parametrize('options, reason', [
+    (['--reuse-launch', '0'], 'at least 1'),
+    (['--reuse-launch', '2'], 'no verified isolation'),
+    (['--reuse-launch', '2', '--seeds', '1,2'], 'cannot change startup seeds'),
+    (['--episode-run-id', '../other'], 'single path component'),
+    (['--episode-run-id', 'tag', '--seeds', '1,2'], 'requires exactly one episode'),
+])
+def test_reuse_and_exact_id_reject_before_runtime(tmp_path, monkeypatch, capsys, options, reason):
+    monkeypatch.setattr(er, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(er, '_registry', lambda: {'custom': {}})
+    monkeypatch.setattr(er, '_carriers', lambda: {})
+    monkeypatch.setattr(sys, 'argv', ['episode_runner.py', '--scenes', 'custom', *options])
+    monkeypatch.setattr(er.runtime_envelope, 'enter', lambda *a, **kw: pytest.fail('started runtime'))
+    with pytest.raises(SystemExit, match='2'):
+        er.main()
+    assert reason in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(('start_reply', 'launch_exit', 'publishers'), [
+    (False, None, ['/ground_safety_filter']),
+    (None, None, ['/ground_safety_filter']),
+    (True, None, ['/ground_safety_filter']),
+    (False, 0, None),
+    (False, 1, None),
+    (False, None, []),
+    (False, None, ['/controller']),
+    (False, None, ['/controller', '/ground_safety_filter']),
+    (False, None, ['/ground_safety_filter', '/ground_safety_filter']),
 ])
 def test_runner_waits_only_when_a_start_may_have_succeeded(
-        monkeypatch, tmp_path, start_reply, launch_exit):
+        monkeypatch, tmp_path, start_reply, launch_exit, publishers):
     waited = []
     reaped = []
     launches = []
@@ -87,22 +132,24 @@ def test_runner_waits_only_when_a_start_may_have_succeeded(
     monitor = SimpleNamespace(
         cli=SimpleNamespace(service_is_ready=ready), gt_fresh=ready, cmd_fresh=ready,
         odom_valid_ok=ready, map_valid_ok=ready,
+        ground_command_publishers=lambda: publishers if launch_exit is None else pytest.fail('not ready'),
         start=lambda **kwargs: start_calls.append(kwargs) or (start_reply, message),
-        wait_terminal=lambda budget: waited.append(budget) or False, terminal_wall=None,
+        wait_terminal=lambda budget, _proc: waited.append(budget) or False, terminal_wall=None,
         state_name='IDLE', reason='', sim_at_start=0.0, sim=60.0,
         sim_span=lambda: (0.0, 60.0), destroy_node=lambda: stopped.append('monitor'),
     )
     monkeypatch.setattr(er, 'ROOT', str(tmp_path))
     monkeypatch.setattr(er, 'Monitor', lambda: monitor)
     monkeypatch.setattr(er, 'sweep_stale_processes', lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(er.lifecycle, 'inherited_scope', lambda _env: None)
+    monkeypatch.setattr(er.lifecycle, 'probe_systemd_user_scope', lambda _: (False, 'mock user bus'))
     monkeypatch.setattr(er, 'time', SimpleNamespace(monotonic=iter(range(100)).__next__, time=lambda: 0))
     monkeypatch.setattr(er.rclpy, 'spin_once', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(er.subprocess, 'Popen',
-                        lambda args, **_: launches.append(args) or
-                        SimpleNamespace(pid=123, poll=lambda: launch_exit))
-    monkeypatch.setattr(er.os, 'getpgid', lambda pid: pid)
-    monkeypatch.setattr(er, '_reap_process_group',
-                        lambda _proc, pgid: (not reaped.append(pgid), 0))
+    monkeypatch.setattr(er, 'spawn_simulation',
+                        lambda args, **_: (launches.append(args) or
+                                           SimpleNamespace(pid=123, poll=lambda: launch_exit), 123))
+    monkeypatch.setattr(er.lifecycle, 'reap_process_group',
+                        lambda pgid, **_: dict(confirmed=not reaped.append(pgid), returncode=0))
 
     result = er.run_episode('custom', 216, {'custom': {}}, 'headless', 900, str(tmp_path),
                             {}, ready_timeout_s=180, obs_horizon_s=60)
@@ -111,19 +158,127 @@ def test_runner_waits_only_when_a_start_may_have_succeeded(
     assert stopped == ['monitor']
     assert reaped == [123]
     assert result['ready'] is (launch_exit is None)
-    assert bool(start_calls) is (launch_exit is None)
+    assert result['ground_command_publishers'] == publishers
+    assert bool(start_calls) is (publishers == ['/ground_safety_filter'])
     if start_reply is False:
         assert not waited
         assert 'obs_horizon_reached' not in result
         assert result['terminal_state'] == 'IDLE'
         assert result['outcome_class'] == 'start_failed'
         assert result['classification'] == 'infra'
-        assert result['reason'] == (message if launch_exit is None else
-                                    f'launch exited before start (returncode={launch_exit})')
+        if launch_exit is not None:
+            assert result['reason'] == f'launch exited before start (returncode={launch_exit})'
+        elif publishers == ['/ground_safety_filter']:
+            assert result['reason'] == message
+        else:
+            assert 'exactly one endpoint' in result['reason']
+            assert repr(publishers) in result['reason']
     else:
         assert len(waited) == 1
         assert result['obs_horizon_reached']
         assert result['outcome_class'] == 'wall_watchdog_timeout'
+
+
+@pytest.mark.parametrize('case', ['owned', 'other_token', 'missing', 'not_ready'])
+def test_runner_uses_exact_summary_and_launch_token(case, monkeypatch, tmp_path):
+    monkeypatch.setattr(er, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(er.lifecycle, 'inherited_scope', lambda _env: None)
+    monkeypatch.setattr(er.lifecycle, 'prepare_scope', lambda args, env, **kw: (
+        args, env, None, 'container', 'test'))
+    monkeypatch.setattr(er, 'wait_ready', lambda *a, **kw: case != 'not_ready')
+    monkeypatch.setattr(er, 'time', SimpleNamespace(monotonic=iter(range(100)).__next__, time=lambda: 0))
+    monkeypatch.setattr(er.rclpy, 'spin_once', lambda *a, **kw: None)
+    monkeypatch.setattr(er, 'build_perception_evidence', lambda *a, **kw: {})
+    ready = lambda: True
+    monitor = SimpleNamespace(cli=SimpleNamespace(service_is_ready=ready), gt_fresh=ready,
+                              cmd_fresh=ready, odom_valid_ok=ready, map_valid_ok=ready,
+                              ground_command_publishers=lambda: ['/ground_safety_filter'],
+                              state_name='TRACKING_SUCCESS', reason='done', terminal_wall=99,
+                              sim_span=lambda: (1.0, 3.0), destroy_node=lambda: None,
+                              start=lambda **kw: pytest.fail('not ready') if case == 'not_ready' else (True, 'ok'),
+                              wait_terminal=lambda *args: True)
+    monkeypatch.setattr(er, 'Monitor', lambda: monitor)
+    actual = tmp_path / 'experiments' / 'mission-eval' / 'arbitrary-run-id'
+    decoy = actual.parent / '20261130-custom-216-other-worker'
+
+    def start(args, env, **kw):
+        assert 'run_id_override:=arbitrary-run-id' in args
+        token = env['AGC_EPISODE_RUN']
+        doc = dict(schema_version=1, run_id=actual.name, launch_instance_id=token,
+                   scenario='custom', seed=216, episode_id=2, terminal_state_latched=True,
+                   terminal_state='TRACKING_SUCCESS', terminal_reason_code='done',
+                   shield_infeasible_rate=0, reset_failure_rate=0)
+        for directory in [decoy] if case == 'missing' else [actual, decoy]:
+            artifact = directory / 'metrics' / 'summary.json'
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text(json.dumps({**doc, 'launch_instance_id': 'wrong-token'}
+                                           if case == 'other_token' else doc))
+            manifest = directory / 'config' / 'scene_manifest.json'
+            manifest.parent.mkdir()
+            manifest.write_text(json.dumps(dict(scene='custom', seed=216, backend='lightweight')))
+        return SimpleNamespace(pid=123, poll=lambda: None), 123
+
+    monkeypatch.setattr(er, 'spawn_simulation', start)
+    monkeypatch.setattr(er.lifecycle, 'reap_process_group', lambda pgid, **kw: dict(confirmed=True, returncode=0))
+    out = tmp_path / 'report'
+    row = er.run_episode('custom', 216, {'custom': {'expected_terminal': 'TRACKING_SUCCESS'}},
+                         'headless', 900, str(out), {}, 60, episode_run_id='arbitrary-run-id')
+    receipt = json.loads((out / 'episodes/ep_custom_216/lifecycle.json').read_text())
+    assert receipt['launch_pgid'] == 123 and receipt['confirmed']
+    assert receipt['expected_summary_path'] == str(actual / 'metrics/summary.json')
+    assert receipt['launch_instance_id'] == receipt['process_owner']['AGC_EPISODE_RUN']
+    assert receipt['launch_instance_id'] != receipt['logger_run_id']
+    assert receipt['launch_params'] == row['launch_params'] == dict(
+        arg.split(':=', 1) for arg in row['launch_argv'][4:])
+    assert receipt['launch_params']['run_id_override'] == receipt['logger_run_id'] == actual.name
+    assert row['pass'] is (case == 'owned')
+    assert row['classification'] == ('mission' if case == 'owned' else 'infra')
+    assert row.get('summary_path') == (str(actual / 'metrics/summary.json')
+                                       if case in ('owned', 'not_ready') else None)
+
+
+@pytest.mark.parametrize('preset, backend, mode, step, overrides', [
+    (None, 'lightweight', 'headless', 'realtime', {}),
+    ('minimal_ground', 'lightweight', 'headless', 'realtime', {}),
+    ('train_headless', 'full', 'headless', 'lockstep_sync', {}),
+    ('accept_gui', 'full', 'gui', 'realtime', {}),
+    ('eval_headless', 'full', 'headless', 'realtime', {}),
+    ('accept_gui', 'full', 'headless', 'realtime', {'enable_shadows': 'false'}),
+])
+def test_fidelity_cli_preserves_preset_defaults(monkeypatch, preset, backend, mode, step, overrides):
+    tokens = ['episode_runner.py', '--scenes', 'custom']
+    if preset:
+        tokens.extend(['--fidelity-preset', preset])
+    if overrides:
+        tokens.extend(['--mode', mode, '--enable-shadows', overrides['enable_shadows']])
+    monkeypatch.setattr(sys, 'argv', tokens)
+    isolated = []
+    monkeypatch.delenv('AGC_WORKER_ID', raising=False)
+    monkeypatch.setattr(er.runtime_envelope, 'enter', lambda *a, **kw: isolated.append(kw['isolate']))
+    observed = []
+    monkeypatch.setattr(er, 'run_campaign', lambda args, *a: observed.append(args) or 0)
+    assert er.main() == 0
+    args = observed[0]
+    assert (args.backend, args.mode, args.step_mode) == (backend, mode, step)
+    assert args.fidelity_overrides == overrides
+    assert isolated == [preset == 'train_headless']
+
+
+def test_headless_renderer_only_uses_container_owned_home():
+    assert er.renderer_log_source('headless', {'HOME': '/tmp/agc-home'}) == (None, None)
+    assert er.renderer_log_source('headless', {'AGC_IN_CONTAINER': '1', 'HOME': '/home/user'}) == (None, None)
+    assert er.renderer_log_source('headless', {'AGC_IN_CONTAINER': '1', 'HOME': '/tmp/agc-home'}) == (
+        'container_headless_ogre_log', '/tmp/agc-home/.gz/rendering/ogre2.log')
+
+
+def test_fidelity_verification_never_promotes_launch_tier():
+    baseline = {'fidelity_preset': 'accept_gui', 'acceptance_tier': 'acceptance_candidate'}
+    downgraded = {**baseline, 'acceptance_tier': 'non_acceptance'}
+    assert er.verify_fidelity({'fidelity': downgraded}, {'fidelity': downgraded}, baseline) == downgraded
+    with pytest.raises(ValueError, match='resolved configuration'):
+        er.verify_fidelity({'fidelity': baseline}, {'fidelity': baseline}, downgraded)
+    with pytest.raises(ValueError, match='provenance differ'):
+        er.verify_fidelity({'fidelity': baseline}, {'fidelity': downgraded}, baseline)
 
 
 @pytest.mark.parametrize('invalid_rate', [None, True, float('nan'), float('inf'), -0.1, 1.1])

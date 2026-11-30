@@ -47,6 +47,7 @@ public:
     const SearchPriorityBias * priority_bias)
   {
     PathResult res;
+    // wall_clock_ok: diagnostics and the realtime-only deadline.
     const auto t0 = std::chrono::steady_clock::now();
     const PlannerParams & p = snap.params;
     res.replan_reason = snap.replan_reason;
@@ -63,10 +64,10 @@ public:
     if (!gridGeometryOk(snap.grid)) {
       return fail(res, PlanFailure::kNoMap, "grid geometry invalid");
     }
-    if (snap.grid.frame != "world") {
+    if (snap.grid.frame != "agc_world") {
       return fail(
         res, PlanFailure::kFrameMismatch,
-        "frame='" + snap.grid.frame + "' expected 'world'");
+        "frame='" + snap.grid.frame + "' expected 'agc_world'");
     }
     if (!snap.authorized) {
       return fail(res, PlanFailure::kNotAuthorized, "task state does not permit planning");
@@ -101,6 +102,7 @@ public:
   using SmoothingCandidate = std::function<std::vector<Pose2D>(const std::vector<Pose2D> &)>;
   static PathResult finishSearch(
     const PlannerSnapshot & snap, const SearchOutput & so, const DistanceField2D & field,
+    // wall_clock_ok: diagnostics and the realtime-only deadline origin.
     std::chrono::steady_clock::time_point t0, double budget_s,
     const SmoothingCandidate & smoothing_candidate = {})
   {
@@ -150,8 +152,11 @@ public:
     auto search_path = smooth_and_resample(smooth_hw);
     // 搜索路径必须先通过最终复核，否则谈不上「优化失败时回退」。
     std::vector<Pose2D> alternative;
+    const bool wall_budget = p.budget_mode == BudgetMode::kWallTime;
+    const auto can_continue = [&]() {return !wall_budget || elapsed(t0) < budget_s;};
     double warm_start_s = 0.0;
-    if (smoothing_candidate && elapsed(t0) < budget_s) {
+    if (smoothing_candidate && can_continue()) {
+      // wall_clock_ok: smoothing elapsed time, used for allocation only in realtime.
       const auto smoothing_begin = std::chrono::steady_clock::now();
       alternative = smoothing_candidate(sampled);
       warm_start_s = elapsed(smoothing_begin);
@@ -161,7 +166,7 @@ public:
     // 回退链全失败时必须留下**每个候选**的结论，否则「曲率超限」无法区分是平滑残差还是
     // 几何真超限（原始折线的失败原因会被默认候选的 detail 覆盖掉）。
     std::string fallback_reject;
-    if (!raw_val.ok && !alternative.empty() && elapsed(t0) < budget_s) {
+    if (!raw_val.ok && !alternative.empty() && can_continue()) {
       auto candidate = resampleByArcLengthGuarded(alternative, p.resample_spacing_m, collides);
       auto candidate_val = validatePath(snap, candidate);
       if (candidate_val.ok) {
@@ -185,7 +190,7 @@ public:
       }
       alternatives.emplace_back("raw search polyline", so.poses);
       for (auto & cand : alternatives) {
-        if (elapsed(t0) >= budget_s) {
+        if (wall_budget && elapsed(t0) >= budget_s) {
           fallback_reject += (fallback_reject.empty() ? "" : "; ") + cand.first +
             ": skipped (budget)";
           break;
@@ -238,16 +243,18 @@ public:
     std::vector<double> curvature = raw_val.curvature;
     TimeParamResult tp = raw_val.time_param;
 
-    // 优化只有在**总墙钟预算还够**时才起跑（搜索 + 优化两段预算是硬上限）。
-    const double budget_left = budget_s - elapsed(t0);
+    const double budget_left = wall_budget ? budget_s - elapsed(t0) : 0.0;
     const double optimization_left = p.optimization_time_budget_s - warm_start_s;
+    const bool can_optimize = !wall_budget ||
+      (budget_left > 1e-3 && (!smoothing_candidate || optimization_left > 1e-3));
     SplineOptimizer2D::Result opt_res;
-    if (p.optimization_enabled && field.valid() && budget_left > 1e-3 &&
-      (!smoothing_candidate || optimization_left > 1e-3))
+    if (p.optimization_enabled && field.valid() && can_optimize)
     {
       SplineOptimizer2D opt;
       auto opt_params = p;
-      opt_params.optimization_time_budget_s = std::min(optimization_left, budget_left);
+      if (wall_budget) {
+        opt_params.optimization_time_budget_s = std::min(optimization_left, budget_left);
+      }
       opt_res = opt.optimize(search_path, field, snap.grid, opt_params, collides);
       res.optimization_ran = true;
       res.optimization_time_s = opt_res.elapsed_s;
@@ -266,7 +273,9 @@ public:
       const ValidateResult opt_val = validatePath(snap, dense);
       if (opt_val.ok) {
         chosen = dense;
-        outcome = PlanOutcome::kOptimizedPath;
+        if (outcome != PlanOutcome::kBestApproach) {
+          outcome = PlanOutcome::kOptimizedPath;
+        }
         clearance = opt_val.clearance_min;
         curvature = opt_val.curvature;
         tp = opt_val.time_param;
@@ -445,8 +454,10 @@ private:
     return len;
   }
 
+  // wall_clock_ok: diagnostics and realtime-only deadline calculations.
   static double elapsed(const std::chrono::steady_clock::time_point & t0)
   {
+    // wall_clock_ok: diagnostics and realtime-only deadline calculations.
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
 

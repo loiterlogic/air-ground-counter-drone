@@ -10,7 +10,7 @@ task_manager:
     # 目标失效时保留最后有效目标（含原源时刻）的时长；超窗失效并安全停车。
     goal_hold_valid_s: 1.0
     goal_info_topic: "/agc/ground/goal_info"
-    odom_valid_topic: "/agc/ground/odom_valid"
+    odom_state_topic: "/agc/ground/odom_state"
     cmd_topic: "/agc/ground/cmd_vel"
     state_topic: "/agc/task/state"
     # lightweight 无空中链路；full 由 launch 合并后覆写为 true。

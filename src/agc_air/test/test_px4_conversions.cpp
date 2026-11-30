@@ -131,15 +131,12 @@ TEST(Px4Conversions, VelocityFrameConversionAtNinetyDegreeHeading)
   EXPECT_NEAR(back.y(), 1.0, 1e-9);
 }
 
-TEST(Px4Conversions, ParseSpawnPositionXyz)
+TEST(Px4Conversions, EnuOriginFromXyz)
 {
-  Vector3 p;
-  ASSERT_TRUE(agc_air::parseSpawnPositionXyz("10,-5,0.2,0,0,1.57", p));
+  const auto p = agc_air::enuOriginFromXyz({10, -5, 0.2});
   EXPECT_DOUBLE_EQ(p.x(), 10.0);
   EXPECT_DOUBLE_EQ(p.y(), -5.0);
   EXPECT_DOUBLE_EQ(p.z(), 0.2);
-  ASSERT_TRUE(agc_air::parseSpawnPositionXyz("1,2,3", p));   // 仅位置三位亦接受
-  EXPECT_DOUBLE_EQ(p.z(), 3.0);
-  EXPECT_FALSE(agc_air::parseSpawnPositionXyz("1,2", p));    // 位数不足
-  EXPECT_FALSE(agc_air::parseSpawnPositionXyz("a,b,c", p));  // 非数值
+  EXPECT_THROW(agc_air::enuOriginFromXyz({1, 2}), std::invalid_argument);
+  EXPECT_THROW(agc_air::enuOriginFromXyz({1, 2, INFINITY}), std::invalid_argument);
 }

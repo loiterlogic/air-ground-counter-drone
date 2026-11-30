@@ -1,0 +1,10 @@
+x-agc-nvidia: &agc-nvidia
+  runtime: nvidia
+  environment:
+    NVIDIA_VISIBLE_DEVICES: all
+    NVIDIA_DRIVER_CAPABILITIES: "${AGC_NVIDIA_DRIVER_CAPABILITIES:-graphics,utility}"
+
+services:
+  demo: *agc-nvidia
+  worker-0: *agc-nvidia
+  worker-1: *agc-nvidia

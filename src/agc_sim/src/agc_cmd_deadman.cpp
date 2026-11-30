@@ -13,9 +13,11 @@
 #include <gz/transport/Node.hh>
 #include <sdf/Element.hh>
 
+#include "agc_sim/cmd_deadman_core.hpp"
+
 namespace agc_sim
 {
-/// \brief 意图→执行 守门人：fresh 转发，stale 归零。
+/// \brief 意图→执行 守门人：fresh 转发，stale 归零（全程在仿真时钟域判定）。
 class CmdDeadman
   : public gz::sim::System,
     public gz::sim::ISystemConfigure,
@@ -36,9 +38,12 @@ class CmdDeadman
       if (_sdf->HasElement("out_topic")) {outTopic = _sdf->Get<std::string>("out_topic");}
       if (_sdf->HasElement("timeout")) {timeoutS = _sdf->Get<double>("timeout");}
     }
-    this->timeout = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+    const auto timeoutDur = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::duration<double>(timeoutS));
-    this->lastRx = std::chrono::steady_clock::now();
+    {
+      std::lock_guard<std::mutex> lk(this->mtx);
+      this->core.setTimeout(timeoutDur);
+    }
 
     this->pub = this->node.Advertise<gz::msgs::Twist>(outTopic);
     if (!this->node.Subscribe(inTopic, &CmdDeadman::OnIntent, this))
@@ -46,42 +51,46 @@ class CmdDeadman
       std::cerr << "[agc_cmd_deadman] 订阅意图话题失败：" << inTopic << std::endl;
     }
     std::cout << "[agc_cmd_deadman] intent='" << inTopic << "' -> cmd_vel='" << outTopic
-              << "', timeout=" << timeoutS << " s" << std::endl;
+              << "', timeout=" << timeoutS << " s (sim_time)" << std::endl;
   }
 
   public: void PreUpdate(
       const gz::sim::UpdateInfo &_info,
       gz::sim::EntityComponentManager &/*_ecm*/) override
   {
-    if (_info.paused) {return;}   // 暂停时不推进看门狗、不发命令
-    gz::msgs::Twist out;          // 默认零速（linear/angular 全 0）
+    DeadmanStepResult<gz::msgs::Twist> result;
     {
       std::lock_guard<std::mutex> lk(this->mtx);
-      const auto now = std::chrono::steady_clock::now();
-      if (this->have && (now - this->lastRx) < this->timeout)
-      {
-        out = this->last;         // 只转发 ROS 已下达的值
-      }
-      // 否则：零速（out 保持默认）
+      result = this->core.step(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(_info.simTime), _info.paused);
     }
-    this->pub.Publish(out);
+    if (!result.should_publish) {return;}
+    if (this->wasForwarding && result.expired) {
+      // Record the first real zero on the execution topic, with the same sim clock used to stop.
+      const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(_info.simTime);
+      auto * header = result.cmd.mutable_header();
+      header->mutable_stamp()->set_sec(stamp.count() / 1000000000LL);
+      header->mutable_stamp()->set_nsec(stamp.count() % 1000000000LL);
+      auto * evidence = header->add_data();
+      evidence->set_key("deadman_intent_age_ns");
+      evidence->add_value(std::to_string(result.intent_age.count()));
+    }
+    this->wasForwarding = result.forwarded;
+    this->pub.Publish(result.cmd);
   }
 
   private: void OnIntent(const gz::msgs::Twist &_msg)
   {
+    // 只缓存意图并置位标志，不读墙钟；由 PreUpdate 在同一仿真时钟域统一盖时间戳。
     std::lock_guard<std::mutex> lk(this->mtx);
-    this->last = _msg;
-    this->have = true;
-    this->lastRx = std::chrono::steady_clock::now();
+    this->core.onIntent(_msg);
   }
 
   private: gz::transport::Node node;
   private: gz::transport::Node::Publisher pub;
-  private: gz::msgs::Twist last;
-  private: bool have{false};
   private: std::mutex mtx;
-  private: std::chrono::steady_clock::time_point lastRx;
-  private: std::chrono::steady_clock::duration timeout;
+  private: bool wasForwarding{false};
+  private: CmdDeadmanCore<gz::msgs::Twist> core;
 };
 }  // namespace agc_sim
 

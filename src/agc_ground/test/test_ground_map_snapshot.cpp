@@ -19,13 +19,13 @@ struct SnapshotFixture : testing::Test
   GroundMapSnapshotView view;
   GroundMapSnapshotView::Snapshot snapshot;
   GroundMapFootprint body{
-    0.25, 0.25, 0.0, 0.5037, 0.28545, builtin_interfaces::msg::Time(), "world"};
+    0.25, 0.25, 0.0, 0.5037, 0.28545, builtin_interfaces::msg::Time(), "agc_world"};
   nav_msgs::msg::OccupancyGrid raw;
 
   SnapshotFixture()
   {
     body.stamp.sec = 10;
-    raw.header.frame_id = "world";
+    raw.header.frame_id = "agc_world";
     raw.header.stamp.sec = 10;
     raw.info.width = kSize;
     raw.info.height = kSize;
@@ -55,7 +55,7 @@ struct SnapshotFixture : testing::Test
     in.grid.resolution = 0.5;
     in.grid.origin_x = -10.0;
     in.grid.origin_y = -10.0;
-    in.grid.frame = "world";
+    in.grid.frame = "agc_world";
     in.grid.stamp_s = 10.0;
     in.start = {body.x, body.y, body.yaw};
     in.goal = {4.25, 0.25, 0.0};
@@ -230,6 +230,17 @@ TEST_F(SnapshotFixture, MarginBandClearsUnknownRingAroundBody)
   EXPECT_EQ(view.cells(ring_raw, &big_band, body, kNow), ring_raw.data.data());
 }
 
+TEST_F(SnapshotFixture, SmallOdomDeliverySkewStillVerifiesButLargeSkewRejects)
+{
+  // 两订阅方间 ≤ 100 ms 的异步里程计投递偏斜不应误拒快照；超过容差仍拒绝（ADR-0063）。
+  snapshot.odom_stamp.sec = 10;
+  snapshot.odom_stamp.nanosec = 50000000;
+  EXPECT_EQ(view.cells(raw, &snapshot, body, kNow)[kStart], 0);
+
+  snapshot.odom_stamp.nanosec = 150000000;
+  EXPECT_EQ(view.cells(raw, &snapshot, body, kNow + 100000000), raw.data.data());
+}
+
 TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
 {
   // sparse_map 仿真 124.0 s 风险图的局部窗口，含车心自车位图和对应走廊风险格。
@@ -243,7 +254,7 @@ TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
     ".....................5+", ".....................5+",
   };
   nav_msgs::msg::OccupancyGrid raw;
-  raw.header.frame_id = "world";
+  raw.header.frame_id = "agc_world";
   raw.header.stamp.sec = 123;
   raw.header.stamp.nanosec = 768000000;
   raw.info.width = rows[0].size();
@@ -266,7 +277,7 @@ TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
   }
   constexpr int64_t now_ns = 124024000000;
   GroundMapFootprint body{-10.274116973, 2.191879268, 0.4519064517, 0.5037, 0.28545,
-    builtin_interfaces::msg::Time(), "world"};
+    builtin_interfaces::msg::Time(), "agc_world"};
   body.stamp.sec = 124;
   GroundMapSnapshotView::Snapshot snapshot;
   snapshot.map = raw;

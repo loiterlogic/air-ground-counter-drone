@@ -2,6 +2,8 @@
 
 import json
 import math
+import os
+import sys
 import time
 
 import common
@@ -10,7 +12,20 @@ import status_map
 
 from main import ground_algorithm_catalog
 
+_LIB_DIR = os.path.join(common.ROOT, 'scripts', 'lib')
+_TOOLS_DIR = os.path.join(common.ROOT, 'scripts', 'tools')
+for _extra_dir in (_LIB_DIR, _TOOLS_DIR):
+    if _extra_dir not in sys.path:
+        sys.path.insert(0, _extra_dir)
+
+import perf_profile  # noqa: E402
+try:
+    import gui_renderer_evidence as _gre  # noqa: E402
+except Exception:  # noqa: BLE001
+    _gre = None
+
 STATUS_ENV = 'AGC_DEMO_WORKBENCH_STATUS'
+PERF_SAMPLE_PERIOD_S = 1.5
 
 
 def _default_algorithm_labels():
@@ -57,12 +72,23 @@ class WorkbenchStatus:
         self.task = None
         self.task_rx = None
         self.speed = None
+        self.rtf_tracker = perf_profile.ClockRtfTracker(window_s=2.0)
+        self.proc_profiler = perf_profile.ProcessProfiler()
+        self.dds_meter = perf_profile.DdsBandwidthMeter(window_s=3.0)
+        self.last_proc_sample = 0.0
+        self.proc_snapshot = None
+        self.last_ogre_probe = 0.0
+        self.renderer_info = None
+        headless = bool(result.get('headless'))
+        self.ogre_snap = _gre.snapshot() if (_gre is not None and not headless) else None
 
     def attach(self, monitor):
-        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from agc_control.qos_profiles import state_latched_qos
+        from agc_msgs.msg import GroundSafetyStatus
+        from rosidl_runtime_py.convert import message_to_ordereddict
         from std_msgs.msg import Bool, String, UInt64
 
-        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        qos = state_latched_qos()
         entities = self.result.get('entities', 'all')
         if entities != 'target':
             monitor.node.create_subscription(
@@ -75,8 +101,22 @@ class WorkbenchStatus:
                 lambda msg: self.record_seq('map', {'version_hash': msg.data}), qos)
         if entities == 'all':
             for key, topic in DIAGNOSTICS.items():
-                monitor.node.create_subscription(
-                    String, topic, lambda msg, name=key: self.record_json(name, msg.data), qos)
+                if key == 'safety':
+                    monitor.node.create_subscription(
+                        GroundSafetyStatus, topic,
+                        lambda msg: self.record_diagnostics('safety', message_to_ordereddict(msg))
+                        if msg.schema_version == GroundSafetyStatus.VERSION else None,
+                        qos)
+                else:
+                    monitor.node.create_subscription(
+                        String, topic, lambda msg, name=key: self.record_json(name, msg.data), qos)
+        # 零反序列化 raw=True 订阅重点 DDS 话题，实时统计 MB/s 与 Hz（不阻塞主链）。
+        try:
+            self.dds_meter.attach(monitor.node)
+        except Exception:  # noqa: BLE001
+            pass
+        self.proc_snapshot = self.proc_profiler.sample()
+        self.last_proc_sample = time.monotonic()
 
     def record(self, name, values):
         self.samples[name] = (time.monotonic(), values)
@@ -91,13 +131,15 @@ class WorkbenchStatus:
             data = json.loads(raw)
         except ValueError:
             return
-        if not isinstance(data, dict):
-            return
+        if isinstance(data, dict):
+            self.record_diagnostics(name, data)
+
+    def record_diagnostics(self, name, data):
         # 全部字段照转（嵌套块 §params / §d_min_cell 之类转成可读文本），
         # 主/全的取舍交给前端 `MODULE_PRIMARY`。
         fields = {}
         for key, value in data.items():
-            if key.startswith('_') or len(fields) >= MAX_FIELDS:
+            if key.startswith('_') or key in ('header', 'schema_version') or len(fields) >= MAX_FIELDS:
                 continue
             if isinstance(value, (str, bool)) or value is None:
                 fields[key] = value
@@ -145,7 +187,30 @@ class WorkbenchStatus:
             }
         else:
             self.speed = None
+        sim_now = getattr(monitor, 'sim', None)
+        if sim_now is not None:
+            self.rtf_tracker.update(sim_now, now)
+        if now - self.last_proc_sample >= PERF_SAMPLE_PERIOD_S:
+            self.proc_snapshot = self.proc_profiler.sample()
+            self.last_proc_sample = now
+        if self.ogre_snap is not None and _gre is not None and (now - self.last_ogre_probe >= 2.0):
+            ev = _gre.probe(self.ogre_snap)
+            renderer = ev.get('renderer')
+            self.renderer_info = {
+                'status': ev.get('status'),
+                'renderer': renderer,
+                'is_software': perf_profile.is_software_renderer(renderer),
+            }
+            self.last_ogre_probe = now
         self.publish()
+
+    def perf_payload(self):
+        return {
+            'clock': self.rtf_tracker.snapshot(),
+            'processes': self.proc_snapshot,
+            'dds': self.dds_meter.snapshot(),
+            'renderer': self.renderer_info,
+        }
 
     def publish(self, stage=None):
         now = time.monotonic()
@@ -164,5 +229,6 @@ class WorkbenchStatus:
             'task': self.task,
             'task_age_s': None if self.task_rx is None else round(now - self.task_rx, 1),
             'speed': self.speed,
+            'perf': self.perf_payload(),
         }
         common.write_json(self.path, doc)

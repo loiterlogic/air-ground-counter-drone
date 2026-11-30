@@ -77,7 +77,8 @@ class _StubModule(types.ModuleType):
 
 
 _STUB_NAMES = (
-    'rclpy', 'rclpy.node', 'rclpy.qos',
+    'rclpy', 'rclpy.node', 'rclpy.qos', 'rclpy.executors', 'rclpy.event_handler',
+    'agc_control', 'agc_control.qos_profiles',
     'px4_msgs', 'px4_msgs.msg',
     'std_msgs', 'std_msgs.msg',
 )
