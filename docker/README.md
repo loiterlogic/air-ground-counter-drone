@@ -60,7 +60,7 @@ AGC_SCENE=custom AGC_SEED=42 AGC_RUN_ID=single-42 \
 bash scripts/run/verify_in_docker.sh
 ```
 
-该入口在镜像内编译测试产物，核对实装包清单、运行适用于 `lightweight` 的 L1 门禁和六个 C++ 包的 gtest，再跑 `custom` / seed 0 的一次无头任务；任一步失败即退出非零。每次使用单独的 Docker internal bridge（容器内仍有 DDS 组播接口）、独立共享内存，不挂宿主的源码、构建树或产物。它不接入 PX4，不替代双 PX4 整链或 GUI 验收。
+该入口在镜像内编译测试产物，核对实装包清单、运行适用于 `lightweight` 的 L1 门禁和六个 C++ 包的 gtest，再跑 `custom` / `empty_field` / seed 0 的一次无头任务（不把 `yard` 障碍路线的能力回归混入合入冒烟）；任一步失败即退出非零。每次使用单独的 Docker internal bridge（容器内仍有 DDS 组播接口）、独立共享内存，不挂宿主的源码、构建树或产物。它不接入 PX4，不替代双 PX4 整链或 GUI 验收。
 
 ```bash
 docker build -f docker/worker.Dockerfile --target development -t agc-worker-dev .
