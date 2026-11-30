@@ -31,7 +31,7 @@ public:
     grid_.origin_y = -kHalf;
     grid_.width = kSize;
     grid_.height = kSize;
-    grid_.frame = "world";
+    grid_.frame = "agc_world";
     grid_.stamp_s = 0.0;
     grid_.cells = cells_.data();
   }

@@ -26,7 +26,7 @@ accepted（2026-11-02）
 ### (b) 每张地图一份几何文件
 
 `agc_sim/config/maps/<地图 ID>.yaml` 保存 `work_area`（`resolution/size_x/size_y/origin_x/origin_y`）与静态障碍集合。障碍由 `id/x/y/z/yaw` 和形状、尺寸描述，`color` 与 `finish` 负责表面呈现。
-`agc_sim/launch/world_map.py` 登记地图 ID 与分组。省略地图且预设无地图时使用 `empty_field`。运行归档包含地图 ID、几何版本和生效参数。
+`agc_sim/agc_sim/world_map.py` 登记地图 ID 与分组。省略地图且预设无地图时使用 `empty_field`。运行归档包含地图 ID、几何版本和生效参数。
 `yard` 始终含静态障碍，`empty_field` 用于无障碍运行。预设和命令行覆盖均通过选择地图改变障碍条件。
 
 ### (c) 按域派生（派生链集中，不内联重复）
@@ -118,7 +118,7 @@ flight_altitude:
 己方机起飞参考（`PX4_GZ_MODEL_POSE` / `origin_pose`），三处取**同一组坐标**，不可能漂移。
 固定任务目标的默认 goal = 目标出生位 + `goal_dx_m`（取 −2.5，落在目标以西 2.5 m）。
 
-车的生成和复位高度取 `agc_sim/config/car.yaml` 的平地轮触地根高 `0.143 m`，加上实际地表碰撞面的最高高度。`yard` 分层地表最高 `0.0075 m`，车高为 `0.1505 m`。其余现行地图为平地，车高为 `0.143 m`。统一高度覆盖随机出生点的地表变化。计算位置是 `agc_sim/launch/world_map.py` 的 `ground_car_spawn_z`。
+车的生成和复位高度取 `agc_sim/config/car.yaml` 的平地轮触地根高 `0.143 m`，加上实际地表碰撞面的最高高度。`agc_world.sdf` 仅 `ground_plane`（`z=0`）承担物理支承碰撞，道路/场坪/路缘石/车位线等纯视觉地表分层不挂 `<collision>`，所有现行地图车高均为 `0.143 m`。计算位置是 `agc_sim/agc_sim/world_map.py` 的 `ground_car_spawn_z`。
 
 **已知边界（如实登记）**：核查口径 (g)（`_obb_clearance − footprint_radius`）对 yard 两侧 30–34 m 分段围墙极为保守（footprint 取实体水平外接圆 ≈ 半长 15 m），故该口径下最小裕度 3.19 m；**真实几何净空**（点到图元表面距离）同点位为 car 8.85 / target 10.36 / own 8.34 m，仍 > 0。
 
@@ -127,9 +127,9 @@ flight_altitude:
 <a id="air-height-datum"></a>
 ### (j) 空中高度基准：唯一世界 ENU z
 
-- **唯一高度语义 = 世界 ENU z**：`world` frame（Gazebo `agc_world`，ENU，+z 向上）；world GT / PX4 估计 / base / effective / setpoint 五条曲线统一回到该基准表达。PX4 `TrajectorySetpoint` 内部为局部 NED：`z_world = -z_ned + origin_z`；速度 / 加速度为**自由矢量**、仅符号翻转（台架 `origin_pose=0` 时 `z_world = -z_ned`）。
+- **唯一高度语义 = 世界 ENU z**：`agc_world`（Gazebo 世界名与 ROS ENU 根帧，+z 向上）；world GT / PX4 估计 / base / effective / setpoint 五条曲线统一回到该基准表达。PX4 `TrajectorySetpoint` 内部为局部 NED：`z_world = -z_ned + origin_z`；速度 / 加速度为**自由矢量**、仅符号翻转（台架 `origin_pose=0` 时 `z_world = -z_ned`）。
 - `z_offset_` = **层高基准**（接管时刻机体高度 − 轨迹 `h`），**非**世界原点代偿（世界原点平移由适配器 EKF 原点处理）；发布参考话题**前**对参考的**副本**加 `z_offset_` → 对外 `base_ref` 与生效 `effective` 同基准，下游使用的原参考不改。`tracking_status` JSON 追加显式字段（偏移数值 + 高度基准标识）、既有字段不变 → 差异**可辨**，不靠文字约定；实测基准差 P95 < 1e-7 m。
-- **反例 / 被否**：用 PX4 估计（`/agc/air/odom`）当「世界真值」（估计偏置混入、三指标混用）；新增专用 effective 诊断话题（setpoint 反变换已可忠实重建）；把 `z_offset` 做成固定参数（它是**每次接管实测**的层高基准，由 `tracking_status` 报告实测值）；用「恒速 / 轨迹形状」口径约束本基准（参考形状由任务与感知决定，见 [ADR-0031](0031-target-motion-and-speed-regime.md#top) 与[飞行高度分层](../conventions/飞行高度分层与按地图定高.md#top)）。验收须把参考 / 机体估计 / 世界真值**分列**，不混算同一误差。
+- **反例 / 被否**：用 PX4 估计（`/agc/air/odom`）当「世界真值」（估计偏置混入、三指标混用）；新增专用 effective 诊断话题（setpoint 反变换已可忠实重建）；把 `z_offset` 做成固定参数（它是**每次接管实测**的层高基准，由 `tracking_status` 报告实测值）；用「恒速 / 轨迹形状」口径约束本基准（参考形状由任务与感知决定，见 [ADR-0031](0031-target-motion-and-speed-regime.md#top) 与[飞行高度分层](../../src/agc_air/README.md#top)）。验收须把参考 / 机体估计 / 世界真值**分列**，不混算同一误差。
 - **代价**：`base_ref` 消费者若假定旧的零偏移，须按 `height_datum` 字段读；估计偏置只作为估计指标单独统计。
 - **代码**：`src/agc_air/src/px4_adapter.cpp`、`src/agc_air/src/trajectory_tracker.cpp`（`z_offset_` / `height_datum`）；`src/agc_air/config/air.yaml`（`origin_pose` / `c1.height_datum_tol_m`）；核查 `scripts/tracking/track_err_probe.py`、`scripts/checks/check_scene_geometry.py`。
 
@@ -182,7 +182,7 @@ flight_altitude:
 
 - 几何与高度真源：`src/agc_sim/config/maps/{yard,empty_field,dense_map,sparse_map}.yaml`
 - 出生布局：`src/agc_task/config/spawn_layout.yaml`
-- 派生链：`src/agc_task/launch/composition.py`（`load_geometry` / `write_derived_obstacles` / `write_derived_map` / `apply_air_geometry` / `apply_flight_altitude_params` / `apply_flight_altitude_air`）
+- 派生链：`src/agc_task/agc_task/composition.py`（`load_geometry` / `write_derived_obstacles` / `write_derived_map` / `apply_air_geometry` / `apply_flight_altitude_params` / `apply_flight_altitude_air`）
 - 世界生成：`src/agc_sim/launch/world_bringup.launch.py`（`_inject_static_obstacles` / `_material_sdf`）
 - 地图身份与序号：`src/agc_perception/`（`/agc/map/version_hash`、`/agc/map/update_seq`）
 - 核查：`scripts/checks/check_scene_geometry.py`、`scripts/checks/check_dense_map_layout.py`

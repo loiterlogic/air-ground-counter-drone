@@ -19,20 +19,8 @@ CHECKS = Path(__file__).resolve().parent.parent / "checks"
 # 不是核查、不得进 runner 的文件：
 # * `docs/` —— 子目录，由下面的显式补入处理（文档护栏本身是核查）；
 # * `self/` —— pytest 风格离线单测，跑法是 `pytest`，不是退出码语义。
-# 另两个不进自动集合（不是缺陷，是**工具类别**）：
-# * `check_safety_calibration.py` —— 标定而非回归：脚本自述「另开终端起整链」，产出的是待人工确认的标定值；
-#   无仿真时会以「30 s 内没收到 /clock」退出，接进 --all 只会把"没起链"记成回归失败。
-# * `check_action_direction_escape.py` —— GUI 期活体探针，且依赖已退役的 `/collision_monitor/get_state`
-#   （ADR-0045 自研安全层取代 Nav2），在当前架构下不可自动通过。
-# * `check_safety_tiers_escape.py` —— 三档整链取证：要求 `/agc/task/start` 可用且车真在动，
-#   无链时只会得到"档位序列为空"的 FAIL。
-# 三者仍可显式跑：`python3 scripts/run/run_all.py --run check_safety_calibration.py`。
-NOT_CHECKS = frozenset({
-  "__init__.py",
-  "check_safety_calibration.py",
-  "check_action_direction_escape.py",
-  "check_safety_tiers_escape.py",
-})
+# * `check_safety_tiers_escape.py` —— 三档整链取证，要求任务已启动且车在移动。
+NOT_CHECKS = frozenset({"__init__.py", "check_safety_tiers_escape.py"})
 
 
 def discover() -> list[str]:

@@ -106,6 +106,13 @@ public:
     if (!is_active(s)) {reset_dwell();}
   }
 
+  // 新 episode 复位：清空 dwell 计时与里程碑标记（避免同进程多回合复用旧里程碑）。
+  void reset_episode()
+  {
+    tracking_milestone_met_ = false;
+    reset_dwell();
+  }
+
   // 复位 dwell 计时（新 episode / 显式中断时由节点调用）。
   void reset_dwell()
   {

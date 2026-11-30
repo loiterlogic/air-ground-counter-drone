@@ -1,4 +1,4 @@
-std_msgs/Header header                 # 最后一次真实观测时刻；frame_id=world
+std_msgs/Header header                 # 最后一次真实观测时刻；frame_id=agc_world
 string target_id                       # 阶段 A 为 target_uav
 geometry_msgs/PoseWithCovariance pose
 geometry_msgs/TwistWithCovariance twist

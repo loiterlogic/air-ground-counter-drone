@@ -1,0 +1,6 @@
+# Opt in with fleet_spec:=<path/to/this/file> (backend:=lightweight).
+# Observer uses own_uav's layout pose unless a fleet_spawns entry overrides it.
+fleet_spec:
+  - {agent_id: observer, role: own_uav, backend: kinematic_uav}
+  - {agent_id: car, role: ugv, backend: gazebo}
+  - {agent_id: target, role: target_uav, backend: gazebo}

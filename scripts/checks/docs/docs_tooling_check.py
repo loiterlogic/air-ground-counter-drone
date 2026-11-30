@@ -179,21 +179,19 @@ def case_missing_root(tmp: Path) -> None:
     check("退出码 2", result.returncode == 2, result.stdout + result.stderr)
 
 
-def make_adr(dirpath: Path, name: str, title: str, status: str, decision: str) -> None:
-    write(
-        dirpath / name,
-        f"""
- # {title}
-
- ## Status
-
- {status}
-
- ## 决策
-
- {decision}
-        """,
-    )
+def make_adr(
+    dirpath: Path,
+    name: str,
+    title: str,
+    status: str,
+    decision: str,
+    callout: str = "",
+) -> None:
+    lines = [f"# {title}", ""]
+    if callout:
+        lines.extend([f"> **结论**：{callout}", ""])
+    lines.extend(["## Status", "", status, "", "## 决策", "", decision, ""])
+    write(dirpath / name, "\n".join(lines))
 
 
 def case_adr_index(tmp: Path) -> None:
@@ -201,7 +199,14 @@ def case_adr_index(tmp: Path) -> None:
     root = tmp / "adr"
     adr = root / "docs" / "adr"
     make_adr(adr, "0001-first.md", "甲决定", "accepted", "选 甲，因为 1。")
-    make_adr(adr, "0002-second.md", "乙决定", "deferred（等 X）", "暂缓 乙。")
+    make_adr(
+        adr,
+        "0002-second.md",
+        "乙决定",
+        "deferred（等 X）",
+        "| 列A | 列B |\n|---|---|\n| 碎片 | 噪声 |",
+        callout="优先提取顶部结论导语，而非正文表格内容。",
+    )
     write(root / "docs" / "conventions" / "目录与命名规范.md", "# 规范\n\n## 10. 产物\n")
 
     gen = run(ADR_INDEX, "--root", str(root))
@@ -212,7 +217,8 @@ def case_adr_index(tmp: Path) -> None:
     check("含编号", "0001" in text and "0002" in text)
     check("含标题", "甲决定" in text and "乙决定" in text)
     check("含 Status 原文", "deferred（等 X）" in text, text[:400])
-    check("含结论", "选 甲" in text)
+    check("回退提取决策首段", "选 甲" in text)
+    check("优先提取顶部结论导语", "优先提取顶部结论导语" in text and "噪声" not in text)
     check("不猜状态", "accepted" in text and text.count("accepted") >= 2)
 
     first = text

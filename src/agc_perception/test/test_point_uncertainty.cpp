@@ -150,7 +150,7 @@ TEST(PointUncertainty, PoseSigmaDoesNotEnterPerPointCovariance)
   for (auto px : {std::pair<double, double>{576.0, 576.0}, {1151.0, 100.0}}) {
     const Cov2 ca = pointCovariance(k, px.first, px.second, 15.0, pose, a);
     const Cov2 cb = pointCovariance(k, px.first, px.second, 15.0, pose, b);
-    EXPECT_DOUBLE_EQ(cb.xx, ca.xx) << '位姿误差不得进逐点协方差';
+    EXPECT_DOUBLE_EQ(cb.xx, ca.xx) << "位姿误差不得进逐点协方差";
     EXPECT_DOUBLE_EQ(cb.xy, ca.xy);
     EXPECT_DOUBLE_EQ(cb.yy, ca.yy);
   }
@@ -163,11 +163,11 @@ TEST(PointUncertainty, FramePoseSigmaGrowsWithRange)
   p.sigma_pose_m = 0.10;
   p.sigma_yaw_rad = 0.02;
   const double at0 = framePoseSigma(0.0, p);
-  EXPECT_NEAR(at0, 0.10, 1e-12) << '零距离时只剩位姿位置项';
+  EXPECT_NEAR(at0, 0.10, 1e-12) << "零距离时只剩位姿位置项";
   const double at10 = framePoseSigma(10.0, p);
   const double at30 = framePoseSigma(30.0, p);
   EXPECT_GT(at10, at0);
-  EXPECT_GT(at30, at10) << '力臂越大，偏航项越大';
+  EXPECT_GT(at30, at10) << "力臂越大，偏航项越大";
   // 30 m 处偏航项 0.6 m 占主导
   EXPECT_NEAR(at30, std::hypot(0.10, 0.6), 1e-9);
 }

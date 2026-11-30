@@ -3,14 +3,20 @@
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include <bond/msg/constants.hpp>
 #include <bondcpp/bond.hpp>
 #include <lifecycle_msgs/msg/transition.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
+
+#include "agc_control/qos_profiles.hpp"
+#include "agc_control/sim_clock_guard.hpp"
 
 namespace agc_air
 {
@@ -21,8 +27,10 @@ public:
   using CallbackReturn =
     rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
 
-  explicit AgcLifecycleNode(const std::string & name)
-  : rclcpp_lifecycle::LifecycleNode(name)
+  explicit AgcLifecycleNode(
+    const std::string & name,
+    const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : rclcpp_lifecycle::LifecycleNode(name, options)
   {
     // bond 心跳周期（0 = 禁用 bond）；由 launch 单一设置（契约 [参数入口]）。
     // **不**置 `bond_disable_heartbeat_timeout`（留给 bondcpp 默认 false）→ 节点侧亦检测
@@ -31,9 +39,40 @@ public:
       declare_parameter("bond_heartbeat_period", 0.1);
     }
     bond_heartbeat_period_ = get_parameter("bond_heartbeat_period").as_double();
+
+    if (!has_parameter("bond_heartbeat_timeout")) {
+      declare_parameter("bond_heartbeat_timeout", 4.0);
+    }
+    bond_heartbeat_timeout_ = std::max(1.0, get_parameter("bond_heartbeat_timeout").as_double());
+    if (bond_heartbeat_period_ > 0.0) {
+      const std::weak_ptr<BondState> weak_state = bond_state_;
+      pre_shutdown_ = get_node_base_interface()->get_context()->add_pre_shutdown_callback(
+        [weak_state]() {
+          if (const auto state = weak_state.lock()) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->shutting_down = true;
+            // Jazzy bondcpp creates a timer on its first break. Do this before
+            // rcl invalidates the context; keep object destruction on the node thread.
+            if (state->bond) {state->bond->breakBond();}
+          }
+        });
+    }
+
+    qos_monitor_.setLogger(get_logger());
+
+    clock_guard_.attach(get_clock(), get_logger());
+    clock_guard_.onJump([this](const agc_control::ClockJumpEvent & ev) {
+      on_clock_jump(ev);
+    });
   }
 
-  ~AgcLifecycleNode() override {destroyBond();}
+  ~AgcLifecycleNode() override
+  {
+    get_node_base_interface()->get_context()->remove_pre_shutdown_callback(pre_shutdown_);
+    qos_monitor_.stop();
+    clock_guard_.stop();
+    destroyBond();
+  }
 
   /// **幂等**参数声明：已声明则直接读取（对齐 Nav2 `declare_parameter_if_not_declared`；
   /// 使 `cleanup→configure` 二轮**不**抛重复声明异常）。
@@ -71,29 +110,60 @@ protected:
     trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CLEANUP);
   }
 
+  /// 时钟跳变钩子（仿真时钟激活或回退时由 SimClockGuard 触发；子类按需清理陈旧缓存/看门狗）。
+  virtual void on_clock_jump(const agc_control::ClockJumpEvent &) {}
+
+  /// 注册受管 ROSTime 定时器，发生时钟激活/回退时自动复位防挂起。
+  void trackSimTimer(const rclcpp::TimerBase::SharedPtr & timer)
+  {
+    clock_guard_.trackTimer(timer);
+  }
+
+  /// 为发布者挂载统一 QoS 错配/类型错配/活性回调。
+  rclcpp::PublisherOptions makePubOptions(
+    const std::string & topic,
+    rclcpp::PublisherOptions base = rclcpp::PublisherOptions{},
+    agc_control::PubEventHooks hooks = {}) const
+  {
+    return qos_monitor_.pubOptions(topic, std::move(base), std::move(hooks));
+  }
+
+  /// 为订阅者挂载统一 QoS 错配/类型错配/活性回调。
+  rclcpp::SubscriptionOptions makeSubOptions(
+    const std::string & topic,
+    rclcpp::SubscriptionOptions base = rclcpp::SubscriptionOptions{},
+    agc_control::SubEventHooks hooks = {}) const
+  {
+    return qos_monitor_.subOptions(topic, std::move(base), std::move(hooks));
+  }
+
+  agc_control::QosEventMonitor & qosMonitor() noexcept {return qos_monitor_;}
+  const agc_control::QosEventMonitor & qosMonitor() const noexcept {return qos_monitor_;}
+
   /// 创建到 lifecycle_manager 的 bond（对齐 `nav2_util::LifecycleNode::createBond`）。
   void createBond()
   {
-    if (bond_heartbeat_period_ <= 0.0 || bond_) {return;}
+    std::lock_guard<std::mutex> lock(bond_state_->mutex);
+    if (bond_heartbeat_period_ <= 0.0 || bond_state_->bond || bond_state_->shutting_down) {return;}
     bond_formed_ = false;
-    bond_ = std::make_shared<bond::Bond>(
+    auto & bond = bond_state_->bond;
+    bond = std::make_shared<bond::Bond>(
       std::string("bond"), get_name(), shared_from_this(),
       nullptr,  // 失联由看门狗判定，且仅在 bond 曾建立后触发（ADR-0038）。
       [this]() {
         bond_formed_ = true;
         RCLCPP_INFO(get_logger(), "已与 lifecycle_manager 建立 bond（bond formed）");
       });
-    bond_->setHeartbeatPeriod(bond_heartbeat_period_);
-    bond_->setHeartbeatTimeout(4.0);
-    bond_->start();
+    bond->setHeartbeatPeriod(bond_heartbeat_period_);
+    bond->setHeartbeatTimeout(bond_heartbeat_timeout_);
+    bond->start();
   }
 
   /// 销毁 bond（幂等）
   void destroyBond()
   {
-    if (bond_) {
-      bond_.reset();
-    }
+    std::lock_guard<std::mutex> lock(bond_state_->mutex);
+    bond_state_->bond.reset();
     bond_formed_ = false;
   }
 
@@ -144,7 +214,9 @@ private:
 
   void startBondWatchdog()
   {
-    if (bond_heartbeat_period_ <= 0.0 || !bond_ || bond_watchdog_timer_) {return;}
+    std::lock_guard<std::mutex> lock(bond_state_->mutex);
+    if (!bond_state_->bond || bond_state_->shutting_down || bond_watchdog_timer_) {return;}
+    // wall_clock_ok: 进程级活性探活（bond 心跳走稳态墙钟，仿真暂停期间不误杀，仅检出 manager 进程崩溃）
     bond_watchdog_timer_ = create_wall_timer(
       std::chrono::milliseconds(250), [this]() {checkBondHealth();});
   }
@@ -159,16 +231,31 @@ private:
   /// （未建立过即 bond_formed_ 恒 false → 无 manager 的独立运行**不**被误停。）
   void checkBondHealth()
   {
-    if (!bond_) {return;}
-    if (bond_formed_ && bond_->isBroken()) {
-      stopBondWatchdog();
-      on_bond_broken();
+    {
+      std::lock_guard<std::mutex> lock(bond_state_->mutex);
+      if (!bond_state_->bond || bond_state_->shutting_down ||
+        !bond_formed_ || !bond_state_->bond->isBroken())
+      {
+        return;
+      }
     }
+    stopBondWatchdog();
+    on_bond_broken();
   }
   double bond_heartbeat_period_{0.1};
-  std::shared_ptr<bond::Bond> bond_;
-  bool bond_formed_{false};
+  double bond_heartbeat_timeout_{4.0};
+  struct BondState
+  {
+    std::mutex mutex;
+    std::shared_ptr<bond::Bond> bond;
+    bool shutting_down{false};
+  };
+  std::shared_ptr<BondState> bond_state_{std::make_shared<BondState>()};
+  rclcpp::PreShutdownCallbackHandle pre_shutdown_;
+  std::atomic<bool> bond_formed_{false};
   rclcpp::TimerBase::SharedPtr bond_watchdog_timer_;
+  agc_control::QosEventMonitor qos_monitor_;
+  agc_control::SimClockGuard clock_guard_;
 };
 
 }  // namespace agc_air

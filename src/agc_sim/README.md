@@ -26,6 +26,8 @@ ros2 launch agc_sim world_bringup.launch.py # GUI
 ros2 launch agc_sim world_bringup.launch.py gz_args:='-s -r -v 3 <world>' # 无头
 ```
 
+独立世界默认不要求导航地图。顶层 `full` 地面锁步默认打开 `step_require_map`，`step_map_max_lag_s` 给出地图仿真时间的最大滞后；短步允许重用当前世代内仍有效且新鲜的地图。请求管线屏障的复位冻结会先有界等待该世代地图，超时不执行冻结。`SimStep.map_ready` 是独立诊断，不代表整链确定性。
+
 ## 桥类型映射与 QoS 标定（ROS 2 传感器 QoS / 类型映射）
 
 | ROS 话题 | GZ 话题 | ROS 类型 | GZ 类型 | 方向 | QoS |
@@ -50,7 +52,7 @@ ros2 launch agc_sim world_bringup.launch.py gz_args:='-s -r -v 3 <world>' # 无�
 
 ## 传感器链路与 costmap 输入端（完整段）
 
-**传感器定义**：`agc_car` 挂 `gpu_lidar`（Velodyne 语义，16 线 × 360°/10 Hz，量程 0.2–20 m），
+**传感器定义**：`agc_car` 挂 `gpu_lidar`（10 Hz，量程 0.2–20 m），束形及近场覆盖见 [ADR-0064](../../docs/adr/0064-dual-source-ground-obstacle-perception.md#决策)，
 link `car/lidar_link`，`<topic>/agc/car_lidar</topic>`（点云发布于 `/agc/car_lidar/points`）。（旧树激光在己方无人机 `iris_3d_lidar` 上；
 本次按"costmap 消费方在地面/"将激光先行挂车体，己方无人机激光随。）
 
@@ -71,6 +73,25 @@ SceneBroadcaster → Sensors`），与 Nav2 官方 `tb3_sandbox` 写法一致。
 `/agc/car_lidar/points`（另有 `/agc/car_lidar` 的 `LaserScan`，未桥）。
 
 **实测**：`/agc/car_lidar/points`（`sensor_msgs/PointCloud2`）@ **~10 Hz**，GUI 与无头均正常；最小闭环不受影响。
+
+<a id="fidelity"></a>
+## 下视传感器与渲染档位
+
+从顶层启动入口选择 `fidelity_preset`，显式参数优先于档位默认值：
+
+| 档位 | 用途 | 证据边界 |
+|---|---|---|
+| `accept_gui` | full、GUI、纯深度 768×768 @ 6 Hz | 正式 GUI 验收候选 |
+| `eval_headless` | 和 `accept_gui` 同传感器、步进、阴影及宿主隔离策略，只切无头显示路径 | 必须另证等价，不继承既有冻结结果 |
+| `train_headless` | full、EGL、锁步、纯深度 768×768 @ 6 Hz，关闭阴影和可视化 | 实验采样，不可当作模式等价证据 |
+
+`minimal_ground` 是显式兼容的轻量无头地面冒烟档，不是论文档。未指定档位不改变默认拓扑；带下视的机型默认纯深度 768×768 @ 6 Hz（仿真时间），不创建分割传感器。生效参数、覆盖项与档位写入运行产物；历史冻结配置按原参数复现。
+`nadir_resolution:=512` 是显式低保真消融，当前仍要求生成地面车并启用车载 3D LiDAR；未经独立细杆与安全回归不解除该校验。
+`nadir_camera_type:=rgbd` 保留对照；两个档均桥接 `/agc/air/nadir/depth` 和 `/agc/air/nadir/camera_info`，不桥 RGB 或下视点云。
+`nadir_update_rate_hz` 可显式改频率；`enable_nadir_seg:=true` 仅用于离线取证。
+
+未指定档位时，无头（`gz sim -s`）默认关闭太阳及世界场景阴影和下视可视化，不改碰撞或步进；同配置评估档则保持与 GUI 相同的阴影设置。
+`enable_shadows:=true|false` 可显式对照。验收时查看真实深度帧及内参，不能以话题出现在列表代替实际发布。
 
 ## 目标与载荷模型
 

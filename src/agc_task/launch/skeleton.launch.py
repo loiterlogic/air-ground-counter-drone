@@ -15,7 +15,6 @@
 """
 
 import os
-import sys
 
 from ament_index_python.packages import get_package_share_directory
 
@@ -24,12 +23,13 @@ from launch.actions import (
     DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, SetLaunchConfiguration,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from scene_spawn import load_ground_car_z  # noqa: E402
+from agc_control import DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S
+from agc_task.scene_spawn import load_ground_car_z
+from agc_sim.render_fidelity import RENDER_ARGUMENT_NAMES, fidelity_launch_arguments
 
 
 def generate_launch_description():
@@ -51,10 +51,17 @@ def generate_launch_description():
             os.path.join(sim_share, 'launch', 'world_bringup.launch.py')),
         launch_arguments={
             'gz_args': LaunchConfiguration('gz_args'),
+            **{name: LaunchConfiguration(name) for name in RENDER_ARGUMENT_NAMES},
+            'car_enable_lidar': LaunchConfiguration('car_enable_lidar'),
+            'gui_render_backend': LaunchConfiguration('gui_render_backend'),
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'world_obstacles': LaunchConfiguration('world_obstacles'),
             # 按地图选择配置文件。
             'world_map': LaunchConfiguration('world_map'),
+            'step_mode': LaunchConfiguration('step_mode'),
+            'sim_rtf': LaunchConfiguration('sim_rtf'),
+            'start_paused': LaunchConfiguration('start_paused'),
+            'step_default_dt_s': LaunchConfiguration('step_default_dt_s'),
             # 主入口传入出生布局。车高在本层验证后同时用于生成和复位。
             'car_x': LaunchConfiguration('car_x'),
             'car_y': LaunchConfiguration('car_y'),
@@ -64,6 +71,7 @@ def generate_launch_description():
             'target_y': LaunchConfiguration('target_y'),
             'target_z': LaunchConfiguration('target_z'),
             'target_yaw': LaunchConfiguration('target_yaw'),
+            'fleet_observer_spawns': LaunchConfiguration('fleet_observer_spawns'),
         }.items(),
     )
 
@@ -74,6 +82,7 @@ def generate_launch_description():
             os.path.join(perception_share, 'launch', 'perception_bringup.launch.py')),
         launch_arguments={
             'use_sim_time': LaunchConfiguration('use_sim_time'),
+            'clock_skew_tolerance_s': LaunchConfiguration('clock_skew_tolerance_s'),
             # （P1）：观测来源（lightweight 缺省 gt_adapter；可被上层覆盖）
             'target_source': LaunchConfiguration('target_source'),
             # 障碍真值文件按场景轴由上层选择并单一注入
@@ -81,6 +90,7 @@ def generate_launch_description():
             'obstacles_file': LaunchConfiguration('obstacles_file'),
             # （ADR-0007）：地图几何文件由上层经配置文件派生注入
             'map_file': LaunchConfiguration('map_file'),
+            'target_container': 'agc_perception_container',
         }.items(),
     )
 
@@ -92,6 +102,9 @@ def generate_launch_description():
         launch_arguments={
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'command_source': LaunchConfiguration('command_source'),
+            'clock_skew_tolerance_s': LaunchConfiguration('clock_skew_tolerance_s'),
+            'step_mode': LaunchConfiguration('step_mode'),
+            'trace_path': LaunchConfiguration('safety_trace_path'),
             'planner_algorithm': LaunchConfiguration('planner_algorithm'),
             'planner_node_pkg': LaunchConfiguration('planner_node_pkg'),
             'planner_node_exe': LaunchConfiguration('planner_node_exe'),
@@ -106,6 +119,8 @@ def generate_launch_description():
     # 而 `ld = LaunchDescription` 在下面才执行 —— 属"用了还没赋值的变量"，
     # 一启动就 `cannot access local variable 'ld'`。改成先收集、后统一 add。
     early_args = [
+        DeclareLaunchArgument('core_replay_trace_path', default_value=''),
+        DeclareLaunchArgument('safety_trace_path', default_value=''),
         DeclareLaunchArgument(
             'startup_reset_max_attempts', default_value='60',
             description='场景复位就绪门最多尝试次数（与 startup_reset_timeout_s 取先到者）'),
@@ -135,7 +150,11 @@ def generate_launch_description():
              output='screen'),
         Node(package='agc_task', executable='task_manager',
              name='task_manager',
-             parameters=common + [{'ground_controller_name': controller_name}],
+             parameters=common + [{
+                 'ground_controller_name': controller_name,
+                 'core_replay_trace_path': ParameterValue(
+                     LaunchConfiguration('core_replay_trace_path'), value_type=str),
+             }],
              output='screen'),
         Node(package='agc_task', executable='run_logger',
              name='run_logger',
@@ -146,6 +165,11 @@ def generate_launch_description():
                   # （实验产物规范）：世界模型文件 → run_logger 记 sha256（工具链身份）
                   'world_file': LaunchConfiguration('world_file'),
                   'params_file': LaunchConfiguration('params_file'),
+                   'run_id_override': ParameterValue(
+                       LaunchConfiguration('run_id_override'), value_type=str),
+                  'git_root': ParameterValue(LaunchConfiguration('agc_root'), value_type=str),
+                  'experiments_root': ParameterValue(PathJoinSubstitution([
+                      LaunchConfiguration('agc_root'), 'experiments']), value_type=str),
                   # ：安全层开关（字符串承载→节点内解析）——false 时 action 新鲜度门不适用
                   'shield_layer_enabled': True}],
              output='screen'),
@@ -155,12 +179,22 @@ def generate_launch_description():
     for _a in early_args:
         ld.add_action(_a)
     ld.add_action(DeclareLaunchArgument('use_sim_time', default_value='true'))
+    ld.add_action(DeclareLaunchArgument('clock_skew_tolerance_s',
+                                       default_value=DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S))
+    ld.add_action(DeclareLaunchArgument('agc_root', default_value=EnvironmentVariable(
+        'AGC_ROOT', default_value=os.getcwd()), description='运行产物及 Git 身份工作区根'))
     ld.add_action(DeclareLaunchArgument(
         'params_file', default_value=default_params,
         description='任务层参数文件（默认 config/skeleton.yaml；安全场景用 config/safety_scenario.yaml）'))
     ld.add_action(DeclareLaunchArgument(
         'gz_args', default_value=['-r -v 3 ', world_file],
         description='gz sim 参数（加 -s 可无头）'))
+    ld.add_action(DeclareLaunchArgument(
+        'car_enable_lidar', default_value='true', choices=['true', 'false']))
+    for arg in fidelity_launch_arguments():
+        ld.add_action(arg)
+    ld.add_action(DeclareLaunchArgument('gui_render_backend', default_value='auto', choices=['auto', 'software']))
+    ld.add_action(DeclareLaunchArgument('run_id_override', default_value=''))
     ld.add_action(DeclareLaunchArgument(
         'command_source', default_value='rl',
         description='地面命令源（互斥）：rl | baseline'))
@@ -188,6 +222,19 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'world_map', default_value='',
         description='地图几何，留空时使用地图登记默认项'))
+    ld.add_action(DeclareLaunchArgument(
+        'step_mode', default_value='realtime', choices=['realtime', 'lockstep_sync'],
+        description='仿真步进模式：realtime（连续实时）| lockstep_sync（同步锁步）'))
+    ld.add_action(DeclareLaunchArgument(
+        'sim_rtf', default_value='auto',
+        description='仿真 RTF 上限：auto | 有限非负数值'))
+    ld.add_action(DeclareLaunchArgument(
+        'start_paused', default_value='auto', choices=['auto', 'true', 'false'],
+        description='是否以暂停态启动 Gazebo'))
+    ld.add_action(DeclareLaunchArgument(
+        'step_default_dt_s', default_value='0.1',
+        description='lockstep_sync 缺省单拍仿真步长（秒）'))
+    ld.add_action(DeclareLaunchArgument('fleet_observer_spawns', default_value='[]'))
     # 出生布局透传口，auto 从仿真包配置与地表派生。
     for _arg, _desc in (
             ('car_x', '车 spawn x（world ENU，m；auto=用 agc_sim car.yaml 缺省）'),

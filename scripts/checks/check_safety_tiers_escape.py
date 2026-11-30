@@ -42,10 +42,10 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
-from agc_msgs.msg import AgcTaskState
+from agc_msgs.msg import AgcTaskState, GroundSafetyStatus
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
-from std_msgs.msg import String
+from rosidl_runtime_py.convert import message_to_ordereddict
 from std_srvs.srv import Trigger
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'lib'))
@@ -62,19 +62,22 @@ class SafetyChecker(Node):
 
     def __init__(self):
         super().__init__('safety_tiers_check')
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             reliability=ReliabilityPolicy.RELIABLE)
+        from agc_control.qos_profiles import control_cmd_qos, sensor_stream_qos, state_latched_qos
+        latched = state_latched_qos()
+        cmd_qos = control_cmd_qos()
+        sensor_qos = sensor_stream_qos()
         self.tier = ''
         self.safety = {}
         self.tiers_seen = []          # [(t_monotonic, tier)]
-        self.create_subscription(String, '/agc/ground/safety_status', self._on_safety, latched)
+        self.create_subscription(
+            GroundSafetyStatus, '/agc/ground/safety_status', self._on_safety, latched)
         self.v_cmd = self.v_raw = 0.0
-        self.create_subscription(TwistStamped, '/agc/ground/cmd_vel', self._on_cmd, 50)
-        self.create_subscription(TwistStamped, '/agc/ground/cmd_vel_raw', self._on_raw, 50)
+        self.create_subscription(TwistStamped, '/agc/ground/cmd_vel', self._on_cmd, cmd_qos)
+        self.create_subscription(TwistStamped, '/agc/ground/cmd_vel_raw', self._on_raw, cmd_qos)
         self.x = self.y = 0.0
-        self.create_subscription(Odometry, '/agc/ground/odom', self._on_odom, 50)
+        self.create_subscription(Odometry, '/agc/ground/odom', self._on_odom, sensor_qos)
         self.state = 0
-        self.create_subscription(AgcTaskState, '/agc/task/state', self._on_state, 20)
+        self.create_subscription(AgcTaskState, '/agc/task/state', self._on_state, latched)
         self.occupied = None
         self.create_subscription(OccupancyGrid, '/agc/map', self._on_map, latched)
         self.samples = []
@@ -82,12 +85,10 @@ class SafetyChecker(Node):
 
     # ---- 回调 ----
     def _on_safety(self, m):
-        try:
-            d = json.loads(m.data)
-        except ValueError:
+        if m.schema_version != GroundSafetyStatus.VERSION:
             return
-        self.safety = d
-        t = d.get('state')
+        self.safety = message_to_ordereddict(m)
+        t = m.state
         if t and t != self.tier:
             self.tier = t
             self.tiers_seen.append((time.monotonic(), t))

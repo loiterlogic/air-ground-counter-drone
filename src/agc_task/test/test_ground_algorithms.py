@@ -11,6 +11,8 @@ import yaml
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument
 
+from agc_task import composition
+
 ROOT = Path(__file__).resolve().parents[3]
 LAUNCH_DIR = ROOT / 'src' / 'agc_task' / 'launch'
 DEMO_DIR = ROOT / 'scripts' / 'demo'
@@ -23,13 +25,39 @@ def _load_module(name, path):
     return mod
 
 
+def test_empty_map_loads_air_component_and_reset_parameters(tmp_path, monkeypatch):
+    import tempfile
+
+    from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
+    from launch_ros.descriptions import ComposableNode
+
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    sim = ROOT / 'src/agc_sim'
+    geometry = composition.load_geometry(str(sim), 'empty_field')
+    air = composition.merge_air_params(str(ROOT / 'src/agc_air'), {}, geometry, str(sim))
+    path = composition.write_air_params(air, 'full', 'empty_field', 0)
+    component = ComposableNode(package='agc_air', plugin='agc_air::TrajectoryTracker',
+                               name='trajectory_tracker', parameters=[path])
+    request = get_composable_node_load_request(component, LaunchContext())
+    names = {parameter.name for parameter in request.parameters}
+    assert 'safety.vertical_clearance_m' in names
+    assert not any(name.startswith('safety.obstacle_') and name != 'safety.obstacle_margin'
+                   for name in names)
+    base = yaml.safe_load((ROOT / 'src/agc_task/config/base.yaml').read_text())
+    task = composition.compose_params(base, {}, 'full', 0, geometry=geometry)
+    params_file = composition.write_temp_params(task, 'full', 'empty_field', 0)
+    reset = yaml.safe_load(Path(params_file).read_text())['scenario_reset']['ros__parameters']
+    assert not {'obstacle_names', 'obstacle_x', 'obstacle_y'} & reset.keys()
+
+
 @pytest.mark.parametrize('map_name,wrong_mode', [('yard', 'none'), ('empty_field', 'static')])
 def test_world_launch_rejects_obstacle_mode_that_conflicts_with_map(map_name, wrong_mode):
     sim_share = ROOT / 'src' / 'agc_sim'
     world = _load_module('world_bringup_test', sim_share / 'launch' / 'world_bringup.launch.py')
     context = LaunchContext()
     context.launch_configurations.update(
-        dict(gz_args='', world_map=map_name, world_obstacles=wrong_mode))
+        dict(gz_args='', world_map=map_name, world_obstacles=wrong_mode,
+             step_mode=world.DEFAULT_STEP_MODE, sim_rtf='', start_paused=''))
     action = world._make_gz_sim(
         '', '', str(sim_share), lambda _: pytest.fail('invalid obstacle mode reached spawn'))
     with pytest.raises(RuntimeError, match=f'地图 {map_name} 的障碍模式'):
@@ -56,7 +84,7 @@ def test_research_arms_share_tracking_and_only_switch_ground_cue(tmp_path, monke
         context = resolve(arm, scene='custom', world_map='yard', target_motion='irregular',
                           safety_enforce='false')
         assert not context['safety_enforce']
-        config = main._full_params(context, ROOT)
+        config = main._full_params(context, px4_root=tmp_path / 'px4')
         frames[arm] = config['air_merged']
         manifest = json.loads(Path(config['manifest_path']).read_text())
         params = manifest['effective_params']
@@ -82,7 +110,7 @@ def test_research_arms_share_tracking_and_only_switch_ground_cue(tmp_path, monke
 
 
 def test_registry_loads_via_composition_facade():
-    comp = _load_module('composition_algo_test', LAUNCH_DIR / 'composition.py')
+    comp = composition
     doc = comp.load_ground_algorithms()
     assert doc['defaults']['planner'] in doc['planners']
     assert doc['defaults']['trajectory_tracker'] in doc['trajectory_trackers']
@@ -101,7 +129,7 @@ def test_registry_loads_via_composition_facade():
 
 
 def test_registry_rejects_unknown_and_mismatched_command_source():
-    comp = _load_module('composition_algo_reject', LAUNCH_DIR / 'composition.py')
+    comp = composition
     with pytest.raises(RuntimeError, match='未知地面路径规划算法'):
         comp.resolve_ground_algorithms('rl', planner='no_such_planner')
     with pytest.raises(RuntimeError, match='未知地面轨迹跟踪算法'):
@@ -156,7 +184,7 @@ def test_registry_supports_host_plugin_and_standalone_node_modes(tmp_path):
     (cfg_dir / 'ground_algorithms.yaml').write_text(
         yaml.safe_dump(sample, allow_unicode=True), encoding='utf-8')
 
-    comp = _load_module('composition_algo_modes', LAUNCH_DIR / 'composition.py')
+    comp = composition
     res = comp.resolve_ground_algorithms(
         'rl', planner='py_planner', trajectory_tracker='cpp_mpc', task_share=str(tmp_path))
     assert res['planner_mode'] == 'standalone_node'
@@ -169,7 +197,7 @@ def test_registry_supports_host_plugin_and_standalone_node_modes(tmp_path):
 
 
 def test_demo_and_workbench_catalog_match_registry():
-    comp = _load_module('composition_algo_wb', LAUNCH_DIR / 'composition.py')
+    comp = composition
     expected = comp.ground_algorithm_catalog()
     sys.path.insert(0, str(DEMO_DIR))
     try:
@@ -188,7 +216,7 @@ def test_demo_and_workbench_catalog_match_registry():
 
 
 def test_air_algorithm_registry_and_resolution():
-    comp = _load_module('composition_air_algo_test', LAUNCH_DIR / 'composition.py')
+    comp = composition
     doc = comp.load_air_algorithms()
     assert doc['defaults']['air_follower'] in doc['air_followers']
     assert doc['defaults']['air_controller'] in doc['air_controllers']

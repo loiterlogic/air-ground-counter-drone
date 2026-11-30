@@ -13,15 +13,30 @@
 import math
 import os
 import shlex
-import sys
 import tempfile
 from xml.etree import ElementTree
 
-# 与 launch 同目录安装（CMake 安装整个 launch/），供 world_bringup 与单测复用。
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gui_render_backend import describe, select_gui_render_env  # noqa: E402
+# Gazebo 参数与地图派生由可安装的 Python 模块提供。
+from agc_sim.fleet_observation import OBSERVER_SDF, observer_spawns
+from agc_sim.gui_render_backend import describe, select_gui_render_env
+from agc_sim.render_fidelity import (
+    fidelity_launch_arguments,
+    fidelity_launch_values,
+    fidelity_profile,
+    patch_world_shadows,
+    write_nadir_model,
+)
+from agc_sim.step_mode import (
+    DEFAULT_STEP_MODE,
+    STEP_MODES,
+    apply_gz_pause_flag,
+    patch_world_physics_rtf,
+    resolve_sim_rtf,
+    resolve_start_paused,
+    resolve_step_mode,
+)
 # 配置文件「按地图分文件」的**单一清单**（路径解析 / 形状规范化）在此，不在本文件重复。
-from world_map import (  # noqa: E402
+from agc_sim.world_map import (
     DEFAULT_WORLD_MAP,
     FINISH_PBR,
     GROUND_DECOR_PREFIXES,
@@ -36,14 +51,15 @@ from world_map import (  # noqa: E402
     obstacle_parts,
     part_finish,
 )
-from world_map import geometry_path as geometry_file_for_map  # noqa: E402
+from agc_sim.world_map import geometry_path as geometry_file_for_map
 
 import yaml
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 
 from launch import LaunchDescription
 from launch.actions import (
+    AppendEnvironmentVariable,
     DeclareLaunchArgument,
     EmitEvent,
     ExecuteProcess,
@@ -53,11 +69,14 @@ from launch.actions import (
     RegisterEventHandler,
     SetEnvironmentVariable,
 )
+from launch.conditions import LaunchConfigurationEquals
 from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import Command, EnvironmentVariable, FindExecutable, LaunchConfiguration
-from launch_ros.actions import Node
+from launch.substitutions import Command, FindExecutable, LaunchConfiguration
+from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.descriptions import ComposableNode
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _load_yaml(path):
@@ -208,8 +227,9 @@ def _strip_ground_decor(text):
     return '\n'.join(out), removed
 
 
-def _inject_static_obstacles(src_path, dst_path, geometry):
-    """按地图派生地表与完整的静态障碍，并生成独立的运行期世界。"""
+def _inject_static_obstacles(src_path, dst_path, geometry, sim_rtf=1.0, start_paused=False,
+                             *, enable_shadows=True):
+    """派生地图、步进与渲染设置，生成运行期世界。"""
     with open(src_path, 'r') as f:
         text = f.read()
     if '</world>' not in text:
@@ -226,6 +246,9 @@ def _inject_static_obstacles(src_path, dst_path, geometry):
         for layer in material.findall('pbr') + material.findall('script'):
             material.remove(layer)
         text = ElementTree.tostring(root, encoding='unicode')
+    text = patch_world_physics_rtf(text, sim_rtf, start_paused=start_paused)
+    if not enable_shadows:
+        text = patch_world_shadows(text)
     obstacles = geometry.get('obstacles') or []
     injected = ''.join(map(_obstacle_model_sdf, obstacles))
     idx = text.rfind('</world>')
@@ -241,33 +264,58 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share, make_spawn_gate):
         gz_args = LaunchConfiguration('gz_args').perform(context)
         requested_obstacles = LaunchConfiguration('world_obstacles').perform(context)
         world_map = LaunchConfiguration('world_map').perform(context)
+        step_mode = resolve_step_mode(LaunchConfiguration('step_mode').perform(context))
+        sim_rtf = resolve_sim_rtf(LaunchConfiguration('sim_rtf').perform(context), step_mode)
+        start_paused = resolve_start_paused(
+            LaunchConfiguration('start_paused').perform(context), step_mode)
         map_name, geom_path = geometry_file_for_map(sim_share, world_map)
         geometry = _load_geometry(geom_path)
         world_obstacles = obstacle_mode(map_name, geometry)
         if requested_obstacles not in ('auto', world_obstacles):
             raise RuntimeError('地图 %s 的障碍模式为 %s，收到 %s' % (
                 map_name, world_obstacles, requested_obstacles))
+        fidelity = fidelity_profile(
+            gz_args,
+            has_nadir=LaunchConfiguration('nadir_model_active', default='false').perform(context) == 'true',
+            has_car_lidar=(LaunchConfiguration('spawn_car', default='true').perform(context) == 'true'
+                           and LaunchConfiguration('car_enable_lidar', default='true').perform(context) == 'true'),
+            **fidelity_launch_values(context))
         actions = []
-        if world_obstacles == 'static' or _ground_style(geometry) != 'layered':
-            suffix = '' if map_name == DEFAULT_WORLD_MAP else '_' + map_name
+        needs_temp_world = (
+            world_obstacles == 'static'
+            or _ground_style(geometry) != 'layered'
+            or abs(sim_rtf - 1.0) > 1e-9
+            or start_paused
+            or not fidelity['enable_shadows']
+        )
+        world = world_file
+        if needs_temp_world or fidelity['nadir_active']:
             staging = tempfile.TemporaryDirectory(prefix='agc-world-')
-            world = os.path.join(staging.name, 'agc_world_static_obstacles%s.sdf' % suffix)
-            _inject_static_obstacles(world_file, world, geometry)
             actions.append(RegisterEventHandler(OnShutdown(on_shutdown=[
                 OpaqueFunction(function=lambda _context: staging.cleanup()),
             ])))
-        else:
-            world = world_file
+            if fidelity['nadir_active']:
+                write_nadir_model(sim_share, staging.name, fidelity)
+                # The Gazebo server resolves PX4's relative model filename, not the PX4 process.
+                actions.append(AppendEnvironmentVariable(
+                    'GZ_SIM_RESOURCE_PATH', staging.name, prepend=True))
+            if needs_temp_world:
+                suffix = '' if map_name == DEFAULT_WORLD_MAP else '_' + map_name
+                world = os.path.join(staging.name, 'agc_world_static_obstacles%s.sdf' % suffix)
+                _inject_static_obstacles(
+                    world_file, world, geometry, sim_rtf=sim_rtf, start_paused=start_paused,
+                    enable_shadows=fidelity['enable_shadows'])
         base = os.path.basename(world_file)
-        tokens = shlex.split(gz_args)
+        tokens = apply_gz_pause_flag(shlex.split(gz_args), start_paused)
         replaced = [world if os.path.basename(t) == base else t for t in tokens]
         if not any(os.path.basename(t) == base for t in tokens):
             replaced.append(world)
         backend = LaunchConfiguration('gui_render_backend').perform(context)
         render_env = select_gui_render_env(backend)
-        print('[world_bringup] world_map=%s world_obstacles=%s geometry=%s'
-              % (map_name, world_obstacles, geom_path))
-        print('[world_bringup] world_sdf=%s' % world)
+        print('[world_bringup] world_map=%s world_obstacles=%s step_mode=%s sim_rtf=%g '
+              'start_paused=%s geometry=%s'
+              % (map_name, world_obstacles, step_mode, sim_rtf, start_paused, geom_path))
+        print('[world_bringup] world_sdf=%s fidelity_profile=%s' % (world, fidelity))
         print('[world_bringup] %s' % describe(backend, render_env))
         actions.extend(SetEnvironmentVariable(k, v) for k, v in sorted(render_env.items()))
 
@@ -280,7 +328,7 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share, make_spawn_gate):
             )])
 
         # Bind the SDF directly to the server. The optional GUI attaches only after spawn.
-        split_gui = '-s' not in tokens and '-g' not in tokens
+        split_gui = not any(flag in tokens for flag in ('-s', '--server-only', '-g', '--gui-only'))
         actions.append(gazebo(['-s', *replaced] if split_gui else replaced))
         gate = make_spawn_gate(context)
 
@@ -380,7 +428,12 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         # 车（spawn 位可被上层显式覆盖；`auto` = 用 config 缺省）
         *spawn_args[:4],
+        *fidelity_launch_arguments(),
+        DeclareLaunchArgument('nadir_model_active', default_value='false', choices=['true', 'false'],
+                              description='为外部 PX4 spawn 准备本次运行的 agc_x500_nadir 模型'),
         DeclareLaunchArgument('spawn_car', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('fleet_observer_spawns', default_value='[]',
+                              description='Internal: validated static observer pose list from main.launch.py'),
         DeclareLaunchArgument('car_wheel_separation', default_value=str(car_m['wheel_separation'])),
         DeclareLaunchArgument('car_wheel_radius', default_value=str(car_m['wheel_radius'])),
         DeclareLaunchArgument('car_wheel_width', default_value=str(car_m['wheel_width'])),
@@ -394,6 +447,9 @@ def generate_launch_description():
         DeclareLaunchArgument('car_body_mass', default_value=str(car_m['body_mass'])),
         DeclareLaunchArgument('car_payload_mass', default_value=str(car_m['payload_mass'])),
         DeclareLaunchArgument('car_cmd_deadman_timeout_s', default_value=str(car_m['cmd_deadman_timeout_s'])),
+        DeclareLaunchArgument(
+            'car_enable_lidar', default_value='true', choices=['true', 'false'],
+            description='是否启用车载 3D GPU LiDAR 插件（false 仅用于 P0-1 传感器消融，保留整套地面栈）'),
         # 目标（spawn 位同样可覆盖；`auto` = 用 config 缺省）
         *spawn_args[4:],
         DeclareLaunchArgument('target_body_length', default_value=str(tgt_m['body_length'])),
@@ -411,9 +467,8 @@ def generate_launch_description():
             'world_map', default_value=DEFAULT_WORLD_MAP,
             description='地图几何：' + ' | '.join(WORLD_MAPS)),
         DeclareLaunchArgument(
-            'gui_render_backend', default_value='auto',
-            description='GUI 渲染后端：auto（WSL2 + /dev/dxg + X11 自动 D3D12）| d3d12 | software；'
-                        'headless（gz -s）忽略'),
+            'gui_render_backend', default_value='auto', choices=['auto', 'software'],
+            description='渲染后端：auto（系统默认）| software'),
         # ADR-0038：事务式 spawn 的就绪上界（**墙钟**）。这是"愿意等多久"的上限，
         # 不是"等多久就认为就绪"的判据——判据是 create 服务 + 世界时钟推进 + 实体存在。
         DeclareLaunchArgument(
@@ -433,19 +488,89 @@ def generate_launch_description():
             'spawn_verify_timeout_s', default_value='60.0',
             description='每个实体创建后等待其出现在 scene/info 的上界（墙钟秒）；'
                         '就绪即继续、不空等'),
+        DeclareLaunchArgument(
+            'perception_container_name', default_value='agc_perception_container',
+            description='高频感知组件容器名（与 ros_gz_bridge 同进程 intra-process 零拷贝；'
+                        '置空退回独立 parameter_bridge 进程）'),
+        DeclareLaunchArgument(
+            'control_container', default_value='',
+            description='非空时将控制话题移到独立容器，保留高带宽感知进程内桥'),
+        DeclareLaunchArgument(
+            'step_mode', default_value=DEFAULT_STEP_MODE, choices=list(STEP_MODES),
+            description='仿真步进模式：realtime（连续实时，默认）| lockstep_sync（同步锁步加速）'),
+        DeclareLaunchArgument(
+            'sim_rtf', default_value='auto',
+            description='仿真 RTF 上限：auto（realtime=1.0，lockstep_sync=0.0 不限速）| 有限非负数值'),
+        DeclareLaunchArgument(
+            'start_paused', default_value='auto', choices=['auto', 'true', 'false'],
+            description='是否以暂停态启动 Gazebo：auto=false（启动期推进以过 PX4/spawn 门，'
+                        'lockstep_sync 由步进控制器在任务进入活跃态后接管暂停）'),
+        DeclareLaunchArgument(
+            'step_default_dt_s', default_value='0.1',
+            description='lockstep_sync 模式下 /agc/sim/step 缺省单拍仿真步长（秒，默认 0.1=25 物理拍）'),
+        DeclareLaunchArgument(
+            'step_require_map', default_value='false', choices=['true', 'false'],
+            description='锁步管线是否要求新鲜有效的导航地图（完整地面栈启用）'),
+        DeclareLaunchArgument(
+            'step_map_max_lag_s', default_value='0.55',
+            description='锁步导航地图最大仿真时间滞后（秒，默认略长于 2 Hz 出图周期）'),
     ]
 
-    # ros_gz 桥（话题，声明式 YAML）
-    bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        parameters=[{
-            'config_file': bridge_cfg,
+    def _bridge_parameters(config_file):
+        return [{
+            'config_file': config_file,
             'expand_gz_topic_names': True,
             'use_sim_time': LaunchConfiguration('use_sim_time'),
-        }],
-        output='screen',
-    )
+        }]
+
+    def _bridge_container(container, executable, bridge_name, config_file):
+        return ComposableNodeContainer(
+            name=container, namespace='', package='rclcpp_components', executable=executable,
+            composable_node_descriptions=[ComposableNode(
+                package='ros_gz_bridge', plugin='ros_gz_bridge::RosGzBridge', name=bridge_name,
+                parameters=_bridge_parameters(config_file),
+                extra_arguments=[{'use_intra_process_comms': True}],
+            )],
+            output='screen',
+        )
+
+    def _wire_topic_bridges(context):
+        perception = LaunchConfiguration('perception_container_name').perform(context).strip()
+        control = LaunchConfiguration('control_container').perform(context).strip()
+        if not control and not perception:
+            return [Node(package='ros_gz_bridge', executable='parameter_bridge', name='ros_gz_bridge',
+                         parameters=_bridge_parameters(bridge_cfg), output='screen')]
+        if not control:
+            return [_bridge_container(perception, 'component_container_mt', 'ros_gz_bridge', bridge_cfg)]
+        if not perception or control == perception:
+            raise RuntimeError('control_container requires a distinct perception_container_name')
+
+        # 同一份 YAML 定义映射、方向和 QoS；拆分只改变桥所在的进程，不改数据通路。
+        control_topics = {'/clock', '/agc/sim/ground_odom_raw', '/model/agc_car/cmd_vel',
+                          '/agc/ground/contact'}
+        entries = _load_yaml(bridge_cfg)
+        low = [entry for entry in entries if entry['ros_topic_name'] in control_topics]
+        high = [entry for entry in entries if entry['ros_topic_name'] not in control_topics]
+        if len(low) != len(control_topics) or {e['ros_topic_name'] for e in low} != control_topics:
+            raise RuntimeError('bridge.yaml must define each control topic exactly once')
+        staging = tempfile.TemporaryDirectory(prefix='agc-bridges-')
+        try:
+            low_cfg = os.path.join(staging.name, 'control.yaml')
+            high_cfg = os.path.join(staging.name, 'perception.yaml')
+            for path, rows in ((low_cfg, low), (high_cfg, high)):
+                with open(path, 'w', encoding='utf-8') as stream:
+                    yaml.safe_dump(rows, stream)
+            return [
+                RegisterEventHandler(OnShutdown(on_shutdown=[
+                    OpaqueFunction(function=lambda _context: staging.cleanup()),
+                ])),
+                _bridge_container(control, 'component_container', 'ros_gz_control_bridge', low_cfg),
+                # 深度、点云仍和各自消费者同进程；激光 scan 也随感知域失效。
+                _bridge_container(perception, 'component_container_mt', 'ros_gz_bridge', high_cfg),
+            ]
+        except BaseException:
+            staging.cleanup()
+            raise
 
     # ros_gz 桥（set_pose 服务，CLI 形式）
     # 本机 ros_gz_bridge(1.0.24) 的 YAML 服务条目在 factory 侧会因空 topic 名崩溃，
@@ -475,6 +600,7 @@ def generate_launch_description():
         ' body_mass:=', LaunchConfiguration('car_body_mass'),
         ' payload_mass:=', LaunchConfiguration('car_payload_mass'),
         ' cmd_deadman_timeout_s:=', LaunchConfiguration('car_cmd_deadman_timeout_s'),
+        ' enable_lidar:=', LaunchConfiguration('car_enable_lidar'),
     ])
     # spawn 车 / 目标（坐标在 OpaqueFunction 内**解析后**注入——`auto` 落到 config 缺省，
     # 显式值时逐值使用；同时把生效值打印出来，便于与复位日志逐项比对）。
@@ -486,6 +612,9 @@ def generate_launch_description():
     # 供上层（PX4 / 复位 / 感知）作为**真实就绪信号**依赖。
     def _spawn_gate(context):
         kw = _spawn_kwargs(context)
+        step_mode_val = resolve_step_mode(LaunchConfiguration('step_mode').perform(context))
+        allow_paused = resolve_start_paused(
+            LaunchConfiguration('start_paused').perform(context), step_mode_val)
         entities = []
         if LaunchConfiguration('spawn_car').perform(context) == 'true':
             entities.append(('--entity=agc_car', 'car', car_desc))
@@ -496,14 +625,39 @@ def generate_launch_description():
             print(f'[world_bringup] spawn {key}={pose}')
             spawn.extend([entity_arg, '--pose=%s,%s,%s,0,0,%s' % tuple(pose),
                           ['--sdf=', description]])
-        return ExecuteProcess(
-            cmd=[FindExecutable(name='python3'),
-                 os.path.join(share, 'scripts', 'scene_spawn_gate.py'),
-                 '--world', 'agc_world',
-                 '--timeout-s', LaunchConfiguration('spawn_ready_timeout_s'),
-                 '--verify-timeout-s', LaunchConfiguration('spawn_verify_timeout_s'),
-                 *spawn],
-            output='screen')
+        for observer in observer_spawns(LaunchConfiguration('fleet_observer_spawns').perform(context)):
+            pose = tuple(observer[axis] for axis in ('x', 'y', 'z', 'yaw'))
+            spawn.extend([f"--entity={observer['model']}", '--pose=%s,%s,%s,0,0,%s' % pose,
+                          f'--sdf={OBSERVER_SDF}'])
+        cmd = [
+            FindExecutable(name='python3'),
+            os.path.join(share, 'scripts', 'scene_spawn_gate.py'),
+            '--world', 'agc_world',
+            '--timeout-s', LaunchConfiguration('spawn_ready_timeout_s'),
+            '--verify-timeout-s', LaunchConfiguration('spawn_verify_timeout_s'),
+        ]
+        if allow_paused:
+            cmd.append('--allow-paused')
+        cmd.extend(spawn)
+        return ExecuteProcess(cmd=cmd, output='screen')
+
+    step_controller = Node(
+        package='agc_sim',
+        executable='sim_step_controller',
+        name='sim_step_controller',
+        parameters=[{
+            'use_sim_time': LaunchConfiguration('use_sim_time'),
+            'world_name': 'agc_world',
+            'physics_dt_s': 0.004,
+            'default_step_dt_s': ParameterValue(
+                LaunchConfiguration('step_default_dt_s'), value_type=float),
+            'require_map': ParameterValue(LaunchConfiguration('step_require_map'), value_type=bool),
+            'map_max_lag_s': ParameterValue(
+                LaunchConfiguration('step_map_max_lag_s'), value_type=float),
+        }],
+        condition=LaunchConfigurationEquals('step_mode', 'lockstep_sync'),
+        output='screen',
+    )
 
     # spawn 目标（与车同一条 OpaqueFunction，见上；此处只构造模型描述串）
     target_desc = Command([
@@ -518,20 +672,22 @@ def generate_launch_description():
     ld = LaunchDescription()
     for a in declared:
         ld.add_action(a)
-    # 模型资源路径：agc_car 的 mesh 用 `model://agc_car/...`，需将此 models 目录加入 gz 资源搜索路径
-    # （**追加**而非覆盖：air_bringup 会另行追加 PX4 模型库，二者需共存）。
+    ld.add_action(Node(package='agc_sim', executable='sensor_transforms.py',
+                       output='screen'))
+    # 模型与材质资源路径：agc_car 的 mesh 用 `model://agc_car/...`（sim_models），
+    # agc_world.sdf 的贴图用 `package://agc_sim/materials/albedo/...`（share_parent），
+    # 两者均追加到 GZ_SIM_RESOURCE_PATH（不覆盖 air_bringup 追加的 PX4 模型库）。
     sim_models = os.path.join(share, 'models')
-    ld.add_action(SetEnvironmentVariable(
-        'GZ_SIM_RESOURCE_PATH',
-        [sim_models, ':', EnvironmentVariable('GZ_SIM_RESOURCE_PATH')]))
+    share_parent = os.path.dirname(share)
+    ld.add_action(AppendEnvironmentVariable(
+        'GZ_SIM_RESOURCE_PATH', os.pathsep.join((sim_models, share_parent)), prepend=True))
     # （ADR-0010）：gz 进程加载 GZ 侧末端失效停车插件 agc_cmd_deadman。
     # 插件库装于 <pkg prefix>/lib（install/agc_sim/lib），追加到 GZ_SIM_SYSTEM_PLUGIN_PATH
     # （gz_sim.launch.py 会再并入 LD_LIBRARY_PATH，故内置系统插件仍可加载）。**追加**而非覆盖。
-    plugin_dir = os.path.join(os.path.dirname(share), 'lib')
-    ld.add_action(SetEnvironmentVariable(
-        'GZ_SIM_SYSTEM_PLUGIN_PATH',
-        [plugin_dir, ':', EnvironmentVariable('GZ_SIM_SYSTEM_PLUGIN_PATH')]))
-    ld.add_action(bridge)
+    plugin_dir = os.path.join(get_package_prefix('agc_sim'), 'lib')
+    ld.add_action(AppendEnvironmentVariable('GZ_SIM_SYSTEM_PLUGIN_PATH', plugin_dir, prepend=True))
+    ld.add_action(OpaqueFunction(function=_wire_topic_bridges))
     ld.add_action(set_pose_bridge)
+    ld.add_action(step_controller)
     ld.add_action(_make_gz_sim(world_file, ros_gz_sim_launch, share, _spawn_gate))
     return ld

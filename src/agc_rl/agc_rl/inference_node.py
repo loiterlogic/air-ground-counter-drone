@@ -5,16 +5,20 @@
 import json
 import math
 import os
-import time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
+from agc_control.qos_profiles import (
+    QosEventMonitor,
+    control_cmd_qos,
+    sensor_stream_qos,
+    state_latched_qos,
+)
 from ament_index_python.packages import get_package_share_directory
 
-from agc_msgs.msg import AgcTaskState, MapSourceStatus
+from agc_msgs.msg import AgcTaskState, GroundGoalStatus, GroundSafetyStatus, MapSourceStatus
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import Odometry, Path
 from sensor_msgs.msg import LaserScan
@@ -43,17 +47,6 @@ def _wrap_pi(a):
     while a < -math.pi:
         a += 2.0 * math.pi
     return a
-
-
-def _parse_kv(text):
-    """`k=v;k=v` 形态的伴随诊断（`goal_info`）→ dict；非该形态返回空 dict。"""
-    out = {}
-    for part in (text or '').split(';'):
-        if '=' not in part:
-            continue
-        k, v = part.split('=', 1)
-        out[k.strip()] = v.strip()
-    return out
 
 
 class GroundPolicyRL(Node):
@@ -148,7 +141,7 @@ class GroundPolicyRL(Node):
         self.path_enabled = bool(self.declare_parameter('path.enabled', True).value)
         self.path_topic = self.declare_parameter(
             'path.topic', '/agc/ground/path').value
-        self.path_frame = self.declare_parameter('path.frame_id', 'world').value
+        self.path_frame = self.declare_parameter('path.frame_id', 'agc_world').value
         self.path_max_age_s = self.declare_parameter('path.max_age_s', 9.0).value
         self.path_lookahead_m = self.declare_parameter('path.lookahead_m', 1.0).value
         # 最近点搜索的弧长窗口（ADR-0013 的限界语义）。**默认有限界**：
@@ -241,40 +234,55 @@ class GroundPolicyRL(Node):
             % (self.policy.name, self.tracker.name, policy_path,
                interface.obs_dim(self.num_sectors), interface.N_ACTIONS))
 
-        # 传感器数据用 SENSOR_DATA（best-effort）QoS（ROS 2 传感器约定；实现事实）
-        sensor_qos = QoSProfile(depth=10)
-        sensor_qos.reliability = ReliabilityPolicy.BEST_EFFORT
-        sensor_qos.durability = DurabilityPolicy.VOLATILE
+        self.qos_monitor = QosEventMonitor(self)
+        sensor_qos = sensor_stream_qos()
+        cmd_qos = control_cmd_qos()
+        latched_qos = state_latched_qos()
 
-        self.pub = self.create_publisher(TwistStamped, self.cmd_raw_topic, 10)
-        # 非命令型诊断：恢复状态（transient_local，晚订阅也能看到最近一拍）。
-        status_qos = QoSProfile(depth=1)
-        status_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
+        self.pub = self.create_publisher(
+            TwistStamped, self.cmd_raw_topic, cmd_qos,
+            event_callbacks=self.qos_monitor.pub_callbacks(self.cmd_raw_topic))
+        # 非命令型诊断：恢复状态（StateLatchedQoS，晚订阅也能看到最近一拍）。
         self.recovery_status_pub = self.create_publisher(
-            String, self.recovery_status_topic, status_qos)
+            String, self.recovery_status_topic, latched_qos,
+            event_callbacks=self.qos_monitor.pub_callbacks(self.recovery_status_topic))
         # 非命令型请求：当前位姿重算（planner 只把它当成一次重规划触发，不承载速度语义）。
         self.replan_request_pub = self.create_publisher(
-            String, self.replan_request_topic, 1)
+            String, self.replan_request_topic, cmd_qos,
+            event_callbacks=self.qos_monitor.pub_callbacks(self.replan_request_topic))
         if self.recovery_safety_enforce:
             self.create_subscription(
-                String, self.safety_topic, self._on_safety_status, status_qos)
-        self.create_subscription(Odometry, self.odom_topic, self._on_odom, 20)
-        self.create_subscription(LaserScan, self.scan_topic, self._on_scan, sensor_qos)
-        self.create_subscription(PoseStamped, self.goal_topic, self._on_goal, 20)
-        # 领航点伴随诊断（transient_local）：只取 `rev=` 作为**路径绑定**的版本号。
+                GroundSafetyStatus, self.safety_topic, self._on_safety_status, latched_qos,
+                event_callbacks=self.qos_monitor.sub_callbacks(self.safety_topic))
+        self.create_subscription(
+            Odometry, self.odom_topic, self._on_odom, sensor_qos,
+            event_callbacks=self.qos_monitor.sub_callbacks(self.odom_topic))
+        self.create_subscription(
+            LaserScan, self.scan_topic, self._on_scan, sensor_qos,
+            event_callbacks=self.qos_monitor.sub_callbacks(self.scan_topic))
+        self.create_subscription(
+            PoseStamped, self.goal_topic, self._on_goal, cmd_qos,
+            event_callbacks=self.qos_monitor.sub_callbacks(self.goal_topic))
+        # 领航点伴随诊断（StateLatchedQoS）：只取 `rev=` 作为**路径绑定**的版本号。
         self._map_source_status = None
+        self._prev_source_mode = None
         self._goal_info_valid = False
         self._goal_info_rx = None
-        goal_info_qos = QoSProfile(depth=1)
-        goal_info_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
         self.create_subscription(
-            String, self.goal_info_topic, self._on_goal_info, goal_info_qos)
-        self.create_subscription(MapSourceStatus, '/agc/map/source_status',
-                                 self._on_map_source_status, goal_info_qos)
-        self.create_subscription(AgcTaskState, self.state_topic, self._on_state, 20)
+            GroundGoalStatus, self.goal_info_topic, self._on_goal_info, latched_qos,
+            event_callbacks=self.qos_monitor.sub_callbacks(self.goal_info_topic))
+        self.create_subscription(
+            MapSourceStatus, '/agc/map/source_status',
+            self._on_map_source_status, latched_qos,
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/map/source_status'))
+        self.create_subscription(
+            AgcTaskState, self.state_topic, self._on_state, latched_qos,
+            event_callbacks=self.qos_monitor.sub_callbacks(self.state_topic))
         if self.path_enabled:
-            # QoS depth=1 + VOLATILE：路径是"最新整体替换"语义，不排队重放旧路径。
-            self.create_subscription(Path, self.path_topic, self._on_path, 1)
+            # ControlCmdQoS（depth=1 + VOLATILE + RELIABLE）：路径是"最新整体替换"语义，不排队重放旧路径。
+            self.create_subscription(
+                Path, self.path_topic, self._on_path, cmd_qos,
+                event_callbacks=self.qos_monitor.sub_callbacks(self.path_topic))
 
         self.x = self.y = self.yaw = 0.0
         self.goal_x = self.goal_y = 0.0
@@ -282,7 +290,8 @@ class GroundPolicyRL(Node):
         self.sectors = [1.0] * self.num_sectors
         self.scan_valid = False
         self.last_action = 0
-        # 各输入的**到达时刻**（单调钟）；`None` = 从未收到（独立寿命）。
+        # 各输入的**到达时刻**（ROS 仿真时钟域）；`None` = 从未收到（独立寿命）。
+        self._last_clock_s = None
         self._t_odom = None
         self._t_goal = None
         self._t_state = None
@@ -318,13 +327,33 @@ class GroundPolicyRL(Node):
 
         self.timer = self.create_timer(1.0 / max(self.rate_hz, 1e-3), self._tick)
 
+    def _clock_now_s(self):
+        """统一节点 ROS 时钟（秒）；检测到时钟回退时自动清理陈旧到达时刻与路径缓存。"""
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self._last_clock_s is not None and now_s < self._last_clock_s:
+            self.get_logger().warn(
+                f'detected ROS clock jump backward ({self._last_clock_s:.3f}s -> {now_s:.3f}s); '
+                'clearing stale input timestamps and path cache')
+            self._t_odom = None
+            self._t_scan = None
+            self._t_goal = None
+            self._goal_info_rx = None
+            self._t_state = None
+            self._t_safety = None
+            self._last_status_s = None
+            self.path = None
+            self._episode_changed = True
+            self.tracker.reset('clock_jump')
+        self._last_clock_s = now_s
+        return now_s
+
     def _on_odom(self, msg):
         self.x = msg.pose.pose.position.x
         self.y = msg.pose.pose.position.y
         self.yaw = _yaw_from_quat(msg.pose.pose.orientation)
         self.odom_v = float(msg.twist.twist.linear.x)   # 体速（差速车只有 x 有意义）
         self.odom_w = float(msg.twist.twist.angular.z)
-        self._t_odom = time.monotonic()
+        self._t_odom = self._clock_now_s()
 
     def _on_scan(self, msg):
         ranges = list(msg.ranges)
@@ -333,22 +362,32 @@ class GroundPolicyRL(Node):
             angles, ranges, self.num_sectors, self.lidar_max_range)
         # 全 NaN / 非法读数 → 该扫描**无效**（不得据以判「无遮挡」）
         self.scan_valid = interface.scan_has_valid_reading(ranges)
-        self._t_scan = time.monotonic()
+        self._t_scan = self._clock_now_s()
 
     def _on_goal(self, msg):
         self.goal_x = msg.pose.position.x
         self.goal_y = msg.pose.position.y
-        self._t_goal = time.monotonic()
+        self._t_goal = self._clock_now_s()
 
     def _on_goal_info(self, msg):
-        """领航点伴随诊断：只解析 `rev=`，用于**路径绑定**（不改 goal 语义）。"""
-        fields = _parse_kv(msg.data)
-        self._goal_rev = fields.get('rev')
-        self._goal_info_valid = fields.get('valid') == '1'
-        self._goal_info_rx = time.monotonic()
+        self._clock_now_s()
+        supported = msg.schema_version == GroundGoalStatus.VERSION
+        self._goal_rev = msg.revision if supported else None
+        self._goal_info_valid = supported and msg.valid
+        self._goal_info_rx = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
     def _on_map_source_status(self, msg):
+        prev = self._prev_source_mode
         self._map_source_status = msg
+        self._prev_source_mode = msg.mode
+        if (prev is not None and prev != MapSourceStatus.FULL
+                and msg.mode == MapSourceStatus.FULL
+                and self._fsm is not None and self._fsm.clear_degraded_latch()):
+            self.get_logger().info('感知恢复 FULL：释放降级期间触发的恢复锁存')
+
+    def _perception_degraded(self):
+        status = self._map_source_status
+        return status is not None and status.mode != MapSourceStatus.FULL
 
     def _lidar_only(self):
         status = self._map_source_status
@@ -356,7 +395,7 @@ class GroundPolicyRL(Node):
             return False
         stamp = status.header.stamp
         age = self.get_clock().now().nanoseconds * 1e-9 - (stamp.sec + stamp.nanosec * 1e-9)
-        return status.header.frame_id == 'world' and 0.0 <= age <= 1.0
+        return status.header.frame_id == 'agc_world' and 0.0 <= age <= 1.0
 
     def _on_state(self, msg):
         # 进入 `GROUND_APPROACH` 视为新 episode：恢复动作/锁存与跟踪器内部状态必须清空。
@@ -364,17 +403,13 @@ class GroundPolicyRL(Node):
             self._episode_changed = True
             self.tracker.reset('episode')
         self.state = msg.state
-        self._t_state = time.monotonic()
+        self._t_state = self._clock_now_s()
 
     def _on_safety_status(self, msg):
         """读取执行模式的安全档位，用于恢复归因与对准门控。"""
-        try:
-            data = json.loads(msg.data)
-        except (TypeError, ValueError):
-            return
-        if isinstance(data, dict):
-            self._safety_state = data.get('state')
-            self._t_safety = time.monotonic()
+        if msg.schema_version == GroundSafetyStatus.VERSION:
+            self._safety_state = msg.state
+            self._t_safety = self._clock_now_s()
 
     def _on_path(self, msg):
         """收到新路径：**整体替换**，并立刻做一次质量门判定。
@@ -442,8 +477,12 @@ class GroundPolicyRL(Node):
         self.pub.publish(cmd)
 
     def _fresh(self, t_arrival, limit_s):
-        """到达时刻（单调钟）是否在寿命内；`None`（从未收到）恒为 False。"""
-        return t_arrival is not None and (time.monotonic() - t_arrival) <= limit_s
+        """到达时刻（ROS 仿真时钟域）是否在寿命内；`None` 或负年龄恒为 False。"""
+        now_s = self._clock_now_s()
+        if t_arrival is None:
+            return False
+        age = now_s - t_arrival
+        return 0.0 <= age <= limit_s
 
     def _authorized(self):
         """任务授权有效：`GROUND_APPROACH` 且状态消息在授权寿命内。"""
@@ -467,8 +506,9 @@ class GroundPolicyRL(Node):
             self._log_gate(gate.reason)
             return None
         lidar_only = self._lidar_only()
+        now_s = self._clock_now_s()
         if lidar_only and (not self._goal_info_valid or self._goal_info_rx is None or
-                           time.monotonic() - self._goal_info_rx > 3.0 or
+                           not (0.0 <= now_s - self._goal_info_rx <= 3.0) or
                            self._path_recv_rev is None or self._path_recv_pilot is None):
             self._path_reject_reason = 'goal_info_invalid'
             return None
@@ -515,7 +555,8 @@ class GroundPolicyRL(Node):
             at_goal=at_goal, path_end=path_end, cmd_v=cmd_v, cmd_w=cmd_w,
             odom_xy=(self.x, self.y), odom_yaw=self.yaw, body_speed_mps=self.odom_v,
             safety_state=self._fresh_safety_state(), heading_err=heading_err,
-            path_id=self._path_id(), episode_changed=episode)
+            path_id=self._path_id(), episode_changed=episode,
+            degraded_perception=self._perception_degraded())
         dec = self._fsm.step(inp)
         self._publish_recovery_status(dec, inp)
         return dec

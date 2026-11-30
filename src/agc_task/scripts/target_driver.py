@@ -50,11 +50,14 @@ import math
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import (
-    DurabilityPolicy,
-    HistoryPolicy,
-    QoSProfile,
-    ReliabilityPolicy,
+
+from agc_control.qos_profiles import (
+    QosEventMonitor,
+    event_reliable_qos,
+    px4_in_qos,
+    px4_out_qos,
+    sensor_stream_qos,
+    state_latched_qos,
 )
 
 from px4_msgs.msg import (
@@ -122,41 +125,13 @@ def irregular_terms(seed):
 
 
 def _qos():
-    """PX4 uXRCE-DDS 的 `/fmu/out/*` writer QoS：**BEST_EFFORT + TRANSIENT_LOCAL**。
-
- ⚠ 2026-11-03 实测定案（H0 回归）：本函数原先**漏了 durability**，默认 `VOLATILE`。
- ROS 2 的 QoS 兼容规则要求「订阅者 durability **不得低于**发布者」，故
- `VOLATILE` 订阅 `TRANSIENT_LOCAL` 发布者是**不兼容**的——**静默收不到任何数据**
- （不报错、不告警，`create_subscription` 照样成功）。
-
- 症状与代价（s04 抬高度 run `20261103-093912`）：
- `px4_1` 的 odom 以 87 Hz 正常发布，话题 `/px4_1/fmu/out/vehicle_odometry` 存在，
- 但 `target_driver._on_odom` **一次都没触发** → `origins_` 恒 None → `_tick` 每拍
- 静默 return → 永不 ARM → 目标机停在地面 → 任务 3 分钟后才以 AIR_SEARCH 暴露。
- （2026-11-03 更正：旧注释写"三维距离恒 ≥ 14 m > `range_max_m=12` → 感知恒盲"，
- 该诊断特征**已失效**——量程改为 30.0 后，目标停地面时
- √(26.17² + 14²) = 29.68 m **仍在量程内**（余量仅 0.32 m），感知照样能看见。
- 故"目标未起飞"**只能**靠本节点自己的 `have_odom` 日志判定，
- **不得**再指望感知致盲来间接暴露。）
-
-    对照实现：C++ 侧 `px4_adapter` 用 `rclcpp::SensorDataQoS()`（BEST_EFFORT +
- TRANSIENT_LOCAL，已正确），其注释也写明「订阅端必须同档，否则 QoS 不兼容、收不到数据」。
- Python 侧手抄 QoS 时漏了同一项 —— 这就是"两处各写一份"的代价。
-    """
-    q = QoSProfile(depth=5)
-    q.reliability = ReliabilityPolicy.BEST_EFFORT
-    q.durability = DurabilityPolicy.TRANSIENT_LOCAL
-    q.history = HistoryPolicy.KEEP_LAST
-    return q
+    """PX4 uXRCE-DDS `/fmu/out/*` 显式适配（单一真源：`agc_control.qos_profiles.px4_out_qos`）。"""
+    return px4_out_qos()
 
 
 def _epoch_qos():
-    """epoch 订阅 QoS —— depth=1 + RELIABLE + TRANSIENT_LOCAL（对齐 scenario_reset 发布端）。"""
-    q = QoSProfile(depth=1)
-    q.reliability = ReliabilityPolicy.RELIABLE
-    q.history = HistoryPolicy.KEEP_LAST
-    q.durability = DurabilityPolicy.TRANSIENT_LOCAL
-    return q
+    """epoch / 状态锁存 QoS（单一真源：`agc_control.qos_profiles.state_latched_qos`）。"""
+    return state_latched_qos()
 
 
 class IntruderDriver(Node):
@@ -199,25 +174,39 @@ class IntruderDriver(Node):
         if self.validation_entities_ not in ('', 'target', 'air'):
             raise ValueError('validation_entities must be empty, target or air')
 
+        self.qos_monitor_ = QosEventMonitor(self)
         p = f'/{self.ns_}/fmu'
-        self.pub_ocm_ = self.create_publisher(OffboardControlMode, f'{p}/in/offboard_control_mode', _qos())
-        self.pub_sp_ = self.create_publisher(TrajectorySetpoint, f'{p}/in/trajectory_setpoint', _qos())
-        self.pub_cmd_ = self.create_publisher(VehicleCommand, f'{p}/in/vehicle_command', _qos())
-        self.sub_odom_ = self.create_subscription(VehicleOdometry, f'{p}/out/vehicle_odometry', self._on_odom, _qos())
-        self.sub_st_ = self.create_subscription(VehicleStatus, f'{p}/out/vehicle_status', self._on_status, _qos())
+        self.pub_ocm_ = self.create_publisher(
+            OffboardControlMode, f'{p}/in/offboard_control_mode', px4_in_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(f'{p}/in/offboard_control_mode'))
+        self.pub_sp_ = self.create_publisher(
+            TrajectorySetpoint, f'{p}/in/trajectory_setpoint', px4_in_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(f'{p}/in/trajectory_setpoint'))
+        self.pub_cmd_ = self.create_publisher(
+            VehicleCommand, f'{p}/in/vehicle_command', px4_in_qos(),
+            event_callbacks=self.qos_monitor_.pub_callbacks(f'{p}/in/vehicle_command'))
+        self.sub_odom_ = self.create_subscription(
+            VehicleOdometry, f'{p}/out/vehicle_odometry', self._on_odom, px4_out_qos(),
+            event_callbacks=self.qos_monitor_.sub_callbacks(f'{p}/out/vehicle_odometry'))
+        self.sub_st_ = self.create_subscription(
+            VehicleStatus, f'{p}/out/vehicle_status', self._on_status, px4_out_qos(),
+            event_callbacks=self.qos_monitor_.sub_callbacks(f'{p}/out/vehicle_status'))
         # 只消费 link_loss_monitor 的**已校验授权事件**（非原始命令）→ 停止 Offboard 流
         # （停发 Offboard 流 → 触发 PX4 offboard-loss 行为，非 data-link-loss）
         self.link_loss_state_topic_ = self.declare_parameter(
             'link_loss_state_topic', '/agc/task/link_loss_state').value
         self.sub_link_loss_state_ = self.create_subscription(
-            String, self.link_loss_state_topic_, self._on_link_loss_state, 10)
+            String, self.link_loss_state_topic_, self._on_link_loss_state, event_reliable_qos(),
+            event_callbacks=self.qos_monitor_.sub_callbacks(self.link_loss_state_topic_))
         # episode epoch（新 episode 起点 / 时间 / 链路中断态复位）
         if self.validation_entities_:
             self.validation_epoch_pub_ = self.create_publisher(
-                String, '/agc/sim/validation_epoch', _epoch_qos())
+                String, '/agc/sim/validation_epoch', state_latched_qos(),
+                event_callbacks=self.qos_monitor_.pub_callbacks('/agc/sim/validation_epoch'))
         else:
             self.sub_epoch_ = self.create_subscription(
-                Int32, self.epoch_topic_, self._on_epoch, _epoch_qos())
+                Int32, self.epoch_topic_, self._on_epoch, state_latched_qos(),
+                event_callbacks=self.qos_monitor_.sub_callbacks(self.epoch_topic_))
 
         # 预热时钟：**独立于** episode 计时（节点启动即起算）
         self.warmup_t0_ = self._now_us()
@@ -271,12 +260,14 @@ class IntruderDriver(Node):
         self.gate_warned_ = False
         if not self.validation_entities_ and self.gate_on_task_state_ and AgcTaskState is not None:
             self.sub_task_state_ = self.create_subscription(
-                AgcTaskState, self.task_state_topic_, self._on_task_state, 10)
+                AgcTaskState, self.task_state_topic_, self._on_task_state, state_latched_qos(),
+                event_callbacks=self.qos_monitor_.sub_callbacks(self.task_state_topic_))
         if (self.validation_entities_ == 'air' or (
                 not self.validation_entities_ and self.gate_on_task_state_
                 and self.gate_own_alt_m_ > 0.0)) and Odometry is not None:
             self.sub_own_odom_ = self.create_subscription(
-                Odometry, self.own_odom_topic_, self._on_own_odom, 10)
+                Odometry, self.own_odom_topic_, self._on_own_odom, sensor_stream_qos(),
+                event_callbacks=self.qos_monitor_.sub_callbacks(self.own_odom_topic_))
         # H0-回归：**odom 未到达的静默超时**诊断。
         # 病灶：`_tick` 在 `have_odom_/origins_` 未就绪时**静默 return**，节点看起来"活着"
         # 却从不 ARM——s04 抬高度中目标机因此全程停在地面，而日志里**一条错误都没有**

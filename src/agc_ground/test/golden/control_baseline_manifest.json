@@ -1,0 +1,17 @@
+{
+  "schema": "agc_control_golden_baseline_v1",
+  "seed": 20261129,
+  "safety_traces": {
+    "normal_avoidance.jsonl": {"samples": 8, "digest": "448fba67e497261a"},
+    "dense_obstacles.jsonl": {"samples": 10, "digest": "de70b54f15c56075"},
+    "lidar_dropout.jsonl": {"samples": 6, "digest": "41c5b967c4cd8ed8"},
+    "dual_source_switch.jsonl": {"samples": 6, "digest": "e1aacd2d2278071d"},
+    "boundary_estop.jsonl": {"samples": 7, "digest": "f16dd413edfc65ee"}
+  },
+  "planner_baseline": {
+    "seed": 20261129,
+    "poses": 49,
+    "clearance_min_m": 0.5,
+    "planner_digest": "391647bee6695f90"
+  }
+}

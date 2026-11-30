@@ -2,6 +2,12 @@
 /build/
 /install/
 /log/
+/build_san/
+/install_san/
+/log_san/
+/build_cov/
+/install_cov/
+/log_cov/
 
 # ===== 外部工具链（忽略内容，仅放行 README 索引）=====
 /toolchain/*

@@ -1,0 +1,8 @@
+bc=1.07.1-3ubuntu4
+iproute2=6.1.0-1ubuntu6.4
+libfmt9=9.1.0+ds1-2
+libspdlog1.12=1:1.12.0+ds-2build1
+mesa-utils=9.0.0-2
+python3-markdown-it=3.0.0-2
+python3-yaml=6.0.1-2build2
+x11-utils=7.7+6build2

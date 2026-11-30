@@ -1,50 +1,27 @@
-"""机载正下视（nadir）相机 —— 契约闸门（纯静态，不启任何仿真进程）。
-
-守护相机链的静态不变量。每一条都对应一种**曾经会静默失败**的错法：
-
-1. **默认机型即带相机**（2026-11-08 用户裁定，相机是平台基本能力）：
-   两处 launch 的 `px4_sim_model` 默认值须为 `gz_agc_x500_nadir`，且该模型 SDF 含相机传感器。
-   历史坑：bridge.yaml 一旦有相机条目，无相机机型下 `ros2 topic list` 也会出现
-  `/agc/air/nadir/*`（桥节点自己是订阅者），**看起来有相机、其实一帧都没有**
-  （见 experiments/camera-ownership/evidence/camera-ownership-finding.md）。
-  ⇒ 判据必须落在"模型资产与机型注入"上，不能落在"话题是否存在"上。
-
-2. **模型本身**：`agc_x500_nadir` 存在、`<model name>` 正确（决定实体名 `agc_x500_nadir_0`）、
- 恰好 1 个 `type="camera"` 传感器、相机挂在**独立 link + fixed joint** 上
- （往 `include merge` 里塞 `<link>` 会被 sdformat 静默丢弃，见 target_uav 注释）。
-
-3. **相机朝向**：`pitch == +1.5708`（容差 1e-3 rad）**且**把该 pitch 代进旋转矩阵算出的
- **有效光轴 z ≈ −1**（容差 1e-2）。双断言的理由：只钉数值挡不住"约定变了"，
-   只钉语义挡不住"符号写反但按反的约定解读"。`R_y(θ)·x̂ = (cosθ, 0, −sinθ)`：
-   θ=+90° → (0,0,−1) 正下方；θ=−90° → (0,0,+1) 拍天空。
-
-4. **话题名逐字一致**：SDF `<topic>` / `<camera_info_topic>` 与 `bridge.yaml` 的
- `gz_topic_name` 必须逐字相同。`camera_info` 若不显式写，gz-sensors 按 `<topic>_info`
- 派生（→ `/agc/air/nadir_info`），与桥的 `/agc/air/nadir/camera_info` **不符且静默**。
-
-5. **机型解析不改工具链**：`gz_agc_x500_nadir` 时己方 PX4 进程注入 `PX4_SYS_AUTOSTART=4001`；
- 且 `toolchain/PX4-Autopilot/ROMFS/px4fmu_common/init.d-posix/airframes/` 下**没有**本仓新增的
- airframe 文件（防"改工具链"的捷径复活）。PX4 是 pin 的外部依赖，有哈希校验。
-
-**为什么不测"帧率"**：帧率需要真实仿真（T2），不在纯静态闸门里跑；A3 的实测证据在
-`experiments/nadir-camera/<run-id>/`，由 report 引用。
-
-运行：
-  python3 -m pytest scripts/checks/self/test_nadir_camera_contract.py -q
-"""
+"""下视传感器、桥接、机型解析与在线数据来源的静态契约。"""
 
 from __future__ import annotations
 
+import importlib.util
 import math
+import os
 import re
+import shlex
+from functools import lru_cache
 from pathlib import Path
+from xml.etree import ElementTree
 
+import pytest
+import xacro
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 
-MODEL_DIR = ROOT / 'src' / 'agc_sim' / 'models' / 'agc_x500_nadir'
-MODEL_SDF = MODEL_DIR / 'model.sdf'
+SIM_SHARE = ROOT / 'src' / 'agc_sim'
+WORLD_LAUNCH = SIM_SHARE / 'launch' / 'world_bringup.launch.py'
+WORLD_SDF = SIM_SHARE / 'worlds' / 'agc_world.sdf'
+MODEL_DIR = SIM_SHARE / 'models' / 'agc_x500_nadir'
+MODEL_SDF = MODEL_DIR / 'model.sdf.xacro'
 MODEL_CONFIG = MODEL_DIR / 'model.config'
 BRIDGE = ROOT / 'src' / 'agc_sim' / 'config' / 'bridge.yaml'
 W6_LAUNCH = ROOT / 'src' / 'agc_task' / 'launch' / 'main.launch.py'
@@ -75,6 +52,11 @@ def _read(p: Path) -> str:
     return p.read_text(encoding='utf-8')
 
 
+@lru_cache
+def _nadir_sdf(**mappings) -> str:
+    return xacro.process_file(str(MODEL_SDF), mappings=mappings).toxml()
+
+
 def _strip_comments(sdf: str) -> str:
     """去掉 XML 注释后再做结构断言。
 
@@ -86,11 +68,8 @@ def _strip_comments(sdf: str) -> str:
     return re.sub(r'<!--.*?-->', '', sdf, flags=re.S)
 
 
-def _sensor_block(sdf: str, sensor_type: str = 'rgbd_camera') -> str:
-    """取指定 type 的 `<sensor ...>` 到其 `</sensor>` 之间的整段。
-
- 2026-11-08：主相机由 `camera` 改为 `rgbd_camera`（需要深度来消除侧墙视差）。
-    """
+def _sensor_block(sdf: str, sensor_type: str = 'depth_camera') -> str:
+    """取指定类型的传感器 XML。"""
     m = re.search(
         r'<sensor\b[^>]*type\s*=\s*"%s"[^>]*>(.*?)</sensor>' % re.escape(sensor_type),
         sdf, re.S)
@@ -115,33 +94,153 @@ def _effective_axis_z(pitch: float) -> float:
 # 1. 默认机型即带相机（2026-11-08 用户裁定：相机是平台基本能力）
 # --------------------------------------------------------------------------------------
 def test_default_model_has_nadir_camera():
-    """两处 launch 的 `px4_sim_model` 默认值须为 `gz_agc_x500_nadir`，模型 SDF 含相机传感器。
+    from agc_task.composition import resolve_fidelity_preset
 
-  相机链的分割标签是 /agc/map 的唯一障碍来源，故默认即带相机、不再 opt-in。
-  历史 run 证据按旧机型（gz_agc_x500）封存、不回溯改写；显式可换回旧机型复现。
-    """
-    for path in (W6_LAUNCH, AIR_LAUNCH):
-        src = _read(path)
-        m = re.search(r"DeclareLaunchArgument\(\s*['\"]px4_sim_model['\"]\s*,\s*"
-                      r"default_value\s*=\s*['\"]([^'\"]+)['\"]", src)
-        assert m, '%s 里找不到 px4_sim_model 的 DeclareLaunchArgument' % path.name
-        assert m.group(1) == SIM_MODEL, (
-            '%s 的 px4_sim_model 默认值应为带相机机型 %s，实际 %r'
-            % (path.name, SIM_MODEL, m.group(1)))
-        assert 'own_repo_model' in src, (
-            '%s 缺少本仓机型条件注入（own_repo_model）——无条件注入会让 PX4 官方臂也走新路径'
-            % path.name)
-        assert "nadir_sim_model = 'gz_%s'" % MODEL_NAME in src, (
-            '%s 的 nadir 机型名应与模型名对齐（gz_%s）' % (path.name, MODEL_NAME))
-        assert "highlight_sim_model = 'gz_agc_x500'" in src, (
-            '%s 缺少旧机型常量 highlight_sim_model（gz_agc_x500，复现历史 run 用）' % path.name)
-    sdf = _strip_comments(_read(MODEL_SDF))
-    assert 'type="rgbd_camera"' in sdf, (
-        '默认机型对应的 nadir 模型必须是 rgbd_camera（需要深度来消除侧墙视差）')
-    assert 'type="segmentation"' in sdf, '默认机型对应的 nadir 模型 SDF 必须含分割传感器'
+    assert resolve_fidelity_preset(backend='full')['px4_sim_model'] == SIM_MODEL
+    m = re.search(r"DeclareLaunchArgument\(\s*['\"]px4_sim_model['\"]\s*,\s*"
+                  r"default_value\s*=\s*['\"]([^'\"]+)['\"]", _read(AIR_LAUNCH))
+    assert m and m.group(1) == SIM_MODEL
+    sensors = ElementTree.fromstring(_nadir_sdf()).findall('.//sensor')
+    assert [(sensor.get('type'), sensor.findtext('update_rate')) for sensor in sensors] == [
+        ('depth_camera', '6')]
+    assert sensors[0].findtext('camera/image/width') == '768'
+    assert sensors[0].findtext('camera/image/height') == '768'
 
 
-def test_px4_official_x500_has_no_camera_sensor():
+@pytest.mark.parametrize(('has_nadir', 'has_car_lidar'), [(False, True), (True, False)])
+def test_512_requires_a_spawned_car_with_lidar(has_nadir, has_car_lidar):
+    from agc_task.composition import fidelity_profile
+
+    with pytest.raises(ValueError, match='512.*3D LiDAR'):
+        fidelity_profile('-s', has_nadir=has_nadir, has_car_lidar=has_car_lidar,
+                         nadir_resolution='512')
+
+
+@pytest.mark.parametrize('bad_rate', ['0', '-1', 'nan', 'inf', 'garbage'])
+def test_invalid_camera_rate_is_rejected(bad_rate):
+    from agc_task.composition import fidelity_profile
+
+    with pytest.raises(ValueError, match='有限正数'):
+        fidelity_profile('-s', has_nadir=True, has_car_lidar=True,
+                         nadir_update_rate_hz=bad_rate)
+
+
+@pytest.mark.parametrize(('preset', 'expected'), [
+    (None, ('lightweight', False, False, 'realtime', True, 'depth', 768, 6.0,
+            True, 'unclassified')),
+    ('minimal_ground', ('lightweight', True, False, 'realtime', False, 'depth', 768, 6.0,
+                        False, 'non_acceptance')),
+    ('train_headless', ('full', True, False, 'lockstep_sync', True, 'depth', 768, 6.0,
+                        False, 'headless_stats_unverified')),
+    ('accept_gui', ('full', False, False, 'realtime', True, 'depth', 768, 6.0,
+                    True, 'acceptance_candidate')),
+    ('eval_headless', ('full', True, False, 'realtime', True, 'depth', 768, 6.0,
+                       True, 'headless_stats_unverified')),
+])
+def test_preset_resolves_configuration_without_authorizing_acceptance(preset, expected):
+    from agc_task.composition import resolve_fidelity_preset
+
+    fields = ('backend', 'headless', 'viz', 'step_mode', 'car_enable_lidar', 'nadir_camera_type',
+              'nadir_resolution', 'nadir_update_rate_hz', 'enable_shadows', 'acceptance_tier')
+    profile = resolve_fidelity_preset(preset)
+    assert tuple(profile[name] for name in fields) == expected
+    assert profile['fidelity_preset'] == (preset or 'legacy')
+
+
+def test_eval_gui_pair_keeps_the_same_simulation_configuration():
+    from agc_sim.render_fidelity import FIDELITY_PRESETS, resolve_fidelity_preset
+
+    assert FIDELITY_PRESETS == ('accept_gui', 'eval_headless', 'train_headless')
+    gui = resolve_fidelity_preset('accept_gui')
+    headless = resolve_fidelity_preset('eval_headless')
+    assert {k for k in gui if gui[k] != headless[k]} == {
+        'fidelity_preset', 'acceptance_tier', 'headless', 'visualize_nadir'}
+    assert resolve_fidelity_preset('accept_gui', headless=True)['viz'] is False
+    assert resolve_fidelity_preset('eval_headless', headless=False)['viz'] is False
+    train = resolve_fidelity_preset('train_headless', car_enable_lidar=False)
+    assert (train['nadir_resolution'], train['car_enable_lidar']) == (768, False)
+
+
+def test_explicit_preset_overrides_are_effective_but_not_acceptance():
+    from agc_task.composition import resolve_fidelity_preset
+
+    profile = resolve_fidelity_preset('accept_gui', gz_args='--server-only --headless-rendering',
+                                      viz=False, step_mode='lockstep_sync',
+                                      car_enable_lidar='false', nadir_resolution='768',
+                                      nadir_camera_type='depth', nadir_update_rate_hz='7.3',
+                                      enable_nadir_seg='true', enable_shadows='auto')
+    assert profile['acceptance_tier'] == 'non_acceptance'
+    assert profile['headless'] and not profile['viz'] and not profile['visualize_nadir']
+    assert not profile['car_enable_lidar'] and not profile['enable_shadows']
+    assert profile['step_mode'] == 'lockstep_sync'
+    assert (profile['nadir_resolution'], profile['nadir_update_rate_hz']) == (768, 7.3)
+    assert profile['enable_nadir_seg']
+
+
+@pytest.mark.parametrize(('preset', 'overrides', 'error'), [
+    ('fast_coop', {}, '只读'),
+    ('other', {}, '未知 fidelity_preset'),
+    ('train_headless', {'nadir_resolution': '512', 'car_enable_lidar': 'false'}, '512.*LiDAR'),
+    ('train_headless', {'nadir_resolution': '512', 'entities': 'air'}, '512.*LiDAR'),
+    ('train_headless', {'nadir_resolution': '512', 'px4_sim_model': 'gz_agc_x500'}, '512.*LiDAR'),
+    ('train_headless', {'gz_args': '-s -r'}, '--headless-rendering'),
+    ('eval_headless', {'gz_args': '-s -r'}, '--headless-rendering'),
+    ('accept_gui', {'enable_nadir_seg': 'yes'}, 'enable_nadir_seg'),
+    ('accept_gui', {'step_mode': 'rt'}, 'step_mode'),
+    ('accept_gui', {'gz_args': '-g'}, '仿真服务端'),
+])
+def test_rejects_invalid_effective_fidelity(preset, overrides, error):
+    from agc_task.composition import resolve_fidelity_preset
+
+    with pytest.raises(ValueError, match=error):
+        resolve_fidelity_preset(preset, **overrides)
+
+
+@pytest.mark.parametrize(('gz_args', 'shadows', 'visualize'), [
+    ('-s -r', 'false', 'false'), ('-r', 'true', 'true'),
+])
+def test_world_launch_stages_selected_rendering_without_changing_collisions(
+        gz_args, shadows, visualize, monkeypatch):
+    from launch import LaunchContext
+    from launch.actions import AppendEnvironmentVariable, ExecuteProcess, IncludeLaunchDescription
+
+    spec = importlib.util.spec_from_file_location('agc_test_world_rendering', WORLD_LAUNCH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv('GZ_SIM_RESOURCE_PATH', '/keep/installed/models')
+    context = LaunchContext()
+    context.launch_configurations.update(
+        gz_args=gz_args, world_obstacles='auto', world_map='empty_field',
+        step_mode='realtime', start_paused='auto', sim_rtf='auto', gui_render_backend='auto',
+        nadir_model_active='true', nadir_resolution='512', spawn_car='true', car_enable_lidar='true')
+    actions = module._make_gz_sim(
+        str(WORLD_SDF), '/unused/gz_sim.launch.py', str(SIM_SHARE),
+        lambda _: ExecuteProcess(cmd=['unused']),
+    ).execute(context)
+    model_path = next(x for x in actions if isinstance(x, AppendEnvironmentVariable))
+    model_path.execute(context)
+    resource_dir, fallback = context.environment['GZ_SIM_RESOURCE_PATH'].split(os.pathsep, 1)
+    assert fallback == '/keep/installed/models'
+    model = ElementTree.parse(Path(resource_dir) / MODEL_NAME / 'model.sdf')
+    sensor = model.find('.//sensor')
+    assert sensor.get('type') == 'depth_camera'
+    assert sensor.findtext('camera/image/width') == sensor.findtext('camera/image/height') == '512'
+    assert sensor.findtext('visualize') == visualize
+    assert model.find(".//sensor[@type='segmentation']") is None
+
+    server = next(x for x in actions[-3].get_sub_entities()
+                  if isinstance(x, IncludeLaunchDescription))
+    world_file = shlex.split(dict(server.launch_arguments)['gz_args'])[-1]
+    original = ElementTree.parse(WORLD_SDF)
+    world = ElementTree.parse(world_file)
+    assert world.findtext("./world/light[@name='sun']/cast_shadows") == shadows
+    assert world.findtext('./world/scene/shadows') == shadows
+    for path in ('./world/physics', './/collision'):
+        assert [ElementTree.tostring(x) for x in world.findall(path)] == [
+            ElementTree.tostring(x) for x in original.findall(path)]
+
+
+def test_stock_x500_model_has_no_camera():
     """PX4 官方 x500/x500_base 里确实没有相机传感器。
 
   2026-11-08 起默认机型已是本仓 `gz_agc_x500_nadir`，本条不再是"默认臂依据"，
@@ -169,7 +268,7 @@ def test_model_assets_exist_and_name_matches():
     assert m and m.group(1) == MODEL_NAME, (
         'model.config 的 <name> 必须是 %s（gz 按目录名+config 解析），实际 %r'
         % (MODEL_NAME, m and m.group(1)))
-    sdf = _strip_comments(_read(MODEL_SDF))
+    sdf = _strip_comments(_nadir_sdf())
     m = re.search(r'<model\s+name\s*=\s*["\']([^"\']+)["\']', sdf)
     assert m and m.group(1) == MODEL_NAME, (
         '<model name> 必须是 %s —— 实体名由 GZBridge 取 `-m` 的模型名+实例号'
@@ -177,19 +276,8 @@ def test_model_assets_exist_and_name_matches():
         % (MODEL_NAME, MODEL_NAME))
 
 
-def test_exactly_one_rgbd_sensor_and_mounted_on_own_link():
-    """恰好 1 个 rgbd 相机（2026-11-08 由 `camera` 改为 `rgbd_camera`）。
-
- **为什么必须是 rgbd 而不是纯 camera**：分割标签只说"这个像素是障碍"，不说"多高"。
- 投到地面平面会把高层建筑的侧墙糊成影子（yard 实测 IoU 0.363、面积膨胀 2.17×）；
- 有了深度才能反投影出真实 3D 点。rgbd 的 color 与 depth 同一次渲染 ⇒ 像素严格对齐。
-    """
-    sdf = _strip_comments(_read(MODEL_SDF))
-    n = len(re.findall(r'type\s*=\s*["\']rgbd_camera["\']', sdf))
-    assert n == 1, '必须恰好 1 个 type="rgbd_camera" 传感器，实际 %d' % n
-    # 不得再残留纯 camera（会与 rgbd 抢 <topic> 后缀，话题名冲突）
-    assert not re.search(r'type\s*=\s*["\']camera["\']', sdf), (
-        '不得同时保留 type="camera"：rgbd 已提供 RGB，两者会抢同一 <topic> 前缀')
+def test_depth_sensor_is_mounted_on_own_link():
+    sdf = _strip_comments(_nadir_sdf())
     # 相机必须在**独立 link** 上，且该 link 用 fixed joint 连到 base_link
     assert '<link name="nadir_cam_link">' in sdf, '相机应挂在独立 link nadir_cam_link 上'
     m = re.search(r'<joint\s+name\s*=\s*["\'][^"\']+["\']\s+type\s*=\s*["\']fixed["\']\s*>(.*?)</joint>',
@@ -215,7 +303,7 @@ def test_exactly_one_rgbd_sensor_and_mounted_on_own_link():
 # 3. 相机朝向（裁定 1：数值 + 语义 双断言）
 # --------------------------------------------------------------------------------------
 def test_camera_pitch_is_plus_90_degrees():
-    sdf = _strip_comments(_read(MODEL_SDF))
+    sdf = _strip_comments(_nadir_sdf())
     pose = _pose_of(_sensor_block(sdf))
     pitch = pose[4]
     assert abs(pitch - EXPECTED_PITCH) <= PITCH_TOL, (
@@ -224,7 +312,7 @@ def test_camera_pitch_is_plus_90_degrees():
 
 
 def test_camera_effective_optical_axis_points_down():
-    sdf = _strip_comments(_read(MODEL_SDF))
+    sdf = _strip_comments(_nadir_sdf())
     pitch = _pose_of(_sensor_block(sdf))[4]
     z = _effective_axis_z(pitch)
     assert abs(z - (-1.0)) <= AXIS_Z_TOL, (
@@ -239,51 +327,20 @@ def _bridge_entries():
     return {(e.get('ros_topic_name'), e.get('gz_topic_name')): e for e in data}
 
 
-def test_sdf_topics_match_bridge_verbatim():
-    """rgbd 的话题名 = `<topic>` + 固定后缀（实测），桥必须逐字对上。
-
- 与旧 `camera` 的关键差异：旧版必须**显式**写 `<camera_info_topic>`（否则派生成
- `<topic>_info`）；rgbd 实测自己按 `<topic>/camera_info` 派生，正是我们要的名字，
- 故**不需要**显式写——这里反过来守"不要写"，避免与派生值冲突。
-    """
-    sdf = _strip_comments(_read(MODEL_SDF))
-    blk = _sensor_block(sdf)
-    m = re.search(r'<topic>\s*([^<\s]+)\s*</topic>', blk)
-    assert m, 'SDF 缺少 <topic>'
-    base = '/' + m.group(1).lstrip('/')
-    assert base == GZ_RGBD_BASE, 'gz rgbd 基础话题应为 %s，实际 %s' % (GZ_RGBD_BASE, base)
-    assert '<camera_info_topic>' not in blk, (
-        'rgbd 不需要显式 <camera_info_topic>：它按 <topic>/camera_info 派生，'
-        '写死可能与派生值冲突（实测四话题名见 SDF 注释）')
-    gz_image = base + '/image'
-    gz_info = base + '/camera_info'
-    gz_depth = base + '/depth_image'
-
-    assert gz_image == GZ_IMAGE_TOPIC
-    assert gz_info == GZ_INFO_TOPIC
-    assert gz_depth == GZ_DEPTH_TOPIC
-
+@pytest.mark.parametrize('camera_type', ['depth', 'rgbd'])
+def test_sdf_topics_match_bridge_verbatim(camera_type):
+    # Harmonic DepthCameraSensor advertises Topic() directly; RGBD appends /depth_image.
+    sensor = ElementTree.fromstring(_nadir_sdf(nadir_camera_type=camera_type)).find('.//sensor')
+    assert sensor.get('type') == {'depth': 'depth_camera', 'rgbd': 'rgbd_camera'}[camera_type]
+    topic = sensor.findtext('topic')
+    gz_depth = topic if camera_type == 'depth' else topic + '/depth_image'
+    gz_info = sensor.findtext('camera/camera_info_topic')
+    assert (gz_depth, gz_info) == (GZ_DEPTH_TOPIC, GZ_INFO_TOPIC)
     entries = _bridge_entries()
-    # **2026-11-09 判据反转（用户裁定：退役 RGB 原图桥条目）**：
-    # RGB 流**零订阅者**（ADR-0035 的「不接任务链」一节早已登记），却占 1152² 下 3.80 MB/帧 =
-    # 感知总带宽的 30%。实测删掉它后 RTF 提升：1152² 0.778→0.853、1536² 0.456→0.567。
-    # 故判据从"必须有"反转为"**必须没有**"，防止被"看着少了一条"顺手补回。
-    assert (ROS_IMAGE_TOPIC, gz_image) not in entries, (
-        'RGB 原图桥条目已于 2026-11-09 退役（零消费者 + 占 30% 带宽），'
-        '不得补回；需要取证/测绘时临时加回并同步改本判据。现有配对：%r'
-        % (sorted(entries),))
-    assert (ROS_INFO_TOPIC, gz_info) in entries, (
-        'bridge.yaml 缺少 (%s, %s) 条目' % (ROS_INFO_TOPIC, gz_info))
-
-    assert (ROS_DEPTH_TOPIC, gz_depth) in entries, (
-        'bridge.yaml 缺少深度条目 (%s, %s) —— 没有深度就无法反投影，'
-        '感知链会退化成"把侧墙糊成影子"' % (ROS_DEPTH_TOPIC, gz_depth))
-    # nadir 的 /points 必须**不**桥（纯带宽浪费，本链不用）。
-    # 注意只看 nadir 前缀：车的激光点云 /agc/car_lidar/points 是合法条目，不能误伤。
-    assert not any((r or '').startswith(GZ_RGBD_BASE + '/points') or
-                   (g or '').startswith(GZ_RGBD_BASE + '/points')
-                   for r, g in entries), (
-        '不得桥接 rgbd 的 /points：本链只要 depth，点云是纯带宽浪费')
+    assert (ROS_DEPTH_TOPIC, gz_depth) in entries
+    assert (ROS_INFO_TOPIC, gz_info) in entries
+    for forbidden in (ROS_IMAGE_TOPIC, GZ_IMAGE_TOPIC, GZ_RGBD_BASE + '/points'):
+        assert not any(forbidden in pair for pair in entries)
 
     info = entries[(ROS_INFO_TOPIC, gz_info)]
     depth = entries[(ROS_DEPTH_TOPIC, gz_depth)]
@@ -298,7 +355,6 @@ def test_sdf_topics_match_bridge_verbatim():
 
 
 def test_bridge_labels_are_evaluation_only():
-    assert '分割标签仅供离线评价' in _read(BRIDGE)
     runtime = ROOT / 'src/agc_perception'
     for path in (runtime / 'src').glob('*.cpp'):
         assert '/seg/labels_map' not in _strip_comments(_read(path)), path
@@ -306,14 +362,17 @@ def test_bridge_labels_are_evaluation_only():
 
 
 def test_own_px4_injects_sys_autostart_4001():
+    from agc_sim.px4_runtime import own_model_environment
+
     for path in (W6_LAUNCH, AIR_LAUNCH):
-        src = _read(path)
-        assert "PX4_SYS_AUTOSTART" in src and "'4001'" in src, (
-            '%s 必须为 nadir 机型注入 PX4_SYS_AUTOSTART=4001'
-            '（rcS:41-44 优先于按名反查 rcS:52-63，故不需要新增 airframe）' % path.name)
-        # 注入必须能传达到 PX4 进程：w6 用 additional_env，air 用 px4_env.update
-        assert ('own_px4_env_extra' in src) or ('px4_env_extra' in src), (
-            '%s 缺少条件 env 的载体变量' % path.name)
+        assert 'own_model_environment(' in _read(path)
+    for model in (SIM_MODEL, 'gz_agc_x500'):
+        env = own_model_environment(model, '/px4/resources', '/agc_sim/share')
+        assert env['PX4_SYS_AUTOSTART'] == '4001'
+        assert '/agc_sim/share/models' in env['GZ_SIM_RESOURCE_PATH'].split(':')
+    assert own_model_environment('gz_x500', '/px4/resources', '/agc_sim/share') == {
+        'GZ_SIM_RESOURCE_PATH': '/px4/resources',
+    }
 
 
 def test_no_new_airframe_in_toolchain():
@@ -331,7 +390,7 @@ def test_no_vision_consumer_of_nadir_image():
     """RGB 原图不得被任何节点订阅（仍仅取证/测绘、不接任务链）。
 
   注意区分：**RGB 原图**无消费者；**分割标签**（`/agc/air/nadir/seg/labels_map`）
-  由感知地图链消费（→ /agc/obstacles → /agc/map），两者是不同的桥条目。
+  仅供离线评价，两者是不同的桥条目。
 
  **判据是"有没有订阅者"，不是"代码里有没有出现 nadir 字样"**：
  机型选择（`nadir_sim_model` / `own_repo_model`）必然出现该词，那不是消费者。
@@ -535,27 +594,24 @@ def test_targets_publisher_is_still_gt_adapter_only():
 # --------------------------------------------------------------------------------------
 # 6. 感知地图链：分割传感器 / 桥条目 / 障碍标签（立项后新增的正向守护）
 # --------------------------------------------------------------------------------------
-def test_segmentation_sensor_mounts_with_rgb_camera():
-    """分割传感器与 RGB 相机共 link / 共姿态 / 共内参，且只出一个 labels_map 话题。"""
-    sdf = _strip_comments(_read(MODEL_SDF))
-    n = len(re.findall(r'type\s*=\s*["\']segmentation["\']', sdf))
-    assert n == 1, '必须恰好 1 个 type="segmentation" 传感器，实际 %d' % n
-    m = re.search(r'<sensor\b[^>]*type\s*=\s*"segmentation"[^>]*>(.*?)</sensor>', sdf, re.S)
-    assert m, '找不到 segmentation sensor'
-    blk = m.group(0)
-    assert '<segmentation_type>semantic</segmentation_type>' in blk, '分割类型应为 semantic'
-    assert _pose_of(blk)[4] == _pose_of(_sensor_block(sdf))[4], (
-        '分割相机 pitch 必须与 RGB 相机一致（共姿态）')
-    t = re.search(r'<topic>\s*([^<\s]+)\s*</topic>', blk)
-    assert t and '/' + t.group(1).lstrip('/') == GZ_SEG_TOPIC, (
-        '分割相机 gz 话题应为 %s' % GZ_SEG_TOPIC)
-    ci = re.search(r'<camera_info_topic>\s*([^<\s]+)\s*</camera_info_topic>', blk)
-    assert ci and '/' + ci.group(1).lstrip('/') == ROS_SEG_INFO_TOPIC, (
-        '分割相机须显式写 <camera_info_topic>（gz 实测会发布该话题）')
-    # 与 RGB 相机同一独立 link（未在别处另起 link）
-    link_m = re.search(r'<link\s+name\s*=\s*["\']nadir_cam_link["\']\s*>(.*?)</link>', sdf, re.S)
-    assert link_m and 'type="segmentation"' in link_m.group(1), (
-        '分割传感器必须与 RGB 相机同挂 nadir_cam_link（保证共位姿/共内参）')
+@pytest.mark.parametrize('resolution', ['768', '512'])
+def test_opt_in_segmentation_matches_depth_intrinsics(resolution):
+    root = ElementTree.fromstring(_nadir_sdf(
+        enable_nadir_seg='true', nadir_resolution=resolution,
+        nadir_update_rate_hz='5.5', visualize_nadir='false'))
+    depth, seg = root.findall(".//link[@name='nadir_cam_link']/sensor")
+    assert seg.get('type') == 'segmentation'
+    assert seg.findtext('always_on') == '0'
+    assert seg.findtext('visualize') == depth.findtext('visualize') == 'false'
+    assert seg.findtext('camera/segmentation_type') == 'semantic'
+    assert seg.findtext('topic') == GZ_SEG_TOPIC
+    assert seg.findtext('camera/camera_info_topic') == ROS_SEG_INFO_TOPIC
+    for path in ('pose', 'camera/horizontal_fov', 'camera/clip/near', 'camera/clip/far'):
+        assert seg.findtext(path) == depth.findtext(path)
+    for sensor in (depth, seg):
+        assert sensor.findtext('camera/image/width') == resolution
+        assert sensor.findtext('camera/image/height') == resolution
+        assert sensor.findtext('update_rate') == '5.5'
 
 
 def test_segmentation_labels_bridge_entry():
@@ -572,6 +628,7 @@ def test_segmentation_labels_bridge_entry():
         assert e.get('gz_type_name') == gz_type, '%s 的 gz_type_name' % topic
         assert e.get('direction') == 'GZ_TO_ROS'
         assert e.get('qos_profile') == 'SENSOR_DATA'
+        assert e.get('lazy') is True
 
 
 def test_obstacles_carry_segmentation_label():

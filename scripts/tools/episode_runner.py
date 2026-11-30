@@ -20,16 +20,15 @@ process_wall_duration（run_logger 进程时长）；并以 RTF（仿真增量 /
 
 import argparse
 import errno
-import glob
 import json
+import math
 import os
-import random
 import signal
 import socket
-import subprocess
 import sys
 import time
 from datetime import datetime
+from uuid import uuid4
 
 import yaml
 import rclpy
@@ -38,7 +37,7 @@ from rosgraph_msgs.msg import Clock
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import Odometry
 
-from agc_msgs.msg import AgcTaskState
+from agc_msgs.msg import AgcTaskState, GroundSafetyStatus
 from std_srvs.srv import Trigger
 from std_msgs.msg import Bool
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -46,10 +45,28 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 # P0（T3）：GUI renderer 证据按 run 有界（snapshot + probe），不再读共享日志“最近一次”。
 import gui_renderer_evidence  # noqa: E402
 
+# P0-3：黑盒 MCAP 环形录包 + 双机 PX4 `.ulg` 自动回收 + PlotJuggler 联合清单
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'lib'))
+import blackbox as agc_blackbox  # noqa: E402
+import runtime_envelope  # noqa: E402
+from simulation import (  # noqa: E402
+    LAUNCH_FILE as LAUNCH, ProcessScope, SimulationConfig, launch_values, spawn as spawn_simulation,
+    unused_run_dir, validate_run_id,
+)
+from startup_timeline import PATH_ENV, StartupTimeline  # noqa: E402
+from summary_schema import load_summary  # noqa: E402
+
 # DDS 发现范围 / 传输的**配置文件**（2026-11-04）：原先写死 LOCALHOST，在 `lo` 无组播的
 # 机器上整链零送达。判据见 docs/conventions/整链排障速查.md#dds-transport。
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'demo'))
+import common as lifecycle  # noqa: E402
 import dds_transport as demo_dds  # noqa: E402
+from evidence import launch_log_evidence_at  # noqa: E402
+import worker_isolation  # noqa: E402
+
+from agc_sim.render_fidelity import (  # noqa: E402
+    COMPAT_FIDELITY_PRESET, EVALUATION_PRESETS, FIDELITY_PRESETS, resolve_fidelity_preset,
+)
 
 # episode 结束判定 / 预算口径的**配置文件** = `agc_rl.termination`
 # （训练 adapter 与评估 adapter 共用同一判定，判据：摘要与 adapter end/reason 一致）。
@@ -100,7 +117,6 @@ def _num_str(v):
 
 # 缺省轻量后端；实际标注一律取 episode / CLI 的 backend，不能用该常量冒充 full 链。
 BACKEND = 'lightweight'
-LAUNCH = 'main.launch.py'
 
 # PASS 只绑定 episode 的明确命题；轻量 PASS ≠ 整链 / GUI 验收。
 def full_chain_note(backend):
@@ -159,6 +175,40 @@ def build_coverage(mode, episodes, backend=None):
                              if e.get('research_arm')}) or [''],
             'evidence': '--research-arm（coop=共享地面里程计；noncoop=独立跟随；空=常规运行）'},
     }
+
+
+def summarize_mission_opportunity(episodes):
+    """Equal-weight per-episode identification bounds; never drop missing runs."""
+    def probability(value):
+        return type(value) in (int, float) and 0 <= value <= 1
+
+    lows, highs = [], []
+    computed = bounded = 0
+    for episode in episodes:
+        record = episode.get('mission_opportunity_v1')
+        low, high = 0.0, 1.0
+        if (episode.get('classification') == 'mission' and episode.get('same_run_verified')
+                and episode.get('state_run_verified') and isinstance(record, dict)
+                and record.get('definition_version') == 'mission_opportunity_v1'
+                and type(record.get('episode_id')) is int
+                and record['episode_id'] == episode.get('episode_id')):
+            point = record.get('mission_opportunity_fraction')
+            lower, upper = record.get('lower_bound'), record.get('upper_bound')
+            if record.get('status') == 'computed' and probability(point) and point == lower == upper:
+                low = high = point
+                computed += 1
+            elif (record.get('status') == 'bounded' and point is None
+                  and probability(lower) and probability(upper) and lower <= upper):
+                low, high = lower, upper
+                bounded += 1
+        lows.append(low)
+        highs.append(high)
+    n = len(episodes)
+    return {'n_episodes': n, 'computed': computed, 'bounded': bounded,
+            'not_computable': n - computed - bounded,
+            'mission_opportunity_fraction': math.fsum(lows) / n if n and computed == n else None,
+            'lower_bound': math.fsum(lows) / n if n else None,
+            'upper_bound': math.fsum(highs) / n if n else None}
 
 
 def build_perception_evidence(summary, run_dir=None):
@@ -327,31 +377,73 @@ class Monitor(Node):
         self.map_valid = None       # ADR-0038：/agc/map/valid 最近值（感知知识时效门）
         self.map_valid_rx = None
         self.sim_at_start = None    # start 调用时刻的仿真钟（ADR-0022）（固定观测时长基准）
-        self.create_subscription(AgcTaskState, '/agc/task/state', self._on, 20)
-        self.create_subscription(Clock, '/clock', self._on_clock, 1)
-        self.create_subscription(PoseStamped, GT_CAR_TOPIC, self._on_gt_car, 10)
-        self.create_subscription(PoseStamped, GT_TARGET_TOPIC, self._on_gt_target, 10)
-        self.create_subscription(TwistStamped, CMD_TOPIC, self._on_cmd, 20)
-        self.create_subscription(Bool, ODOM_VALID_TOPIC, self._on_odom_valid, 10)
-        # latched 发布端（map_adapter 用 transient_local），订阅端必须同为 transient_local 才收得到首帧。
-        latched = QoSProfile(
-            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            reliability=ReliabilityPolicy.RELIABLE)
-        self.create_subscription(Bool, MAP_VALID_TOPIC, self._on_map_valid, latched)
-        self.create_subscription(Odometry, AIR_ODOM_TOPIC, self._on_air, 10)
+        self.safety_triggers = []   # P0-3：在线捕捉到的 BUDGET_EXCEEDED / EMERGENCY_STOP 触发
+        self.blackbox_recorder = None
+        self.startup_observer = None
+        from agc_control.qos_profiles import (
+            QosEventMonitor,
+            control_cmd_qos,
+            sensor_stream_qos,
+            state_latched_qos,
+        )
+        self.qos_monitor = QosEventMonitor(self)
+        latched = state_latched_qos()
+        sensor = sensor_stream_qos()
+        cmd = control_cmd_qos()
+        self.create_subscription(
+            AgcTaskState, '/agc/task/state', self._on, latched,
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/task/state'))
+        self.create_subscription(
+            Clock, '/clock', self._on_clock, sensor,
+            event_callbacks=self.qos_monitor.sub_callbacks('/clock'))
+        self.create_subscription(
+            PoseStamped, GT_CAR_TOPIC, self._on_gt_car, cmd,
+            event_callbacks=self.qos_monitor.sub_callbacks(GT_CAR_TOPIC))
+        self.create_subscription(
+            PoseStamped, GT_TARGET_TOPIC, self._on_gt_target, cmd,
+            event_callbacks=self.qos_monitor.sub_callbacks(GT_TARGET_TOPIC))
+        self.create_subscription(
+            TwistStamped, CMD_TOPIC, self._on_cmd, cmd,
+            event_callbacks=self.qos_monitor.sub_callbacks(CMD_TOPIC))
+        self.create_subscription(
+            Bool, ODOM_VALID_TOPIC, self._on_odom_valid, cmd,
+            event_callbacks=self.qos_monitor.sub_callbacks(ODOM_VALID_TOPIC))
+        self.create_subscription(
+            GroundSafetyStatus, '/agc/ground/safety_status', self._on_safety_status, latched,
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/ground/safety_status'))
+        self.create_subscription(
+            Bool, MAP_VALID_TOPIC, self._on_map_valid, latched,
+            event_callbacks=self.qos_monitor.sub_callbacks(MAP_VALID_TOPIC))
+        self.create_subscription(
+            Odometry, AIR_ODOM_TOPIC, self._on_air, sensor,
+            event_callbacks=self.qos_monitor.sub_callbacks(AIR_ODOM_TOPIC))
         self.cli = self.create_client(Trigger, '/agc/task/start')
 
     def _on(self, m):
         self.state = m.state
         self.state_name = m.state_name
         self.reason = m.reason_code
+        if self.blackbox_recorder is not None:
+            self.blackbox_recorder.note_task_state(m.state_name, m.reason_code)
         if m.state in TERMINALS and self.terminal_wall is None:
             self.terminal_wall = time.monotonic()
+
+    def _on_safety_status(self, m):
+        if m.schema_version != GroundSafetyStatus.VERSION:
+            return
+        status = {'state': m.state, 'budget_ms': m.budget_ms}
+        for trig in agc_blackbox.parse_safety_status_triggers(status):
+            if trig not in self.safety_triggers:
+                self.safety_triggers.append(trig)
+        if self.blackbox_recorder is not None:
+            self.blackbox_recorder.note_safety_status(status)
 
     def _on_clock(self, m):
         self.sim = m.clock.sec + m.clock.nanosec * 1e-9
         if self.sim_first is None:
             self.sim_first = self.sim
+        if self.startup_observer is not None:
+            self.startup_observer.safe('clock', self.startup_observer.clock, self.sim)
 
     def _on_gt_car(self, m):
         self.gt_car_rx = time.monotonic()
@@ -372,6 +464,8 @@ class Monitor(Node):
     def _on_map_valid(self, m):
         self.map_valid = bool(m.data)
         self.map_valid_rx = time.monotonic()
+        if self.startup_observer is not None:
+            self.startup_observer.safe('map_valid', self.startup_observer.map_valid, self.map_valid)
 
     def map_valid_ok(self):
         """ADR-0038：`/agc/map/valid` 已收到且为 true（感知知识时效已建立）。
@@ -403,12 +497,20 @@ class Monitor(Node):
         """`/agc/ground/cmd_vel` 回环是否在新鲜窗口内（命令链已活）。"""
         return self.cmd_rx is not None and (time.monotonic() - self.cmd_rx) < CMD_FRESH_S
 
+    def ground_command_publishers(self):
+        return sorted(
+            f'{endpoint.node_namespace.rstrip("/")}/{endpoint.node_name}'
+            for endpoint in self.get_publishers_info_by_topic(CMD_TOPIC)
+        )
+
     def sim_span(self):
         return (self.sim_first, self.sim)
 
     def start(self, timeout=20.0):
         if not self.cli.wait_for_service(timeout_sec=timeout):
             return False, 'service unavailable'
+        if self.startup_observer is not None:
+            self.startup_observer.safe('start_request', self.startup_observer.request, timeout)
         fut = self.cli.call_async(Trigger.Request())
         rclpy.spin_until_future_complete(self, fut, timeout_sec=timeout)
         self.sim_at_start = self.sim   # ADR-0022：固定观测时长基准（start 时刻的仿真钟）
@@ -417,9 +519,11 @@ class Monitor(Node):
         response = fut.result()
         return response.success, response.message
 
-    def wait_terminal(self, timeout):
+    def wait_terminal(self, timeout, launch_proc):
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
+            if launch_proc.poll() is not None:
+                return False
             rclpy.spin_once(self, timeout_sec=0.1)
             if self.state in TERMINALS:
                 return True
@@ -455,19 +559,6 @@ def wait_ready(mon, timeout_s, require_air=False, require_map_valid=False, *, la
     return _ok()
 
 
-def _group_alive(pgid):
-    """进程组是否仍存活（`killpg(pgid, 0)` 探测；无成员 → ProcessLookupError）。"""
-    if pgid is None:
-        return False
-    try:
-        os.killpg(pgid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
 # ADR-0027（2026-10-20）：**运行前清场**——防"上次 run 的残留 / 逃逸孤儿"污染本 run。
 #
 # 实测链条：上次 run 被**外部终止**（网络中断 / toolhost 只杀到 leader）时，launch 的子进程
@@ -498,27 +589,35 @@ STALE_PROCESS_RULES = (
 )
 
 
-def _proc_env_has(pid, key, value):
-    """ADR-0020：读取 /proc/<pid>/environ，判断是否带指定环境变量。
-
- 仅用于 的**清场归属**；读不到（权限 / 已退出）→ False，绝不误杀。
-    """
+def _same_process_owner(pid, own_net, worker_id):
+    """Unreadable ownership, another network namespace, or another worker: never reap."""
     try:
-        with open('/proc/%s/environ' % pid, 'rb') as f:
-            data = f.read().decode('utf-8', 'replace').split('\x00')
-    except (OSError, IOError):
+        if lifecycle.process_scope(pid) is not None:
+            return False
+        if os.readlink('/proc/%s/ns/net' % pid) != own_net:
+            return False
+        with open('/proc/%s/environ' % pid, 'rb') as stream:
+            env = stream.read().split(b'\0')
+        workers = {v for v in env if v.startswith(b'AGC_WORKER_ID=')}
+        owners = {v for v in env if v.startswith(b'AGC_EPISODE_OWNER=')}
+        expected_worker = {f'AGC_WORKER_ID={worker_id}'.encode()} if worker_id is not None else set()
+        return owners == {os.fsencode(f'AGC_EPISODE_OWNER={ROOT}')} and workers == expected_worker
+    except OSError:
         return False
-    return ('%s=%s' % (key, value)) in data
 
 
 def sweep_stale_processes(log_path=None, worker_id=None):
     """ADR-0027/0077：运行前清场。返回被 SIGKILL 的 `[(pid, cmdline), ...]`（并追加到 run 日志作审计）。
 
- `worker_id=None` = 单 worker 既有行为（清理全部本项目特征进程）；
- `worker_id=<id>` = 归属清场：只清 `AGC_WORKER_ID` 等于本 worker 的进程，
- 没有该标记的进程一律不杀（属于其它 worker / 机器上其它系统）。
+ 仅清本网络命名空间、同 worker 归属的进程；单实例不清任何 worker。
     """
+    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+        return []
     me = os.getpid()
+    try:
+        own_net = os.readlink('/proc/self/ns/net')
+    except OSError:
+        return []
     killed = []
     for entry in os.listdir('/proc'):
         if not entry.isdigit() or int(entry) == me:
@@ -527,8 +626,6 @@ def sweep_stale_processes(log_path=None, worker_id=None):
             with open('/proc/%s/cmdline' % entry, 'rb') as f:
                 raw = f.read().decode('utf-8', 'replace').split('\x00')
         except (OSError, IOError):
-            continue
-        if worker_id is not None and not _proc_env_has(entry, 'AGC_WORKER_ID', str(worker_id)):
             continue
         argv0 = raw[0].strip() if raw else ''
         cmd = ' '.join(x for x in raw if x).strip()
@@ -555,7 +652,13 @@ def sweep_stale_processes(log_path=None, worker_id=None):
         if not hit:
             continue
         try:
-            os.kill(int(entry), signal.SIGKILL)
+            pidfd = os.pidfd_open(int(entry))
+            try:
+                if not _same_process_owner(entry, own_net, worker_id):
+                    continue
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            finally:
+                os.close(pidfd)
         except OSError:
             continue
         killed.append((int(entry), cmd))
@@ -567,168 +670,220 @@ def sweep_stale_processes(log_path=None, worker_id=None):
     return killed
 
 
-def _reap_process_group(proc, pgid):
-    """受限进程组回收——SIGINT（优雅）→ wait → SIGKILL（清理游离子进程）→ 轮询确认整组退出。
+def load_owned_summary(path, run_id, launch_instance_id, scenario, seed):
+    summary = load_summary(path)
+    if type(summary.get('seed')) is not int or (
+            summary.get('run_id'), summary.get('launch_instance_id'), summary.get('scenario'),
+            summary.get('seed')) != (run_id, launch_instance_id, scenario, seed):
+        raise ValueError(f'{path}: summary run/launch/scenario/seed identity mismatch')
+    return summary
 
- 仅回收**本 run 的进程组**（Popen `start_new_session=True`；`pgid` 在 Popen 后即取，防 leader 先死
-    无法按 pid 反查组）。**不**匹配裸名、**不**杀其它会话。`ros2 launch` 可能先退出而让子进程（如 gz sim）
- **忽略 SIGINT 存活**，故**无论 launch 是否已退**都补发组 SIGKILL，并轮询至整组回收（避免跨回合残留
- 相互链路中断）。返回 `(exit_confirmed, returncode)`。
-    """
-    def _sig(sig):
-        try:
-            os.killpg(pgid, sig)
-        except (ProcessLookupError, TypeError):
-            pass
 
-    _sig(signal.SIGINT)
-    try:
-        proc.wait(timeout=REAP_SIGINT_S)
-    except subprocess.TimeoutExpired:
-        pass
-    _sig(signal.SIGKILL)   # 清理可能忽略 SIGINT 的游离子进程（launch 可能已退出）
-    try:
-        proc.wait(timeout=REAP_SIGKILL_S)
-    except subprocess.TimeoutExpired:
-        pass
-    deadline = time.monotonic() + REAP_SIGKILL_S
-    while _group_alive(pgid) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    return (not _group_alive(pgid)), proc.returncode
+def renderer_log_source(mode, env):
+    if mode == 'gui':
+        return ('gui_ogre_log', gui_renderer_evidence.DEFAULT_LOG_PATH)
+    # Compose workers have a private tmpfs HOME. Never borrow a native shared log for headless evidence.
+    if env.get('AGC_IN_CONTAINER') == '1' and env.get('HOME') == '/tmp/agc-home':
+        return ('container_headless_ogre_log', '/tmp/agc-home/.gz/rendering/ogre2.log')
+    return (None, None)
+
+
+def verify_fidelity(summary, manifest, expected):
+    actual = summary.get('fidelity')
+    if actual != manifest.get('fidelity') or (actual is not None and not isinstance(actual, dict)):
+        raise ValueError('logger and manifest fidelity provenance differ')
+    if expected is not None:
+        # Launch also sees execution variants and can downgrade—but never upgrade—the resolved tier.
+        if actual is None or actual != {**expected, 'acceptance_tier': actual.get('acceptance_tier')} or (
+                actual['acceptance_tier'] not in (expected['acceptance_tier'], 'non_acceptance')):
+            raise ValueError('logger fidelity differs from the resolved configuration')
+    return actual
+
+
+def validate_reuse_count(count, seeds):
+    if type(count) is not int or count < 1:
+        raise ValueError('--reuse-launch must be at least 1')
+    if count > 1:
+        if len(set(seeds)) > 1:
+            raise ValueError('--reuse-launch cannot change startup seeds in place')
+        raise ValueError('--reuse-launch > 1 is unavailable: no verified isolation of simulator '
+                         'state and retained control state between episodes; use --reuse-launch 1')
+
 
 def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers, ready_timeout_s,
                 command_source='rl', shield='true', backend='lightweight', target_source='',
                 research_arm='', log_tag='', obs_horizon_s=0.0, goal_follow_target='',
                 own_px4_delay_s=None, px4_warmup=None, target_px4_delay_s=None,
                 worker_id=None, start_timeout_s=20.0, px4_run_root=None,
+                agent0_port=None, agent1_port=None, step_mode='realtime', sim_rtf='auto',
                 gui_render_backend='auto', px4_sim_model='', world_map='', target_motion='',
                 planner='', trajectory_tracker='', air_follower='', air_controller='',
-                safety_enforce=True):
+                safety_enforce=True, blackbox_mode='off', blackbox_window_s=None,
+                blackbox_include_grids=False, task_replay_trace=False, safety_replay_trace=False,
+                episode_run_id=None, fidelity_preset=None, fidelity_overrides=None,
+                fidelity_expected=None):
     if target_motion:
         declared = registry[scene]
         registry = dict(registry)
         registry[scene] = dict(declared, axes=dict(declared['axes'], target_motion=target_motion))
-    scenario = registry[scene].get('params', {}).get('run_logger', {}).get('scenario', scene)
-    world = os.path.join(ROOT, 'install/agc_sim/share/agc_sim/worlds/agc_world.sdf')
-    gz = ('-r -v 3 ' if mode == 'gui' else '-s -r -v 3 ') + world
+    logger_params = registry[scene].get('params', {}).get('run_logger', {})
+    scenario = scene  # scene_loader sets the effective run_logger scenario to the registry key.
+    logger_campaign = validate_run_id(logger_params.get('campaign', 'mission-eval'))
+    logger_run_id = episode_run_id if episode_run_id is not None else (
+        f'{datetime.now():%Y%m%d}-{scenario}-{seed}-{uuid4().hex}')
+    logger_run_dir = unused_run_dir(os.path.join(ROOT, 'experiments', logger_campaign), logger_run_id)
+    summary_path = os.path.join(logger_run_dir, 'metrics', 'summary.json')
+    launch_instance_id = uuid4().hex
     # 臂配对：同一 (scene, seed) 会被**多个臂**各跑一次 → 日志名须带臂标识（否则后跑臂覆盖先跑臂，
     # 丢失同 run 证据）；缺省空 = 既有单臂调用不变。
-    log = os.path.join(out_dir, 'log', 'ep_%s%s_%d.log' % (
-        (log_tag + '_') if log_tag else '', scene, seed))
+    bb_bag_name = 'ep_%s%s_%d' % ((log_tag + '_') if log_tag else '', scene, seed)
+    log = os.path.join(out_dir, 'log', bb_bag_name + '.log')
+    startup_dir = os.path.join(out_dir, 'episodes', bb_bag_name)
+    os.makedirs(startup_dir, exist_ok=False)
+    metrics_dir = os.path.join(startup_dir, 'metrics')
     os.makedirs(os.path.dirname(log), exist_ok=True)
-    # ADR-0027：**运行前清场**（本 run 尚未创建任何进程 → 命中者必为上次 run 的残留 / 逃逸孤儿；
-    # 实测污染会使 agent 侧 participant 创建 > PX4 的 1 s 预算 → 全链 infra）。
-    stale_swept = sweep_stale_processes(log, worker_id=worker_id)
-    # 先建 Monitor、再记墙钟起点、再 Popen：从 episode 一开始就记录 /clock
-    mon = Monitor()
-    wall_start_s = time.monotonic()
-    # 修正：`wall_start_s` 为 **monotonic**（用于时长），与 `os.path.getmtime`（epoch）**不可比**；
-    # 另记 epoch 起点专供「本 run 的 summary 归属」过滤，避免静默挂到同场景同 seed 的**旧** summary。
-    wall_start_unix_s = time.time()
-    launch_args = ['ros2', 'launch', 'agc_task', 'main.launch.py',
-                   'agc_root:=%s' % ROOT,
-                   'backend:=%s' % backend, 'scene:=%s' % scene, 'seed:=%d' % seed,
-                   'gz_args:=%s' % gz, 'command_source:=%s' % command_source,
-                   'gui_render_backend:=%s' % gui_render_backend]
-    if world_map:
-        launch_args.append('world_map:=%s' % world_map)
-    if target_motion:
-        launch_args.append('target_motion:=%s' % target_motion)
-    if planner:
-        launch_args.append('planner:=%s' % planner)
-    if trajectory_tracker:
-        launch_args.append('trajectory_tracker:=%s' % trajectory_tracker)
-    if air_follower:
-        launch_args.append('air_follower:=%s' % air_follower)
-    if air_controller:
-        launch_args.append('air_controller:=%s' % air_controller)
-    # （P1）：观测来源覆盖（仅显式给出时透传，保持既有 调用不变）
-    if target_source:
-        launch_args.append('target_source:=%s' % target_source)
-    if research_arm:
-        launch_args.append('research_arm:=%s' % research_arm)
-    if not safety_enforce:
-        launch_args.append('safety_enforce:=false')
-    # P2 v3（ADR-0022）：任务目标是否跟随**感知目标**——两臂同源，避免 A 拿真值固定目标。
-    if goal_follow_target:
-        launch_args.append('goal_follow_target:=%s' % goal_follow_target)
-    # 视觉定位路径已于 2026-11-04 退役：`perception_path` / `vision_detector` /
-    # `detector_backend` 三个 launch 参数已删除，故此处不再透传。
-    # `px4_sim_model` 仍透传（它与视觉无关，是己方 PX4 机型选择）。
-    if px4_sim_model:
-        launch_args.append('px4_sim_model:=%s' % px4_sim_model)
-    # ADR-0027（uXRCE 预热 / 错峰）：仅显式给出时透传；缺省沿用 main.launch.py 的默认
-    # （px4_warmup=true / own_px4_delay_s=12.0），既有调用行为不变。
-    if own_px4_delay_s is not None:
-        launch_args.append('own_px4_delay_s:=%s' % own_px4_delay_s)
-    if px4_warmup is not None:
-        launch_args.append('px4_warmup:=%s' % px4_warmup)
-    if target_px4_delay_s is not None:
-        launch_args.append('target_px4_delay_s:=%s' % target_px4_delay_s)
-    # （ADR-0020）：PX4 每实例可写运行根（仅显式给出时透传；空 = 既有共享 build 行为不变）
-    if px4_run_root:
-        launch_args.append('px4_run_root:=%s' % px4_run_root)
-    # ADR-0020： worker 模式下给 run_logger 一个含 worker id 的唯一 run_id，
-    # 避免同秒启动的两个 worker 写同一 experiments/mission-eval/<run_id>/（实测碰撞）。
-    if worker_id is not None:
-        _rid = '%s-%s-%d-%s-w%d-%04d' % (
-            datetime.now().strftime('%Y%m%d'), scene, seed,
-            datetime.now().strftime('%H%M%S'), worker_id, random.randint(0, 9999))
-        launch_args.append('run_id_override:=%s' % _rid)
+    stale_swept = []
+    if fidelity_overrides is None:
+        fidelity_overrides = dict(launch_values(
+            backend=backend, step_mode=step_mode if step_mode != 'realtime' else None,
+            px4_sim_model=px4_sim_model))
+    fidelity_args = list(fidelity_overrides.items())
+    if fidelity_preset is not None:
+        fidelity_args.insert(0, ('fidelity_preset', fidelity_preset))
+    effective_backend = fidelity_overrides.get('backend', backend)
+    # （ADR-0020）：PX4 每实例可写运行根与独立端口
+    effective_px4_run_root = px4_run_root
+    if effective_backend == 'full' and not effective_px4_run_root:
+        effective_px4_run_root = os.path.join(out_dir, 'px4', '%s%s_%d' % (log_tag, scene, seed))
+    px4_build_dir = os.path.join(ROOT, 'toolchain', 'PX4-Autopilot', 'build', 'px4_sitl_default')
+    px4_before_snapshot = None
+    if effective_backend == 'full' and os.path.isdir(px4_build_dir):
+        px4_before_snapshot = worker_isolation.snapshot_px4_build(px4_build_dir)
+    if worker_id is not None and (agent0_port is None or agent1_port is None):
+        ports = worker_isolation.worker_ports(worker_id)
+        if agent0_port is None:
+            agent0_port = ports['agent0_port']
+        if agent1_port is None:
+            agent1_port = ports['agent1_port']
+    trace_paths = launch_values(
+        core_replay_trace_path=os.path.join(metrics_dir, 'core_replay.trace') if task_replay_trace else None,
+        safety_trace_path=os.path.join(metrics_dir, 'safety_trace.jsonl')
+        if safety_replay_trace and effective_backend == 'full' else None)
+    if trace_paths:
+        os.makedirs(metrics_dir, exist_ok=True)
+    config = SimulationConfig.resolve(
+        root=ROOT, scene=scene, seed=seed, backend=backend, headless=mode != 'gui',
+        gui_render_backend=gui_render_backend, launch_backend=False, arguments=(
+            ('command_source', command_source), *fidelity_args, *trace_paths,
+            *launch_values(world_map=world_map, target_motion=target_motion, planner=planner,
+                           trajectory_tracker=trajectory_tracker, air_follower=air_follower,
+                           air_controller=air_controller, target_source=target_source,
+                           research_arm=research_arm, safety_enforce='false' if not safety_enforce else None,
+                           goal_follow_target=goal_follow_target, px4_run_root=effective_px4_run_root,
+                           sim_rtf=sim_rtf if sim_rtf and str(sim_rtf) != 'auto' else None),
+            *((name, value) for name, value in (
+                ('own_px4_delay_s', own_px4_delay_s), ('px4_warmup', px4_warmup),
+                ('target_px4_delay_s', target_px4_delay_s), ('agent0_port', agent0_port),
+                ('agent1_port', agent1_port)) if value is not None),
+        )).with_run_id(logger_run_id)
+    launch_record = config.record()
+    params = launch_record['launch_params']
+    # Use the resolved launch inputs for readiness, artifact checks and labels too.
+    backend, mode = launch_record['backend'], launch_record['mode']
+    logger_run_id = params['run_id_override']
+    effective_px4_run_root = launch_record['px4_run_root']
     # 整链 / 轻量栈都经 world_bringup 追加 `GZ_SIM_SYSTEM_PLUGIN_PATH`（该 launch 以
     # `EnvironmentVariable` 读取，**未导出即抛异常**）；此处按 archive 脚本先例显式导出，
     # 使 run 不依赖调用方 shell 环境（本机 gz 插件路径前提）。
-    launch_env = dict(os.environ)
+    launch_env = dict(os.environ, AGC_EPISODE_OWNER=params['agc_root'], AGC_EPISODE_RUN=launch_instance_id)
+    lifecycle_path = os.path.join(startup_dir, 'lifecycle.json')
     # DDS 发现范围 / 传输：按本机能力探测（配置文件 `scripts/demo/dds_transport.py`）。
-    # 原先无条件写死 `LOCALHOST`；在 `lo` 无 IFF_MULTICAST 的机器上（本机 WSL2 即如此）
-    # 这会让整条链**零送达**——不是配置偏好问题，是根本连不上。
+    # 当处于隔离 mount ns（私有 `/dev/shm` tmpfs）或容器内时，多 worker 保持 FastDDS SHM
+    # （16 MB 段 + 零拷贝），不再退化为 UDPv4；仅未隔离宿主回退时才清理 SHM profile 并降级。
     try:
-        launch_env['AGC_DDS_POLICY_USED'] = demo_dds.apply(launch_env)
+        if worker_id is not None:
+            resolved_policy, worker_warn = worker_isolation.apply_worker_dds_env(
+                launch_env, worker_id, demo_dds)
+            launch_env['AGC_DDS_POLICY_USED'] = resolved_policy
+            if worker_warn:
+                print('[episode_runner] WARN: %s' % worker_warn, flush=True)
+        else:
+            launch_env['AGC_DDS_POLICY_USED'] = demo_dds.apply(launch_env)
     except ValueError as exc:
         raise SystemExit('[episode_runner] DDS 传输策略非法：%s' % exc) from exc
-    # ADR-0020： worker 归属 / 隔离环境（单 worker 不设，保持既有行为不变）。
-    if worker_id is not None:
-        launch_env['AGC_WORKER_ID'] = str(worker_id)
-        launch_env['GZ_PARTITION'] = 'agc_w_%s' % worker_id
-        # worker 的硬要求只是「**禁 SHM**」（`/dev/shm` 不随 netns 隔离，否则跨 worker
-        # 会通过共享段互发现）；发现范围沿用上面探测的结果，**不再**写死 LOCALHOST——
-        # 在 `lo` 无组播的机器上写死它就是整条 worker 链零送达。
-        launch_env['FASTDDS_BUILTIN_TRANSPORTS'] = 'UDPv4'
-        launch_env['ROS_DOMAIN_ID'] = '0'
     plugin_dir = os.path.join(ROOT, 'install', 'agc_sim', 'lib')
     launch_env['GZ_SIM_SYSTEM_PLUGIN_PATH'] = plugin_dir + (
         ':' + launch_env['GZ_SIM_SYSTEM_PLUGIN_PATH']
         if launch_env.get('GZ_SIM_SYSTEM_PLUGIN_PATH') else '')
-    # P0（T3）：GUI 证据边界——在起进程**之前**记下共享日志的当前版本，
-    # 之后只读本 run 新增 / 变化的段（并行 GUI 或日志轮转不再互相串证据）。
-    gui_log_snapshot = gui_renderer_evidence.snapshot() if mode == 'gui' else None
-    gui_startup_probe = None
-    gui_final_probe = None
-    proc = subprocess.Popen(
-        launch_args, env=launch_env,
-        stdout=open(log, 'w'), stderr=subprocess.STDOUT, start_new_session=True)
+    renderer_source, renderer_log = renderer_log_source(mode, launch_env)
+    # Snapshot just before spawning, after resource admission and any stale-process sweep.
+    renderer_snapshot = renderer_startup_probe = renderer_final_probe = None
+    bb_mode = agc_blackbox.parse_blackbox_mode(blackbox_mode, default='off')
+    startup = StartupTimeline(startup_dir, log, backend, allow_path_override=not log_tag)
+    # Build the monitor before launch so it can observe /clock from startup.
+    mon = Monitor()
+    wall_start_s = time.monotonic()
+    # Epoch seconds are only used for independent PX4 ULog recovery, not summary ownership.
+    wall_start_unix_s = time.time()
+    startup.safe('bringup_begin', startup.begin, 'bringup', ready_timeout_s)
+    mon.startup_observer = startup
+    startup.safe('subscriptions', startup.attach, mon)
     try:
-        pgid = os.getpgid(proc.pid)   # Popen 后即取组 id（防 leader 先死无法反查组）
-    except ProcessLookupError:
-        pgid = None
-
-    result = {'scene': scene, 'seed': seed, 'scenario': scenario,
-              'command_source': command_source, 'shield': shield,
-              'ground_safety_enforce': safety_enforce,
-              'backend': backend, 'target_source': target_source or None,
+        scope = ProcessScope.prepare(lifecycle, launch_record['launch_argv'], launch_env,
+                                     worker_id=worker_id, run_id=bb_bag_name)
+        if scope.backend == 'pgid':
+            stale_swept = sweep_stale_processes(worker_id=worker_id)
+        scope_record = dict(
+            scope.record(), launch_instance_id=launch_instance_id, logger_run_id=logger_run_id,
+            expected_summary_path=summary_path, launch_params=params,
+            process_owner={'AGC_EPISODE_OWNER': params['agc_root'], 'AGC_EPISODE_RUN': launch_instance_id,
+                           'AGC_WORKER_ID': scope.env.get('AGC_WORKER_ID')})
+        lifecycle.write_json(lifecycle_path, scope_record)
+        if renderer_log is not None:
+            renderer_snapshot = gui_renderer_evidence.snapshot(renderer_log)
+        with open(log, 'x') as launch_log:
+            if scope.identity is None:
+                launch_log.write(f'[episode_runner] WARN fallback {scope.backend}: {scope.reason}\n')
+                launch_log.flush()
+            proc, pgid = spawn_simulation(scope.command, env=scope.env, stdout=launch_log)
+    except (OSError, ValueError, RuntimeError) as exc:
+        startup.finish_open(str(exc), 'failed')
+        startup.safe('startup_timeline_write', startup.save)
+        startup.safe('destroy_monitor', mon.destroy_node)
+        raise
+    scope_record['launch_pgid'] = pgid
+    bb_recorder = None
+    result = {**launch_record, 'scenario': scenario,
+              'command_source': params['command_source'], 'shield': shield,
+              'ground_safety_enforce': params.get('safety_enforce', 'true') != 'false',
+              'target_source': params.get('target_source') or None,
               # 视觉定位路径已于 2026-11-04 退役：report 两键**保留、值固定**（schema 不漂移）。
               'perception_path': 'truth',
               'detector_backend': 'none',
-              'px4_sim_model': px4_sim_model or None,
-              'research_arm': research_arm or None,
-              'goal_follow_target': goal_follow_target or None,
-              'px4_run_root': px4_run_root,
+              'px4_sim_model': params.get('px4_sim_model') or None,
+              'research_arm': params.get('research_arm') or None,
+              'goal_follow_target': params.get('goal_follow_target') or None,
               'expected_terminal': registry[scene].get('expected_terminal'),
               'expected_reason': registry[scene].get('expected_reason'),
               # ADR-0027：运行前清场证据（本次清掉了哪些残留 / 孤儿；空 = 环境本就干净）
               'stale_swept_pids': [p for p, _ in stale_swept],
               'stale_swept_cmds': [c for _, c in stale_swept]}
     try:
+        startup.safe('launch_spawned', startup.mark, 'launch_spawned')
+        lifecycle.write_json(lifecycle_path, scope_record)
+        if bb_mode != 'off':
+            bb_recorder = agc_blackbox.BlackboxRecorder(
+                mode=bb_mode, bag_name=bb_bag_name,
+                ring_window_s=(blackbox_window_s if blackbox_window_s is not None
+                               else agc_blackbox.DEFAULT_RING_WINDOW_S),
+                env=launch_env, include_grids=blackbox_include_grids,
+                step_mode=params.get('step_mode', step_mode), command_source=params['command_source'],
+                direct_output_dir=(os.path.join(out_dir, 'bags', bb_bag_name)
+                                   if bb_mode == 'always' else None),
+            )
+            bb_recorder.start()
+            if hasattr(mon, 'blackbox_recorder'):
+                mon.blackbox_recorder = bb_recorder
         ready = wait_ready(mon, ready_timeout_s, require_air=(backend == 'full'),
                            require_map_valid=True, launch_proc=proc)
         result['ready'] = ready
@@ -742,19 +897,36 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             'map_valid': bool(mon.map_valid_ok()),
             'air_odom_fresh': (bool(mon.air_fresh()) if backend == 'full' else None),
         }
-        # P0（T3）：启动探测——见本 run 在就绪前写进共享日志的 renderer（有界段）。
-        if gui_log_snapshot is not None:
-            gui_startup_probe = gui_renderer_evidence.probe(gui_log_snapshot)
+        launch_exit = proc.poll()
+        startup.safe('bringup_end', startup.end, 'bringup', 'passed' if ready else 'failed',
+                     None if ready else (f'launch exited (code={launch_exit})' if launch_exit is not None
+                                         else 'readiness timeout'), result['ready_checks'])
+        startup.detach(mon)
+        if renderer_snapshot is not None:
+            renderer_startup_probe = gui_renderer_evidence.probe(renderer_snapshot)
         # 有界稳定窗口（收集 /clock 起点），非固定 18 s 就绪依赖
         t_settle = time.monotonic() + 2.0
         while proc.poll() is None and time.monotonic() < t_settle:
             rclpy.spin_once(mon, timeout_sec=0.1)
         t_start_wall = time.monotonic()   # start 调用时刻（用于 state 同 episode 关联）
         launch_exit = proc.poll()
-        if launch_exit is None:
-            ok, msg = mon.start(timeout=start_timeout_s)
+        publishers = mon.ground_command_publishers() if ready and launch_exit is None else None
+        result['ground_command_publishers'] = publishers
+        topology_ok = publishers == ['/ground_safety_filter']
+        if ready:
+            startup.safe('start_begin', startup.begin, 'start_transaction', start_timeout_s)
+        if not ready or launch_exit is not None:
+            ok = False
+            msg = ('readiness timeout' if launch_exit is None else
+                   f'launch exited before start (returncode={launch_exit})')
+        elif not topology_ok:
+            ok = False
+            msg = (f'{CMD_TOPIC} must have exactly one endpoint owned by '
+                   f'/ground_safety_filter; found {publishers!r}')
         else:
-            ok, msg = False, f'launch exited before start (returncode={launch_exit})'
+            ok, msg = mon.start(timeout=start_timeout_s)
+        startup.safe('start_end', startup.end, 'start_transaction', 'passed' if ok else 'failed',
+                     None if ok else msg)
         result['started'] = bool(ok)
         result['start_message'] = msg
         if ok is False:
@@ -762,14 +934,15 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             result['start_failure'] = msg or 'start rejected'
         else:
             remaining = max(wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
-            reached = mon.wait_terminal(remaining)
+            startup.safe('observation_begin', startup.begin, 'observation', remaining)
+            reached = mon.wait_terminal(remaining, proc)
         # ADR-0022：终态后**不立即拆除**——继续采到**固定观测时长**（自 start 起、按仿真钟），使
         # `visibility_metrics`（window_fixed_v1）的分母不随"早成功"截断（消除饱和 / 选择效应）。
         # 上限仍受墙钟看门狗约束（仿真不推进时如实早停）。
         if ok is not False and obs_horizon_s > 0 and mon.sim_at_start is not None:
             t_lim = time.monotonic() + max(
                 wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
-            while time.monotonic() < t_lim:
+            while proc.poll() is None and time.monotonic() < t_lim:
                 rclpy.spin_once(mon, timeout_sec=0.2)
                 if mon.sim is None or (mon.sim - mon.sim_at_start) >= obs_horizon_s:
                     break
@@ -780,58 +953,98 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         result['terminal_state'] = mon.state_name if reached or ok is False else 'ACTIVE'
         result['reason_code'] = mon.reason
         result['terminal_reached'] = reached
+        rc = proc.poll()
+        observation_failed = rc is not None or not reached or not result.get('obs_horizon_reached', True)
+        why = (f'launch exited (code={rc})' if rc is not None else 'observation timeout')
+        startup.safe('observation_end', startup.end, 'observation',
+                     'failed' if observation_failed else 'passed', why if observation_failed else None)
+    except BaseException as exc:
+        result['interrupted'] = isinstance(exc, KeyboardInterrupt)
+        result['episode_exception'] = str(exc)
+        startup.finish_open(str(exc), 'stopped' if result['interrupted'] else 'failed')
+        raise
     finally:
         if mon is not None:
-            mon.destroy_node()
+            startup.safe('destroy_monitor', mon.destroy_node)
         # 受限进程组回收（SIGINT 优雅 → wait → SIGKILL → wait），各步确认退出。
         # 仅回收**本 run 的进程组**（start_new_session），不匹配裸名 / 不杀其它会话 / 不用 rm -rf。
-        result['proc_exit_confirmed'], result['proc_returncode'] = _reap_process_group(proc, pgid)
+        try:
+            startup.safe('before_teardown', startup.before_teardown)
+            result.update(scope_record)
+            cleanup = scope.reap(proc, pgid, owner=scope_record['process_owner'],
+                                 sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S)
+            if scope.owns_scope:
+                result['scope_cleanup'] = cleanup
+            result['proc_exit_confirmed'] = cleanup['confirmed']
+            result['proc_returncode'] = cleanup['returncode']
+            lifecycle.write_json(lifecycle_path, dict(
+                scope_record, confirmed=result['proc_exit_confirmed'],
+                scope_cleanup=result.get('scope_cleanup')))
+        finally:
+            path = startup.safe('startup_timeline_write', startup.save)
+            if path:
+                result['startup_timeline_path'] = path
+            if startup.errors:
+                result.setdefault('presentation_errors', []).extend(startup.errors)
+            if bb_recorder is not None and 'episode_exception' in result:
+                startup.safe('blackbox_failure_export', bb_recorder.finish,
+                             os.path.join(out_dir, 'bags'), force_persist=True,
+                             classification='infra', metrics_dir=metrics_dir)
         # P0（T3）：结束探测——须在进程组确认退出之后（避免读到仍在写的日志）。
-        if gui_log_snapshot is not None:
-            gui_final_probe = gui_renderer_evidence.probe(gui_log_snapshot)
+        if renderer_snapshot is not None and result['proc_exit_confirmed']:
+            renderer_final_probe = gui_renderer_evidence.probe(renderer_snapshot)
 
-    # /：以唯一 run_id / 创建时间校验同一 run 关联（suffix 容忍，非固定路径猜测）
-    pat = os.path.join(ROOT, 'experiments', 'mission-eval',
-                       '*-%s-%d*/metrics/summary.json' % (scenario, seed))
-    cands = [p for p in glob.glob(pat) if os.path.getmtime(p) >= wall_start_unix_s - 1.0]
     result['summary_present'] = False
+    result['same_run_verified'] = False
+    sm = None
     run_carriers = None
-    if cands:
-        pat = max(cands, key=os.path.getmtime)
-        with open(pat) as f:
-            sm = json.load(f)
-        for k in ('run_id', 'episode_id', 'rtf', 'shield_infeasible_rate', 'reset_failure_rate',
+    result['fidelity'] = None
+    result['fidelity_status'] = 'not_verified'
+    try:
+        sm = load_owned_summary(summary_path, logger_run_id, launch_instance_id, scenario, seed)
+    except FileNotFoundError:
+        result['summary_missing'] = summary_path
+    except (OSError, ValueError) as exc:
+        result['summary_error'] = str(exc)
+        print('[episode_runner] summary: %s' % exc, file=sys.stderr)
+    if sm is not None:
+        for k in ('schema_version', 'run_id', 'episode_id', 'rtf', 'shield_infeasible_rate', 'reset_failure_rate',
                   'reset_retries', 'reset_failed', 'startup_reset', 'duration_s', 'odom_valid_ratio',
                   'cmd_vel_rate_hz', 'git_commit', 'command_attribution', 'resource_metrics'):
             result[k] = sm.get(k)
-        result['summary_path'] = pat
+        opportunity = sm.get('mission_opportunity_v1')
+        if isinstance(opportunity, dict):
+            result['mission_opportunity_v1'] = {k: opportunity.get(k) for k in (
+                'definition_version', 'episode_id', 'status', 'reason',
+                'mission_opportunity_fraction', 'lower_bound', 'upper_bound')}
+        result['summary_path'] = summary_path
         result['summary_present'] = True
-        # ADR-0018 (a) 修订：感知层的两条命题随产物落盘（不合并成一句"感知通过"）。
-        result['perception_evidence'] = build_perception_evidence(
-            sm, run_dir=os.path.dirname(os.path.dirname(pat)))
-        # 同一 run 关联校验：run_id 含 `-<scenario>-<seed>-` 且创建时间落在本 episode 窗口内
-        result['same_run_verified'] = bool(
-            result.get('run_id') and ('-%s-%d-' % (scenario, seed)) in result['run_id'])
-        if result['same_run_verified']:
-            manifest_path = os.path.join(os.path.dirname(os.path.dirname(pat)),
-                                         'config', 'scene_manifest.json')
-            try:
-                with open(manifest_path) as f:
-                    manifest = json.load(f)
-                if (manifest['scene'], manifest['seed'], manifest['backend']) == (scene, seed, backend):
-                    run_carriers = manifest['carriers']
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-    else:
-        result['summary_missing'] = pat
-        result['same_run_verified'] = False
+        result['perception_evidence'] = build_perception_evidence(sm, run_dir=logger_run_dir)
+        manifest_path = os.path.join(logger_run_dir, 'config', 'scene_manifest.json')
+        try:
+            with open(manifest_path, encoding='utf-8') as f:
+                manifest = json.load(f)
+            if (manifest['scene'], manifest['seed'], manifest['backend']) != (scene, seed, backend):
+                raise ValueError('manifest scene/seed/backend identity mismatch')
+            actual_fidelity = verify_fidelity(sm, manifest, fidelity_expected)
+            if isinstance(actual_fidelity, dict):
+                result['fidelity'] = actual_fidelity
+                result['fidelity_status'] = 'verified_configuration'
+            result['same_run_verified'] = True
+            run_carriers = manifest.get('carriers')
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            result['manifest_error'] = str(exc)
 
     # `/agc/task/state` 同 episode 关联——终态须在**本次 start 之后**观测（越窗终态=旧回合污染）。
     if result.get('terminal_reached'):
         result['state_run_verified'] = bool(
-            mon.terminal_wall is not None and mon.terminal_wall >= t_start_wall)
+            mon.terminal_wall is not None and mon.terminal_wall >= t_start_wall and sm is not None
+            and (not result['started'] or (type(sm.get('episode_id')) is int and sm['episode_id'] >= 0))
+            and sm.get('terminal_state_latched') is True
+            and sm.get('terminal_state') == result['terminal_state']
+            and sm.get('terminal_reason_code') == result['reason_code'])
     else:
-        result['state_run_verified'] = True   # 未达终态：无越窗终态可判
+        result['state_run_verified'] = False
 
     # 合并时间证据（起止事件 + RTF）与看门狗预算
     result.update(build_time_evidence(wall_start_s, wall_end_s, *mon.sim_span()))
@@ -841,18 +1054,27 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     result.update(classify_episode_outcome(
         result['terminal_state'], result['reason_code'], exp_t, exp_r,
         result['wall_elapsed_s'], wall_watchdog_s, start_failure=result.get('start_failure')))
-    # backend/launch 标注 + 明确验收命题
-    # ⚠ 修正（2026-10-20 自查）：原实现硬写常量 `BACKEND`（= 'lightweight'）→ 经本函数跑的
-    # **full 链** episode 其 `backend` 与验收命题被标成"轻量栈"（证据标注错误；不影响判定门，
-    # 但会把 full 证据误标为非整链）。改用**调用参数** `backend`。
-    result['backend'] = backend
-    result['launch'] = LAUNCH
-    result['gui'] = mode
-    result['gui_render_backend'] = gui_render_backend
-    # P0（T3）：GUI renderer 证据来自本 run 的 startup / final 两次有界探测；
-    # headless 不适用（不读共享日志，也不以 render_backend 回填）。
+    exits = launch_log_evidence_at(log).get('nonzero_child_exits', ())
+    crashes = [item for item in exits if item['exit_code'] < 0 and
+               item['exit_code'] not in (-signal.SIGINT, -signal.SIGTERM)]
+    result['unexpected_child_crashes'] = crashes
+    if crashes:
+        result.update(outcome_class='unexpected_child_signal', classification='infra',
+                      counted_as_success=False, expected_match=False,
+                      reason='unplanned signal exit during run or shutdown')
+    elif result['classification'] == 'mission':
+        if (not result['proc_exit_confirmed'] or not result['same_run_verified']
+                or not result['state_run_verified'] or not result.get('obs_horizon_reached', True)
+                or result.get('reset_failed') is True):
+            result.update(outcome_class='episode_evidence_invalid', classification='infra',
+                          counted_as_success=False, expected_match=False,
+                          reason='unverified terminal, cleanup, reset or observation horizon')
+    result['gui'] = launch_record['mode']
+    result['gui_render_backend'] = params['gui_render_backend']
+    combined = (gui_renderer_evidence.combine(renderer_startup_probe, renderer_final_probe)
+                if renderer_source else None)
+    result['renderer_evidence'] = ({'source': renderer_source, **combined} if combined else None)
     if mode == 'gui':
-        combined = gui_renderer_evidence.combine(gui_startup_probe, gui_final_probe)
         result['gui_renderer'] = combined.get('renderer')
         result['gui_renderer_status'] = combined.get('status')
         result['gui_renderer_evidence'] = combined
@@ -860,6 +1082,10 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         result['gui_renderer'] = None
         result['gui_renderer_status'] = 'not_applicable'
         result['gui_renderer_evidence'] = None
+    fidelity = result['fidelity']
+    result['headless_sensor_renderer_status'] = (
+        'not_applicable' if mode == 'gui' or (fidelity or {}).get('nadir_active') is False
+        else combined['status'] if combined else 'unverified')
     result['target_motion'] = (registry[scene].get('axes') or {}).get('target_motion')
     # 逐轴覆盖账本（如实标注 not_carried / unsupported / covered）
     result['support_status'], registry_coverage = axis_coverage(scene, registry, carriers, backend)
@@ -867,6 +1093,55 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     result['proposition'] = build_proposition(backend, mode, scene, exp_t, exp_r)
     # 三层验收判定（完整性 + 命题 + 指标有效性全必过）
     result.update(classify_acceptance_layers(result))
+    # P0-3：黑盒 MCAP 落盘（按需/失败自动触发）+ 双机 PX4 `.ulg` 回收 + PlotJuggler 联合清单
+    ep_run_dir = (os.path.dirname(os.path.dirname(result['summary_path']))
+                  if result.get('summary_path') else None)
+    ulog_dest = (os.path.join(ep_run_dir, 'px4_logs')
+                 if ep_run_dir else os.path.join(out_dir, 'px4_logs', bb_bag_name))
+    ulog_report = agc_blackbox.collect_px4_ulogs(
+        ulog_dest,
+        agc_root=ROOT,
+        px4_run_root=effective_px4_run_root,
+        wall_start_unix_s=wall_start_unix_s,
+    )
+    if bb_recorder is not None:
+        bag_report = bb_recorder.finish(
+            os.path.join(out_dir, 'bags'),
+            terminal_state=result.get('terminal_state'),
+            reason_code=result.get('reason_code'),
+            classification=result.get('classification'),
+            start_failure=result.get('start_failure'),
+            unexpected_child_exits=result.get('unexpected_child_crashes', ()),
+            summary_doc=sm, metrics_dir=metrics_dir,
+        )
+    else:
+        bag_report = {'mode': 'off', 'persisted': False, 'bag_dir': None,
+                      'mcap_files': [], 'total_bytes': 0, 'trigger_reasons': []}
+    if bag_report.get('persisted') or ulog_report.get('count', 0) > 0:
+        manifest_dir = ep_run_dir or os.path.join(out_dir, 'bags', bb_bag_name)
+        result['blackbox'] = agc_blackbox.write_blackbox_manifest(
+            manifest_dir,
+            bag_report=bag_report,
+            ulog_report=ulog_report,
+            scene=scene,
+            seed=seed,
+            terminal_state=result.get('terminal_state'),
+            reason_code=result.get('reason_code'),
+        )
+    else:
+        result['blackbox'] = {'bag': bag_report, 'px4_ulogs': ulog_report}
+    if px4_before_snapshot is not None:
+        iso_audit = worker_isolation.verify_px4_build_untouched(px4_before_snapshot, px4_build_dir)
+        iso_path = os.path.join(out_dir, 'metrics', 'px4_writable_isolation.json')
+        os.makedirs(os.path.dirname(iso_path), exist_ok=True)
+        with open(iso_path, 'w', encoding='utf-8') as fh:
+            json.dump(iso_audit, fh, indent=2, ensure_ascii=False)
+        result['px4_writable_isolation'] = {
+            'ok': iso_audit['ok'],
+            'changed_files': iso_audit['changed_files'],
+            'log_changed': iso_audit['log_changed'],
+            'report_path': iso_path,
+        }
     return result
 
 
@@ -888,19 +1163,46 @@ def run_episode_with_infra_retry(*args, infra_retries=0, **kwargs):
     attempts = []
     for k in range(int(infra_retries) + 1):
         kwargs['log_tag'] = base_tag if k == 0 else '%s.r%d' % (base_tag or 'ep', k)
-        r = run_episode(*args, **kwargs)
+        attempt_kwargs = dict(kwargs)
+        if k:
+            # An explicit ID is only the first attempt's. Retrying must never reuse it.
+            attempt_kwargs.pop('episode_run_id', None)
+        r = run_episode(*args, **attempt_kwargs)
         attempts.append({
             'attempt': k, 'log_tag': kwargs['log_tag'],
             'terminal_state': r.get('terminal_state'), 'reason_code': r.get('reason_code'),
             'classification': r.get('classification'), 'run_id': r.get('run_id'),
             'summary_path': r.get('summary_path'), 'wall_elapsed_s': r.get('wall_elapsed_s'),
         })
-        if r.get('classification') != 'infra' or k == int(infra_retries):
+        if r.get('proc_exit_confirmed') is False or r.get('classification') != 'infra' or k == int(infra_retries):
             break
     r['infra_attempts'] = attempts
     r['infra_retries_used'] = len(attempts) - 1
     r['infra_retry_protocol'] = 'ADR-0027（infra 重试上限 %d）' % int(infra_retries)
     return r
+
+
+FIDELITY_OVERRIDE_NAMES = (
+    'viz', 'car_enable_lidar', 'nadir_camera_type', 'nadir_resolution',
+    'nadir_update_rate_hz', 'enable_nadir_seg', 'enable_shadows',
+)
+
+
+def resolve_runner_fidelity(args):
+    overrides = {name: getattr(args, name) for name in FIDELITY_OVERRIDE_NAMES
+                 if getattr(args, name) is not None}
+    profile = resolve_fidelity_preset(
+        args.fidelity_preset, backend=args.backend, step_mode=args.step_mode,
+        px4_sim_model=args.px4_sim_model,
+        headless=(args.mode == 'headless' if args.mode is not None
+                  else (True if args.fidelity_preset is None else None)), **overrides)
+    if args.backend is not None:
+        overrides['backend'] = args.backend
+    if args.step_mode is not None:
+        overrides['step_mode'] = args.step_mode
+    if args.px4_sim_model is not None:
+        overrides['px4_sim_model'] = args.px4_sim_model
+    return profile, overrides
 
 
 def main():
@@ -914,17 +1216,29 @@ def main():
     ap.add_argument('--air-follower', default='', help='空中目标跟随算法（见 air_algorithms.yaml）')
     ap.add_argument('--air-controller', default='', help='空中位置环控制器算法（见 air_algorithms.yaml）')
     ap.add_argument('--seeds', default='0', help='逗号分隔 seed')
-    ap.add_argument('--mode', default='headless', choices=['headless', 'gui'])
+    ap.add_argument('--mode', choices=['headless', 'gui'])
     ap.add_argument('--gui-render-backend', default='auto',
-                    choices=['auto', 'd3d12', 'software'],
-                    help='ADR-0021：GUI 渲染后端；auto=WSL2+D3D12+X11 自动，否则系统默认')
+                    choices=['auto', 'software'],
+                    help='GUI 渲染后端；auto=系统驱动，software=显式使用 Mesa 软件渲染')
     ap.add_argument('--timeout', type=float, default=150.0, help='单回合等待终态上限（秒）')
     ap.add_argument('--wall-watchdog-s', type=float, default=None,
                     help='episode 墙钟看门狗预算（秒）；缺省回落到 --timeout')
     ap.add_argument('--ready-timeout-s', type=float, default=60.0,
                     help='等待 /agc/task/start 服务就绪的上限（秒）')
     ap.add_argument('--campaign', default='mission-eval')
-    ap.add_argument('--run-id', default=None)
+    ap.add_argument('--run-id', help='campaign report ID; for one episode outside mission-eval, also its logger ID')
+    ap.add_argument('--episode-run-id', help='exact logger run ID for a single episode')
+    ap.add_argument('--reuse-launch', type=int, default=1,
+                    help='episodes per launch; only 1 is supported until complete reset isolation is verified')
+    ap.add_argument('--fidelity-preset', help=' | '.join(FIDELITY_PRESETS)
+                    + f'；兼容：{COMPAT_FIDELITY_PRESET}')
+    for name, choices in (
+        ('viz', ('true', 'false')), ('car-enable-lidar', ('true', 'false')),
+        ('nadir-camera-type', ('depth', 'rgbd')), ('nadir-resolution', ('1152', '768', '512')),
+        ('nadir-update-rate-hz', None), ('enable-nadir-seg', ('true', 'false')),
+        ('enable-shadows', ('auto', 'true', 'false')),
+    ):
+        ap.add_argument('--' + name, choices=choices)
     # 命令源单一选择——`rl`（RL 主控）默认 / `baseline`（Navfn + 自研 LQR 离线对照基线）。
     # 由 main.launch.py 透传至 ground_bringup；缺省 `rl` → 既有 证据行为不变。
     # 2026-11-04 清退：`--command-source` 只剩 rl / baseline（train / rl_high 随 结档删除）；
@@ -932,9 +1246,9 @@ def main():
                     help='地面安全层执行模式，off=记录判定并透传命令（仅 full 纯仿真）')
     ap.add_argument('--command-source', default='rl', choices=['rl', 'baseline'])
     # （P1 / T6）：backend 与观测来源覆盖（缺省不变：lightweight / backend 能力表值）。
-    ap.add_argument('--backend', default='lightweight', choices=['lightweight', 'full'])
+    ap.add_argument('--backend', choices=['lightweight', 'full'])
     # 视觉定位路径已于 2026-11-04 退役：感知路径与视觉后端两个 CLI 参数一并删除。
-    ap.add_argument('--px4-sim-model', default='',
+    ap.add_argument('--px4-sim-model',
                     help='己方 PX4 gz 机型（缺省 gz_x500）')
     ap.add_argument('--target-source', default='', choices=['', 'air_fusion', 'gt_adapter'])
     ap.add_argument('--research-arm', default='', choices=['', 'coop', 'noncoop'],
@@ -944,17 +1258,50 @@ def main():
     # 放宽（2026-10-20）：/agc/task/start 等待上限（s）——须 ≥ task_manager 的 air_hover_timeout_s
     # （PX4 慢热时 start 事务内含悬停等待；缺省 60 > 45）。
     ap.add_argument('--start-timeout-s', type=float, default=60.0)
-    # ADR-0027 错峰实验旋钮（**仅显式给出时**透传给 launch，缺省行为逐字不变）。
-    # 2026-11-03 实测：target 的 DDS participant 创建会冲掉己方正在发的 setpoint 流 →
-    # 己方 `invalid setpoints` → PX4 failsafe 盲降 → `air_hover_timeout`。实测两者相差 0.14 s。
-    # 默认 25/35（错峰 10 s）在"己方 9.3 s 就 ARM 完"的快速启动下**不够**，故开放此旋钮做 A/B。
     ap.add_argument('--own-px4-delay-s', type=float, default=None,
-                    help='己方 PX4 启动延迟（秒）；缺省用 launch 默认 25.0')
+                    help='己方 PX4 启动时间下限（秒）；缺省沿用 launch 默认（无额外延迟）')
     ap.add_argument('--target-px4-delay-s', type=float, default=None,
-                    help='目标机 PX4 启动延迟（秒）；缺省用 launch 默认 35.0')
+                    help='目标机 PX4 启动时间下限（秒）；缺省沿用 launch 默认（无额外延迟）')
+    ap.add_argument('--worker-id', type=int, default=os.environ.get('AGC_WORKER_ID') or None,
+                    help='多 worker 标识（分配独立端口、GZ_PARTITION、run_id 与 PX4 运行根）')
+    ap.add_argument('--px4-run-root', default=None,
+                    help='PX4 可写运行根（留空则每回合自动创建在证据目录的 px4/ 下）')
+    ap.add_argument('--agent0-port', type=int, default=None,
+                    help='己方 MicroXRCEAgent UDP 端口（带 --worker-id 时自动按步长偏移）')
+    ap.add_argument('--agent1-port', type=int, default=None,
+                    help='目标机 MicroXRCEAgent UDP 端口（带 --worker-id 时自动按步长偏移）')
+    ap.add_argument('--step-mode', choices=['realtime', 'lockstep_sync'],
+                    help='仿真步进模式：realtime | lockstep_sync')
+    ap.add_argument('--sim-rtf', default='auto',
+                    help='仿真 RTF 上限：auto | 有限非负数值')
+    ap.add_argument('--blackbox', default=None, choices=['off', 'ring', 'always'],
+                    help='P0-3 黑盒 MCAP 录包模式：off | ring（失败自动落盘）| always；缺省读 RECORD_ROSBAG 或 ring')
+    ap.add_argument('--blackbox-grids', action='store_true', help='录制导航网格与规划输入')
+    ap.add_argument('--task-replay-trace', action='store_true', help='记录任务核心离线回放输入')
+    ap.add_argument('--safety-replay-trace', action='store_true', help='记录安全层离线回放输入（full）')
+    ap.add_argument('--blackbox-window-s', type=float,
+                    default=agc_blackbox.DEFAULT_RING_WINDOW_S,
+                    help='P0-3 环形缓冲保留时长（秒，建议 30–60，默认 %.0f）'
+                    % agc_blackbox.DEFAULT_RING_WINDOW_S)
     args = ap.parse_args()
+    try:
+        seeds = [int(s) for s in args.seeds.split(',')]
+        validate_reuse_count(args.reuse_launch, seeds)
+        validate_run_id(args.campaign)
+        if args.run_id is not None:
+            validate_run_id(args.run_id)
+        if args.episode_run_id is not None:
+            validate_run_id(args.episode_run_id)
+        args.fidelity_expected, args.fidelity_overrides = resolve_runner_fidelity(args)
+    except ValueError as exc:
+        ap.error(str(exc))
+    args.backend = args.fidelity_expected['backend']
+    args.mode = 'headless' if args.fidelity_expected['headless'] else 'gui'
+    args.step_mode = args.fidelity_expected['step_mode']
     if args.safety_enforce == 'off' and args.backend != 'full':
         ap.error('--safety-enforce off 需要 full 后端')
+    if args.safety_replay_trace and args.backend != 'full':
+        ap.error('--safety-replay-trace 需要 full 后端')
 
     registry = _registry()
     carriers = _carriers()
@@ -970,14 +1317,31 @@ def main():
     if args.target_motion and (args.backend != 'full' or
                                args.target_motion not in carriers['target_motion']):
         ap.error('目标运动需要 full 后端和已登记规则：%s' % args.target_motion)
-    seeds = [int(s) for s in args.seeds.split(',')]
+    if not scenes:
+        ap.error('至少需要一个运行配置')
     if len(set(scenes)) != len(scenes) or len(set(seeds)) != len(seeds):
         ap.error('同次运行中的场景和种子各自必须唯一')
 
+    if args.episode_run_id is not None and len(scenes) * len(seeds) != 1:
+        ap.error('--episode-run-id requires exactly one episode')
+    if os.getenv(PATH_ENV) and len(scenes) * len(seeds) != 1:
+        ap.error(f'{PATH_ENV} requires exactly one episode without retries')
+    try:
+        # Evaluation pairs must not switch DDS/network isolation with the GUI toggle.
+        runtime_envelope.enter([sys.executable, *sys.argv], resource_scope=True,
+                               isolate=args.backend == 'full' and args.mode == 'headless'
+                               and args.worker_id is None and args.fidelity_preset not in EVALUATION_PRESETS)
+    except (OSError, RuntimeError, ValueError) as exc:
+        ap.error(str(exc))
+
     # Linux abstract sockets are scoped to the network namespace (ADR-0020).
+    # When --worker-id is set, scope the lock per worker so isolated multi-worker runs
+    # can also execute cleanly when host AppArmor blocks unprivileged netns.
+    sock_name = ('\0agc_episode_runner_w%d' % args.worker_id
+                 if args.worker_id is not None else '\0agc_episode_runner')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as guard:
         try:
-            guard.bind('\0agc_episode_runner')
+            guard.bind(sock_name)
         except OSError as exc:
             if exc.errno != errno.EADDRINUSE:
                 raise
@@ -986,11 +1350,26 @@ def main():
 
 
 def run_campaign(args, scenes, seeds, registry, carriers):
+    validate_reuse_count(getattr(args, 'reuse_launch', 1), seeds)
     wall_watchdog_s = args.wall_watchdog_s if args.wall_watchdog_s is not None else args.timeout
-    run_id = args.run_id or ('%s-%s-%s-%04d' % (
-        datetime.now().strftime('%Y%m%d'), args.campaign,
-        datetime.now().strftime('%H%M%S'), random.randint(0, 9999)))
-    out_dir = os.path.join(ROOT, 'experiments', args.campaign, run_id)
+    campaign = validate_run_id(args.campaign)
+    run_id = validate_run_id(args.run_id or f'{datetime.now():%Y%m%d}-{campaign}-{uuid4().hex}')
+    episode_run_id = getattr(args, 'episode_run_id', None)
+    if episode_run_id is not None and len(scenes) * len(seeds) != 1:
+        raise ValueError('--episode-run-id requires exactly one episode')
+    if len(scenes) * len(seeds) == 1:
+        logger_campaign = registry[scenes[0]].get('params', {}).get('run_logger', {}).get(
+            'campaign', 'mission-eval')
+        if episode_run_id is None and campaign != logger_campaign:
+            episode_run_id = args.run_id
+        if episode_run_id is not None:
+            validate_run_id(episode_run_id)
+            if (campaign, run_id) == (logger_campaign, episode_run_id):
+                raise ValueError('campaign report and logger summary must use distinct directories')
+            logger_dir = os.path.join(ROOT, 'experiments', validate_run_id(logger_campaign), episode_run_id)
+            if os.path.lexists(logger_dir):
+                raise FileExistsError(f'logger run directory already exists: {logger_dir}')
+    out_dir = os.path.join(ROOT, 'experiments', campaign, run_id)
     try:
         os.makedirs(out_dir)
     except FileExistsError as exc:
@@ -1005,13 +1384,22 @@ def run_campaign(args, scenes, seeds, registry, carriers):
     # （`ready=false` / `start_message=service unavailable`），整链看着像卡死。
     # 见 docs/conventions/整链排障速查.md#dds-transport。
     try:
-        demo_dds.apply(os.environ)
+        effective_wid = (args.worker_id if getattr(args, 'worker_id', None) is not None
+                         else os.environ.get('AGC_WORKER_ID'))
+        if effective_wid is not None and str(effective_wid) != '':
+            worker_isolation.apply_worker_dds_env(
+                os.environ, effective_wid, demo_dds)
+        else:
+            demo_dds.apply(os.environ)
     except ValueError as exc:
         raise SystemExit('[episode_runner] DDS 传输策略非法：%s' % exc) from exc
 
     rclpy.init()
     episodes = []
+    cleanup_failed = False
     for scene in scenes:
+        if cleanup_failed:
+            break
         for seed in seeds:
             # unsupported 场景**拒绝运行**并如实记账（不启动 launch）
             support_status = registry.get(scene, {}).get('support_status', 'supported')
@@ -1031,6 +1419,12 @@ def run_campaign(args, scenes, seeds, registry, carriers):
                             start_timeout_s=args.start_timeout_s,
                             own_px4_delay_s=args.own_px4_delay_s,
                             target_px4_delay_s=args.target_px4_delay_s,
+                            worker_id=getattr(args, 'worker_id', None),
+                            px4_run_root=getattr(args, 'px4_run_root', None),
+                            agent0_port=getattr(args, 'agent0_port', None),
+                            agent1_port=getattr(args, 'agent1_port', None),
+                            step_mode=getattr(args, 'step_mode', 'realtime'),
+                            sim_rtf=getattr(args, 'sim_rtf', 'auto'),
                             gui_render_backend=args.gui_render_backend,
                             px4_sim_model=args.px4_sim_model, world_map=args.world_map,
                             target_motion=args.target_motion,
@@ -1038,13 +1432,28 @@ def run_campaign(args, scenes, seeds, registry, carriers):
                             trajectory_tracker=args.trajectory_tracker,
                             air_follower=args.air_follower,
                             air_controller=args.air_controller,
-                            safety_enforce=args.safety_enforce == 'on')
+                            episode_run_id=episode_run_id,
+                            fidelity_preset=getattr(args, 'fidelity_preset', None),
+                            fidelity_overrides=getattr(args, 'fidelity_overrides', None),
+                            fidelity_expected=getattr(args, 'fidelity_expected', None),
+                            safety_enforce=args.safety_enforce == 'on',
+                            blackbox_include_grids=getattr(args, 'blackbox_grids', False),
+                            task_replay_trace=getattr(args, 'task_replay_trace', False),
+                            safety_replay_trace=getattr(args, 'safety_replay_trace', False),
+                            blackbox_mode=agc_blackbox.parse_blackbox_mode(
+                                getattr(args, 'blackbox', None), default='ring'),
+                            blackbox_window_s=getattr(
+                                args, 'blackbox_window_s', agc_blackbox.DEFAULT_RING_WINDOW_S))
             print('  terminal=%s reason=%s expected_match=%s pass=%s integrity=%s outcome_class=%s shield=%s reset=%s'
                   % (r.get('terminal_state'), r.get('reason_code'), r.get('expected_match'),
                      r.get('pass'), r.get('layer_integrity'), r.get('outcome_class'),
                      _num_str(r.get('shield_infeasible_rate')),
                      _num_str(r.get('reset_failure_rate'))))
             episodes.append(r)
+            if r.get('proc_exit_confirmed') is False:
+                cleanup_failed = True
+                print('[episode_runner] cleanup unconfirmed; not starting further episodes', file=sys.stderr)
+                break
     rclpy.shutdown()
 
     # 指标汇总（均值仅基于有效样本；缺失 / not_applicable 如实标注）+ 三层验收汇总。
@@ -1054,7 +1463,8 @@ def run_campaign(args, scenes, seeds, registry, carriers):
     report = {
         'run_id': run_id, 'campaign': args.campaign, 'mode': args.mode,
         # 后端 / launch 标注取实际 CLI 参数，不把 full 链冒充 lightweight。
-        'backend': args.backend, 'launch': LAUNCH,
+        'backend': args.backend, 'launch': LAUNCH, 'reuse_launch': 1,
+        'requested_fidelity_preset': getattr(args, 'fidelity_preset', None),
         # 命令源（rl | baseline）——baseline = Navfn + 自研 LQR 离线对照基线。
         'command_source': args.command_source,
         'shield': 'true',
@@ -1065,6 +1475,7 @@ def run_campaign(args, scenes, seeds, registry, carriers):
         'shield_infeasible_rate': metric_completeness['shield_infeasible_rate']['value'],
         'reset_failure_rate': metric_completeness['reset_failure_rate']['value'],
         'metric_completeness': metric_completeness,
+        'mission_opportunity_v1': summarize_mission_opportunity(episodes),
         'expected_match_count': sum(1 for e in episodes if e.get('expected_match')),
         'pass_count': sum(1 for e in episodes if e.get('pass')),
         # 三层验收汇总（任一未过均如实列出，便于定位假绿来源）
@@ -1085,10 +1496,10 @@ def run_campaign(args, scenes, seeds, registry, carriers):
         # （实验产物规范）：campaign 报告**引用**每个 episode run 的不可变产物（run_id + config/）。
         'run_references': [
             {'scene': e['scene'], 'seed': e['seed'], 'run_id': e.get('run_id'),
-             'run_dir': os.path.join('experiments', 'mission-eval', str(e.get('run_id'))),
+             'run_dir': os.path.relpath(os.path.dirname(os.path.dirname(e['summary_path'])), ROOT),
              'scene_manifest': 'config/scene_manifest.json',
              'params_applied': 'config/params_applied.yaml'}
-            for e in episodes if e.get('run_id')
+            for e in episodes if e.get('same_run_verified')
         ],
         # 口径标注：与旧义（RL 安全集为空）**不可直接对照**
         'metric_notes': {

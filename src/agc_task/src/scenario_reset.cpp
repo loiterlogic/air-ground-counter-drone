@@ -9,11 +9,14 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <agc_msgs/msg/agc_task_state.hpp>
+#include <agc_msgs/msg/scene_reset_commit.hpp>
+#include <agc_msgs/srv/reset_scene.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <ros_gz_interfaces/srv/set_entity_pose.hpp>
@@ -21,7 +24,11 @@
 #include <std_msgs/msg/int32.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
+#include "agc_control/qos_profiles.hpp"
+
 using Trigger = std_srvs::srv::Trigger;
+using ResetScene = agc_msgs::srv::ResetScene;
+using SceneResetCommit = agc_msgs::msg::SceneResetCommit;
 using SetEntityPose = ros_gz_interfaces::srv::SetEntityPose;
 using PoseStamped = geometry_msgs::msg::PoseStamped;
 
@@ -31,6 +38,7 @@ public:
   ScenarioReset()
   : Node("scenario_reset")
   {
+    qos_monitor_.setLogger(get_logger());
     world_name_ = declare_parameter<std::string>("world_name", "agc_world");
     car_x_ = declare_parameter<double>("car_x", -4.0);
     car_y_ = declare_parameter<double>("car_y", -3.0);
@@ -95,35 +103,47 @@ public:
       declare_parameter<std::string>("ground_odom_topic", "/agc/ground/odom");
 
     state_sub_ = create_subscription<agc_msgs::msg::AgcTaskState>(
-      state_topic, 10, [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {state_ = m->state;});
+      state_topic, agc_control::stateLatchedQoS(),
+      [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {state_ = m->state;},
+      qos_monitor_.subOptions(state_topic));
     car_gt_sub_ = create_subscription<PoseStamped>(
-      car_gt_topic_, 10,
+      car_gt_topic_, agc_control::controlCmdQoS(),
       [this](PoseStamped::SharedPtr m) {
         std::lock_guard<std::mutex> lk(gt_mtx_);
         car_gt_ = *m;
         car_gt_rx_ = now();
         have_car_gt_ = true;
-      });
+      },
+      qos_monitor_.subOptions(car_gt_topic_));
     target_gt_sub_ = create_subscription<PoseStamped>(
-      target_gt_topic_, 10,
+      target_gt_topic_, agc_control::controlCmdQoS(),
       [this](PoseStamped::SharedPtr m) {
         std::lock_guard<std::mutex> lk(gt_mtx_);
         target_gt_ = *m;
         target_gt_rx_ = now();
         have_target_gt_ = true;
-      });
+      },
+      qos_monitor_.subOptions(target_gt_topic_));
     // 车静止观察（**只读**，不发布 cmd_vel——唯一执行口 constraints #execution-port）
     ground_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      ground_odom_topic, 10,
+      ground_odom_topic, agc_control::sensorStreamQoS(),
       [this](nav_msgs::msg::Odometry::SharedPtr m) {
         const auto & t = m->twist.twist.linear;
         std::lock_guard<std::mutex> lk(odom_mtx_);
         car_speed_ = std::sqrt(t.x * t.x + t.y * t.y + t.z * t.z);
-      });
+      },
+      qos_monitor_.subOptions(ground_odom_topic));
 
-    car_start_pub_ = create_publisher<PoseStamped>(car_start_topic, 10);
-    reset_epoch_pub_ =
-      create_publisher<std_msgs::msg::Int32>(reset_epoch_topic_, rclcpp::QoS(1).transient_local());
+    car_start_pub_ = create_publisher<PoseStamped>(
+      car_start_topic, agc_control::eventReliableQoS(), qos_monitor_.pubOptions(car_start_topic));
+    reset_epoch_pub_ = create_publisher<std_msgs::msg::Int32>(
+      reset_epoch_topic_, agc_control::stateLatchedQoS(),
+      qos_monitor_.pubOptions(reset_epoch_topic_));
+    const auto reset_commit_topic = declare_parameter<std::string>(
+      "reset_commit_topic", "/agc/scenario/reset_commit");
+    reset_commit_pub_ = create_publisher<SceneResetCommit>(
+      reset_commit_topic, agc_control::stateLatchedQoS(),
+      qos_monitor_.pubOptions(reset_commit_topic));
 
     client_node_ = std::make_shared<rclcpp::Node>(
       "scenario_reset_client", rclcpp::NodeOptions().use_global_arguments(false));
@@ -137,6 +157,10 @@ public:
       "/agc/scenario/reset",
       std::bind(&ScenarioReset::onReset, this, std::placeholders::_1, std::placeholders::_2),
       rclcpp::ServicesQoS(), txn_cb_group_);
+    reset_transaction_srv_ = create_service<ResetScene>(
+      "/agc/scenario/reset_transaction",
+      std::bind(&ScenarioReset::onResetTransaction, this, std::placeholders::_1,
+      std::placeholders::_2), rclcpp::ServicesQoS(), txn_cb_group_);
 
     // 启动初始复位（ADR-0038）：**绑定实体就绪 + GT 新鲜**，不再固定 4 s 盲等。
     //
@@ -150,11 +174,12 @@ public:
     startup_reset_timeout_s_ = declare_parameter<double>("startup_reset_timeout_s", 120.0);
     startup_reset_period_ms_ = declare_parameter<int>("startup_reset_period_ms", 1000);
     ready_pub_ = create_publisher<std_msgs::msg::Bool>(
-      startup_ready_topic_, rclcpp::QoS(1).transient_local());
+      startup_ready_topic_, agc_control::stateLatchedQoS(),
+      qos_monitor_.pubOptions(startup_ready_topic_));
     const auto attempts_topic = declare_parameter<std::string>(
       "startup_reset_attempts_topic", "/agc/scenario/startup_reset_attempts");
     startup_attempts_pub_ = create_publisher<std_msgs::msg::Int32>(
-      attempts_topic, rclcpp::QoS(1).transient_local());
+      attempts_topic, agc_control::stateLatchedQoS(), qos_monitor_.pubOptions(attempts_topic));
     startup_attempts_pub_->publish(std_msgs::msg::Int32{});
     startup_timer_ = create_wall_timer(
       std::chrono::milliseconds(startup_reset_period_ms_), [this]() {onStartupTick();},
@@ -445,6 +470,7 @@ private:
     if (ok) {
       // (6) 完整成功：epoch++ → 发布 epoch → **仅此时**发布 car_start。
       reset_epoch_++;
+      reset_committed_at_ = now();
       publishEpoch();
       publishCarStart(cx, cy);
       last_reason_ = "ok";
@@ -469,6 +495,11 @@ private:
 
   void publishEpoch()
   {
+    SceneResetCommit commit;
+    commit.schema_version = SceneResetCommit::VERSION;
+    commit.epoch_id = reset_epoch_;
+    commit.committed_at = reset_committed_at_;
+    reset_commit_pub_->publish(commit);
     std_msgs::msg::Int32 msg;
     msg.data = reset_epoch_;
     reset_epoch_pub_->publish(msg);
@@ -531,8 +562,8 @@ private:
   void publishCarStart(double x, double y)
   {
     PoseStamped msg;
-    msg.header.stamp = now();
-    msg.header.frame_id = "world";
+    msg.header.stamp = reset_committed_at_;
+    msg.header.frame_id = "agc_world";
     msg.pose.position.x = x;
     msg.pose.position.y = y;
     msg.pose.position.z = car_z_;
@@ -547,6 +578,31 @@ private:
     res->success = ok;
     res->message = ok ? ("reset ok epoch=" + std::to_string(reset_epoch_)) :
       ("reset rejected: " + last_reason_);
+  }
+
+  void onResetTransaction(
+    const std::shared_ptr<ResetScene::Request> req, std::shared_ptr<ResetScene::Response> res)
+  {
+    res->request_id = req->request_id;
+    if (req->request_id.empty()) {
+      res->message = "reset rejected: empty_request_id";
+      return;
+    }
+
+    // Serialized with both reset entry points and startup reset. Keep the result for the
+    // lifetime of this scene so even a delayed duplicate cannot perform another reset.
+    auto [entry, inserted] = reset_receipts_.try_emplace(req->request_id);
+    if (inserted) {
+      auto & receipt = entry->second;
+      receipt.request_id = req->request_id;
+      receipt.success = doReset();
+      receipt.message = receipt.success ? "reset ok" : ("reset rejected: " + last_reason_);
+      if (receipt.success) {
+        receipt.committed_epoch = reset_epoch_;
+        receipt.committed_at = reset_committed_at_;
+      }
+    }
+    *res = entry->second;
   }
 
   std::string world_name_;
@@ -572,6 +628,8 @@ private:
   double readback_tolerance_m_{0.25}, readback_timeout_s_{1.0}, readback_max_age_s_{0.5};
   double stop_exec_max_s_{0.5}, quiescence_eps_{0.05};
   int reset_epoch_{0};
+  rclcpp::Time reset_committed_at_{0, 0, RCL_ROS_TIME};
+  std::unordered_map<std::string, ResetScene::Response> reset_receipts_;
   bool env_needs_rebuild_{false};
   uint8_t state_{agc_msgs::msg::AgcTaskState::IDLE};
   // （ADR-0038）：启动初始复位的重试状态
@@ -592,13 +650,16 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ground_odom_sub_;
   rclcpp::Publisher<PoseStamped>::SharedPtr car_start_pub_;
   rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr reset_epoch_pub_, startup_attempts_pub_;
+  rclcpp::Publisher<SceneResetCommit>::SharedPtr reset_commit_pub_;
   // （ADR-0038）：场景就绪状态（latched）——初始复位成功才为 true，超限失败为 false。
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr ready_pub_;
   std::shared_ptr<rclcpp::Node> client_node_;
   rclcpp::Client<SetEntityPose>::SharedPtr set_pose_client_;
   rclcpp::Service<Trigger>::SharedPtr reset_srv_;
+  rclcpp::Service<ResetScene>::SharedPtr reset_transaction_srv_;
   rclcpp::CallbackGroup::SharedPtr txn_cb_group_;
   rclcpp::TimerBase::SharedPtr startup_timer_;
+  agc_control::QosEventMonitor qos_monitor_;
 };
 
 int main(int argc, char ** argv)

@@ -298,3 +298,29 @@ def test_params_validation():
         rc.RecoveryParams(window_s=0.0)
     with pytest.raises(TypeError):
         rc.RecoveryParams(nope=1.0)
+
+
+def test_degraded_perception_failed_stop_clears_on_recovery():
+    """降级感知期间触发的 FAILED_STOP 在恢复 FULL 后可单次释放（ADR-0064）。"""
+    fsm = rc.RecoveryFsm(_params(window_s=1.0, replan_wait_s=0.5))
+    for i in range(6):
+        fsm.step(_inp(i * 0.2, safety_state='STOP_COLLISION', degraded_perception=True))
+    fsm.step(_inp(1.4, safety_state='STOP_COLLISION', degraded_perception=True))
+    d = fsm.step(_inp(2.0, safety_state='STOP_COLLISION', degraded_perception=True))
+    assert d.state == rc.FAILED_STOP and d.latched
+    assert fsm.clear_degraded_latch() is True
+    assert fsm.clear_degraded_latch() is False
+    d = fsm.step(_inp(2.2, safety_state='PASS', degraded_perception=False))
+    assert d.state == rc.NORMAL and not d.latched and d.action == rc.ACTION_TRACK
+
+
+def test_full_perception_failed_stop_does_not_clear_on_recovery():
+    """FULL 态下触发的 FAILED_STOP 保持原有锁存语义（ADR-0054）。"""
+    fsm = rc.RecoveryFsm(_params(window_s=1.0, replan_wait_s=0.5))
+    _feed(fsm, 6)
+    fsm.step(_inp(1.4))
+    d = fsm.step(_inp(2.0))
+    assert d.state == rc.FAILED_STOP and d.latched
+    assert fsm.clear_degraded_latch() is False
+    d = fsm.step(_inp(2.2))
+    assert d.state == rc.FAILED_STOP and d.latched and d.action == rc.ACTION_STOP

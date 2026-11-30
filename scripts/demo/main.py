@@ -25,6 +25,42 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import common          # noqa: E402
 import doctor          # noqa: E402
 
+# Pure validation is also used by preflight before ROS/workspace availability is known.
+sys.path.insert(0, os.path.join(common.ROOT, 'src', 'agc_sim'))
+from agc_sim.render_fidelity import RENDER_ARGUMENT_NAMES, gz_server_only, resolve_fidelity_preset  # noqa: E402
+
+
+_FIDELITY_OPTIONS = ('fidelity_preset', 'viz', 'step_mode', 'car_enable_lidar', 'px4_sim_model',
+                     *RENDER_ARGUMENT_NAMES)
+
+
+def resolve_demo_fidelity(args):
+    extra = list(getattr(args, 'extra', None) or ())
+    selected = {key: value for arg in extra for key, sep, value in [arg.partition(':=')]
+                if sep and key in (*_FIDELITY_OPTIONS, 'gz_args')}
+    for key in _FIDELITY_OPTIONS:
+        value = getattr(args, key, None)
+        if value is not None:
+            selected[key] = value
+    preset = selected.pop('fidelity_preset', None)
+    headless = args.headless
+    if getattr(args, 'viz', None) is None:
+        for arg in reversed(extra):
+            if arg.startswith('viz:'):
+                selected['viz'] = arg.partition(':')[2].removeprefix('=')
+                break
+    if preset is None and 'viz' not in selected:
+        selected['viz'] = not (gz_server_only(selected['gz_args']) if 'gz_args' in selected else headless)
+    fidelity = resolve_fidelity_preset(
+        preset, backend=args.backend or None, headless=headless, entities=args.entities or 'all',
+        default_backend=common.DEFAULT_BACKEND, **selected)
+    forwarded = {key: value for key, value in selected.items() if key != 'viz'}
+    if preset is not None:
+        forwarded['fidelity_preset'] = preset
+    return fidelity, forwarded, [arg for arg in extra if arg.partition(':=')[0] not in forwarded
+                                 and not arg.startswith('viz:')]
+
+
 
 # 安全层**执行开关**的取值口径（ADR-0045 (k)）：'' / 'on' / 'true' = 不显式关（沿用 yaml 的 true）；
 # 'off' / 'false' = 只判定不执行。只接受这四个词，其余一律拒绝——静默兜底会让
@@ -47,7 +83,7 @@ def world_map_catalog(*, grouped=False):
     """从地图登记读取所有地图和缺省值，工作台同时读取用途分组。"""
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    path = os.path.join(root, 'src', 'agc_sim', 'launch', 'world_map.py')
+    path = os.path.join(root, 'src', 'agc_sim', 'agc_sim', 'world_map.py')
     spec = importlib.util.spec_from_file_location('_world_map_registry', path)
     registry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(registry)
@@ -63,7 +99,7 @@ def ground_algorithm_catalog():
     """从地面算法单一登记表读取已登记的规划器与轨迹跟踪器。"""
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    path = os.path.join(root, 'src', 'agc_task', 'launch', 'scene_algorithms.py')
+    path = os.path.join(root, 'src', 'agc_task', 'agc_task', 'scene_algorithms.py')
     spec = importlib.util.spec_from_file_location('_ground_algorithms_registry', path)
     registry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(registry)
@@ -74,7 +110,7 @@ def air_algorithm_catalog():
     """从空中算法单一登记表读取已登记的跟随与控制器算法。"""
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    path = os.path.join(root, 'src', 'agc_task', 'launch', 'scene_algorithms.py')
+    path = os.path.join(root, 'src', 'agc_task', 'agc_task', 'scene_algorithms.py')
     spec = importlib.util.spec_from_file_location('_air_algorithms_registry', path)
     registry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(registry)
@@ -86,11 +122,20 @@ def air_algorithm_catalog():
 # --------------------------------------------------------------------------------------
 
 BLOCKING = ('ros', 'ros2', 'workspace', 'sourced', 'toolchain', 'domain', 'residual',
-            'ports', 'instance')
+            'ports', 'shm', 'render_accel', 'instance')
 
 
 def cmd_preflight(args):
-    results = doctor.run_checks(want_gui=not args.headless, only=set(BLOCKING))
+    try:
+        fidelity, _, _ = resolve_demo_fidelity(args)
+    except ValueError as error:
+        return common.fail(str(error))
+    results = doctor.run_checks(
+        want_gui=not fidelity['headless'],
+        only=set(BLOCKING),
+        gui_render_backend=(getattr(args, 'gui_render_backend', '') or 'auto'),
+        allow_software=bool(getattr(args, 'allow_software_render', False)),
+    )
     failed = [r for r in results if r['status'] == doctor.FAIL]
     for r in results:
         if r['status'] == doctor.FAIL:
@@ -114,7 +159,11 @@ def cmd_preflight(args):
 def cmd_doctor(args):
     import time
     t0 = time.monotonic()
-    results = doctor.run_checks(want_gui=not args.headless)
+    results = doctor.run_checks(
+        want_gui=not args.headless,
+        gui_render_backend=(getattr(args, 'gui_render_backend', '') or 'auto'),
+        allow_software=bool(getattr(args, 'allow_software_render', False)),
+    )
     elapsed = time.monotonic() - t0
     summary = doctor.render(results, elapsed)
     stamp = common.stamp_dir()
@@ -140,9 +189,11 @@ def cmd_doctor(args):
 
 def cmd_start(args):
     import start as start_mod
-    backend = (args.backend or common.DEFAULT_BACKEND).strip()
-    if backend not in ('full', 'lightweight'):
-        return common.fail('未知 backend：%s' % backend, ['可用：full（默认）| lightweight'])
+    try:
+        fidelity, fidelity_args, extra = resolve_demo_fidelity(args)
+    except ValueError as error:
+        return common.fail(str(error))
+    backend = fidelity['backend']
     # **空串 = 用户没指定**，必须保持空串往上传（2026-11-11 实测 bug）。
     #
     # 改造前这里把空串折成 `common.DEFAULT_MAP`（yard），于是 `launch_argv` 永远收到
@@ -197,13 +248,15 @@ def cmd_start(args):
     # GUI 渲染后端（ADR-0021(d)）：空 → auto。取值校验交给 gui_render_backend 模块的
     # 配置文件（它 raise ValueError），此处只做早失败，避免把非法值传到 launch 才炸。
     gui_render_backend = (args.gui_render_backend or '').strip() or 'auto'
-    if gui_render_backend not in ('auto', 'd3d12', 'software'):
+    if gui_render_backend not in ('auto', 'software'):
         return common.fail('未知 gui_render_backend：%s' % gui_render_backend,
-                           ['可用：auto（默认）| d3d12 | software'])
+                           ['可用：auto（默认）| software'])
 
-    extra = list(args.extra or [])
     opts = {
-        'headless': bool(args.headless),
+        'headless': fidelity['headless'],
+        'viz': fidelity['viz'],
+        'fidelity_args': fidelity_args,
+        'step_mode': fidelity['step_mode'],
         'backend': backend,
         'map': wmap,
         'scene': scene,
@@ -242,6 +295,18 @@ def cmd_start(args):
             opts['start_timeout_s'] = float(e.split(':', 1)[1])
         elif e.startswith('follow-timeout:'):
             opts['follow_timeout_s'] = float(e.split(':', 1)[1])
+        elif e == 'blackbox-grids:true':
+            opts['blackbox_include_grids'] = True
+        elif e == 'task-replay-trace:true':
+            opts['task_replay_trace'] = True
+        elif e == 'safety-replay-trace:true':
+            if backend != 'full':
+                return common.fail('--safety-replay-trace 需要 full 后端')
+            opts['safety_replay_trace'] = True
+        elif e.startswith('blackbox:'):
+            opts['blackbox_mode'] = e.split(':', 1)[1].strip()
+        elif e.startswith('blackbox-window:'):
+            opts['blackbox_window_s'] = float(e.split(':', 1)[1])
         elif e == 'escape':
             if motion:
                 return common.fail('--escape 和 --target-motion 只能指定一个')
@@ -269,7 +334,8 @@ def cmd_start(args):
     print('[run_demo] AGC · 后端=%s 地图=%s 配置=%s 实体=%s 形态=%s'
           % (backend, wmap or '(场景登记)', scene, entities,
              'headless' if opts['headless'] else 'GUI'))
-    print('[run_demo] 形态口径：headless = gz 无渲染客户端（-s）；RViz 语义层两种形态都起（固定）')
+    print('[run_demo] RViz：%s（无头默认关闭，可用 --viz 开启）' %
+          ('启用' if start_mod.viz_enabled(opts['headless'], opts.get('viz')) else '关闭'))
     if backend == 'full' and entities != 'target':
         print('[run_demo] 观测偏航由运行配置决定，生效值写入 scene_manifest.json')
     print('[run_demo] 停止：Ctrl-C 或另一个终端 ./run_demo.sh stop')
@@ -291,6 +357,21 @@ def cmd_start(args):
 # main
 # --------------------------------------------------------------------------------------
 
+def _add_fidelity_options(parser):
+    parser.add_argument('--headless', nargs='?', const='1', default=None, choices=['', '0', '1'])
+    parser.add_argument('--gui', action='store_const', dest='headless', const='0')
+    parser.add_argument('--backend', default='')
+    parser.add_argument('--entities', default='')
+    for key in _FIDELITY_OPTIONS:
+        cli = '--' + key.replace('_', '-')
+        if key in ('viz', 'enable_nadir_seg'):
+            parser.add_argument(cli, nargs='?', const='true')
+        else:
+            parser.add_argument(cli)
+    parser.add_argument('--no-viz', dest='viz', action='store_const', const='false')
+    parser.add_argument('extra', nargs='*')
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(add_help=True)
@@ -298,19 +379,21 @@ def main(argv=None):
 
     p = sub.add_parser('doctor')
     p.add_argument('--headless', action='store_true')
+    p.add_argument('--gui-render-backend', default='auto')
+    p.add_argument('--allow-software-render', action='store_true')
     p.set_defaults(fn=cmd_doctor)
 
     p = sub.add_parser('preflight')
-    p.add_argument('--headless', default='0')
+    _add_fidelity_options(p)
+    p.add_argument('--gui-render-backend', default='auto')
+    p.add_argument('--allow-software-render', action='store_true')
     p.set_defaults(fn=cmd_preflight)
 
     p = sub.add_parser('start')
-    p.add_argument('--headless', default='0')
+    _add_fidelity_options(p)
     p.add_argument('--map', default='')
     p.add_argument('--scene', default='')
     p.add_argument('--duration', default='')
-    p.add_argument('--backend', default='')
-    p.add_argument('--entities', default='')
     p.add_argument('--target-motion', default='')
     p.add_argument('--planner', default='')
     p.add_argument('--trajectory-tracker', default='')
@@ -320,7 +403,6 @@ def main(argv=None):
                    help='安全层执行开关：on/off（off = 只判定不执行，评估臂，不可部署）')
     p.add_argument('--gui-render-backend', default='')
     p.add_argument('--argv', default='')
-    p.add_argument('extra', nargs='*')
     p.set_defaults(fn=cmd_start)
 
     sub.add_parser('status').set_defaults(fn=lambda a: _status())
@@ -329,18 +411,13 @@ def main(argv=None):
 
     p = sub.add_parser('compare')
     p.add_argument('dirs', nargs='*')
-    p.set_defaults(fn=lambda a: _compare(a.dirs))
+    p.add_argument('--allow-legacy-summary', action='store_true', help='显式比较两份历史无版本摘要')
+    p.set_defaults(fn=lambda a: _compare(a.dirs, allow_legacy=a.allow_legacy_summary))
 
     args = ap.parse_args(argv)
 
-    def norm(v):
-        """shell 传 `--headless "$HEADLESS"`（0/1 字面量），这里统一成布尔。"""
-        if isinstance(v, str):
-            return v.strip().lower() in ('1', 'true', 'yes', 'on')
-        return bool(v)
-
-    if args.cmd == 'start' or args.cmd == 'doctor' or args.cmd == 'preflight':
-        args.headless = norm(getattr(args, 'headless', '0'))
+    if args.cmd in ('start', 'preflight'):
+        args.headless = None if args.headless in ('', None) else args.headless == '1'
     return args.fn(args)
 
 
@@ -354,12 +431,12 @@ def _stop():
     return stop_mod.stop()
 
 
-def _compare(dirs):
+def _compare(dirs, *, allow_legacy=False):
     import compare as cmp_mod
     if len(dirs) < 2:
         return common.fail('compare 需要两个 run 目录',
                            ['./run_demo.sh compare experiments/demo/<gui> experiments/demo/<headless>'])
-    return cmp_mod.main(['compare'] + list(dirs))
+    return cmp_mod.main(['compare', *dirs, *(['--allow-legacy-summary'] if allow_legacy else [])])
 
 
 if __name__ == '__main__':

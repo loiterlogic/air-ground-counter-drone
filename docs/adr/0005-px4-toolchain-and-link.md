@@ -31,7 +31,8 @@ accepted（2026-11-02）
 | 键 | 内容 |
 |---|---|
 | `git_repos` | PX4（`tag` `v1.15.4` + `head` + **9 个 SITL(gz) 必需子模块逐条 SHA**）、uXRCE-DDS-Agent（`tag` `v2.4.3` + `head`） |
-| `artifacts` | 逐条 `sha256`：`bin/MicroXRCEAgent`（包装脚本）/ `build_ros/MicroXRCEAgent`（真实二进制）/ `build/px4_sitl_default/bin/px4`（SITL）/ `microxrce_compat/fmt_compat.hpp`（AGC 自研兼容头，非上游文件） |
+| `artifacts` | 宿主包装脚本、Agent 和 PX4 SITL 预编二进制的 `sha256` |
+| `local_patches` / `source_artifacts` | 构建前校验的 PX4 补丁与 [自研兼容头](../toolchain/fmt_compat.hpp) |
 | `build_options` | PX4 `config=px4_sitl_default` + `config_file=boards/px4/sitl/default.px4board` + `RelWithDebInfo`；Agent `build_ros` + 系统 FastDDS / FastCDR / Logger、`Release`、`-include` 兼容头 |
 | `dds_versions` | ROS 侧 `fastrtps` / `fastcdr`；host `spdlog` / `fmt`；`localdeps/sysroot` 的 `spdlog` / `fmt` |
 | `localdeps_debs` | `localdeps/debs/` 逐包 `sha256`（离线 `.deb` 的来源与哈希） |
@@ -44,11 +45,9 @@ README 另含「从空目录恢复（配方）」节（克隆 tag + 初始化 9 
 
 ### (e) 工具链根显式注入与启动前校验
 
-- 两入口（`main.launch.py`、`air_bringup.launch.py`）**声明** launch 参数 `agc_root`（默认 = 固定项目根 `/home/chen/AGC`，可覆盖），工具链路径由该参数派生；**禁止** `parents[N]` 式深度上溯。所有 `DeclareLaunchArgument` 仍在顶层声明，保证 `--show-args` 可内省（`air_bringup` 经 `OpaqueFunction` 读参数）。
-- **启动前校验**：两入口校验 `toolchain/bin/MicroXRCEAgent` 与 `toolchain/PX4-Autopilot/build/px4_sitl_default/bin/px4` 存在，任一缺失即 `raise RuntimeError`（含缺失路径与 `agc_root:=<path>` 提示），不静默。
-- **ROS 资产仍经 ament index**：世界 / 邻包配置仍用 `get_package_share_directory`，不改为全仓相对化。
-- **固定根约束维持**：不引入任意搬迁假设；如需可搬迁，另提根路径约束挑战与成本。
-- `scripts/tools/toolchain_root_check.py`（只读、退出码语义）：静态断言两入口无 `parents[` 式上溯且均声明 `agc_root`，功能断言两工具链二进制存在；`ok=false` 退出码 1。
+- 两入口通过 `agc_root:=<path>`、`AGC_ROOT`、当前工作目录依次解析工具链根。ROS 安装资源经 ament index 解析。两入口与 `scripts/tools/toolchain_root_check.py` 复用同一可执行路径校验。环境变量 `AGC_XRCE_AGENT` 可替换 Agent 入口，方便直接加载已锁定的二进制。
+- PX4 启动配置和 `parameters*.bson` 按运行目录和实例复制。由调用者指定 `px4_run_root` 留存运行证据，留空时创建独立临时目录。共享 PX4 构建树仅供读取。完整入口在参数注入成功后才放行 SITL 就绪门。
+- Worker 镜像在固定摘要的 Jazzy/Harmonic 基础镜像中编译工作空间，可使用内置工具链或显式只读挂载宿主工具链；两种路径都保留每实例独立运行目录。部署用法见 [Worker 容器](../../docker/README.md)。
 
 ### (f) 第三方资产来源、许可与哈希清单
 
@@ -58,9 +57,10 @@ README 另含「从空目录恢复（配方）」节（克隆 tag + 初始化 9 
 - **署名随资产入库**：`src/agc_sim/models/agc_car/meshes/NOTICE` 承载来源 / 署名 / 许可状态（含显式未决）；`agc_car.sdf.xacro` 顶部注释**引用**清单而非断言许可。
 - `scripts/tools/third_party_asset_check.py`（只读、退出码语义）：清单与实测 `sha256` 一致、无未列出 mesh（双向集合）、第三方未标 `Proprietary`、`unresolved` 须有理由。
 
-### (g) 空目录重建尚未实测（显式未决）
+<a id="clean-rebuild"></a>
+### (g) 干净环境重建的独立证据
 
-pin 校验只证明「**现值**与记录一致」，**不**证明「空目录可恢复」。**deferred**：干净环境 / 独立目录的端到端重建实测，原因是无独立干净机器且禁止复制现有 `build/` 当重建证明。该实测完成前，任何「环境已可重建」的结论**不成立**。
+容器构建从 pin 清单取源码，先跑 `--mode source`，再编译 PX4 与 Agent；自研兼容头和补丁随 Git 提供，最终镜像只带运行产物和本次编译的 `build-manifest.json`，不比对另一环境的预编二进制哈希。空目录 Docker 构建、镜像体积和整链终态仍待实测；源码校验和宿主机已有产物不能替代该证据。
 
 ## 不做什么
 
@@ -75,7 +75,7 @@ pin 校验只证明「**现值**与记录一致」，**不**证明「空目录�
 ## Consequences
 
 - **正面**：链路协议与本体形态唯一；任一 pin 漂移可当场报出；根来源唯一显式、缺失即拒启动；资产来源 / 许可 / 哈希独立可核。
-- **代价 / 限制**：pin 清单与实机深度耦合，产物哈希随重新构建而变，须显式更新 README 并重跑校验，不得静默接受漂移；默认根写死与固定根约束耦合，变更固定根须同步默认值；`unresolved` 字段需后续回填。
+- **代价 / 限制**：工具链产物随构建输入变化，重新构建后须核对产物与 pin 清单。运行镜像的 Mesa 用户态与平台 GPU 设备、驱动属于不同的复现输入。
 - **验证**：`python3 scripts/tools/toolchain_pin_check.py`、`python3 scripts/tools/toolchain_root_check.py`、`python3 scripts/tools/third_party_asset_check.py`，三者 `ok=false` 即退出码 1；pin 核对已进默认冒烟 `toolchain` 组。
 - **未决**：干净环境端到端重建（冻结前）；Fuel 资源材料取回后置 `license_status: resolved`；多机 / CI 的工具链校验接入属后续。
 

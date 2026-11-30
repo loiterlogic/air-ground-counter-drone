@@ -1,0 +1,10 @@
+x-agc-dri: &agc-dri
+  devices:
+    - /dev/dri:/dev/dri
+  group_add:
+    - "${AGC_DRI_RENDER_GID:?set by the host GPU probe}"
+
+services:
+  demo: *agc-dri
+  worker-0: *agc-dri
+  worker-1: *agc-dri

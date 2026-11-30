@@ -33,7 +33,7 @@ public:
       };
     const auto & grid = snapshot.grid;
     const auto & params = snapshot.params;
-    if (!gridGeometryOk(grid) || grid.frame != "world" || !snapshot.authorized ||
+    if (!gridGeometryOk(grid) || grid.frame != "agc_world" || !snapshot.authorized ||
       !snapshot.goal_valid || !validateParams(params).empty())
     {
       return planner_.plan(snapshot);

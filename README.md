@@ -13,7 +13,7 @@
        alt="终态：TRACKING_SUCCESS（正俯视，橙色为目标、绿框为地面车）">
 </p>
 
-纯仿真项目：**ROS 2 Jazzy + Gazebo Harmonic (gz-sim 8) + PX4 SITL**，在原生 Ubuntu 24.04（亦兼容 WSL2）上开发。
+纯仿真项目：**ROS 2 Jazzy + Gazebo Harmonic (gz-sim 8) + PX4 SITL**，在原生 Ubuntu 24.04 上开发，容器部署亦面向原生 Linux。
 不接实机（见 [已知边界](#已知边界当前能力范围)），全部动力学由 Gazebo 物理引擎计算。
 
 ## 这是什么
@@ -58,11 +58,13 @@
 > 原生 Linux 下实测运行就绪约 **12 s**、任务启动约 **25 s**（不同硬件与 GUI 负载下会有波动）。脚本分段打印进度，
 > 不是卡死。快速看效果用 `./run_demo.sh --backend lightweight`（几秒起，无空中链路）。
 
+原生 Linux 容器入口、GPU/X11 要求和工具链镜像用法见 [Worker 容器](docker/README.md)。用 `./run_demo.sh --fidelity-preset train_headless` 可选实验性无头锁步档；可用档位、覆盖规则和适用边界见 [仿真运行档](src/agc_sim/README.md#fidelity)。
+
 ## 本地仿真工作台
 
 在仿真主机安装 `python3-markdown-it`，然后在图形桌面终端运行 `python3 scripts/demo/workbench.py`，打开
 [本地仿真工作台](http://127.0.0.1:8787)。日常运行可直接选择地图、目标运动、实体组合和算法。菜单后部提供功能验证地图与预设。
-Gazebo GUI 可开关，两种模式均启动 RViz。工作台显示当前算法与实时诊断，运行结束后可点击生成本次报告。
+Gazebo GUI 可开关；GUI 默认启动 RViz，无头默认关闭。命令行可用 `--headless --viz` 显式开启 RViz。工作台显示当前算法与实时诊断，运行结束后可点击生成本次报告。
 报告与原始归档位于 `experiments/demo/` 的本次运行目录。用 `--port` 可指定本地端口。
 在工作台点击「系统说明」即可阅读 [场景说明书](docs/manuals/scenes.md)、[地图说明书](docs/manuals/maps.md) 与 [目标运动规则说明书](docs/manuals/target-motion.md)。
 前端源码位于 `workbench_ui/`，配色见[网页开发规范](workbench_ui/网页开发规范.md#palette)。
@@ -121,8 +123,8 @@ Gazebo GUI 可开关，两种模式均启动 RViz。工作台显示当前算法�
 8 个包按**职责域**切分（不是按进程），依赖按四类分别约束（消息 / 库链接 / 运行组合 / 外部设备）。
 上图是**概览**（谁在哪一层、靠什么相连）；**每一类到底有哪几条边**见
 [明细图](docs/conventions/assets/system-structure-detail.svg) 与
-[系统结构图#detail](docs/conventions/系统结构图.md#detail)。两张图由同一张声明式表生成，
-边集合由回归断言相等。完整职责表与依赖规则见 [包边界](docs/conventions/包边界.md)。
+[包边界 #detail](docs/conventions/包边界.md#detail)。两张图由同一张声明式表生成，
+完整职责表与依赖规则见 [包边界](docs/conventions/包边界.md)。
 
 ```text
 Gazebo（世界 + 车 + 目标 + 相机）
@@ -147,13 +149,13 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 | [`src/agc_perception`](src/agc_perception) | 感知：odom / gt（含 bypass）/ map 适配节点 |
 | [`src/agc_ground`](src/agc_ground) | 地面导航与安全层：RL 主控、**自研** `ground_safety_filter`（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)） |
 | [`src/agc_task`](src/agc_task) | 任务与评估：`task_manager`、`run_logger`、场景、链路中断包络 |
-| [`src/agc_rl`](src/agc_rl) | RL 接口（obs / action）+ 策略加载与推理节点 |
+| [RL 接口与采样](src/agc_rl/README.md) | RL 接口（obs / action）、策略推理与可选隔离向量采样 |
 | [`run_demo.sh`](run_demo.sh) | 一键入口：`doctor` / 演示 / `stop` / `status` / `test` / `compare` |
 | [`scripts/`](scripts/README.md#top-tools) | 长期工程工具（批量实验、证据归档、索引核对） |
 | [`scripts/checks/`](scripts/README.md#categories) | 验收核查（带退出码；多数需整链环境） |
 | [`docs/plan/`](docs/plan/README.md#plan-index) | **任务计划规则**：临时工作区，写完就删；结论归宿表见该文件 |
 | [`docs/adr/`](docs/adr/README.md#adr-index) | 决策记录（编号 / 标题 / 结论索引）；**新裁定优先并进现有 ADR 的一节，能并就不新开页** |
-| [`docs/conventions/`](docs/conventions/) | 工程规范：包边界、目录命名、实验产物、排障速查 |
+| [`docs/conventions/`](docs/conventions/) | 工程规范：包边界（含结构图）、实验产物、排障速查、第三方许可 |
 
 > ADR 的数量随**主题**增长，不随裁定次数增长：被并入的页**整页删除**、编号留空不重用，宿主末尾记一行《标题》；门槛与写法见 [ADR-0050](docs/adr/0050-adr-self-contained-and-proposal-rights.md#top) (c)(g)。
 
@@ -165,15 +167,13 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 ./run_demo.sh test
 ```
 
-9 组：入口可解析 / 几何派生链（地图配置 → 世界 SDF）/ **配置孤儿**（每个 YAML 都被引用）/
-9 消息 ABI 字段序 / 文档断链与锚点 / 索引一致（ADR + 脚本）/ `scripts/checks/self` 全部离线单测 /
-DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
+默认 9 组工程冒烟，覆盖入口、几何、配置、包边界、消息、Python 离线单测、DDS、工具链和构建类型。`./run_demo.sh test --fast` 按 Git 差异挑选离线门禁；`./run_demo.sh fast` 另做增量编译与受影响 C++ gtest。已有构建产物可用 `./run_demo.sh test --only cpp_unit` 单独运行。
 
-> **它才是回归防线**：`scripts/checks/` 下另有 13 个带退出码的判据，其中 9 个纯静态（新 clone 可跑）、
-> 4 个要活仿真。比例与依据见 [scripts/README](scripts/README.md#categories)，由
-> `scripts/checks/check_doc_counts.py` 判据 e / f 对账。
+> **它才是回归防线**：`scripts/checks/` 下的核查脚本按运行前提分为纯静态、证据核查与整链仿真三类，分工见 [scripts/README](scripts/README.md#categories)。
 
 ## 常见问题
+
+运行期间，`/agc/system/diagnostics` 汇报感知源、地面安全裁决、任务状态和启用的 PX4 链路。需要复盘时可在黑盒录包中查看同一话题。容器入口见 [Worker 容器](docker/README.md)。
 
 高频 8 条（工具链缺失 / 等待 PX4 错峰 / `ROS_DOMAIN_ID` 与发现 / 残留进程 / 图像黑屏 /
 冒烟失败排查 / uXRCE participant 长尾 / "成功"到底算什么）见 **[FAQ](docs/faq.md#top)**。
@@ -181,175 +181,16 @@ DDS 契约 / 工具链 pin。实测 **36 s** 全绿（2026-11-07，本机）。
 
 ## 已知边界（当前能力范围）
 
-这些是**当前版本的能力边界**，不是缺陷清单—— 知道边界才能正确解读结果：
+这些是**当前版本的高层能力边界**（量化指标、标定与各阶段实测详情归对应 ADR 与 `experiments/<campaign>/README.md`，此处不复述过程账）：
 
-1. **无物理载荷判定**：仓库不含任何发射、弹道或命中判定的实现；`CAPTURE_CONFIRMED` 只表示
-   链路中断已被真实 `nav_state` 持续达标确认（[ADR-0015](docs/adr/0015-link-loss-authorization-and-confirmation.md#top)）。
-   该枚举名属历史遗留，语义仅为链路中断确认。
-2. **感知为真值派生**：目标位姿来自仿真真值，**不是**从像素识别出来的
-   （[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）。
-   结论对"感知算法本身"不成立，只对**下游决策与控制**成立。
-   目标源只有一条（`/agc/target/source`）：`gt_adapter` 直取真值，**无几何门控、不分远近**
-   （`air_fusion` 已于 2026-11-04 退役）。`air_perception` 节点及其 30 m 量程 / FOV 门控已于
-   **2026-11-06** 随 `perception` 场景轴整体删除，故**不存在**目标可见距离限制
-   （[路线分支治理 5.2](docs/conventions/路线分支治理.md#current)）。
-3. **无实机验证**：全部结论来自纯仿真，接口为实机预留但未验证
-   （[ADR-0001](docs/adr/0001-project-positioning-and-execution-scope.md#top)）。仿真里成立的时序裕度在实机上不保证。
-4. **视觉定位路径已删除**：`perception_path=vision`（相机 → 识别 → 像素反推位置）连同
-   `camera_tf` / `vision_target` / 检测器桩已于 **2026-11-04 整体退役**
-   （[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）。
-   `/agc/targets` 的发布者恒为 `gt_adapter`（`air_fusion` 亦已于同日退役），**没有第二条路**。
-   > `summary.json` 里仍带 `perception_path` / `vision_model` / `detector_backend` 三键，
-   > 值恒为 `truth` / `none` / `none`—— 那是**产物 schema 不漂移**，不表示存在可选路径。
-5. **换用相机机型对跟踪动力学的量化影响未知**：相机内参 / 安装位变化会改变观测噪声与视场，
-   进而可能影响跟踪误差分布；本项目只测了 `gz_x500_mono_cam` 一种机型，**未做**跨机型的
-   跟踪动力学量化对比。
-6. **`/agc/map` 的障碍覆盖有两个硬边界**（2026-11-08 实测，[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) 的 nadir 相机）：
-   - **保证覆盖半径约 30.5 m**（2026-11-08 扩覆盖，取代原"约 17 m"口径）：
-     相机高 14.24 m、HFOV **130°**、**1152×1152 正方形**传感器 ⇒ 地面可见半径
-     `H·tan(65°) = 30.5 m`，各向同性。
-     > 历史口径的“半径 17 m”是 4:3 画幅的**水平半宽**，不是保证半径；现行按正方形、各向同性表述。
-     > **遮挡会让实际可见区小于该圆**：yard 有 10.55 m 高的 `admin_block`，
-     > 它身后的地面在 UAV 高度不足时看不到（阴影远边 `H·d/(H−h_b)`）。
-     > 自主定高的 **K5** 判据就是为此设的（见飞行高度规范）。
-   - **最小可测尺寸约 0.24 m 见方**：地面 GSD = `H/f = 5.30 cm/px`，
-     物理门限 `min_obstacle_side_m=0.24` 在 14 m 高度换算成 **20 px**。
-     **横截面小于它的细杆不进地图**——
-     灯杆（0.12 m 见方、9 m 高）、门柱（0.18）、消防栓（0.16）都属此类。
-     它们改由**车的 3D 激光**（`/agc/ground/scan_filtered`，z≈0.48 m 水平切面、20 m 量程）
-     在局部感知；即"小/细障碍靠车、大障碍靠机"的**平台分工**，不是能力丢失。
-     ⇒ 读地图数据时须知道：**全局规划看到的是"大障碍"地图**，细杆只影响局部避障。
-   - **感知链的算力边界（2026-11-09 实测）**：`nadir_projection` 单帧成本与**连通域个数 C**
-     成正比（改造前 O(C·N²)），而 C 由场景决定。1152² 下实测 C=30 就要 89 ms，
-     而 10 Hz 的单帧预算是 100 ms。整链运行实测真实 C 为 **25.5 个均值 / 35 个峰值**
-     —— 正好在临界点上。已改为**单趟聚合**（一次连通域分析 + 一次全图扫描，成本与 C 解耦）：
-     同参数下 71 ms → 15 ms，实测帧率 **9.65 Hz 均值（8.91–10.14）**，10 Hz 余量从 29% 提到 85%。
-     `nadir_projection` 每 5 s 打一行 `帧统计`，直接给出实测帧率 / 单帧耗时 / 连通域数 / 障碍像素数
-     —— 不再需要从日志疏密反推（`map_adapter` 的"map 重建"行是**内容变化率**、不是帧率）。
-     每回合的整机 CPU / GPU 占用、各节点 CPU 与感知单帧耗时由 `run_logger` 持久化到 `summary.json`（`resource_metrics`），并随 `result.md` 呈现。
-   > **为什么不做**（判据本身不可用，不是没跑）：两臂 `err_eff` p95 为 `0.100946 m` / `0.100939 m`，
-   > 相对差 −0.01%（预登记容差 20%）→ 表面 PASS，但 `standoff_follower.max_step_m=0.1` 把 p75–p95
-   > 整段**饱和在 ≈0.1 m**，两臂 p95 必然相等，判据**没有判别力**；真正有区分力的是 p50（−42.41%）
-   > 与 p99（−22.62%），两者均超容差。故判**完成（带已知缺口）**：不事后更换判据，若将来要下
-   > "等价 / 不等价"结论须**新任务 + 新预登记**（p50+p99 / 剔除饱和样本 /速度·高度误差）。
-7. **观测指向臂 = `track`（感知航迹指向，非 oracle）**：`observe_yaw_mode` 的 **launch 参数已于
-   2026-11-04 清退**（对照臂结档），现在**只由 `air.yaml` 真源 + 场景覆盖**决定：
-   `air.yaml` 缺省 `velocity`，`custom` 配置覆盖为 **`track`**（机头对准 `/agc/targets` 感知航迹）。
-   ⇒ 主场景**不是** oracle 臂，机头指向消费的是与任务同源的感知航迹，**不读** `/agc/gt/*`。
-   `target`（oracle 真值指向）与 `velocity` 两档仍保留在节点里供研究臂使用，
-   但**没有** run 级 CLI 覆盖口。引用结果时须标注实际生效档（见 manifest / `summary.json`）
-   （[ADR-0010](docs/adr/0010-safety-thresholds-and-failsafe.md#top) 的 oracle 臂边界）。
-8. **可移植性验证有明确边界**：演示入口、评测产物与 Git 身份已实测支持克隆到任意路径；
-   `toolchain/` 不入库，仍须按 `toolchain/README` 单独构建，克隆复验中借用了主仓已构建工具链，
-   因此不能把该次耗时当作全新机器的完整部署耗时。研究 / 历史脚本不在本次可移植性保证范围内。
-9. **感知地图分两层，规划层不代表真实几何**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#layers)）：
-   `/agc/map` 是 **0.5 m 的规划派生层**（由 0.25 m 证据层 max-pool 派生），
-   小障碍会被放大到整个粗格 —— 这是**为规划安全有意做的保守化**，不是画错。
-   ⇒ **几何精度只能在证据层评价**，拿规划层和几何真值算 precision / IoU 会把保守化记成误差。
-   规划层稳态 `|Δoccupied| p99 = 79`（改造前 104），**仍未达到预登记判据 ≤50**，本轮不宣称该项通过。
-10. **障碍实例层已接入在线链路，但支持门槛未按 0.25 m 重标定**
-   （[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）：
-   `InstanceTracker`（实例拟合 + 生命周期 + 上升沿 + **有界轨迹历史**）已在 `map_adapter`
-   主链上运行，与逐点累积**取并集**（不是替换）。实测每帧约 16 万点带实例 id。
-   实例栅格化用**按朝向的椭圆**而不是外接圆 —— 外接圆对长条 box 膨胀 3.34 倍，
-   实测曾让整图 `occupied` 从 2230 涨到 4622（2.07×），那是凭空造障碍。
-   ⇒ **`min_hit_points_per_cell` 等支持门槛参数仍是在 0.5 m 下标定的**，
-   证据层改到 0.25 m 后其覆盖面积变为原来的 1/4，**未重新标定**（已知语义漂移）。
-   ⇒ **实例轨迹历史只读、不参与栅格化**：栅格化用当前几何，让历史影响栅格
-   等于让"它曾经在哪"决定"现在哪格被占"。
-11. **`dense_map` 的六项感知判据仍有 3 项未通过**（实跑 108 帧，
-    [ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#layers)）：
-    面积覆盖率 0.937 ✅ / 误覆盖率 **0.696 ❌** / IoU **0.298 ❌** / 面积比 1.123 ✅ /
-    稳定性 p99 **60 ❌**（三次采样 79 / 129 / 60，方差大，**不宣称改善**）/ 形状抖动 0.000 ✅。
-    **"误覆盖率 0.696 但面积比只有 1.123"这个矛盾的解释**：FP 分档显示
-    60.2% 的误覆盖格在真值 1 格内、38.8% 在 1–3 格内、**仅 1.0% 超过 3 格**；
-    换成"离真值超过车半径 0.6 m 才算误挡"的规划口径，同一份地图的误阻塞率只有 **0.278**。
-    ⇒ 那不是地图画错，是 **0.5 m 二值化对 0.6–1.2 m 障碍的边界代价**。
-    **`/agc/map` 自 ADR-0035 起输出规划风险分档**（-1/0/1–98/99/100），
-    不再是裸占据：`1–98` 是"有代价但可通行"、`99` 是"车心进入即擦碰"。
-    ⇒ **任何 Nav2 消费者必须设 `trinary_costmap: false`**，否则 `1–98` 会被读成 free
-    （安全膨胀静默失效）。本仓 `costmap.yaml` 已按此配置。
-    ⇒ 也意味着 `1–99` 的语义从"量化占据概率"（ADR-0035 (c)）变成"风险代价"，
-    按"1–99 就是概率"写的新消费者会读错。
-    > **同一区间在两个话题上含义不同**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）：
-    > `/agc/map` 的 `1–99` 是**风险代价**，`/agc/map/evidence` 的 `1–99` 是**量化 log-odds 概率**。
-    > 读之前先确认是哪条话题。
-
-12. **感知链路新增的三项能力与其边界**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）：
-    - **逐点不确定度**：每个足迹点带 2×2 位置协方差（world XY 上三角）与观测视角余弦，
-      由位姿位置 / 位姿偏航 / 深度轴向 / 像素落位四项误差源解析传播。用途是**门控**
-      （σ 超过半格宽的点本帧不进 hit 证据），**不是**逐点权重。
-      实测 14 m 高度、画幅边缘处最大 1σ ≈ 0.87 m，每拍约 1700–1900 格被门控拒掉。
-    - **证据层地图 `/agc/map/evidence`**：分辨率 = `perception_resolution`（0.25 m），
-      裸 log-odds 四态，**不含**风险分档 / max-pool / 实例并集。
-      它是"看到多少"，`/agc/map` 是"能不能走" —— 两者不得互相替代。
-    - **栅格可达率**（`perception_quality.py` 的 `reachability`）：在风险图上做真 A*，
-      **不含动力学**（加减速 / 转弯半径 / 倒车），因此**不得**表述为"规划成功率"。
-      反证它不能用"碰撞格=0"冒充：实测 `dense_map` 可达率 **1.000** 的同时有 **974 个碰撞格** ——
-      两者同时为真，说明量的不是同一件事。
-    - **几何评价已改为在证据层上做**（ADR-0035 (e) ①）：`perception_quality.py`
-      订阅 `/agc/map/evidence`，用同分辨率真值比较，输出里显式标注口径。
-      修掉两处"量错尺子"后同一份数据 `recall` 从 **0.081 → 0.348**（4.3×）：
-      ① 分母含照不到的区域（相机只看过 37.5% 作业区）；
-      ② 可识别范围掩码仍按 0.5 m 算，套到 0.25 m 图上只覆盖 1/4 画幅。
-    - **主判据仍是 `delta_p99`（occupied 数量差）**：几何边界位移 / 实例中心位移 /
-      集合 IoU 三套量都已具备但**仍是诊断量**。改主判据须新任务 + 新预登记，
-      不得事后调整（`GATES` 是预登记的）。
-    - **逐格元数据已对外**（`/agc/map/cell_meta`，`PerceptionCellMeta` 消息）：
-      `OccupancyGrid.data` 每格只能装一个 int8，装不下 ADR-0035 要的五元组，
-      故新开一条话题。实测（`yard`）：占据率非零 11040 格、置信度非零 4094 格、
-      完整可见 22719 格、来源实例 4070 格、可见实例 27 个。
-    - **稳定性主判据已换尺**（[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) /
-      [ADR-0022](docs/adr/0022-research-propositions-and-decision-rule.md#top)）：
-      `delta_p99` **降为诊断**，主判据三条 —— 集合 IoU p50 ≥0.85 /
-      已知区边界抖动 p90 ≤0.50 m / 实例中心位移 **p50** ≤0.15 m。
-      实测 `yard` 三次：**三条全部通过**（IoU 0.922–0.943、边界抖动 0.00、
-      实例位移 0.050 / 0.055 / 0.076）。
-      > **为什么实例位移用 p50 而不是 p90**：p90 被少数大实例的边缘翻转支配
-      > （2300 格实例边缘翻 80 格 ⇒ 质心动 0.23 m ≈ 旧门限本身），
-      > 而边缘翻转是深度噪声的正常现象（单帧 `|Δocc|` ≈ 130 格）。
-      > 同一批数据 p90 = 0.249–0.385 在旧门限附近来回，p50 稳定在门限的一半。
-      > `set_iou` 九次采样中位 0.919、**8/9 过门限**，唯一未过那次伴随连通域数
-      > 剧烈变化（32→29）—— 门限不因此调整。
-    > **`dense_map` 上这三项没有整链实测值**：本轮多次尝试均因启动就绪门超时
-    > （`scenario_not_ready` / `odom_invalid`，620 个障碍的加载开销）在启动阶段失败。
-    > 同样的代码在 `yard` 上 989 帧正常。这是资源/时序限制，如实登记为未取证。
-
-13. **机载俯视相机（默认机型）**：`px4_sim_model` 默认 `gz_agc_x500_nadir`，己方机挂一台**正下视**
-   相机，桥出 `/agc/air/nadir/image_raw` + `/agc/air/nadir/camera_info`
-   （[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）。
-   相机帧经 `nadir_projection` → `/agc/obstacles` → `/agc/map`，是感知地图的**障碍来源**；
-   目标识别仍靠真值（`gt_adapter`），RGB 原图不进识别链。`gz_agc_x500` 可显式选（无相机对照）。
-   实测 `yard` 14 m 下中心 GSD 5.30 cm/px、画幅 33.9×25.5 m。
-   单目正俯视只能拿 **XY 足迹**，**拿不到高度 Z**（需双视差 + 专门航线）。
-
-14. **地面安全层已自研，但能力边界换了一套**（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）：
-   地面安全层已改为自研 `ground_safety_filter`（消费 `/agc/map`，不再用 Nav2 `collision_monitor`）。
-   整链已跑通（headless `full` + `yard` + `s04` → `TRACKING_SUCCESS`），
-   三档与启动零速有节点级实跑证据。三处**能力退化**须如实解读，不得表述为等价替换：
-   - **细杆不再进安全层视野**：地图最小可测尺寸约 `0.24 m`，而 Nav2 `scan`（`z≈0.48 m` 水平切面）
-     曾能看到灯杆（0.12 m）/ 门柱（0.18）/ 消防栓（0.16）；
-   - **不覆盖动态障碍**：`/agc/map` 无动态层；
-   - **判据依赖地图新鲜度**：地图链断流 / `valid=false` 期间只能停车（fail-closed）。
-   另外它**继承感知地图链的未达标项**（见第 11 条：误覆盖率 / IoU / 稳定性 p99 仍未通过），
-   故其误停与漏停率不能优于地图本身。
-   还有一条**必要条件**（读结果时必须知道）：**没有空中链路就没有地图** ——
-   `safety_scenario` 这类只起 `skeleton` 的台架没有 nadir 相机 ⇒ 地图恒空 ⇒ 安全层只能停。
-   旧 Nav2 层用激光，所以那些台架以前能跑；现在不能，这是输入契约的必然结果而非缺陷。
-   动力学阈值已按真实差速车重标（`a_brake = 3.2754` / `t_react = 0.1841` / `cell_epsilon = 0.3536`），
-   但**横向逃逸能力的主张已收窄**（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）：
-   - **能力主张 `max_offset = 0.65 m`**（原 1.0 m）：方法修正后的重复实测（3 批 / 6 轮）
-     为 `0.6888–0.8769 m`，原值 `1.0 m` 的余量只有 1.7%；`0.65` 在实测下沿之下留 5.6% 余量，
-     是**保守取值**而不是"平均能力"。曾一度取 `0.75 m`，但 6 轮里有 2 轮达不到，故再收窄。
-   - **反应窗口 `T = 2.0 s` 不变**，三档距离（4.0 / 2.0 / 1.0 m）不变。
-   - **`SLOW` 档终值仍不降速**（`slow_min_ratio = 1.0`）：按**最坏折扣 0.49** 反解，
-     满速都达不到"打折扣后仍 ≥ 0.65 m"，故不得靠降速去凑能力。⇒ **安全带内没有减速缓冲**，
-     该风险由三档距离承担，不得再声称"安全带内会减速"。
-   - **局部横向逃逸属 RL / 策略能力，不是安全层承诺**：安全层只承诺
-     "在 `/agc/map` 覆盖范围内能在进入障碍之前停住"。
-   - 三档整链证据的形式：功能验证预设 `safety_tiers`（`PASS → SLOW → STOP_COLLISION`
-     取自安全层自己的 `state`），且必须先过**几何可行性闸门**（`check_safety_scene_geometry.py`）。
-     `STOP_EMERGENCY` 属故障注入（活节点核查覆盖），**不要求**在逐渐逼近中自然触发。
+1. **纯仿真、无实机验证**：全部结论来自 Gazebo + PX4 SITL 仿真；接口为实机预留但未验证，仿真时序裕度不保证外推至实机（[ADR-0001](docs/adr/0001-project-positioning-and-execution-scope.md#top)）。
+2. **无物理载荷判定**：仓库不含发射、弹道或命中判定；`CAPTURE_CONFIRMED` 仅为链路中断经真实 `nav_state` 持续确认的遗留枚举名（[ADR-0015](docs/adr/0015-link-loss-authorization-and-confirmation.md#top)）。
+3. **目标感知为真值派生（视觉定位已退役）**：`/agc/targets` 唯一发布者为 `gt_adapter`（无几何门控、不分远近），`perception_path=vision` 与 `air_fusion` 已退役删除；结论仅对下游决策与控制成立，不对目标识别算法成立（[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）。`summary.json` 保留历史占位键仅防产物 schema 漂移。
+4. **观测指向与单目下视相机边界**：主场景 `custom` 配置下机头指向采用 `track`（消费 `/agc/targets` 感知航迹，非 oracle），默认机型 `gz_agc_x500_nadir` 仅提供正下视障碍观测（详见 [ADR-0010](docs/adr/0010-safety-thresholds-and-failsafe.md#top)、[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）；跨相机机型跟踪动力学影响未量化。
+5. **感知地图两层分工与平台互补**。`/agc/map/evidence`（0.25 m）表征证据概率，`/agc/map`（0.5 m）表征规划风险代价（Nav2 消费者须设 `trinary_costmap: false`）。`yard` 跟踪高度 14 m 时，相机正下视在平地的几何视场内切半径约 29.5 m，下视实例候选面积按 0.24 m 等效边长设门槛（默认 768×768 下约 10 像素，不等于检测召回）。车体 3D 激光为灯杆等细杆提供近场观测，实际检测能力待标定。[ADR-0064](docs/adr/0064-dual-source-ground-obstacle-perception.md#top)
+6. **地面安全层自研边界**。`ground_safety_filter` 以地图作为放行依据，直连激光可追加否决。单源可用时限速，无可用地图或无有效目标时停车。安全层在感知覆盖内执行制动，横向绕障由规划器负责。[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top) · [地面安全层说明](src/agc_ground/README.md#top)
+7. **可移植性边界**：演示与评测支持克隆到任意路径；`toolchain/`（PX4 SITL + uXRCE-DDS Agent）不入库，新机器须按 [toolchain/README](toolchain/README.md) 自行构建。
+8. **机队边界**：轻量拓扑支持同一世界中的一个只读空中观测者、一个静态目标和一辆车。它不是多机协同控制或多车执行能力；[机队契约](docs/adr/0020-package-boundaries-and-runtime-topology.md#fleet)说明准入与接口。
 
 ## 文档
 

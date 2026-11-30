@@ -19,8 +19,7 @@
 - **运行期解析类**：脚本用它来**定位真实文件**（读 SDF / 起进程 / 找 install / 写产物）
  → **必须自定位**（`__file__` / `BASH_SOURCE`），**不得**出现字面量根；
 - **允许保留**（白名单，每条写理由）：
- 1. **契约默认值**：`agc_root` 的 launch 默认值 —— 受 `scripts/tools/toolchain_root_check.py` 保护，
- 改它等于改契约口径（审查明令**不得改**）；
+ 1. **节点独立运行的缺省值**：交付 launch 提供实际工作区路径；
  2. **注释 / 文档串 / 报错提示**：不参与路径解析，只给人看；
  3. **历史/开发工具**（`scripts/tools/**`、`docs/**`）：
  不在交付/验证路径上，忠实登记为"不可移植"，不在本单范围。
@@ -49,8 +48,7 @@
 2. `scripts/demo/common.py` 的 `ROOT` 必须由 `__file__` 推导；
 3. 冒烟/交付路径上的脚本（`scripts/run/run_smoke.py`、`scripts/checks/check_scene_geometry.py`、
  `scripts/checks/self/*.py`）不得出现**字面量赋值**形式的根（注释里提到不算）；
-4. `scripts/tools/toolchain_root_check.py` 与 `src/agc_air/launch/air_bringup.launch.py` 的契约默认值
- **仍在**（防止有人"顺手"改掉契约）；
+4. 工具链核查遵循显式目录与环境目录；
 5. **白名单逐条有理由**（本文件 `ALLOWED` 表）。
 
 运行：
@@ -60,6 +58,7 @@
 import os
 import re
 import sys
+import subprocess
 
 import pytest
 
@@ -68,13 +67,6 @@ HARD = '/home/chen/AGC'
 
 # 白名单：允许出现字面量根的位置 + 理由（**每条必须写理由**）
 ALLOWED = {
-    'src/agc_air/launch/air_bringup.launch.py': (
-        '契约默认值：`agc_root` 的 launch 默认值，受 scripts/tools/toolchain_root_check.py 断言保护；'
-        '审查明令不得改（改它等于改契约口径）'),
-    'src/agc_task/launch/main.launch.py': (
-        '同上：`agc_root` 的 launch 默认值声明 + 两处报错提示文字（不参与路径解析）'),
-    'scripts/tools/toolchain_root_check.py': (
-        '工具本身要**校验**这个默认值，故必须知道该字面量'),
     'src/agc_task/src/run_logger.cpp': (
         '**契约式缺省**：`experiments_root` / `git_root` 的 `declare_parameter` 默认值。'
         '已删 YAML 字面量，若再删这里，`skeleton` / 研究 runner 等不经交付 launch 的'
@@ -142,13 +134,22 @@ def test_smoke_entry_self_locates():
     assert m and '__file__' in m.group(0), 'run_smoke.py 的 ROOT 不是自定位'
 
 
-def test_contract_default_still_intact():
-    """契约默认值**必须仍在**（防有人为了"可移植"顺手改掉契约）。"""
-    air = _read('src/agc_air/launch/air_bringup.launch.py')
-    assert "default_value='/home/chen/AGC'" in air, (
-        'air_bringup.launch.py 的 agc_root 契约默认值被改动或删除 —— 那是契约口径，不得改')
-    checker = _read('scripts/tools/toolchain_root_check.py')
-    assert HARD in checker, 'toolchain_root_check.py 不再校验契约默认值'
+def test_toolchain_checker_resolves_environment_and_explicit_roots(tmp_path, monkeypatch):
+    checker = os.path.join(ROOT, 'scripts', 'tools', 'toolchain_root_check.py')
+    for rel in ('bin/MicroXRCEAgent', 'PX4-Autopilot/build/px4_sitl_default/bin/px4'):
+        exe = tmp_path / 'toolchain' / rel
+        exe.parent.mkdir(parents=True)
+        exe.write_text('#!/bin/sh\n')
+        exe.chmod(0o755)
+    monkeypatch.delenv('AGC_XRCE_AGENT', raising=False)
+    monkeypatch.setenv('AGC_ROOT', str(tmp_path))
+    result = subprocess.run([sys.executable, checker], cwd=tmp_path.parent, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert str(tmp_path).encode() in result.stdout
+    result = subprocess.run([sys.executable, checker, '--agc-root', str(tmp_path / 'missing')],
+                            cwd=tmp_path.parent, capture_output=True)
+    assert result.returncode == 1
+    assert b'missing' in result.stderr
 
 
 def test_allowed_entries_have_reason():

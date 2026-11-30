@@ -19,11 +19,15 @@ accepted（2026-11-02）
 
 ## 决策
 
-### (a) 起始事务不阻塞节点
-主执行器改**多线程**；起始与中止服务放专用互斥回调组，服务回调可在本线程阻塞等复位，订阅留在默认组、由其它线程持续刷新。起始与中止同组互斥，避免并发重入；复位服务与启动定时器另置**独立互斥回调组**，使事务回调内的有界阻塞（静止观察 / 读回等待）期间真值 / 里程计缓存仍能刷新。
+### (a) 起始事务不阻塞节点（单线程事件驱动 + 原生 Action）
+`task_manager` 运行在**单线程事件驱动执行器（`SingleThreadedExecutor`）**上，所有订阅、定时器、服务回调与异步服务应答在单线程串行执行，从根源消除跨回调组共享成员的数据竞争，并移除独立辅助客户端节点与回调内阻塞等待（`sleep_for` / `spin_until_future_complete`）。启动编排抽离为零 ROS 依赖的纯状态机核 `StartTransaction`，全部外部服务调用（场景复位、相位复位、空中控制权释放）统一采用 `async_send_request` 异步回调，超时或取消时立即通过 `remove_pending_request` 清理待决请求；悬停等待阶段以仿真时钟计时。对外同时提供：
+- 原生 ROS 2 Action `/agc/task/run_mission`（`agc_msgs/action/RunMission`），支持分阶段 `Feedback`（`WAIT_SCENARIO_READY` → `RESETTING` → `WAITING_EPOCH` → `RESETTING_PHASE` → `WAITING_GATES` → `WAITING_AIR_HOVER` → `RELEASING_CONTROL` → `ACTIVE`）、任意阶段即时 `Cancel` 与终态结果回传（支持 `start_only` 仅编排启动模式）；
+- 既有兼容服务 `/agc/task/start`（通过延迟应答异步回传，不阻塞执行器）与 `/agc/task/abort`（支持即时取消进行中的启动事务而不覆写既有状态/终态锁存，或在活跃态中止任务）。
+
+`scenario_reset` 仍为其复位服务与启动定时器配置独立互斥回调组，使事务回调内有界等待期间真值/里程计缓存持续刷新。
 
 ### (b) 门禁绑定「复位后新鲜数据」
-复位成功后记**复位完成时刻**。门禁数据须**到达时刻 ≥ 该时刻且年龄 ≤ 上限**（里程计类与命令回环各有上限）；复位完成瞬间适配器尚未发下一帧，故先做**有界等待**（上限取里程计年龄门限）；超时仍无新样本即判失效并给出原因。
+复位完成时刻取复位源在读回成功时记录的**仿真提交时间**。门禁数据须**到达时刻 ≥ 该时刻且年龄 ≤ 上限**（里程计类与命令回环各有上限）；复位完成瞬间适配器尚未发下一帧，故先做**有界等待**（上限取里程计年龄门限）；超时仍无新样本即判失效并给出原因。
 
 ### (c) 时钟门 = 进展校验，世界名 = 配置校验
 起始事务在复位和相位复位完成后记录本事务的时钟起点。沿用复位后新鲜数据的单调墙钟预算，同时等待正的仿真时间严格超过事务时钟起点和复位完成时刻。无时钟、冻结或最终仍未越过起点的回退各自保留可观测的拒绝证据。状态发布定时器无需参与起始判定。世界名比较保留为**配置校验**。应答与日志记录复位时刻、事务时钟起点、最终时钟、各门数据到达时刻和世界名。
@@ -42,7 +46,7 @@ accepted（2026-11-02）
 **关键事实**：对**不存在**的实体名，写位姿服务仍返回成功 ⇒ **任何「写入成功」判据都不得只看服务返回值**，必须以真值读回为准。理由码覆盖：不可复位 / 无候选 / 真值过期 / 车写入失败 / 目标写入失败 / 车读回不符 / 目标读回不符 / 回滚失败。
 
 ### (g) epoch 与 car_start 仅成功发布
-出生位话题仅在完整成功后发布；每次成功复位 epoch 自增并发布复位 epoch 话题（transient_local），出生位时间戳取当前时刻，应答含 epoch；失败保持 `reset rejected: <reason>`。启动期初始复位走**同一门控**（SHALL NOT bypass），保留延迟等世界 / 桥就绪；早启动时若任务 active 则被拒、不再覆盖。
+完整成功后 epoch 自增，复位节点发布 epoch（transient_local）与带提交时间的出生位。内部 `/agc/scenario/reset_transaction` 用 `agc_msgs/srv/ResetScene` 返回请求 ID、提交 epoch 和仿真提交时间。应答超时可能已经提交，同一请求 ID 在同一复位进程内返回原结果且不再次写位姿。明确失败后的下一次尝试使用新 ID。兼容 Trigger `/agc/scenario/reset` 与启动期初始复位共用受控复位门。
 
 ### (h) FSM 允许态矩阵
 | 命令 | 接受态 | 拒绝态（回显当前态；不 reset / 不 fail / 不覆写） |
@@ -59,7 +63,7 @@ accepted（2026-11-02）
 锁存终态 + 所属 episode 通过**唯一入口** `enterTerminal(s, reason)` 写入：先记「锁存终态 + 所属 episode」再切状态。所有进终态路径统一走它；非终态转换仍走普通切换。迟到命令据此拒绝并回显，不覆写锁存结果。
 
 ### (k) 新 episode 由显式 start 创建
-start 成功路径清锁存；reset 前记当前 epoch，reset 成功后**有界等待** epoch 变化（规避投递竞态，超时以当前值兜底），再置 episode 并发布 episode 话题（transient_local，**非命令者**）。
+start 成功路径清锁存。启动事务以匹配请求 ID 的成功回执确定本次 epoch，有界等待同值广播后才发布 episode（transient_local，**非命令者**）。缺少对应广播或启动过程中 epoch 被替换时拒绝启动。启动回放 trace v2 记录回执输入，v1 启动回放使用录制版本。
 
 ### (l) 目标机 episode 起点协议
 - **预热独立于 episode 计时**：启动即记预热起点，达到预热时长才请求 ARM，armed 且不在 offboard 时请求切 offboard（带重试）。预热时间**不进入**轨迹参数——它属链路就绪，不是任务推进。
@@ -98,7 +102,7 @@ start 成功路径清锁存；reset 前记当前 epoch，reset 成功后**有界
 - **不**引入 `bt_navigator` / 行为树；`task_manager` 仍是自研确定性 C++ 状态机。
 - **不**新增第二 ROS 命令者；`scenario_reset` 不发布 `cmd_vel`；`/agc/task/episode` 与
   `/agc/scenario/reset_epoch` 都是状态话题，不是命令口。
-- **不**改冻结 9 消息 / 服务 ABI（沿用 `std_srvs/Trigger`）。
+- **不**改冻结 9 消息 ABI；既有 `/agc/task/start` 与 `/agc/task/abort` 沿用 `std_srvs/Trigger`，新增原生 Action `/agc/task/run_mission`（`agc_msgs/action/RunMission`）作非阻塞编排接口。
 - **不**让复位 bypass 门控；**不**在非确定性失败时改状态；**不**在 active 期间接受 start。
 
 **被否方案**：
@@ -124,7 +128,7 @@ start 成功路径清锁存；reset 前记当前 epoch，reset 成功后**有界
 
 ## 代码位置
 
-- 任务状态机：`src/agc_task/src/task_manager.cpp`（`enterTerminal` / 服务回调组 / 门禁）
+- 任务状态机与编排：`src/agc_task/src/task_manager.cpp`（单线程 Actor / Action 与延迟应答适配）、`src/agc_task/include/agc_task/{task_fsm,start_transaction,goal_pilot}.hpp`（纯 C++ 核）、`src/agc_msgs/action/RunMission.action`
 - 复位事务：`src/agc_task/src/scenario_reset.cpp`（[ADR-0007](0007-scene-geometry-single-source-and-layout.md#top)）
 - 目标机起点协议：`src/agc_task/src/target_driver.cpp`
 - 参数：`src/agc_task/config/base.yaml`（单一注入）、`src/agc_task/config/scenarios.yaml`（场景层覆盖）

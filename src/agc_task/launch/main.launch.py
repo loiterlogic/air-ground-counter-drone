@@ -12,7 +12,7 @@
  full 亦支持 `entities:=target` 和 `entities:=air`，用于目标运动与感知验证。
 
 场景配置解析（base/registry/carriers 加载、carrier 校验、参数合并、轴断言、manifest 生成）
-**配置文件**在共享模块 `launch/composition.py`；本入口不含重复解析逻辑。约束类信息
+**配置文件**在共享模块 `agc_task.composition`；本入口不含重复解析逻辑。约束类信息
 （参数入口 / 唯一执行口 / 命名空间 / 硬约束）**只引用不复述**——约束条文见 `docs/adr/0020-package-boundaries-and-runtime-topology.md`。
 
 用法：
@@ -20,10 +20,10 @@
   ros2 launch agc_task main.launch.py backend:=full entities:=target target_motion:=linear
 """
 
+import json
 import os
 import secrets
 import shutil
-import sys
 from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
@@ -31,7 +31,6 @@ from ament_index_python.packages import get_package_prefix, get_package_share_di
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
-    EmitEvent,
     ExecuteProcess,
     IncludeLaunchDescription,
     OpaqueFunction,
@@ -39,19 +38,32 @@ from launch.actions import (
     SetEnvironmentVariable,
     TimerAction,
 )
-from launch.event_handlers import OnProcessExit, OnProcessStart
-from launch.events import Shutdown
+from launch.event_handlers import OnProcessStart
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import FindExecutable, LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
-# 共享配置解析模块与本入口同目录（随包安装到 share/agc_task/launch）。
-_LAUNCH_DIR = os.path.dirname(os.path.realpath(__file__))
-if _LAUNCH_DIR not in sys.path:
-    sys.path.insert(0, _LAUNCH_DIR)
-from scene_geometry import geometry_z_tops  # noqa: E402
-from composition import (  # noqa: E402
+from agc_air.control_launch import air_control_actions
+from agc_control import DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S
+from agc_sim.launch_gates import start_after_gate
+from agc_sim.render_fidelity import INHERIT_FIDELITY, NADIR_SIM_MODEL
+from agc_sim.step_mode import STEP_MODES, resolve_sim_rtf, resolve_start_paused
+from agc_sim.px4_runtime import (
+    agent_environment, instance_process, own_model_environment, px4_source_dir,
+    toolchain_root, workspace_root,
+)
+
+from agc_task.px4_launch import prepare_px4_environment, px4_startup_gates
+from agc_task.scene_geometry import geometry_z_tops
+from agc_task.composition import (
     BACKENDS,
+    COMPAT_FIDELITY_PRESET,
+    EVALUATION_PRESETS,
+    FIDELITY_PRESETS,
+    WARMUP_INSTANCE,
+    admit_fleet_observation,
+    allocate_fleet_resources,
     apply_flight_altitude_params,
     apply_spawn_layout,
     apply_target_motion_override,
@@ -59,19 +71,25 @@ from composition import (  # noqa: E402
     build_manifest,
     compose_params,
     derive_px4_sim_seed,
+    fidelity_launch_arguments,
+    fidelity_launch_values,
+    resolve_fidelity_preset,
+    fidelity_world_arguments,
+    fleet_layout,
+    fleet_manifest_block,
+    fleet_spawn_poses,
+    legacy_fleet_spec,
+    load_fleet_spec,
     load_scene,
     load_spawn_layout,
     merge_air_params,
     own_uav_pose_string,
     parse_own_pose,
-    px4_cmd,
-    px4_paths,
-    require_toolchain,
     resolve_air_algorithms,
     resolve_ground_algorithms,
-    seed_px4_run_root,
     spawn_args,
     spawn_layout_sha256,
+    validate_fleet_spawns,
     write_air_params,
     write_manifest,
     write_temp_params,
@@ -82,8 +100,16 @@ def _compose(context, *args, **kwargs):
     """顶层组装：解析输入 → 按 backend 分派（两个 backend 的**参数拼装**都在 `composition`）。"""
     ctx = _resolve(context)
     if ctx['backend'] == 'lightweight':
-        return _compose_lightweight(ctx)
-    return _compose_full(ctx, Path(LaunchConfiguration('agc_root').perform(context)))
+        root_arg = LaunchConfiguration('agc_root').perform(context)
+        actions = _compose_lightweight(ctx, workspace_root(root_arg))
+    else:
+        actions = _compose_full(ctx, toolchain_root(LaunchConfiguration('agc_root').perform(context)))
+    actions.append(Node(package='agc_task', executable='system_error_monitor', output='screen',
+                        parameters=[{'use_sim_time': ctx['use_sim_time'], 'ground': ctx['ground'],
+                                     'own_air': ctx['own'], 'target_px4': ctx['backend'] == 'full',
+                                     'target_perception': ctx['target_source'] == 'gt_adapter'}]))
+    actions.extend(_viz_actions(ctx))
+    return actions
 
 
 def _resolve(context):
@@ -95,16 +121,24 @@ def _resolve(context):
     air_share = get_package_share_directory('agc_air')
     ground_share = get_package_share_directory('agc_ground')
     use_sim_time = LaunchConfiguration('use_sim_time')
-    gz_args = LaunchConfiguration('gz_args')
-    gui_render_backend = LaunchConfiguration('gui_render_backend')
 
-    backend = LaunchConfiguration('backend').perform(context)
-    # 命令源单一选择由本入口透传至 ground_bringup——
-    # rl（RL 主控，默认）| baseline（Navfn + 自研 LQR 离线对照基线）| train（外部训练/评估适配层作命令源）。
-    command_source = LaunchConfiguration('command_source').perform(context)
+    def selected(name):
+        value = LaunchConfiguration(name).perform(context)
+        return None if value == INHERIT_FIDELITY else value
+
     entities = LaunchConfiguration('entities').perform(context)
-    if entities != 'all' and backend != 'full':
-        raise RuntimeError('实体子集验证需要 full 后端')
+    gz_args = selected('gz_args')
+    fidelity = resolve_fidelity_preset(
+        selected('fidelity_preset'), backend=selected('backend'), gz_args=gz_args,
+        viz=selected('viz'), step_mode=selected('step_mode'),
+        car_enable_lidar=selected('car_enable_lidar'), px4_sim_model=selected('px4_sim_model'),
+        entities=entities, **fidelity_launch_values(context, inherit=True))
+    backend = fidelity['backend']
+    if gz_args is None:
+        prefix = '-s -r -v 3 --headless-rendering' if fidelity['headless'] else '-r -v 3'
+        gz_args = prefix  # world_bringup appends the effective world
+    gui_render_backend = LaunchConfiguration('gui_render_backend').perform(context)
+    command_source = LaunchConfiguration('command_source').perform(context)
     planner = LaunchConfiguration('planner').perform(context)
     tracker = LaunchConfiguration('trajectory_tracker').perform(context)
     air_follower = LaunchConfiguration('air_follower').perform(context)
@@ -113,6 +147,8 @@ def _resolve(context):
     # 缺省/空 = true（现行行为逐值不变）。
     _se = (LaunchConfiguration('safety_enforce').perform(context) or '').strip().lower()
     safety_enforce = _se != 'false'
+    if command_source == 'rl_external' and not (backend == 'full' and entities == 'all' and safety_enforce):
+        raise ValueError('rl_external requires full, entities=all and safety_enforce=true')
     if (planner or tracker) and command_source != 'rl':
         raise RuntimeError('工作台规划和跟踪算法只适用于主导航实现')
     # 两个 backend 的目标源均为 gt_adapter。
@@ -130,9 +166,6 @@ def _resolve(context):
     # （A 与 B 同源 `/agc/targets`）；空/缺省 = 沿用场景值（不改既有场景语义）。
     _gf = LaunchConfiguration('goal_follow_target').perform(context)
     goal_follow_target = None if _gf in (None, '', 'None') else (str(_gf).lower() in ('1', 'true', 'yes'))
-    if backend not in BACKENDS:
-        raise RuntimeError(
-            '未知 backend: %s（可用：%s）→ 拒绝运行' % (backend, list(BACKENDS)))
     scene = LaunchConfiguration('scene').perform(context)
     seed = int(LaunchConfiguration('seed').perform(context))
     # 显式地图优先，留空由 load_scene 取运行配置里的默认值。
@@ -142,15 +175,33 @@ def _resolve(context):
     # 原 `perception_path` ∈ {truth, vision} / `vision_detector` / `detector_backend` 三个
     # launch 参数及其互斥校验已删除：项目不做目标识别，目标位置**始终由真值给出**
     # （ADR-0009 (a2)）。`/agc/targets` 的发布者此后**恒为 `gt_adapter`**（air_fusion 亦已退役）。
-    # 己方 PX4 gz 机型：默认 gz_agc_x500_nadir（带相机，平台基本能力）。
-    px4_sim_model = (LaunchConfiguration('px4_sim_model').perform(context) or '').strip()
-    if not px4_sim_model:
-        raise RuntimeError(
-            'px4_sim_model 不得为空（默认 gz_agc_x500_nadir）→ 拒绝运行')
-
     info = load_scene(task_share, sim_share, scene, seed, world_map=world_map)
     ground = entities == 'all'
     own = backend == 'full' and entities != 'target'
+    # PX4's target-only allocation still expects a valid own-model fallback, but it never spawns it.
+    px4_sim_model = fidelity['px4_sim_model'] or NADIR_SIM_MODEL
+    car_lidar = fidelity['car_enable_lidar']
+    fleet_path = LaunchConfiguration('fleet_spec').perform(context).strip()
+    layout_path = LaunchConfiguration('spawn_layout').perform(context).strip()
+    step_mode = fidelity['step_mode']
+    sim_rtf = resolve_sim_rtf(LaunchConfiguration('sim_rtf').perform(context), step_mode)
+    start_paused = resolve_start_paused(LaunchConfiguration('start_paused').perform(context), step_mode)
+    isolate_bridge = LaunchConfiguration('isolate_gz_bridge').perform(context) == 'true'
+    split_control_bridge = LaunchConfiguration('split_control_bridge').perform(context) == 'true'
+    if isolate_bridge and backend != 'full':
+        raise RuntimeError('isolate_gz_bridge currently requires full backend')
+    if split_control_bridge and (backend != 'full' or isolate_bridge):
+        raise RuntimeError('split_control_bridge requires full backend without isolate_gz_bridge')
+    experimental = (command_source == 'rl_external' or not safety_enforce or bool(research_arm)
+                    or split_control_bridge)
+    candidate_variant = (command_source != 'rl' or start_paused or sim_rtf != 1.0
+                         or bool(planner or tracker or air_follower or air_controller))
+    if experimental or gui_render_backend != 'auto' or (
+            fidelity['fidelity_preset'] in EVALUATION_PRESETS and candidate_variant):
+        fidelity['acceptance_tier'] = 'non_acceptance'
+    use_clock = use_sim_time.perform(context).strip().lower() in ('true', '1')
+    specs = (load_fleet_spec(fleet_path) if fleet_path else legacy_fleet_spec(
+        backend, entities, own_nadir=px4_sim_model == NADIR_SIM_MODEL, car_lidar=car_lidar))
     ground_algos = resolve_ground_algorithms(
         command_source, planner=planner, trajectory_tracker=tracker,
         task_share=task_share, entities=entities)
@@ -164,6 +215,11 @@ def _resolve(context):
             raise RuntimeError('P1 研究臂要求 radial_standoff 跟随器')
     info['runtime'] = {
         'entities': entities,
+        'command_source': command_source,
+        'fidelity_profile': fidelity,
+        **({'bridge_topology': ('split_control' if split_control_bridge else
+                               'standalone' if isolate_bridge else 'shared_perception')}
+           if backend == 'full' else {}),
         'spawned': (['target_uav'] + (['own_uav'] if own else [])
                     + (['agc_car'] if ground else [])),
         'planner': ground_algos['planner'],
@@ -185,20 +241,48 @@ def _resolve(context):
     # 会如实写成 static 而实际跑 epicycle，证据链失真。空串 = 不覆盖，既有场景语义逐值不变。
     target_motion = (LaunchConfiguration('target_motion').perform(context) or '').strip()
     apply_target_motion_override(info, info['carriers'], target_motion, backend)
+    observer = (admit_fleet_observation(
+        specs, backend=backend, entities=entities, command_source=command_source, step_mode=step_mode,
+        target_motion=info['axes']['target_motion'], target_source=target_source, use_sim_time=use_clock)
+        if fleet_path else None)
+    if observer and LaunchConfiguration('px4_own_pose').perform(context).strip():
+        raise RuntimeError('fleet observation uses spawn_layout, not px4_own_pose')
+    if observer:
+        if LaunchConfiguration('start_paused').perform(context) == 'true':
+            raise RuntimeError('fleet observation requires an advancing realtime simulation clock')
+        if not car_lidar:
+            raise RuntimeError('lightweight does not override the existing car LiDAR settings')
+        # The car remains the existing one, including its real sensor selection and execution port.
+        specs = (observer, *[spec for spec in legacy_fleet_spec(backend, car_lidar=car_lidar)
+                             if spec.role != 'own_uav'])
+    local_ds = _local_discovery_server()
+    warmup = own and LaunchConfiguration('px4_warmup').perform(context) == 'true'
+    allocations = {row.spec.agent_id: row for row in allocate_fleet_resources(
+        specs, seed, agent0_port=LaunchConfiguration('agent0_port').perform(context),
+        agent1_port=LaunchConfiguration('agent1_port').perform(context), own_sim_model=px4_sim_model,
+        discovery_port=local_ds[1] if local_ds else None,
+        reserved_models=[ob['id'] for ob in info['geometry'].get('obstacles', ())], warmup_enabled=warmup)}
+    if observer:
+        info['runtime']['spawned'].append(allocations[observer.agent_id].gazebo_model)
 
     # ---------------- 出生布局**配置文件** ----------------
     # 车 / 目标 / 己方机的出生位只从 `config/spawn_layout.yaml` 取一次，再派生四处：
     # ① 世界 spawn（world_bringup 的 car_x/car_y/target_x/target_y —— 覆盖 car.yaml/target.yaml 缺省）；
     # ② 复位位置（scenario_reset 的同一组参数——由下方 apply_spawn_layout 显式覆盖）；
-    # ③ 己方机起飞参考（`own_uav_pose_string(layout)`，同一字符串既作 PX4_GZ_MODEL_POSE 又作 origin_pose）；
+    # ③ 同一出生位派生 PX4_GZ_MODEL_POSE 与空中节点的 ENU 原点；
     # ④ 出生净空校验坐标（scenario_reset.own_uav_x/y 由 ③ 派生，见 compose_params）。
     # 显式 launch 参数（px4_own_pose）仍可覆盖 ③（保留旧的覆盖能力），但**不再默默取默认值 0,0,0.2**。
     # ADR-0037：出生位是**地图属性**——按 `info['world_map']`（已解析生效值，非空串）取
     # `spawn_layout.per_map.<map>` 覆盖；未登记的地图使用顶层缺省布局。
-    layout = load_spawn_layout(task_share, world_map=info['world_map'], sim_share=sim_share)
-    layout_sha256 = spawn_layout_sha256(task_share)
+    layout = load_spawn_layout(task_share, path=layout_path or None,
+                               world_map=info['world_map'], sim_share=sim_share)
+    layout_sha256 = spawn_layout_sha256(task_share, path=layout_path or None)
+    if observer:
+        layout = fleet_layout(layout, specs)
+    elif layout.get('fleet_spawns'):
+        raise RuntimeError('fleet_spawns requires an explicit admitted fleet_spec')
     own_pose_override = (LaunchConfiguration('px4_own_pose').perform(context) or '').strip()
-    own_pose = own_uav_pose_string(layout, override=own_pose_override)
+    own_pose = own_uav_pose_string(layout, override=own_pose_override, exact=bool(observer))
     # 实际生效的己方机位姿（**解析一次**，供净空校验 / manifest / 断言三处共用）。
     # 非法或非有限值 → 拒绝运行（不再 WARN 后按 layout 兜底：兜底会让"声明"与"实际"悄悄分叉）。
     effective_own = parse_own_pose(own_pose, layout)
@@ -214,6 +298,7 @@ def _resolve(context):
         'use_sim_time': use_sim_time, 'gz_args': gz_args,
         'gui_render_backend': gui_render_backend,
         'backend': backend, 'command_source': command_source,
+        'fidelity': fidelity, 'sim_rtf': sim_rtf, 'start_paused': start_paused,
         'target_source': target_source, 'research_arm': research_arm,
         'spawn_randomize': spawn_randomize,
         'entities': entities, 'ground': ground, 'own': own,
@@ -225,6 +310,9 @@ def _resolve(context):
         # 单一来源（本 launch 参数），不在两处各写一个布尔。
         'safety_enforce': safety_enforce,
         'world_map': world_map, 'px4_sim_model': px4_sim_model,
+        'allocations': allocations, 'fleet_path': fleet_path, 'observer': observer,
+        'warmup': warmup, 'local_ds': local_ds, 'isolate_bridge': isolate_bridge,
+        'split_control_bridge': split_control_bridge,
         'info': info, 'layout': layout, 'layout_sha256': layout_sha256,
         'own_pose': own_pose, 'effective_own': effective_own, 'context': context,
         # 复位就绪门的上界（**地图属性**；由调用方显式给，缺省沿用 config 默认）
@@ -235,7 +323,82 @@ def _resolve(context):
     }
 
 
-def _compose_lightweight(ctx):
+def _local_discovery_server():
+    """若环境指向本机回环 ROS_DISCOVERY_SERVER，返回 (host, port, server_id)。"""
+    raw = os.environ.get('ROS_DISCOVERY_SERVER', '').strip()
+    if not raw:
+        return None
+    for idx, entry in enumerate(p.strip() for p in raw.split(';')):
+        if not entry or ':' not in entry:
+            continue
+        host, port_s = entry.rsplit(':', 1)
+        if host not in ('127.0.0.1', 'localhost'):
+            return None
+        try:
+            port = int(port_s)
+        except ValueError:
+            return None
+        if 1024 <= port <= 65535:
+            return ('127.0.0.1', port, idx)
+        return None
+    return None
+
+
+def _discovery_server_actions(ds):
+    """启用本机 FastDDS Discovery Server 时自动拉起 `fastdds discovery` 进程。"""
+    if ds is None:
+        return []
+    host, port, sid = ds
+    return [
+        ExecuteProcess(
+            cmd=['fastdds', 'discovery', '-i', str(sid), '-l', host, '-p', str(port)],
+            output='screen',
+        ),
+    ]
+
+
+def _fleet_spawn_evidence(ctx, merged, effective_spawn, px4_root=None):
+    info = ctx['info']
+    allocations = tuple(ctx['allocations'].values())
+    specs = tuple(row.spec for row in allocations)
+    effective_spawn['own_uav'] = ctx['effective_own']
+    poses = fleet_spawn_poses(specs, ctx['layout'], effective_spawn)
+    observer = ctx['observer']
+    pairs = []
+    if observer:
+        reset = merged['scenario_reset']
+        if reset.get('spawn_randomize'):
+            raise RuntimeError('fleet observation does not support randomized resets')
+        pairs = validate_fleet_spawns(specs, poses, reset, info['geometry'], ctx['sim_share'])
+        origin = poses[observer.agent_id]
+        # Reuse the existing fixed-vehicle clearance reservation; no new
+        # set_pose calls, air reset commands, or task air-present flag.
+        reset.update(own_uav_present=True, own_uav_x=origin['x'], own_uav_y=origin['y'])
+    local_ds = ctx['local_ds']
+    info['fleet'] = fleet_manifest_block(
+        allocations, poses, observation=bool(observer), spec_path=ctx['fleet_path'] or None,
+        pair_clearance=pairs, discovery_port=local_ds[1] if local_ds else None, px4_root=px4_root)
+    return poses
+
+
+def _fleet_observer_actions(ctx, pose):
+    observer = ctx['observer']
+    model = ctx['allocations'][observer.agent_id].gazebo_model
+    gate = ExecuteProcess(
+        cmd=['python3', os.path.join(ctx['sim_share'], 'scripts', 'startup_gate.py'),
+             '--name', 'fleet_observer_gate', '--timeout-s',
+             LaunchConfiguration('fleet_observer_timeout_s'),
+             '--await', f'entity:agc_world:{model}'], output='screen')
+    actions = air_control_actions(
+        ctx['sim_share'], [], ctx['use_sim_time'], air_backend='kinematic_uav',
+        namespace=observer.namespace, base_frame=observer.base_frame, observation_only=True,
+        parameter_overrides={'takeoff_controller': [{
+            'origin_xyz_m': [pose[axis] for axis in ('x', 'y', 'z')], 'origin_yaw_rad': pose['yaw'],
+        }]})
+    return start_after_gate(gate, actions, 'fleet observer entity')
+
+
+def _compose_lightweight(ctx, agc_root):
     """backend:=lightweight 的 actions —— 参数拼装全部经 `composition`，本函数只组装 actions。"""
     info, backend = ctx['info'], ctx['backend']
     task_share, sim_share = ctx['task_share'], ctx['sim_share']
@@ -252,7 +415,15 @@ def _compose_lightweight(ctx):
     # 出生位注入（场景覆盖优先；否则用布局配置文件），返回值即世界 spawn 的唯一来源。
     effective_spawn = apply_spawn_layout(merged, ctx['layout'], info['sc'])
     world_spawn_args = spawn_args(effective_spawn)
-    tmp = write_temp_params(merged, backend, scene, seed)
+    poses = _fleet_spawn_evidence(ctx, merged, effective_spawn)
+    observer_actions = []
+    if ctx['observer']:
+        name = ctx['observer'].agent_id
+        world_spawn_args['fleet_observer_spawns'] = json.dumps([{
+            'model': ctx['allocations'][name].gazebo_model, **poses[name],
+        }], allow_nan=False)
+        observer_actions = _fleet_observer_actions(ctx, poses[name])
+    tmp = write_temp_params(merged, backend, scene, seed, fidelity=ctx['fidelity'])
     asserts = assertions(scene, merged, info, sim_share=sim_share, layout=ctx['layout'],
                          effective_spawn=effective_spawn, effective_own=ctx['effective_own'])
     manifest_path = write_manifest(
@@ -263,15 +434,24 @@ def _compose_lightweight(ctx):
         backend, scene, seed)
     _copy_runtime_config(ctx, tmp, manifest_path)
     return [
+        *_discovery_server_actions(ctx['local_ds']),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(task_share, 'launch', 'skeleton.launch.py')),
             launch_arguments=dict({
                 'params_file': tmp,
                 'gz_args': ctx['gz_args'],
+                **fidelity_world_arguments(ctx['fidelity']),
+                'car_enable_lidar': str(ctx['fidelity']['car_enable_lidar']).lower(),
+                'gui_render_backend': ctx['gui_render_backend'],
+                'run_id_override': LaunchConfiguration('run_id_override'),
                 'use_sim_time': ctx['use_sim_time'],
                 'world_obstacles': info['world_obstacles'],
                 'world_map': info['world_map'],
+                'step_mode': ctx['fidelity']['step_mode'],
+                'sim_rtf': str(ctx['sim_rtf']),
+                'start_paused': str(ctx['start_paused']).lower(),
+                'step_default_dt_s': LaunchConfiguration('step_default_dt_s'),
                 # 复位就绪门的上界（缺省值来自本节声明，与 config 默认一致）
                 'startup_reset_max_attempts': LaunchConfiguration(
                     'startup_reset_max_attempts'),
@@ -284,6 +464,7 @@ def _compose_lightweight(ctx):
                 # （实验产物规范）：世界模型文件（run_logger 记 sha256）单一注入
                 'world_file': info['world_file'],
                 'scene_manifest_file': manifest_path,
+                'agc_root': str(agc_root),
                 # ：安全层开关透传（缺省 true；false = 无 shield 对照臂，纯仿真）
                 # （P1）：观测来源——**用已解析的 `target_source`**（含 backend 能力表回退），
                 # **不**直接透传 `LaunchConfiguration('target_source')`：后者在未显式给出时为
@@ -291,9 +472,13 @@ def _compose_lightweight(ctx):
                 # 「不发布 /agc/targets」→ 任务无目标 → TIMEOUT（轻量栈回归）。
                 'target_source': ctx['target_source'],
                 'command_source': ctx['command_source'],
+                'core_replay_trace_path': LaunchConfiguration('core_replay_trace_path'),
+                'safety_trace_path': LaunchConfiguration('safety_trace_path'),
+                 'clock_skew_tolerance_s': LaunchConfiguration('clock_skew_tolerance_s'),
                 **ctx['ground_algo_args'],
             }, **world_spawn_args).items(),
         ),
+        *observer_actions,
         # 链路中断作用包络（地面侧，无需 PX4）：行为级距离门，只发布包络
         Node(package='agc_task', executable='link_loss_gate',
              name='link_loss_gate',
@@ -303,7 +488,7 @@ def _compose_lightweight(ctx):
     ]
 
 
-def _full_params(ctx, agc_root):
+def _full_params(ctx, px4_root):
     """backend:=full 的参数与证据准备（**不组装 actions**）；返回 dict 供 action 组装使用。"""
     info, backend = ctx['info'], ctx['backend']
     sim_share, scene, seed = ctx['sim_share'], ctx['scene'], ctx['seed']
@@ -326,8 +511,13 @@ def _full_params(ctx, agc_root):
     # 出生位注入（场景覆盖优先；否则用布局配置文件），返回值即世界 spawn 的唯一来源。
     effective_spawn = apply_spawn_layout(merged, ctx['layout'], info['sc'])
     world_spawn_args = spawn_args(effective_spawn)
+    _fleet_spawn_evidence(ctx, merged, effective_spawn, px4_root)
+    if ctx['command_source'] != 'rl':
+        merged['task_manager']['ground_controller_name'] = {
+            'baseline': 'agc_ground', 'rl_external': 'rl_external',
+        }[ctx['command_source']]
     running_params = merged if ctx['ground'] else {'target_driver': merged['target_driver']}
-    tmp = write_temp_params(running_params, backend, scene, seed)
+    tmp = write_temp_params(running_params, backend, scene, seed, fidelity=ctx['fidelity'])
 
     # 空中链路节点参数 = air.yaml 基参 + 场景覆盖 + 几何/高度派生（唯一合并入口在 composition）。
     air_merged = merge_air_params(ctx['air_share'], info['sc'].get('params'),
@@ -381,85 +571,15 @@ def _copy_runtime_config(ctx, params, manifest, air_params=None):
         shutil.copyfile(air_params, directory / 'air_params_applied.yaml')
 
 
-def _px4_env(ctx, agc_root):
-    """PX4 工具链路径 / 可写运行根 / 机型 env / warmup 开关（**不组装 actions**）。"""
-    px4_dir, px4_build, px4_bin = px4_paths(agc_root)
-    # 启动前校验工具链二进制存在（缺失即拒启动，清晰报错）。
-    _missing = require_toolchain(agc_root, px4_bin)
-    if _missing:
-        raise RuntimeError(
-            '工具链缺失，拒绝启动：%s\n请确认 agc_root 指向固定项目根（默认 /home/chen/AGC）；'
-            '亦可用 agc_root:=<path> 覆盖' % ', '.join(_missing))
-    # （ADR-0020）：opt-in 每实例 PX4 可写运行根。空 = 既有共享 build（默认行为逐字不变）。
-    # 非空时每实例独立 `-w` 目录 + worker 私有 `etc`（rcS 末段 source 本实例的 px4-rc.params）。
-    px4_run_root = LaunchConfiguration('px4_run_root').perform(ctx['context']).strip()
-    px4_root = Path(px4_run_root).resolve() if px4_run_root else None
-    # 播种参数初态（ADR-0020：共享 build 只读，绝不回写）。
-    seed_px4_run_root(px4_root, px4_build)
-    gz_models = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'models')
-    gz_worlds = os.path.join(px4_dir, 'Tools', 'simulation', 'gz', 'worlds')
-
-    # ---- ADR-0035：机载正下视相机机型（起为**默认**，相机是平台基本能力）----
-    # 分割标签 → nadir_projection → /agc/obstacles → /agc/map 是感知地图唯一障碍来源，
-    # 故默认机型即带相机，不再是 opt-in。`gz_agc_x500_nadir` 的模型资产在**本仓**
-    # `install/agc_sim/share/agc_sim/models/agc_x500_nadir/`，不在 PX4 工具链里
-    # （工具链只读，**禁止**加 airframe）。机型解析不改工具链，走两条既有机制：
-    # ① `PX4_SYS_AUTOSTART=4001` —— rcS:41-44 的该分支**优先于**按 `PX4_SIM_MODEL` 文件名反查
-    # （rcS:52-63），故 rcS 仍 source 官方 `4001_gz_x500`（旋翼/参数集与默认臂完全相同），
-    # 而 `PX4_SIM_MODEL` 只用于 spawn 时给 gz 的模型名；
-    # ② gz 侧按 `GZBridge.cpp:73-77` 的相对路径 `agc_x500_nadir/model.sdf` 解析，靠 gz 服务器
-    # 的 `GZ_SIM_RESOURCE_PATH`（world_bringup 已把 `install/agc_sim/share/agc_sim/models`
-    # 追加进去）。此处再把同一目录并入**己方 PX4 进程**的 env：standalone 下虽由 gz 服务器
-    # 解析，但显式给出可避免将来改成自起 gz 时静默失效。
-    # 两个**本仓机型**共用同一注入机制（本仓 models 资源路径 + PX4_SYS_AUTOSTART=4001
-    # 让 rcS 仍 source 官方 `4001_gz_x500`，旋翼/参数集逐字不变），差别只在模型名：
-    # `gz_agc_x500_nadir`（默认，带相机）与 `gz_agc_x500`（旧默认，纯视觉高亮球、无相机，
-    # 仅用于复现历史 run）。显式选 PX4 官方 `gz_x500` 时不加路径、不注入 AUTOSTART，
-    # rcS 走原「按名反查 4001_gz_x500」路径，行为与改动前逐字一致。
-    nadir_sim_model = 'gz_agc_x500_nadir'
-    highlight_sim_model = 'gz_agc_x500'
-    own_repo_model = ctx['px4_sim_model'] in (nadir_sim_model, highlight_sim_model)
-    own_px4_env_extra = {}
-    if own_repo_model:
-        own_px4_env_extra['GZ_SIM_RESOURCE_PATH'] = (
-            gz_models + ':' + gz_worlds + ':' + os.path.join(ctx['sim_share'], 'models'))
-        own_px4_env_extra['PX4_SYS_AUTOSTART'] = '4001'
-
-    # ADR-0027（uXRCE 预热，可选）：own agent 的**首个** DDS participant 在发现图繁忙时可达
-    # 1.5–4.9 s（> PX4 1 s 预算）。sacrificial SIH warmup 可让 agent 先付掉首次创建成本；
-    # 但 A/B（A4 no-warmup 5/5 vs warmup 5/5）显示：**own 25 s 错峰后 warmup 不再必要**，
-    # 故默认关闭；保留开关供极端负载 / 回退使用。warmup 自身允许 create entities failed。
-    c = ctx['context']
-    warmup_enable = LaunchConfiguration('px4_warmup').perform(c) == 'true'
-    warmup_delay_s = float(LaunchConfiguration('px4_warmup_delay_s').perform(c))
-    warmup_timeout_s = float(LaunchConfiguration('px4_warmup_timeout_s').perform(c))
-    own_px4_delay_s = float(LaunchConfiguration('own_px4_delay_s').perform(c))
-    target_px4_delay_s = float(LaunchConfiguration('target_px4_delay_s').perform(c))
-    # ADR-0038：就绪门的墙钟上界（**不是**等待时长——就绪即通过）。
-    px4_ready_timeout_s = float(LaunchConfiguration('px4_ready_timeout_s').perform(c))
-    air_link_timeout_s = float(LaunchConfiguration('air_link_timeout_s').perform(c))
-    return {
-        'px4_dir': px4_dir, 'px4_build': px4_build, 'px4_bin': px4_bin, 'px4_root': px4_root,
-        'gz_models': gz_models, 'gz_worlds': gz_worlds,
-        'own_px4_env_extra': own_px4_env_extra,
-        'warmup_enable': warmup_enable, 'warmup_delay_s': warmup_delay_s,
-        'warmup_timeout_s': warmup_timeout_s, 'own_px4_delay_s': own_px4_delay_s,
-        'target_px4_delay_s': target_px4_delay_s,
-        'px4_ready_timeout_s': px4_ready_timeout_s, 'air_link_timeout_s': air_link_timeout_s,
-        'agent0_port': LaunchConfiguration('agent0_port').perform(c),
-        'agent1_port': LaunchConfiguration('agent1_port').perform(c),
-        'agent_bin': str(Path(agc_root) / 'toolchain' / 'bin' / 'MicroXRCEAgent'),
-    }
-
-
 def _compose_full(ctx, agc_root):
-    """backend:=full 的 actions —— 参数拼装经 composition，PX4 env 经 `_px4_env`，本函数只组装。"""
+    """backend:=full 的 actions —— 参数拼装经 composition，PX4 env 经 `prepare_px4_environment`，本函数只组装。"""
     info = ctx['info']
     sim_share, perc_share, ground_share = ctx['sim_share'], ctx['perc_share'], ctx['ground_share']
     seed = ctx['seed']
     use_sim_time = ctx['use_sim_time']
 
-    p = _full_params(ctx, agc_root)
+    e = prepare_px4_environment(ctx, agc_root)
+    p = _full_params(ctx, e['px4_root'])
     tmp, air_tmp = p['tmp'], p['air_tmp']
     manifest_path = p['manifest_path']
     world_spawn_args = p['world_spawn_args']
@@ -469,93 +589,120 @@ def _compose_full(ctx, agc_root):
     if not highest_obstacle + 0.25 < target_floor:
         raise RuntimeError('target occlusion fallback overlaps the obstacle height envelope')
 
-    e = _px4_env(ctx, agc_root)
-    px4_build, px4_root = e['px4_build'], e['px4_root']
-    gz_models, gz_worlds = e['gz_models'], e['gz_worlds']
-    own_px4_env_extra = e['own_px4_env_extra']
-    agent_bin, agent0_port, agent1_port = e['agent_bin'], e['agent0_port'], e['agent1_port']
-
-    def _px4_cmd(instance=None):
-        return px4_cmd(e['px4_bin'], px4_build, px4_root, instance)
+    px4_root, resources = e['px4_root'], e['resources']
+    own_model_env = own_model_environment(ctx['px4_sim_model'], resources, sim_share)
+    agent_bin = e['agent_bin']
+    agent_env = agent_environment(agent_bin)
+    own = ctx['allocations'].get('own_uav')
+    target = ctx['allocations']['target']
+    target_cmd, target_cwd = instance_process(e['px4_bin'], px4_root, target.spec.px4_instance)
 
     common = [tmp, {'use_sim_time': use_sim_time,
                     'scene_manifest_file': manifest_path, 'params_file': tmp}]
-    # `origin_pose`：己方 PX4 局部系原点（世界 ENU）= 己方机 spawn 位姿（同一 launch 参数）；
-    # px4_adapter（局部→世界）与 OffboardInterface（世界→局部 setpoint）共用该值。
-    air_common = [air_tmp, {'use_sim_time': use_sim_time, 'origin_pose': ctx['own_pose']}]
+    origin_xyz = [ctx['effective_own'][axis] for axis in ('x', 'y', 'z')]
+    air_common = [air_tmp, {'use_sim_time': use_sim_time, 'origin_xyz_m': origin_xyz}]
 
     # 己方 PX4（实例 0）：standalone，自 spawn 本仓机型（默认带正下视相机）。
     # ADR-0038：启动由就绪门驱动（实体已在世界中 + DDS 发现图已稳定），不再是 25 s 盲等。
-    own_px4 = ExecuteProcess(
-        cmd=_px4_cmd(), cwd=px4_build,
-        additional_env=dict({
-            'GZ_SIM_RESOURCE_PATH': gz_models + ':' + gz_worlds,
-            'PX4_GZ_STANDALONE': '1', 'PX4_GZ_WORLD': 'agc_world',
-            # 己方机型由 launch 参数单一设置（默认 gz_agc_x500_nadir = 带相机）。
-            # 目标机（实例 1，attach）仍固定 gz_x500——它不参与视觉链路。
-            # 本仓机型（默认 nadir / 旧 gz_agc_x500）由 own_px4_env_extra 注入
-            # PX4_SYS_AUTOSTART=4001 + 本仓 models 资源路径；显式选 gz_x500 时该 dict 为空。
-            'PX4_SIM_MODEL': ctx['px4_sim_model'], 'PX4_GZ_MODEL_POSE': ctx['own_pose'],
-            # 己方实例绑 agent0 端口（显式，与目标机的 agent1 端口对称，配置文件）
-            'PX4_UXRCE_DDS_PORT': agent0_port,
-            'AGC_PX4_SIM_SEED': str(derive_px4_sim_seed(seed, 0)),
-        }, **own_px4_env_extra), output='screen')
+    own_px4 = None
+    if own is not None:
+        own_cmd, own_cwd = instance_process(e['px4_bin'], px4_root, own.spec.px4_instance or None)
+        own_px4 = ExecuteProcess(
+            cmd=own_cmd, cwd=own_cwd,
+            additional_env=dict({
+                'GZ_SIM_RESOURCE_PATH': resources,
+                'PX4_GZ_STANDALONE': '1', 'PX4_GZ_WORLD': 'agc_world',
+                # 己方机型由 launch 参数单一设置（默认 gz_agc_x500_nadir = 带相机）。
+                # 目标机（实例 1，attach）仍固定 gz_x500——它不参与视觉链路。
+                # 本仓机型（默认 nadir / 旧 gz_agc_x500）由 own_model_env 注入
+                # PX4_SYS_AUTOSTART=4001 + 本仓 models 资源路径；显式选 gz_x500 时该 dict 为空。
+                'PX4_SIM_MODEL': ctx['px4_sim_model'], 'PX4_GZ_MODEL_POSE': ctx['own_pose'],
+                # 己方实例绑 agent0 端口（显式，与目标机的 agent1 端口对称，配置文件）
+                'PX4_UXRCE_DDS_PORT': str(own.spec.uxrce_port),
+                'PX4_UXRCE_DDS_NS': own.px4_dds_namespace,
+                'AGC_PX4_SIM_SEED': str(own.px4_seed),
+            }, **own_model_env), output='screen')
 
     # 目标机 PX4（实例 1）：attach 已生 `target_uav`。
-    # ADR-0038：启动条件由**真实就绪事件**给出（见下方 `_px4_startup_gates`），不再是 35 s 盲等。
+    # ADR-0038：启动条件由**真实就绪事件**给出（见下方 `px4_startup_gates`），不再是 35 s 盲等。
     # 仍保留 `target_px4_delay_s` 作为**可选下限**（默认 0 = 不额外等待），仅供
     # 极端负载下人工加保险；正确性不依赖它。
     target_px4 = ExecuteProcess(
-        cmd=_px4_cmd(1), cwd=px4_build,
+        cmd=target_cmd, cwd=target_cwd,
         additional_env={
-            'GZ_SIM_RESOURCE_PATH': gz_models + ':' + gz_worlds,
+            'GZ_SIM_RESOURCE_PATH': resources,
             'PX4_GZ_STANDALONE': '1', 'PX4_GZ_WORLD': 'agc_world',
-            'PX4_SIM_MODEL': 'gz_x500', 'PX4_GZ_MODEL_NAME': 'target_uav',
+            'PX4_SIM_MODEL': 'gz_x500', 'PX4_GZ_MODEL_NAME': target.gazebo_model,
             # （uXRCE 实体创建失败排障）：按实例注入 **独立 agent 端口**——rcS 支持
             # `PX4_UXRCE_DDS_PORT` 覆盖（`uxrce_dds_client start -p $uxrce_dds_port`）。此前两实例
             # 都用默认 8888（8889 空置）→ 单 agent 承双客户端，约 1 s 的客户端实体创建超时更易触发
             # `create entities failed: participant: 255`（own 实例无 odom / 不收 arm）。
-            'PX4_UXRCE_DDS_PORT': agent1_port,
-            'AGC_PX4_SIM_SEED': str(derive_px4_sim_seed(seed, 1)),
+            'PX4_UXRCE_DDS_PORT': str(target.spec.uxrce_port),
+            'PX4_UXRCE_DDS_NS': target.px4_dds_namespace,
+            'AGC_PX4_SIM_SEED': str(target.px4_seed),
         }, output='screen')
 
     # ADR-0027：sacrificial SIH warmup——只创建 participant，不参与任务。
     # `timeout` 保证它在 own PX4 启动前后被收回；warmup 自身失败不影响 own PX4。
     warmup_action = None
     if e['warmup_enable'] and ctx['own']:
+        warmup_cmd, warmup_cwd = instance_process(e['px4_bin'], px4_root, WARMUP_INSTANCE)
         warmup_action = TimerAction(period=e['warmup_delay_s'], actions=[ExecuteProcess(
-            cmd=['timeout', ('%.1f' % e['warmup_timeout_s'])] + _px4_cmd(3),
-            cwd=px4_build,
+            cmd=['timeout', ('%.1f' % e['warmup_timeout_s'])] + warmup_cmd,
+            cwd=warmup_cwd,
             additional_env={
-                'GZ_SIM_RESOURCE_PATH': gz_models + ':' + gz_worlds,
+                'GZ_SIM_RESOURCE_PATH': resources,
                 'PX4_SIMULATOR': 'sihsim', 'PX4_SIM_MODEL': 'none',
-                'PX4_UXRCE_DDS_PORT': agent0_port,
-                'AGC_PX4_SIM_SEED': str(derive_px4_sim_seed(seed, 3)),
+                'PX4_UXRCE_DDS_PORT': str(own.spec.uxrce_port),
+                'PX4_UXRCE_DDS_NS': f'px4_{WARMUP_INSTANCE}',
+                'AGC_PX4_SIM_SEED': str(derive_px4_sim_seed(seed, WARMUP_INSTANCE)),
             }, output='screen')])
 
+    local_ds = ctx['local_ds']
+    perception_container = '' if ctx['isolate_bridge'] else 'agc_perception_container'
+    control_container = 'agc_control_bridge_container' if ctx['split_control_bridge'] else ''
+    lock_env = {'AGC_PX4_ETC_DIR': str(px4_root / 'etc'),
+                'AGC_PX4_LOCK_YAML': str(Path(ctx['task_share']) / 'config' / 'px4_failsafe_lock.yaml')}
+    if local_ds is not None:
+        # Discovery Server 模式下令 PX4 走 Custom participant("px4_participant")，
+        # 由 MicroXRCEAgent 加载 XML profile 接入 Discovery Server 与 16 MB SHM。
+        lock_env['AGC_UXRCE_DDS_PTCFG'] = '2'
+    agent_refs = []
+    if local_ds is not None:
+        profile_xml = os.environ.get('FASTRTPS_DEFAULT_PROFILES_FILE', '').strip()
+        if profile_xml and os.path.isfile(profile_xml):
+            agent_refs = ['-r', profile_xml]
+
+    lock = ExecuteProcess(
+        cmd=['bash', str(agc_root / 'scripts' / 'tools' / 'lock_px4_failsafe_params.sh')],
+        additional_env=lock_env, output='screen')
     actions = [
-        # （ADR-0015）：运行时 PX4 failsafe 参数锁定——须在 PX4 启动**之前**执行，
-        # 写入 SITL 启动参数文件 `px4-rc.params`（由 rcS source），使每次 SITL 启动确定化。
-        ExecuteProcess(
-            cmd=['bash', str(agc_root / 'scripts' / 'tools' / 'lock_px4_failsafe_params.sh')],
-            # 隔离模式下把锁定写入 worker 私有 etc（空 root 时保持既有共享 build 行为）。
-            additional_env=({'AGC_PX4_ETC_DIR': str(px4_root / 'etc')}
-                            if px4_root is not None else None),
-            output='screen'),
+        *_discovery_server_actions(ctx['local_ds']),
         # PX4 模型库须先入资源路径：world_bringup 生成 `target_uav` 时 merge `model://x500`
-        SetEnvironmentVariable('GZ_SIM_RESOURCE_PATH', gz_models + ':' + gz_worlds),
+        SetEnvironmentVariable('GZ_SIM_RESOURCE_PATH', resources),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(sim_share, 'launch', 'world_bringup.launch.py')),
             launch_arguments=dict({
                 'gz_args': ctx['gz_args'], 'use_sim_time': use_sim_time,
+                'nadir_model_active': 'true' if ctx['fidelity']['nadir_active'] else 'false',
+                **fidelity_world_arguments(ctx['fidelity']),
                 'target_controlled': 'true',
+                'perception_container_name': perception_container,
+                 'control_container': control_container,
                 'spawn_car': 'true' if ctx['ground'] else 'false',
-                # / ADR-0021：GUI 渲染后端由单一 launch 参数下发（auto | d3d12 | software）。
+                'car_enable_lidar': str(ctx['fidelity']['car_enable_lidar']).lower(),
+                # / ADR-0021：GUI 渲染后端由单一 launch 参数下发（auto | software）。
                 'gui_render_backend': ctx['gui_render_backend'],
                 # 按障碍轴选择世界（none 生成不含任何障碍的世界）
                 'world_obstacles': info['world_obstacles'],
                 'world_map': info['world_map'],
+                'step_mode': ctx['fidelity']['step_mode'],
+                'sim_rtf': str(ctx['sim_rtf']),
+                'start_paused': str(ctx['start_paused']).lower(),
+                'step_default_dt_s': LaunchConfiguration('step_default_dt_s'),
+                'step_require_map': LaunchConfiguration('step_require_map') if ctx['ground'] else 'false',
+                'step_map_max_lag_s': LaunchConfiguration('step_map_max_lag_s'),
             }, **world_spawn_args,
                 **{'spawn_verify_timeout_s': LaunchConfiguration(
                     'spawn_verify_timeout_s')}).items()),
@@ -564,7 +711,8 @@ def _compose_full(ctx, agc_root):
                 os.path.join(perc_share, 'launch', 'perception_bringup.launch.py')),
             launch_arguments={
                 'use_sim_time': use_sim_time,
-                'entities': ctx['entities'],
+                'clock_skew_tolerance_s': LaunchConfiguration('clock_skew_tolerance_s'),
+                 'entities': ctx['entities'],
                 # ：`target_source` 恒为 gt_adapter（air_fusion 退役）；仍保留透传口，
                 # 因为 gt_adapter 用该参数决定自己是否发布 `/agc/targets`。
                 # ：`sensors_file` / `perception` 轴已退役，不再透传。
@@ -573,6 +721,8 @@ def _compose_full(ctx, agc_root):
                 'obstacles_file': info['obstacles_file'],
                 'map_file': info['derived_map_file'],
                 'target_occlusion_floor_m': str(target_floor),
+                'target_container': perception_container,
+                 'control_container': control_container,
                 # 视觉定位路径已于 退役（`perception_path` / `target_plane_z_m` /
                 # `obstacles_source` 的 vision 特判一并删除）。`/agc/targets` 的发布者恒为 gt_adapter。
             }.items()),
@@ -580,16 +730,18 @@ def _compose_full(ctx, agc_root):
             PythonLaunchDescriptionSource(
                 os.path.join(ground_share, 'launch', 'ground_bringup.launch.py')),
             launch_arguments={'use_sim_time': use_sim_time,
-                              'command_source': ctx['command_source'],
-                              # 安全层执行开关（ADR-0045 (k)）：true=正常链路中断；false=只判定不执行。
+                                'command_source': ctx['command_source'],
+                                'step_mode': ctx['fidelity']['step_mode'],
+                               'clock_skew_tolerance_s': LaunchConfiguration('clock_skew_tolerance_s'),
+                                 'trace_path': LaunchConfiguration('safety_trace_path'),
+                               # 安全层执行开关（ADR-0045 (k)）：true=正常链路中断；false=只判定不执行。
                               'safety_enforce': 'true' if ctx['safety_enforce'] else 'false',
                               **ctx['ground_algo_args'],
                               }.items())] if ctx['ground'] else []),
-        # 两个 uXRCE-DDS Agent（实例各一，端口独立）
-        *([ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent0_port], output='screen')]
-          if ctx['own'] else []),
-        ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', agent1_port], output='screen'),
-        *([warmup_action] if warmup_action is not None else []),
+        # Standalone uXRCE agent per allocated PX4 vehicle; SIH warmup reuses own's agent.
+        *(ExecuteProcess(cmd=[agent_bin, 'udp4', '-p', str(row.spec.uxrce_port), *agent_refs],
+                         additional_env=agent_env, output='screen')
+          for row in ctx['allocations'].values() if row.spec.uxrce_port is not None),
     ]
 
     # ---- ADR-0038：PX4 启动由**真实就绪事件**驱动，不再是 25 s / 35 s 盲等 ----
@@ -601,200 +753,52 @@ def _compose_full(ctx, agc_root):
     # 现在两者都由可观测信号表达：① 车/目标**已在世界中**（gz `scene/info` 实查）；
     # ② 目标机 PX4 等**己方 PX4 原始链路**新鲜（`/fmu/out/vehicle_odometry`，不经 lifecycle）。
     actions.extend(_target_actions(ctx, common, target_px4))
-    actions.extend(_px4_startup_gates(ctx, e, own_px4, target_px4))
+    sitl_actions = px4_startup_gates(ctx, e, own_px4, target_px4)
+    if warmup_action is not None:
+        sitl_actions.append(warmup_action)
+    actions.extend(start_after_gate(lock, sitl_actions, 'PX4 参数注入'))
     if ctx['own']:
         actions.extend(_air_actions(ctx, air_common))
     if ctx['ground']:
-        actions.extend(_task_actions(ctx, common))
+        actions.extend(_task_actions(ctx, common, agc_root))
     return actions
-
-
-def _px4_startup_gates(ctx, e, own_px4, target_px4):
-    """按就绪事件依次启动：己方 PX4 → 目标机 PX4（**永不并发**创建 uXRCE 参与者）。
-
-    链路（每段都有墙钟上界与显式失败，见 ADR-0038）：
-
-        entities_ready（车/目标已确认存在）
-          → 启动己方 PX4
-          → 等 /fmu/out/vehicle_odometry 新鲜（own 参与者已建立、EKF 在发数据）
-          → 启动目标机 PX4（attach 已存在的 target_uav）
-    """
-    # 就绪门脚本随 `agc_sim` 安装（两个入口都要用，且 agc_air 不得依赖 agc_task：
-    # 那会形成 agc_task → agc_air → agc_task 的环，见 ADR-0020 的 #top (b) 包边界）。
-    gate_bin = os.path.join(ctx['sim_share'], 'scripts', 'startup_gate.py')
-    gate_timeout_s = str(int(e['px4_ready_timeout_s']))
-    odom_timeout_s = str(int(e['air_link_timeout_s']))
-    # 可选下限（默认 0）：仅供极端负载下人工加保险；**正确性不依赖它**。
-    own_floor = float(e['own_px4_delay_s'])
-    target_floor = float(e['target_px4_delay_s'])
-    world_ready = ['--await', 'entity:agc_world:target_uav',
-                   '--await', 'gzservice:/world/agc_world/create']
-    if ctx['ground']:
-        world_ready.extend(['--await', 'entity:agc_world:agc_car'])
-    min_nodes = {'target': '2', 'air': '7'}.get(
-        ctx['entities'], LaunchConfiguration('px4_graph_stable_min_nodes'))
-    graph_ready = ['--await', ['graph-stable:',
-                               LaunchConfiguration('px4_graph_stable_hold_s'), ':', min_nodes]]
-
-    # ① 世界实体就绪 → 己方 PX4
-    own_gate = ExecuteProcess(
-        cmd=[FindExecutable(name='python3'), gate_bin,
-             '--name', 'px4_own_gate',
-             '--timeout-s', gate_timeout_s,
-             # 判据 = **两个实体都真的在 gz 世界里**（直接查 scene/info）。
-             # 为什么不用 `/agc/sim/entities_ready` 话题：那是给外部（run_demo / 排障）
-             # 读的呈现层信号；若本门依赖它，就把"实体是否存在"这个事实二次转发成了
-             # 一次可能错过的消息投递。查实体本身是同一个事实的更短路径。
-             *world_ready,
-             # **必须**等 DDS 发现图稳定（节点集合连续数秒不再变化）。
-             # 这是旧的 `own_px4_delay_s=25` 真正在保护的东西：整链启动时十几个节点 +
-             # 两个 uXRCE Agent 同时上线，此时启动 PX4 会让其 participant 创建撞上发现
-             # 风暴，PX4 侧 1 s 硬预算超时 → `create entities failed: participant: 255`
-             # → 无 odom / 不 arm / 整链 infra（实体就绪 +12.9 s 就起 PX4
-             # 即命中该故障）。判据是可观测的"图不再变化"，不是"过了 25 秒"。
-             # 嵌套列表：前缀 + 两个替换必须拼成**同一个** argv 元素
-             # （`'…%s…' % LaunchConfiguration(...)` 只会拼出替换对象的 repr）。
-             *graph_ready],
-        output='screen')
-    own_actions = [own_px4] if own_floor <= 0 else [
-        TimerAction(period=own_floor, actions=[own_px4])]
-
-    # ② 己方空中链路新鲜 → 目标机 PX4
-    target_gate = ExecuteProcess(
-        cmd=[FindExecutable(name='python3'), gate_bin,
-             '--name', 'px4_target_gate',
-             '--timeout-s', odom_timeout_s if ctx['own'] else gate_timeout_s,
-             # 判据 = **己方 PX4 的原始链路已在发数据**（`/fmu/out/vehicle_odometry`）。
-             # 这一刻之后才创建第二个参与者，二者不会并发（ADR-0027 的错峰理由在此保留）。
-             #
-             # 为什么不用 `/agc/air/odom`（死锁）：那是 px4_adapter 在
-             # **on_activate 之后**才发布的，而 activate 依赖 lifecycle_manager，manager 又
-             # 排在本门之后 ⇒ 循环等待。`/fmu/out/*` 由 PX4 经 uXRCE 直发，不经任何 lifecycle
-             # 节点，因此它是"own 参与者已建立"的**最短可达**证据。
-             *(['--await', 'topic:/fmu/out/vehicle_odometry:3.0',
-                '--await', 'entity:agc_world:target_uav'] if ctx['own']
-               else world_ready + graph_ready)],
-        output='screen')
-    target_actions = [target_px4] if target_floor <= 0 else [
-        TimerAction(period=target_floor, actions=[target_px4])]
-
-    actions = _start_after_gate(target_gate, target_actions, '目标 PX4')
-    if ctx['own']:
-        actions = _start_after_gate(own_gate, own_actions, '己方 PX4') + actions
-    return actions
-
-
-def _start_after_gate(gate, actions, label):
-    def on_gate_exit(event, context):
-        if context.is_shutdown:
-            return []
-        if event.returncode != 0:
-            return [EmitEvent(event=Shutdown(reason=f'{label} 就绪失败'))]
-        return actions
-
-    return [RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=on_gate_exit)), gate]
 
 
 def _air_actions(ctx, air_common):
-    actions = []
-    # ADR-0038：空中 lifecycle 的启动门墙钟上界（就绪即通过，不是等待时长）。
-    air_lifecycle_timeout_s = float(
-        LaunchConfiguration('air_lifecycle_timeout_s').perform(ctx['context']))
-
-    # 空中链路节点 + lifecycle（复用 Nav2 lifecycle_manager）
-    for exe in ('px4_adapter', 'takeoff_controller', 'trajectory_tracker', 'standoff_follower'):
-        actions.append(Node(package='agc_air', executable=exe, name=exe,
-                            parameters=air_common, output='screen'))
-    lifecycle_manager = Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-        name='lifecycle_manager_air',
-        # （ADR-0038）：bond_timeout **不**无条件置 0——被管空中节点已实现 Nav2 bond
-        # （topic=bond、id=节点名），故启用 bond 失联检测（被管节点死亡 → manager "IS DOWN" 硬复位）。
-        parameters=[{'autostart': True, 'bond_timeout': 5.0,
-                     'use_sim_time': ctx['use_sim_time'],
-                     'node_names': ['px4_adapter', 'takeoff_controller',
-                                    'trajectory_tracker', 'standoff_follower']}],
-        output='screen')
-    # ADR-0038：manager 启动前预热 lifecycle 服务连接（只读 get_state），避免其阻塞式
-    # `change_state` 在 DDS 发现预热期永久挂起（停在 `Configuring takeoff_controller`）。
-    #
-    # baseline closure：**加硬超时**。原实现只有
-    # `RegisterEventHandler(OnProcessExit(target_action=prewarm, on_exit=[lifecycle_manager]))`
-    # 这一条**单事件依赖**——若预热进程因 rclpy 收尾竞态挂住不退出（四个节点都打印
-    # `ok (attempt 1)` 之后**没有**打印 `done ok=`，进程一直活着直到 SIGINT 才被强杀），
-    # `OnProcessExit` 永不触发 → `lifecycle_manager_air` **从不启动** → 空中节点停在 inactive
-    # → `/agc/air/odom` 无发布者 → 整链就绪超时（run_demo 报 `air_odom_fresh` 未就绪）。
-    #
-    # 修复只做**一件事**：用 `timeout` 给预热进程一个确定的上界，使 `OnProcessExit` 必定触发。
-    # 预热本身仍是 best-effort（ADR-0038 的语义不变：它只是让 manager 的首次服务调用落在
-    # 已建立的连接上；预热没跑满也不改变任何节点状态）。超时值 45 s < run_demo 的 180 s 就绪门，
-    # 且远大于正常预热耗时（ T-A 全程数秒）。
-    #
-    # **必须带 `-k`**：GNU `timeout` 在只给一个时长时，到点只发 SIGTERM 然后**无限期等待**子进程；
-    # 若子进程忽略 / 卡住不响应 SIGTERM，`timeout` 自己**永不返回** → `OnProcessExit` 依旧不触发
-    # （修复等于没做）。 T-B 的失败形态正是"SIGINT 5 s 不退、SIGTERM 10 s 不退、只能 SIGKILL"，
-    # 故单靠 `timeout N` 不成立。`-k KILL_AFTER` 使到点后 `KILL_AFTER` 秒强杀，保证进程一定退出。
-    # T1 （本任务）：`timeout 3` 对忽略 TERM 的子进程**永不返回**；`timeout -k 2 3` 在 4.3 s
-    # 以 rc=137 退出。故 `prewarm_timeout_s + prewarm_kill_after_s` 才是真正的上界（45 + 5 = 50 s
-    # < 180 s 就绪门）。
-    prewarm_timeout_s = 45
-    prewarm_kill_after_s = 5
-    prewarm_bin = os.path.join(
-        get_package_prefix('agc_air'), 'lib', 'agc_air', 'air_lifecycle_prewarm')
-    prewarm = ExecuteProcess(
-        cmd=['timeout', '-k', str(prewarm_kill_after_s), str(prewarm_timeout_s), prewarm_bin,
-             'px4_adapter', 'takeoff_controller', 'trajectory_tracker',
-             'standoff_follower'],
-        output='screen')
-    # ADR-0038：prewarm 从"隐式启动依赖"降级为**可选性能优化**。
-    #
-    # 原链路是「prewarm 退出 → 启动 lifecycle_manager」这一条**单事件依赖**：
-    # prewarm 只证明"lifecycle 服务能被调用到"，**不证明** PX4 已就绪 / 模型存在 /
-    # odom 新鲜 / 能进 ACTIVE。它退出得太早（PX4 还没起）时 manager 照样会 configure 失败。
-    # 现在改为：prewarm 仍先跑（尽力而为），但 manager 的启动由**真实信号**决定——
-    # 己方 PX4 的原始链路 `/fmu/out/vehicle_odometry` 新鲜（= 参与者已建立、EKF 在发数据）。
-    # prewarm 是否成功、是否超时，都**不**再影响正确性（它只影响首次服务调用是否命中已建连接）。
-    air_link_gate = ExecuteProcess(
-        cmd=[FindExecutable(name='python3'),
-             os.path.join(ctx['sim_share'], 'scripts', 'startup_gate.py'),
-             '--name', 'air_lifecycle_gate',
-             '--timeout-s', str(int(air_lifecycle_timeout_s)),
-             # 判据必须用**PX4 原始链路**，不能用 `/agc/air/odom`。
-             #
-             # 为什么（死锁）：`/agc/air/odom` 由 px4_adapter 在
-             # **on_activate 之后**才发布；而 activate 由 lifecycle_manager 执行，manager 又
-             # 在等本门通过 ⇒ 循环等待，150 s 必然超时（ `air_lifecycle_gate` 卡满 150 s，
-             # 任务层随后 `air_hover_timeout`）。
-             #
-             # `/fmu/out/vehicle_odometry` 是 PX4 经 uXRCE 直发的话题，**不经过**任何 lifecycle
-             # 节点——它新鲜就证明"PX4 的 DDS 参与者已建立且 EKF 在发数据"，这正是 manager
-             # 需要的启动前提。lifecycle 服务本身不必在此等：manager 自己会 `wait_for_service`
-             # （Nav2 范式），等不到就是它该报的错，不该由本门代为判定。
-             '--await', 'topic:/fmu/out/vehicle_odometry:3.0'],
-        output='screen')
-    actions.append(prewarm)
-    actions.extend(_start_after_gate(air_link_gate, [lifecycle_manager], '空中生命周期'))
+    context = ctx['context']
+    timeout = str(int(float(LaunchConfiguration('air_lifecycle_timeout_s').perform(context))))
+    actions = air_control_actions(
+        ctx['sim_share'], air_common, ctx['use_sim_time'], timeout=timeout,
+        odom_window_s=LaunchConfiguration('air_odom_window_s', default='3.0').perform(context))
+    if LaunchConfiguration('air_lifecycle_prewarm').perform(context).lower() == 'true':
+        prewarm = Path(get_package_prefix('agc_air')) / 'lib' / 'agc_air' / 'air_lifecycle_prewarm'
+        actions.insert(0, ExecuteProcess(
+            cmd=['timeout', '-k', '5', '45', str(prewarm), 'px4_adapter', 'takeoff_controller',
+                 'trajectory_tracker', 'standoff_follower'], output='screen'))
     return actions
 
 
-def _task_actions(ctx, common):
+def _task_actions(ctx, common, agc_root):
     actions = []
     info = ctx['info']
     for exe in ('scenario_reset', 'task_manager', 'run_logger', 'link_loss_gate', 'link_loss_monitor'):
         # run_logger 另注入世界模型文件路径（记 sha256 作工具链 / 世界身份）
         extra = ([{'world_file': info['world_file']}] if exe == 'run_logger' else [])
-        # ：安全层开关（字符串承载→节点内解析）
+        if exe == 'task_manager':
+            extra.append({'core_replay_trace_path': ParameterValue(
+                LaunchConfiguration('core_replay_trace_path'), value_type=str)})
         if exe == 'run_logger':
             # 该标签只是**声明**；run_logger 以安全层状态里观测到的 `enforced` 为准
             # （两者不一致时产物按观测值写）。见 ADR-0045 (k)。
             extra = extra + [{'shield_layer_enabled': ctx['safety_enforce']}]
             # （裁定 α+，）：**写盘根显式派生自 agc_root**。
-            # 原来这两个键在 `base.yaml` 里写死 `/home/chen/AGC/...`，而 `run_logger.cpp` 的
+            # 原来这两个键在 `base.yaml` 里写死绝对路径，而 `run_logger.cpp` 的
             # C++ 节点默认声明也是同一字面量 → 克隆到别处跑时评测产物**写回原仓库**
-            # （summary 落 /home/chen/AGC/experiments/mission-eval/，克隆侧
+            # （summary 落原工作区，克隆侧
             # terminal_explanation 报"未取得本轮 summary"）。
             # launch 参数在 yaml 之后生效 → 这里的值**覆盖** yaml 与 C++ 默认值。
             # `git_root` 也必须传：漏了它，summary 里的 git 身份仍读主仓。
-            _agc_root = LaunchConfiguration('agc_root').perform(ctx['context'])
+            _agc_root = str(agc_root)
             extra = extra + [{
                 'experiments_root': os.path.join(_agc_root, 'experiments'),
                 'git_root': _agc_root,
@@ -866,16 +870,11 @@ def _target_actions(ctx, common, target_px4):
         }],
         output='screen'))
 
-    # 演示叠加层（viz:=true）**不在此处注册** —— 唯一注册点在
-    # `generate_launch_description` 末尾的顶层 `OpaqueFunction(lambda c: _viz_actions(c, sim_share))`。
-    # 两处同时注册会使 `backend:=full` 把 static_tf / viz_markers / rviz2 **各起两份**
-    # （lightweight 因提前 return 只命中顶层一处，故该缺陷只在 full 链显形；
-    # full+viz 三节点各 2 份、lightweight+viz 各 1 份）。回归见
-    # `scripts/checks/self/test_viz_registration.py`。
+    # 叠加层只由顶层 _viz_actions 注册；静态 TF 与渲染模式无关。
 
     return actions
 
-def _viz_actions(context, sim_share):
+def _viz_actions(ctx):
     """演示叠加层：**GUI 纯场景 + RViz 语义层**（用户裁定）。
 
  `viz:=true` 时起 `viz_markers`（把 targets/obstacles转成
@@ -886,20 +885,16 @@ def _viz_actions(context, sim_share):
  叠加只能静态内联或自写桥（不可复现），而 RViz 原生支持 OccupancyGrid / Path /
  LaserScan / MarkerArray。
     """
-    if (LaunchConfiguration('viz').perform(context) or '').strip().lower() not in ('true', '1'):
+    if not ctx['fidelity']['viz']:
         return []
+    context = ctx['context']
     from ament_index_python.packages import get_package_share_directory
     rviz_cfg = os.path.join(get_package_share_directory('agc_task'), 'config', 'agc_demo.rviz')
-    # RViz 的 Fixed Frame 必须是 TF 里**存在**的帧。本项目所有话题都在 `world` 系，但
-    # TF 里没有 `world` 这个帧（ `tf2_echo world map` 报 frame does not exist），
-    # 于是 RViz 什么都不画。→ 发一条 map→world 的恒等静态变换，Fixed Frame 用 `map`。
-    tf = Node(package='tf2_ros', executable='static_transform_publisher', name='world_frame_tf',
-              arguments=['0', '0', '0', '0', '0', '0', 'map', 'world'], output='log')
     # 机体 mesh 的资源根：与 Gazebo 场景**同一份** PX4 模型目录（不复制资产）。
     # 派生自 agc_root 的 toolchain 路径；目录不在时 viz_markers 自行回退几何体。
-    _px4_dir, _, _ = px4_paths(Path(LaunchConfiguration('agc_root').perform(context)))
+    root = workspace_root(LaunchConfiguration('agc_root').perform(context))
+    _px4_dir = px4_source_dir(root)
     return [
-        tf,
         Node(package='agc_task', executable='viz_markers', name='viz_markers',
              parameters=[{'use_sim_time': True,
                           'world_map': LaunchConfiguration('world_map'),
@@ -933,19 +928,36 @@ def _opt_float(text):
 
 
 def generate_launch_description():
-    sim_share = get_package_share_directory('agc_sim')
-    world_file = os.path.join(sim_share, 'worlds', 'agc_world.sdf')
-
     ld = LaunchDescription()
     ld.add_action(DeclareLaunchArgument(
-        'backend', default_value='lightweight',
+        'backend', default_value=INHERIT_FIDELITY,
+        choices=[INHERIT_FIDELITY, *BACKENDS],
         description='后端：lightweight（轻量栈，无 PX4）| full（双 PX4 整链）'))
+    ld.add_action(DeclareLaunchArgument(
+        'fidelity_preset', default_value=INHERIT_FIDELITY,
+        description='保真预设：' + ' | '.join(FIDELITY_PRESETS)
+        + f'；兼容：{COMPAT_FIDELITY_PRESET}；inherit=既有拓扑缺省'))
     ld.add_action(DeclareLaunchArgument(
         'scene', default_value='custom',
         description='运行配置或功能验证预设（见 config/scenarios.yaml）'))
     ld.add_action(DeclareLaunchArgument(
         'entities', default_value='all', choices=['target', 'air', 'all'],
         description='生成实体：目标、双方无人机、三实体'))
+    ld.add_action(DeclareLaunchArgument(
+        'fleet_spec', default_value='',
+        description='Optional fleet YAML; only lightweight read-only observation is admitted'))
+    ld.add_action(DeclareLaunchArgument(
+        'spawn_layout', default_value='',
+        description='Optional spawn layout YAML (including fleet_spawns); empty uses package default'))
+    ld.add_action(DeclareLaunchArgument(
+        'fleet_observer_timeout_s', default_value='330.0',
+        description='Wall-clock bound for the explicitly selected observer to appear in Gazebo'))
+    ld.add_action(DeclareLaunchArgument(
+        'isolate_gz_bridge', default_value='false', choices=['true', 'false'],
+        description='Full fault-test topology: run ros_gz_bridge outside the perception container'))
+    ld.add_action(DeclareLaunchArgument(
+        'split_control_bridge', default_value='false', choices=['true', 'false'],
+        description='Full non-acceptance topology: separate clock, odom and command intent from perception'))
     ld.add_action(DeclareLaunchArgument(
         'planner', default_value='',
         description='地面路径规划算法（留空取 ground_algorithms.yaml 默认值）'))
@@ -965,6 +977,10 @@ def generate_launch_description():
         description='安全层执行开关：true=正常链路中断（限速/停车）；'
                     'false=只判定不执行（评估臂，不可部署）'))
     ld.add_action(DeclareLaunchArgument('evidence_config_dir', default_value=''))
+    ld.add_action(DeclareLaunchArgument(
+        'core_replay_trace_path', default_value='', description='任务核心离线回放 trace；空为关闭'))
+    ld.add_action(DeclareLaunchArgument(
+        'safety_trace_path', default_value='', description='地面安全层离线回放 trace；空为关闭'))
     ld.add_action(DeclareLaunchArgument('seed', default_value='0',
                                         description='episode 种子（run_logger 记录 + spawn 生成）'))
     ld.add_action(DeclareLaunchArgument(
@@ -973,11 +989,9 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'run_id_override', default_value='',
         description='ADR-0020：run_logger run_id 覆盖（多 worker 唯一性；空=默认生成）'))
-    # 命令源单一选择（透传 ground_bringup）——
-    # rl | baseline（Navfn + 自研 LQR 离线对照基线）| train（外部适配层作命令源，仅 lightweight）。
     ld.add_action(DeclareLaunchArgument(
-        'command_source', default_value='rl',
-        description='命令源（互斥）：rl（RL 主控）| baseline（离线对照基线）| train（外部适配层）'))
+        'command_source', default_value='rl', choices=['rl', 'baseline', 'rl_external'],
+        description='命令源（互斥）：rl | baseline | rl_external（full 外部采样，强制安全层）'))
     # 训练视图——按 seed 随机化出生位；缺省空（不改既有 行为）。
     # 清退：`spawn_randomize`（训练视图）已删除。
     # 清退：`shield` 主链开关已删除——**安全层恒定启用**。
@@ -1036,28 +1050,50 @@ def generate_launch_description():
         'startup_reset_timeout_s', default_value='120.0',
         description='场景复位就绪门的时间上界（秒）；与次数上界取先到者'))
     ld.add_action(DeclareLaunchArgument('use_sim_time', default_value='true'))
+    ld.add_action(DeclareLaunchArgument('clock_skew_tolerance_s',
+                                       default_value=DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S))
     ld.add_action(DeclareLaunchArgument(
-        'gz_args', default_value=['-r -v 3 ', world_file],
+        'gz_args', default_value=INHERIT_FIDELITY,
         description='gz sim 参数（加 -s 可无头）'))
     ld.add_action(DeclareLaunchArgument(
-        'viz', default_value='false',
-        description='演示叠加层：true = 起 viz_markers + rviz2 + static_tf。'
-                    'standalone 直接 launch 时缺省 false；run_demo.sh 对 GUI / headless '
-                    '两种形态均显式传 true（固定、不暴露开关，用户 2026-11-08 裁定）'))
+        'step_mode', default_value=INHERIT_FIDELITY, choices=[INHERIT_FIDELITY, *STEP_MODES],
+        description='仿真步进模式：realtime（实时联调/GUI 验收，默认）| lockstep_sync（同步锁步加速）'))
+    ld.add_action(DeclareLaunchArgument(
+        'sim_rtf', default_value='auto',
+        description='仿真 RTF 上限：auto（realtime=1.0，lockstep_sync=0.0 不限速）| 有限非负数值'))
+    ld.add_action(DeclareLaunchArgument(
+        'start_paused', default_value='auto', choices=['auto', 'true', 'false'],
+        description='是否以暂停态启动 Gazebo（auto=false；显式 true 需配合 lockstep_sync）'))
+    ld.add_action(DeclareLaunchArgument(
+        'step_default_dt_s', default_value='0.1',
+        description='lockstep_sync 模式下 /agc/sim/step 缺省单拍仿真步长（秒，默认 0.1=25 物理拍）'))
+    ld.add_action(DeclareLaunchArgument(
+        'step_require_map', default_value='true', choices=['true', 'false'],
+        description='是否要求 full 地面锁步管线具备新鲜有效的导航地图'))
+    ld.add_action(DeclareLaunchArgument(
+        'step_map_max_lag_s', default_value='0.55',
+        description='锁步导航地图最大仿真时间滞后（秒）'))
+    ld.add_action(DeclareLaunchArgument(
+        'viz', default_value=INHERIT_FIDELITY, choices=[INHERIT_FIDELITY, 'true', 'false'],
+        description='演示叠加层：true = 启动 viz_markers 和 rviz2；直接 launch 缺省 false。'
+                    '静态传感器 TF 由 world_bringup 独立发布。'))
     ld.add_action(DeclareLaunchArgument(
         'gui_render_backend', default_value='auto',
-        description='GUI 渲染后端：auto（WSL2 + /dev/dxg + X11 自动 D3D12）| d3d12 | software；'
-                    'headless（gz -s）忽略'))
+        choices=['auto', 'software'], description='渲染后端：auto（系统默认）| software'))
     ld.add_action(DeclareLaunchArgument(
         'px4_own_pose', default_value='',
         description='己方机 spawn 位（world ENU，逗号分隔；**空 = 取自出生布局文件** '
                     'config/spawn_layout.yaml 的 own_uav 段）。该字符串同时用作 '
-                    'PX4_GZ_MODEL_POSE 与空中节点 origin_pose（局部系原点），故"起飞参考"与'
+                    'PX4_GZ_MODEL_POSE 与空中节点 origin_xyz_m（局部系原点），故"起飞参考"与'
                     '"净空校验坐标"不可能不一致。仅 backend:=full 生效。'))
     ld.add_action(DeclareLaunchArgument(
         'agent0_port', default_value='8888', description='uXRCE-DDS Agent 端口（仅 backend:=full）'))
     ld.add_action(DeclareLaunchArgument(
         'agent1_port', default_value='8889', description='uXRCE-DDS Agent 端口（仅 backend:=full）'))
+    ld.add_action(DeclareLaunchArgument(
+        'air_lifecycle_prewarm', default_value='false', choices=['true', 'false'],
+        description='ADR-0038：可选空中 lifecycle 服务连接预热（默认 false；4 空中节点已合并至 '
+                    'agc_air_container 单 Participant，正确性由 air_lifecycle_gate 承载）'))
     ld.add_action(DeclareLaunchArgument(
         'px4_warmup', default_value='false',
         description='ADR-0027：可选 sacrificial SIH warmup（true/false；默认 false——25/35 错峰已足够）'))
@@ -1090,26 +1126,29 @@ def generate_launch_description():
         'air_link_timeout_s', default_value='120.0',
         description='目标机 PX4 就绪门（等己方 /agc/air/odom 新鲜）的墙钟上界（s）'))
     ld.add_action(DeclareLaunchArgument(
+        'air_odom_window_s', default_value='3.0',
+        description='空中 lifecycle 等待原始 odom 的新鲜度窗口；缩短仅供实测对照'))
+    ld.add_action(DeclareLaunchArgument(
         'air_lifecycle_timeout_s', default_value='150.0',
         description='空中 lifecycle 就绪门（等 /agc/air/odom 新鲜 + lifecycle 服务可发现）'
                     '的墙钟上界（s）；就绪即 activate，不空等'))
     ld.add_action(DeclareLaunchArgument(
         'px4_run_root', default_value='',
-        description='ADR-0020：PX4 每实例可写运行根（空=既有共享 build 行为）'))
+        description='ADR-0020：PX4 每实例可写运行根（空=创建本次启动的临时目录）'))
     ld.add_action(DeclareLaunchArgument(
-        'agc_root', default_value='/home/chen/AGC',
-        description='固定项目根（AGENTS.md；colcon 根即项目根）；工具链在其下 toolchain/'))
+        'agc_root', default_value=EnvironmentVariable('AGC_ROOT', default_value=''),
+        description='包含 toolchain/ 的工作区根，默认用 AGC_ROOT 或当前目录'))
     # 视觉定位路径已于 退役：`perception_path` / `vision_detector` /
     # `vision_model_*` / `detector_backend` 六个 launch 参数一并删除（项目不做目标识别，
     # 目标位置始终由真值给出，ADR-0009 (a2)）。summary.json 的对应键保留恒写固定值。
     ld.add_action(DeclareLaunchArgument(
-        'px4_sim_model', default_value='gz_agc_x500_nadir',
-        description='2026-11-08：己方 PX4 机型。**默认 gz_agc_x500_nadir** = 本仓 `agc_x500_nadir`'
-                    '（x500 + 正下视 RGB / 语义分割相机，ADR-0035）。相机是平台基本能力：'
-                    '分割标签 → nadir_projection → /agc/obstacles → /agc/map（感知地图唯一障碍来源），'
-                    '故默认即带相机，不再是 opt-in。其余可选：gz_agc_x500（旧默认，纯视觉高亮球、'
-                    '无相机，仅用于复现历史 run）；gz_x500（PX4 官方原厂）；gz_x500_mono_cam（前视相机）。'
-                    '机型是资产选择，不是路线分支（路线分支治理 2.1）。'))
+        'px4_sim_model', default_value=INHERIT_FIDELITY,
+        description='己方 PX4 gz 机型：默认 gz_agc_x500_nadir（带正下视深度相机）；'
+                    '可选 gz_agc_x500 / gz_x500 / gz_x500_mono_cam。'))
+    for action in fidelity_launch_arguments(inherit=True):
+        ld.add_action(action)
+    ld.add_action(DeclareLaunchArgument(
+        'car_enable_lidar', default_value=INHERIT_FIDELITY, choices=[INHERIT_FIDELITY, 'true', 'false'],
+        description='P0-1 消融开关：仅启停车载 3D GPU LiDAR 插件，保持地面车物理与规划/安全栈完整'))
     ld.add_action(OpaqueFunction(function=_compose))
-    ld.add_action(OpaqueFunction(function=lambda c: _viz_actions(c, sim_share)))
     return ld

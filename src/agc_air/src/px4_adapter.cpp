@@ -5,9 +5,11 @@
 #include <memory>
 #include <string>
 
+#include <agc_msgs/msg/air_vehicle_status.hpp>
 #include <nav_msgs/msg/odometry.hpp>
-#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <rclcpp/qos.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
+#include <tf2_ros/transform_broadcaster.hpp>
 
 #include <px4_msgs/msg/vehicle_odometry.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
@@ -23,11 +25,14 @@ const char * kOdomOut = "/agc/air/odom";
 const char * kStatusOut = "/agc/air/status";
 }  // namespace
 
+namespace agc_air
+{
+
 class Px4Adapter : public AgcLifecycleNode
 {
 public:
-  Px4Adapter()
-  : AgcLifecycleNode("px4_adapter")
+  explicit Px4Adapter(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : AgcLifecycleNode("px4_adapter", rclcpp::NodeOptions(options).use_clock_thread(false))
   {
   }
 
@@ -39,7 +44,7 @@ protected:
       "/fmu/out/vehicle_status");
     odom_out_ = declare_param_idempotent<std::string>("odom_out_topic", kOdomOut);
     status_out_ = declare_param_idempotent<std::string>("status_out_topic", kStatusOut);
-    world_frame_ = declare_param_idempotent<std::string>("world_frame", "world");
+    world_frame_ = declare_param_idempotent<std::string>("world_frame", "agc_world");
     base_frame_ = declare_param_idempotent<std::string>("base_frame", "drone/base_link");
     time_alpha_ = declare_param_idempotent<double>("time_offset_alpha", 0.05);
     // 取证：PX4→ROS 时间映射的**合理性界**（s）——映射结果与 `now` 的偏差超过它即判
@@ -47,29 +52,28 @@ protected:
     stamp_max_skew_s_ = declare_param_idempotent<double>("stamp_max_skew_s", 5.0);
     // 局部原点：PX4 odom 的 position 相对 EKF 全局原点，非 gz 世界坐标。
     // 该原点 = 首次定位时刻的机体位置（SITL 下即 spawn 位），由 launch 以 spawn 位姿单一注入。
-    const auto origin_pose = declare_param_idempotent<std::string>("origin_pose", "0,0,0.2,0,0,0");
-    if (!agc_air::parseSpawnPositionXyz(origin_pose, origin_enu_)) {
-      RCLCPP_WARN(
-        get_logger(), "origin_pose='%s' 解析失败 → 局部原点按 (0,0,0) 处理", origin_pose.c_str());
-      origin_enu_ = agc_air::Vector3::Zero();
-    }
+    origin_enu_ = enuOriginFromXyz(
+      declare_param_idempotent<std::vector<double>>("origin_xyz_m", {0.0, 0.0, 0.0}));
 
     mapper_ = agc_air::Px4TimeMapper(time_alpha_);
 
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>(
-      odom_out_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
-    status_pub_ = create_publisher<px4_msgs::msg::VehicleStatus>(
-      status_out_, rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
+      odom_out_, agc_control::sensorStreamQoS(), makePubOptions(odom_out_));
+    status_pub_ = create_publisher<agc_msgs::msg::AirVehicleStatus>(
+      status_out_, agc_control::controlCmdQoS(), makePubOptions(status_out_));
+    ekf_timeout_s_ = declare_param_idempotent<double>("ekf_timeout_s", 0.5);
+    tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
-    // PX4 uXRCE-DDS 的 `/fmu/out/*` writer 为 best_effort，订阅端必须同档（否则 QoS 不兼容、收不到数据）；
-    // 归一化后的对外话题再按契约口径给 QoS（odom→SENSOR_DATA 档、状态→内部可靠）。
+    // PX4 uXRCE-DDS 的 `/fmu/out/*` writer 为 BEST_EFFORT + TRANSIENT_LOCAL，统一走 px4OutQoS()
     odom_sub_ = create_subscription<px4_msgs::msg::VehicleOdometry>(
-      odom_in_, rclcpp::SensorDataQoS(),
-      [this](px4_msgs::msg::VehicleOdometry::SharedPtr m) {onOdom(*m);});
+      odom_in_, agc_control::px4OutQoS(),
+      [this](px4_msgs::msg::VehicleOdometry::SharedPtr m) {onOdom(*m);},
+      makeSubOptions(odom_in_));
 
     status_sub_ = create_subscription<px4_msgs::msg::VehicleStatus>(
-      status_in_, rclcpp::QoS(rclcpp::KeepLast(1)).best_effort(),
-      [this](px4_msgs::msg::VehicleStatus::SharedPtr m) {status_pub_->publish(*m);});
+      status_in_, agc_control::px4OutQoS(),
+      [this](px4_msgs::msg::VehicleStatus::ConstSharedPtr m) {onStatus(*m);},
+      makeSubOptions(status_in_));
 
     RCLCPP_INFO(get_logger(), "px4_adapter 就绪：%s → %s", odom_in_.c_str(), odom_out_.c_str());
     return CallbackReturn::SUCCESS;
@@ -77,6 +81,7 @@ protected:
 
   CallbackReturn on_activate_impl() override
   {
+    odom_accepted_ = false;
     odom_pub_->on_activate();
     status_pub_->on_activate();
     return CallbackReturn::SUCCESS;
@@ -95,12 +100,66 @@ protected:
     status_sub_.reset();
     odom_pub_.reset();
     status_pub_.reset();
+    tf_broadcaster_.reset();
     return CallbackReturn::SUCCESS;
   }
 
+  void on_clock_jump(const agc_control::ClockJumpEvent & ev) override
+  {
+    if (!ev.needsReset()) {return;}
+    mapper_.reset();
+    odom_accepted_ = false;
+    warned_bad_stamp_ = false;
+  }
+
 private:
+  void onStatus(const px4_msgs::msg::VehicleStatus & m)
+  {
+    if (!status_pub_->is_activated()) {return;}
+    using Px4Status = px4_msgs::msg::VehicleStatus;
+    const auto stamp = now();
+    const double odom_age = (stamp - last_valid_odom_rx_).seconds();
+    agc_msgs::msg::AirVehicleStatus status;
+    status.header.stamp = stamp;
+    status.header.frame_id = world_frame_;
+    status.schema_version = status.VERSION;
+    status.backend_mode = "px4_uxrce";
+    status.armed = m.arming_state == Px4Status::ARMING_STATE_ARMED;
+    status.arming_state = status.armed ? status.ARM_ARMED :
+      (m.arming_state == Px4Status::ARMING_STATE_DISARMED ? status.ARM_DISARMED :
+      status.ARM_UNKNOWN);
+    if (m.nav_state == Px4Status::NAVIGATION_STATE_OFFBOARD) {
+      status.nav_state = status.NAV_OFFBOARD;
+    } else if (m.nav_state < Px4Status::NAVIGATION_STATE_MAX &&
+      m.nav_state != Px4Status::NAVIGATION_STATE_FREE1 &&
+      m.nav_state != Px4Status::NAVIGATION_STATE_FREE2 &&
+      m.nav_state != Px4Status::NAVIGATION_STATE_FREE3 &&
+      m.nav_state != Px4Status::NAVIGATION_STATE_FREE4 &&
+      m.nav_state != Px4Status::NAVIGATION_STATE_FREE5)
+    {
+      status.nav_state = status.NAV_OTHER;
+    } else {
+      status.nav_state = status.NAV_UNKNOWN;
+    }
+    status.failsafe = m.failsafe || status.nav_state == status.NAV_UNKNOWN ||
+      status.arming_state == status.ARM_UNKNOWN;
+    status.offboard = !status.failsafe && status.nav_state == status.NAV_OFFBOARD;
+    status.preflight_pass = !status.failsafe && m.pre_flight_checks_pass;
+    status.ekf_valid = odom_accepted_ && odom_age >= 0.0 && odom_age < ekf_timeout_s_;
+    if (status.failsafe || (!status.armed && !status.preflight_pass)) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "PX4 readiness: have_status=1 pre_flight_checks_pass=%d arming_state=%u "
+        "nav_state=%u failsafe=%d ekf_valid=%d",
+        m.pre_flight_checks_pass, static_cast<unsigned>(m.arming_state),
+        static_cast<unsigned>(m.nav_state), m.failsafe, status.ekf_valid);
+    }
+    status_pub_->publish(status);
+  }
+
   void onOdom(const px4_msgs::msg::VehicleOdometry & m)
   {
+    odom_accepted_ = false;
     // 帧校验：按输入自报的 pose_frame / velocity_frame 处理，不默认按 NED。
     // PX4 EKF2 恒发 POSE_FRAME_NED + VELOCITY_FRAME_NED（源码确认）；其它帧（mocap/视觉里程计等）
     // 不得静默当 NED 使用 —— 本适配层暂不支持，丢弃该帧并节流告警。
@@ -163,8 +222,10 @@ private:
       return;
     }
     const auto q_enu = agc_air::px4AttitudeToEnu(m.q);
+    if (!q_enu.coeffs().allFinite() || q_enu.squaredNorm() < 0.99) {return;}
 
-    nav_msgs::msg::Odometry out;
+    auto out_ptr = std::make_unique<nav_msgs::msg::Odometry>();
+    auto & out = *out_ptr;
     // rclcpp::Time(单整数) 按纳秒解释 → 必须用 toRosNanoseconds（误用 toRosMicros 会缩小 1000 倍）
     out.header.stamp = rclcpp::Time(mapper_.toRosNanoseconds(px4_us), RCL_ROS_TIME);
     out.header.frame_id = world_frame_;
@@ -192,7 +253,19 @@ private:
     out.twist.twist.angular.y = w.y();
     out.twist.twist.angular.z = w.z();
 
-    odom_pub_->publish(out);
+    if (odom_pub_->is_activated()) {
+      odom_accepted_ = true;
+      last_valid_odom_rx_ = now();
+      geometry_msgs::msg::TransformStamped tf;
+      tf.header = out.header;
+      tf.child_frame_id = out.child_frame_id;
+      tf.transform.translation.x = p.x();
+      tf.transform.translation.y = p.y();
+      tf.transform.translation.z = p.z();
+      tf.transform.rotation = out.pose.pose.orientation;
+      tf_broadcaster_->sendTransform(tf);
+    }
+    odom_pub_->publish(std::move(out_ptr));
   }
 
   std::string odom_in_, status_in_, odom_out_, status_out_, world_frame_, base_frame_;
@@ -200,26 +273,19 @@ private:
   double stamp_max_skew_s_{5.0};
   bool warned_bad_stamp_{false};
   agc_air::Vector3 origin_enu_{agc_air::Vector3::Zero()};
+  double ekf_timeout_s_{0.5};
+  bool odom_accepted_{false};
+  rclcpp::Time last_valid_odom_rx_{0, 0, RCL_ROS_TIME};
   std::uint8_t reset_counter_{0};
   agc_air::Px4TimeMapper mapper_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
   rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_sub_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
-  rclcpp_lifecycle::LifecyclePublisher<px4_msgs::msg::VehicleStatus>::SharedPtr status_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<agc_msgs::msg::AirVehicleStatus>::SharedPtr status_pub_;
 };
 
-int main(int argc, char ** argv)
-{
-  rclcpp::init(argc, argv);
-  rclcpp::executors::SingleThreadedExecutor exe;
-  auto node = std::make_shared<Px4Adapter>();
-  exe.add_node(node->get_node_base_interface());
-  try {
-    exe.spin();
-  } catch (const rclcpp::exceptions::RCLError & error) {
-    if (rclcpp::ok() || error.ret != RCL_RET_NOT_INIT) {throw;}
-  }
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace agc_air
+
+RCLCPP_COMPONENTS_REGISTER_NODE(agc_air::Px4Adapter)

@@ -15,6 +15,7 @@
 | campaign | 问题 | 状态 | ADR | 入口 |
 |---|---|---|---|---|
 | [air-tracking-metrics](air-tracking-metrics/README.md#top) | 空中跟踪误差怎么度量、判据怎么定 | closed | [ADR-0009](../docs/adr/0009-perception-truth-derived-and-vision-path.md#top) | [README](air-tracking-metrics/README.md#top) |
+| [bridge-fault-domains](bridge-fault-domains/README.md#top) | 感知进程退出后，控制时钟、里程计与安全归零是否可独立观察 | closed | [ADR-0020](../docs/adr/0020-package-boundaries-and-runtime-topology.md#multi-worker) | [README](bridge-fault-domains/README.md#top) |
 | [camera-ownership](camera-ownership/README.md#top) | 相机话题归属与「话题存在 ≠ 有帧」 | closed | [ADR-0035](../docs/adr/0035-perception-map-representation-and-unknown-policy.md#top) | [README](camera-ownership/README.md#top) |
 | [cooperative-air-tracking](cooperative-air-tracking/README.md#top) | P1 地面抵近侧提示：两臂可比性、提示实效、限幅诊断与 σ 预实验 | active | [ADR-0022](../docs/adr/0022-research-propositions-and-decision-rule.md#air-tracking-dv) | [README](cooperative-air-tracking/README.md#top) |
 | [double-channel-gui-tracking](double-channel-gui-tracking/README.md#top) | GUI 整链在双通道夹具上卡在哪一层（场景派生 / 规划 / 跟踪） | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](double-channel-gui-tracking/README.md#top) |
@@ -22,6 +23,8 @@
 | [ground-path-guidance](ground-path-guidance/README.md#top) | 单候选构造失败能否由二阶差分平滑救回，固定路径引导是否带来增量 | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](ground-path-guidance/README.md#top) |
 | [ground-planner-failure-layers](ground-planner-failure-layers/README.md#top) | 生产地面规划引擎的离线基线，以及失败落在输入/搜索/后处理/复核哪一层 | active | [ADR-0048](../docs/adr/0048-ground-hybrid-astar-se2-planner.md#top) | [README](ground-planner-failure-layers/README.md#top) |
 | [ground-planning-baseline](ground-planning-baseline/README.md#top) | 固定路点规划的基线与失败归因 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) |
+| [dual-source-ground-acceptance](dual-source-ground-acceptance/README.md#top) | 双源地面感知正式验收：阶段四长断流/大前倾降级、场景矩阵与噪声标定 | active | [ADR-0064](../docs/adr/0064-dual-source-ground-obstacle-perception.md#top) | [README](dual-source-ground-acceptance/README.md#top) |
+| [dual-source-degrade-preflight](dual-source-degrade-preflight/README.md#top) | 双源地面障碍感知在 GUI yard 上能否先 FULL 起步、再仅切相机由激光承接并恢复 | active | [ADR-0064](../docs/adr/0064-dual-source-ground-obstacle-perception.md#top) | [README](dual-source-degrade-preflight/README.md#top) |
 | [ground-nav-safety](ground-nav-safety/README.md#top) | 地面导航安全层分级与失联/超龄处置 | closed | [ADR-0010](../docs/adr/0010-safety-thresholds-and-failsafe.md#top) | [README](ground-nav-safety/README.md#top) |
 | [gazebo-online-static-navigation](gazebo-online-static-navigation/README.md#top) | 在 Gazebo 静态场景里跑**在线** ROS 2 静态导航链的端到端/周期超期/资源基线 | active | [ADR-0060](../docs/adr/0060-static-navigation-performance-metrics.md#planning) | [README](gazebo-online-static-navigation/README.md#top) |
 | [gui-camera-pose-calibration](gui-camera-pose-calibration/README.md#top) | GUI 视图相机位姿回读判据、视场标定与静态场景像素变化归因 | active | [ADR-0029](../docs/adr/0029-continuous-validation-layers.md#gui) | [README](gui-camera-pose-calibration/README.md#top) |
@@ -56,6 +59,12 @@ experiments/<campaign>/
 │   ├── log/ bag/ figures/  # 按 实验产物规范 与 .gitignore 处理
 └── preregistration/     # 预登记（若该 campaign 有）
 ```
+
+## 批次执行与恢复
+
+用 [批量入口](../scripts/tools/batch_campaign.py) 声明 `campaign`、`scenes`、`arms`、`seeds` 和可选 `defaults`；建议用 JSON。`python3 scripts/tools/batch_campaign.py GRID.json --run-id RUN_ID` 初始化并由单 worker 执行；中断后用 `--campaign NAME --resume RUN_ID`，不重新提交已结束回合。独立隔离消费者用 `--init-only` 一次初始化，再在各 worker 中用 `--worker-only --campaign NAME --resume RUN_ID --worker-id ID` 消费；宿主并行授权仍受 [隔离准入](../docs/adr/0020-package-boundaries-and-runtime-topology.md#multi-worker) 约束。
+
+`queue/` 记录任务所有权及结果，`metrics/report.{json,md}` 分列任务超时、基础设施故障和缺失，不将续跑当作普通重试。每条任务冷启动、使用独立 `run_id`；无法证明原执行者已退出时不抢占。`--archive` 在批次完成后归档。批次吞吐回归可用 [性能入口](../scripts/tools/perf_baseline.py) 的 `--batch-run`。
 
 ## 新增/迁移 campaign
 

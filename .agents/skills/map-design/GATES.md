@@ -57,7 +57,7 @@ ring_r = target_min_dist + target_margin + extra
 
 ### (1) 预设轨迹净空（仅流程验证场景，可选）
 
-反无人机场景**不用预设轨迹**（[飞行高度分层 #no-fixed-trajectory](../../../docs/conventions/飞行高度分层与按地图定高.md#no-fixed-trajectory)），正式核查也不含此项。流程验证场景若显式选预设轨迹（`linear` / `circular` / `helical` / `step`），按所选插件的几何自行计算净空；结论不得外推为反无人机场景的能力。
+反无人机场景**不用预设轨迹**（[飞行高度分层 #no-fixed-trajectory](../../../src/agc_air/README.md#no-fixed-trajectory)），正式核查也不含此项。流程验证场景若显式选预设轨迹（`linear` / `circular` / `helical` / `step`），按所选插件的几何自行计算净空；结论不得外推为反无人机场景的能力。
 
 ### (2) 待机环带可行解 —— 核查断言 (i)
 

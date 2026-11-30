@@ -242,9 +242,14 @@ def explain(summary, thresholds=None, terminal_state=None, terminal_reason=None,
 
 
 if __name__ == '__main__':      # 离线自检：拿一个已有 run 的 summary 演示（纯读，T0）
-    import json
     import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'lib'))
+    from summary_schema import load_summary
+
     path = sys.argv[1] if len(sys.argv) > 1 else ''
-    doc = json.load(open(path, encoding='utf-8')) if path and os.path.isfile(path) else None
+    try:
+        doc = load_summary(path) if path else None
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
     cfg = os.path.join(os.path.dirname(os.path.dirname(path)), 'config', 'params_applied.yaml')
     print('\n'.join(explain(doc, load_thresholds(cfg), summary_path=path)['lines']))

@@ -1,0 +1,18 @@
+{
+  "schema": "agc_perception_golden_baseline_v1",
+  "seed": 20261129,
+  "ticks": 10,
+  "sequence_digest": "d915374c36e97f6b",
+  "phases": [
+    "startup",
+    "dual_full_1",
+    "dual_full_2",
+    "cam_drop_lidar_only",
+    "cam_recover_hold",
+    "cam_recover_full",
+    "lidar_drop_cam_only",
+    "clock_jump_reset",
+    "depth_1",
+    "depth_2"
+  ]
+}

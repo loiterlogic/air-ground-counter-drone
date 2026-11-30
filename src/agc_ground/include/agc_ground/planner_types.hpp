@@ -360,6 +360,8 @@ struct CommonPlannerParams
   int signature_free_delta_cells{200};
 };
 
+enum class BudgetMode {kWallTime, kExpansions};
+
 struct HybridAstarParams
 {
   // ---- 运动基元 ----
@@ -371,6 +373,7 @@ struct HybridAstarParams
   double primitive_max_step_m{0.15};
 
   // ---- 搜索与代价 ----
+  BudgetMode budget_mode{BudgetMode::kWallTime};
   int yaw_bins{16};
   double search_time_budget_s{3.0};
   int max_expanded_nodes{60000};
@@ -438,6 +441,8 @@ inline std::string validateParams(const PlannerParams & p)
 {
   const std::string common_err = validateCommonParams(p);
   if (!common_err.empty()) {return common_err;}
+  if (p.max_expanded_nodes <= 0) {return "max_expanded_nodes must be positive";}
+  if (p.optimization_max_iterations < 0) {return "optimization_max_iterations must be >= 0";}
   const double min_radius = 1.0 / p.kappa_max;
   if (p.analytic_min_turn_radius_m < min_radius - 1e-9) {
     std::ostringstream os;

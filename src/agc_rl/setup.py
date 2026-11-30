@@ -16,6 +16,7 @@ setup(
         ('share/' + package_name + '/policies', glob('policies/*.json')),
     ],
     install_requires=['setuptools'],
+    extras_require={'vector': ['gymnasium>=1.1,<2']},
     # `src/agc_rl/test/` 是 pytest 风格离线单测（interface / path_consumer / pursuit /
     # policy / recovery）。不声明 `tests_require` 时 `colcon test` 会报 NO TESTS RAN 并
     # 以退出码 5 失败 —— 那等于这些判据从未被任何门槛执行。

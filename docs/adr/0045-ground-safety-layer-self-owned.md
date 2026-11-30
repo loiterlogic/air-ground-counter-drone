@@ -1,271 +1,95 @@
 <a id="top"></a>
 # 地面安全层自研：输入契约、判定模型与失效语义
 
-> **结论**：地面安全层由本仓自研，只消费规划层地图（不建第二条障碍链）；判定顺序固定为「输入可用 → 能停住 → 才裁剪速度」，输出恒为输入的收缩；失效状态显式化且在启动即发零速；唯一执行口与「没有第二命令者」是可验证事实。定档距离是**沿运动方向的走廊净空** `d_corridor_m`（只量车体宽度带内的纵向间隙），档位数值不变、不设绕车一圈的「圆形禁行区」语义。
+> **结论**：地面安全层由本仓自研，规划地图是唯一放行来源（直连 3D 激光仅作单调否决）；判定顺序固定为「输入闸 → 可停性闸 → 方向化走廊定档」，输出恒为输入的收缩且启动即 20 Hz 发命令；支持「判定恒开、执行可关（`enforce`）」的观察模式；所有阈值语义与失效状态显式可测、可离线重放。
 
 ## Status
 
 accepted（2026-11-13）
 
-## 背景
-
-Nav2 `collision_monitor` 不适合作为本项目安全层：**启动静默**（`unconfigured` 期间不发消息）、**输入自身无时效**、**状态边沿发布**、**静止后停发**（下游看门狗与任务门控会卡死）。更根本的是它**没有地图栅格源类型**——要接本项目的地图就得自写源类并链接其私有头，等于把 Nav2 私有接口变成依赖。
-
-同时它把「某区域里有 N 个点」当判据，阈值是**点数**而非物理量，无法用真实差速车标定与重放。
-
 ## 决策
 
 ### (a) 规划地图是唯一放行来源
-
 <a id="inputs"></a>
 
-五项必需输入中任一缺失即零速。自车遮挡来源可选。
+五项必需输入任一缺失或失效即输出零速；自车遮挡快照与车载 3D 激光按各自角色接入：
 
-| 输入 | 话题 | 必需 | 缺了怎么办 |
-|---|---|---|---|
-| 原始速度意图 | `/agc/ground/cmd_vel_raw`（车体系） | 必需 | 零速（`NO_COMMAND`） |
-| 车体状态 | `/agc/ground/odom` + `/agc/ground/odom_valid` | 必需 | 零速（`BODY_INVALID`）；**未收到 `odom_valid` 前按无效**（fail-closed，不以时间戳新鲜替代定位有效） |
-| 规划层地图 | `/agc/map`（`world`，transient_local + reliable，2 Hz） | 必需 | 零速（`MAP_MISSING` / `MAP_STALE`） |
-| 地图知识时效 | `/agc/map/valid` | 必需 | 零速（`MAP_INVALID`） |
-| 任务许可 | `/agc/task/state` | 必需 | 零速（`NO_PERMIT`） |
-| 自车遮挡来源 | `/agc/map/ground_snapshot` | 否 | 沿用原地图，仅对满足 [ADR-0063](0063-ground-start-self-occlusion.md#top) 的当前车体已占区域使用来源信息 |
+| 输入 | 话题 | 角色与缺失语义 |
+|---|---|---|
+| 原始速度意图 | `/agc/ground/cmd_vel_raw` | 必需；缺/超时 → `NO_COMMAND` |
+| 车体状态 | `/agc/ground/odom_state` | 必需。缺少当前 epoch 的有效状态时输出零速 |
+| 规划层地图 | `/agc/map`（2 Hz）+ `/agc/map/valid` | 必需；缺/超龄（≥3 周期）/无效 → `MAP_MISSING` / `MAP_STALE` / `MAP_INVALID` |
+| 任务许可 | `/agc/task/state` | 必需；非许可态/过期 → `NO_PERMIT` |
+| 自车遮挡来源 | `/agc/map/ground_snapshot` | 可选；仅同图匹配时按 [ADR-0063](0063-ground-start-self-occlusion.md#top) 解释车体已占区 |
+| 直连车载 3D 激光 | 原始点云 | 单调否决通道：只收紧不放行，降级限速与失鲜语义见 [ADR-0064](0064-dual-source-ground-obstacle-perception.md#top) |
 
-- 只额外订阅原始车载 3D 激光作单调否决，不读二维 `scan`、costmap 或障碍真值。自车遮挡来源须与原地图严格匹配，只解释对应地图中的自车遮挡格。
-- **为什么逐格元数据不进实时路径**：它是证据层尺寸（0.25 m，16 万格）的多个并行数组，单帧约 3 MB、2 Hz 约 6 MB/s；而实时判定每拍只需 4 万个 `int8`（单帧 40 KB）。把它拖进实时路径是拿带宽换不到任何判定精度的东西。
-- **地图新鲜度不得沿用命令源超时**：地图是 2 Hz（周期 0.5 s），命令级的 0.3 s 会把正常抖动判成失源。判据改为「**≥3 个发布周期**」，绝对值属可标定量。
+- 不将逐格证据元数据拉入 20 Hz 实时路径；不读二维 `scan`、costmap 或障碍真值。
+- 任务、全局规划与安全滤波从同一 `GroundOdomState` 读取位姿、有效性与 epoch，内嵌 `odom.header.stamp` 为源采样时刻。适配器从带时间戳的复位提交事实建立分界，采样时刻在分界及以前的晚到真值作废。消费者只接纳当前已知 epoch，避免不同 epoch 的有效标志和位姿拼接。传统 odom 与有效性话题供兼容消费者使用。复位的提交定义见 [ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)。
 
-无有效目标或无同图有效源状态时停车。直连点云以 0.3 s 判新鲜，短时记忆 2 s，仅在制动扫掠与障碍点相交时收紧判定。`CAM_ONLY` 与 `LIDAR_ONLY` 的初始限速分别为 0.8 m/s 和 1.0 m/s；双失效停车。限速及否决在观察模式下只记结论，不改写速度。见 [ADR-0064](0064-dual-source-ground-obstacle-perception.md#top)。
-
-### (b) 地图取值的语义由本层自己定义
-
+### (b) 地图取值语义
 <a id="map-semantics"></a>
 
-| `/agc/map` 值 | 上游语义 | 本层判为 |
-|---|---|---|
-| `100` | 格内占据 | **阻挡** |
-| `99` | 车心进入即擦碰 | **阻挡**（与 `100` 同等对待，内切档不降级） |
-| `1–98` | 有代价但可通行 | **可通行 + 限速** |
-| `0` | 可通行 | **已知自由** |
-| `-1` | 未知 | **不是已知自由**（不得当作可通行） |
+`100`（占据）与 `99`（内切）均为**阻挡**；`1–98` 为可通行 + 限速；`0` 为已知自由；`-1`（未知）**不是已知自由**（进入制动扫掠即拒行）。
 
-`1–98` 具体推到多慢**不**借用 Nav2 的代价缩放参数：本层只用「是否落在安全 / 碰撞距离带」定档，代价数值本身不进判定。
-
-### (c) 判定顺序固定：先证明输入可用，再证明能停住，最后才裁剪速度
-
+### (c) 固定判定顺序与只裁不造
 <a id="verdict"></a>
 
-判定顺序固定为 **输入闸 → 可停性闸 → 定档**，**不可交换**：
+顺序固定为 **输入闸 → 可停性闸 → 定档**，不可交换（细则见 [地面安全层判定与标定](../../src/agc_ground/README.md#13-判定顺序不可交换)）：
+- **输入闸**：检新鲜度、坐标系、几何一致性、许可与参数合法性。未来时间戳超出允许范围判 `CLOCK_ANOMALY`，不钳零；容差仅用于地面里程计，见 [ADR-0016](0016-episode-window-and-sample-validity.md#time-budgets)。
+- **可停性闸**：计算制动距离 `s_brake`，沿当前速度扫掠车体 footprint；新扫区域须全为已知自由（车体内按 ADR-0063 核验自车遮挡）。未知在制动距离外不判违规。
+- **定档**：按 [ADR-0010](0010-safety-thresholds-and-failsafe.md#top) 顺序不变量落入 `PASS / SLOW / STOP_COLLISION / STOP_EMERGENCY`。
+- **只裁不造**：输出恒为输入的收缩（按比例缩小或归零，且 `SLOW` 同时约束线/角速度），绝不改方向或绕行。
 
-- **输入闸**：逐项验新鲜度、坐标系、几何一致性、许可、参数合法性；任一不过即零速，且每一拍都发。
-- **可停性闸**：以当前命令速度为初值算制动距离 `s_brake = v·T_react + v²/(2a)`，取车体 footprint 沿本拍速度方向扫掠到 `s_brake` 终点覆盖的格集。新扫过的区域必须**已知自由**，当前车体内按 [ADR-0063](0063-ground-start-self-occlusion.md#top) 核验自车遮挡。
-- **定档**：按**沿运动方向的走廊净空**（见 (l)）到阻挡 / 未知格的纵向距离落档（顺序不变量沿用 [ADR-0010](0010-safety-thresholds-and-failsafe.md#top)）。
-
-逐项判据（新鲜度门槛、坐标系、扫掠实现、距离带）以 [地面安全层判定与标定 #1.3](../conventions/地面安全层判定与标定.md#13-判定顺序不可交换) 为操作正文。
-
-| 档 | 条件（结构） | 输出 |
-|---|---|---|
-| `PASS` | 距离 ≥ 安全档且扫掠区全为已知自由 | 原命令（仍受限幅） |
-| `SLOW` | 碰撞档 ≤ 距离 < 安全档，或扫掠区含 `1–98` | 按可停性**同时**裁剪线速度与角速度 |
-| `STOP_COLLISION` | 紧急档 ≤ 距离 < 碰撞档 | 零速 |
-| `STOP_EMERGENCY` | 距离 < 紧急档，或 footprint 已与阻挡格相交 | 零速 |
-| `INVALID_INPUT` | 输入闸任一不过 | 零速 |
-
-- **只裁不造**：输出恒为「输入的收缩」——要么按比例缩小，要么归零。安全层**不得**改变运动方向、不得规划绕行、不得生成目标、不得接管任务状态。
-- **未知在制动距离之外不算违规**：本层证明的是「能在进入之前停住」，不是「前方全部看过」。这样既 fail-closed，又不会因为地图只覆盖作业区一部分而把车永久钉死。
-- **`SLOW` 必须同时约束角速度**：单独限线速度会让「原地快转」绕过判据（角扫掠半径远大于零），这是扫掠几何的直接推论。
-
-### (d) 失效状态显式化，启动即发零速
-
+### (d) 显式失效状态与活性保证
 <a id="fail-states"></a>
 
-- 节点运行即按固定周期（与命令源同量级，20 Hz）**无条件发布**速度命令：没有可用输入时发零速。这直接消灭「启动静默」缺口。
-- 状态机为**显式枚举**（不是隐式布尔），代码常数须与下表逐项一致。任一非 `PASS` / `SLOW` 状态 → 零速。
+- 常规输出从节点启动即按 ROS 时间发布，无有效输入时发零速。实时模式另用单调墙钟监测 `/clock`、odom 与命令源戳是否推进；超时只发零速，恢复非零仍须新鲜输入通过原闸。同步锁步不启用墙钟进展门，允许正常暂停；保留安全计算超预算的零速保护。该保护仍可能随主机负载触发，不作为跨次确定性证据。
+- 状态为显式枚举（`STARTUP / NO_COMMAND / NO_PERMIT / BODY_INVALID / MAP_MISSING / MAP_STALE / MAP_INVALID / CLOCK_ANOMALY / PARAM_INVALID / BUDGET_EXCEEDED / STOP_EMERGENCY / STOP_COLLISION / SLOW / PASS`）；`PARAM_INVALID` 启动即拒；`STOP* → PASS` 与 `SLOW → PASS` 恢复必须带迟滞；扫掠格数超上限按未知 fail-closed。
 
-| 状态 | 含义 | 输出 | 可自动恢复 |
-|---|---|---|---|
-| `STARTUP` | 已运行但尚未收到任何必需输入 | 零速 | 是 |
-| `NO_COMMAND` | 原始速度意图从未收到，或超过命令超时 | 零速 | 是 |
-| `NO_PERMIT` | 任务状态不在驱动许可集合内，或许可过期 | 零速 | 是 |
-| `BODY_INVALID` | 车体状态缺失 / 超龄 / 负年龄 / `odom_valid=false` / 四元数非法 | 零速 | 是 |
-| `MAP_MISSING` | 从未收到过地图 | 零速 | 是 |
-| `MAP_STALE` | 地图年龄超过地图超时 | 零速 | 是 |
-| `MAP_INVALID` | 地图 `valid=false`，或几何 / 坐标系不一致 | 零速 | 是 |
-| `CLOCK_ANOMALY` | 任一输入 `stamp` 在本地时钟的未来 | 零速 | 是 |
-| `PARAM_INVALID` | 启动期参数校验失败 | 零速并**拒绝启动** | 否 |
-| `BUDGET_EXCEEDED` | 单拍判定超时 / 扫掠格数超上限 | 零速 | 是 |
-| `STOP_EMERGENCY` | footprint 与阻挡格相交，或 `d < d_emergency` | 零速 | 是（带迟滞） |
-| `STOP_COLLISION` | `d_emergency ≤ d < d_collision` | 零速 | 是（带迟滞） |
-| `SLOW` | `d_collision ≤ d < d_safety`，或扫掠区含 `1–98` | 裁剪后的速度 | 是 |
-| `PASS` | `d ≥ d_safety` 且扫掠区全为已知自由 | 原命令（限幅后） | — |
-- **时钟异常不算新鲜**：时间戳在未来（年龄为负）一律判无效，**不**把年龄钳到 0。
-- **恢复必须带迟滞**：`STOP* → PASS` 要求连续 N 拍满足**更高**的净空门槛；`SLOW → PASS` 同理。禁止瞬时恢复。
-- **计算预算**：单拍判定超预算 → `BUDGET_EXCEEDED` + 零速。扫掠格数设硬上限，超限按「未知」处理（fail-closed），不得静默截断成「没发现障碍」。
-
-### (e) 唯一执行口与「没有第二命令者」是可验证的
-
+### (e) 唯一执行口与可测边界
 <a id="port"></a>
-
-- 安全层是 `/agc/ground/cmd_vel` 的**唯一**发布者；下游执行中继是仿真侧命令话题的唯一 ROS 侧写入者（其自身已带看门狗与时间戳校验）。
-- 安全层**不写**仿真话题、不起第二套安全进程、不新增旁路速度发布者。
-- 验收判据：`ros2 topic info` 的发布者数 == 1 且 `ros2 node info` 证明该发布者就是安全层；仿真侧命令话题的 ROS 侧发布者数 == 1 且为执行中继。
-- 诊断走**非命令型**话题 `/agc/ground/safety_status`（字符串 JSON，transient_local + reliable）：原始 / 有效速度、档位、触发原因、地图年龄、输入年龄、未知占比、不可行原因、参数版本。**不新增消息类型**，因此不触碰消息 ABI；结构化消费若将来确有需要，另立决策。
-
-### (f) 代码归属与可测性
-
 <a id="boundary"></a>
 
-- 归属地面包（安全层属实时敏感域 ⇒ C++）。**不新建包**：安全层与执行中继、规划策略同域，新建包只会多一份依赖声明。
-- 判定逻辑抽成**纯头文件类** `safety_policy.hpp`（输入输出都是普通 struct、不 include ROS 消息包），节点只做 `buildInputs() → step() → applyDecision()`——满足[测试分层](../conventions/包边界.md#testable)的可测性判据。
-- **不用 lifecycle 门控发布**：`unconfigured` 期间不发消息，正是要消灭的窗口。
+- 执行边界见 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#execution-port)；非命令诊断 `/agc/ground/safety_status` 使用 `agc_msgs/msg/GroundSafetyStatus`（`transient_local`），按[版本化扩展契约](0020-package-boundaries-and-runtime-topology.md#messages)校验。
+- 判定逻辑抽为**零 ROS 依赖的纯头文件** `safety_policy.hpp`，节点只做薄适配壳，并支持录制序列离线重放（`safety_replay`）逐拍对齐。
 
-### (g) `SLOW` 的降速比例由物理量反解，不由手感决定
-
-横向逃逸能力 ≈ `(v/ω)(1−cos ωT)`。同比例裁剪让 `v/ω` 不变，但 `ω` 变小使 `(1−cos ωT)` 变小——**两项方向相反**，净效果必须实测。实测结论：按手感取很低的降速比例时，车基本不动，**逃逸能力实质归零**；而它**不违反任何停车判据**，因此单测全绿也发现不了。
-
-故：
-
-1. 降速比例的默认值由 `slowRatioFloor()` **从物理量反解**（要求 `L(r)·eff ≥ required`，`eff` 是实测侧滑折扣）。
-2. **启动期校验**：低于反解下限即**拒绝启动**，并给出可读理由——这一条防的正是「为了早点减速而把车裁成不会动」。
-3. 如实承认 `1.0` 是合法取值：当实测能力贴着要求时，正确做法是**不降速**，而不是裁一点求安心。校验只拒绝放大与 ≤0 的取值。
-
-### (h) 标定三项必须实测回填，档位本身不动
-
-制动加速度、反应时间、栅格量化余量三项参数**必须实测回填**；估值偏差方向不同：制动加速度估小 ⇒ 制动距离被高估（保守但不可用）；反应时间估大（同样保守）；量化余量估小 ⇒ 净空判据系统性**乐观**，这一项是**不安全方向**，必须抬高。
-
-实测回填后，档位距离**不需要改**：制动距离仍远小于碰撞档与紧急档，三档语义自洽。改的是「能不能停住」这个判据的精度，不是档位本身。
-
-**标定过程的三条约束（写下来防重犯）**：
-
-1. 必须用**含相机的整链后端**：无相机的入口地图恒空，安全层严格 fail-closed 只能停；标定前须先看到地图里有障碍。
-2. 必须让任务进入**驱动许可态**：任务未授权时输出零速是正确行为，此时测到的是「零」不是「标定失败」；锁存终态下一次 launch 只能标定一个阶段。
-3. 「开阔区」**不能写死坐标**：按当前地图现找最大自由区，并要求安全距离 + 车体对角半径内无任何非自由格。
-
-### (i) 可重放的录制输入序列
-
-标定必须能以**录制的输入序列**离线重跑判定类，且逐拍输出与在线一致。该链路已建成，且**靠它抓到三处静默分叉**：同一语义在头文件与配置里的默认值不一致；录制器取系统时钟而消息时间戳是仿真钟（年龄算成十亿量级）；锚点只取命令时间戳，导致地图 / 任务状态时间戳超前时被误判为时钟异常。
-
-**一致性边界（不外推）**：重放复现的是**判定**（状态 / 输出速度 / 诊断原因），**不**复现 QoS、发现、时钟同步，也**不**复现在线实测耗时。年龄是**输入**、由录制原样回喂，不重新推导。
-
+### (f) 物理反解、实测标定与横向逃逸边界
 <a id="j"></a>
-### (j) 横向逃逸能力与 `SLOW` 终值
 
-- **能力主张**：`max_offset = 0.65 m`（`rl.yaml` 的动作映射满偏横向幅值，同时是 `ground.yaml` 的反解输入，两处必须同值）。
-- **取值依据**：同平台同摩擦、方法修正后的重复实测（3 批 / 6 轮）2 s 横移最小 / 中位 / 最大 = `0.6888 / 0.8137 / 0.8769 m`；按理想圆弧对照折扣 `0.49 / 0.58 / 0.63`，取最小折扣作保守下界。`0.65` 在最小实测之下留 5.6% 余量。
-- **不得**用理想圆弧（holonomic 平移 / 常 yaw 率）推定本值；也**不得**按参数名推定。
-- **反应窗口 `T = 2.0 s` 不变**：`T` 是三档距离的推导输入；能力主张与安全判据解耦，不互相迁就。
-- **`SLOW` 终值 = 不降速（`slow_min_ratio = 1.0`）**：按实测最坏折扣反解，满速刚好够；靠降速「凑」能力会同时削掉停车保证。
-- **降低该值的唯一条件**（三条缺一不可）：新的重复横移实验满足目标位移 ≥ 要求、最差折扣不劣于已登记值、安全判据不被放松。
+- 制动加速度、反应时间、栅格量化余量须在含相机的整链环境下实测回填，三档距离保持不动；`SLOW` 降速下限由 `slowRatioFloor()` 从实测横移能力反解，启动期低于下限即拒绝启动。
+- **能力主张与承诺边界**：当前底盘 `max_offset = 0.65 m`（`rl.yaml` 与 `ground.yaml` 同值）、`slow_min_ratio = 1.0`。安全层只承诺「能在进入障碍前停住」，**不**承诺横向躲避或绕障。
 
-**能力承诺边界**：
-
-| 属于安全层承诺 | 不属于安全层承诺 |
-|---|---|
-| 在 `/agc/map` 覆盖范围内，以当前速度**能在进入障碍之前停住**；停不住就降档到零速 | 「横向躲开障碍」「绕过障碍」「在 `T` 秒内横移 `X` 米」 |
-
-局部逃逸是策略能力，取决于策略输出、底盘动力学与摩擦面；安全层只做「只裁不造」的收缩。因此「安全层让车停住了」不得表述为「安全层成功逃逸」。
-
-**取证形式**：三档取证必须是独立场景轴的一格，且先通过几何可行性闸门（障碍顶面高度、相机高度、像素尺寸、goal 是否在障碍另一侧、逼近段长度）；判据只读 `/agc/ground/safety_status` 的 `state`，禁止从「速度变小」反推介入。
-
+### (g) 执行开关：判定恒开、执行可关（观察模式）
 <a id="observe-mode"></a>
-### (k) 执行开关：判定恒开、执行可关
 
-安全层有两个**正交**的量：**判定**（算净空、定档、出 `state`/`reason`/诊断）与**执行**（是否改写输出）。它们必须分开——评估路径规划算法时，需要安全层把「哪里危险」说出来，但**不许**它动手，否则测到的是"安全层 + 算法"的复合体。
+- 通过单一路径透传开关 `enforce`（`run_demo.sh --safety-enforce on|off` → `main.launch.py` → 节点参数 / `air.yaml` 的 `safety.enabled`）。
+- `enforce=false` 只对常规算法判定做反事实透传，不绕过实时输入断流的零速看门狗。观察模式产物标为不可部署，不得用于安全结论或介入率计算。
 
-- **开关名 `enforce`**（配置键 `enforce`；节点参数、`SafetyParams::enforce`、`SafetyDecision::enforced` 三处同名）。默认 `true` = 现行行为，逐值不变。
-- **`false` 时判定路径一行不改**：`step()` 全程不读该字段；唯一生效点是统一出口 `finish()`。因此两臂的 `state` / `reason` / `d_min_m` / `d_corridor_m` / `swept_*` 逐拍**完全相同**（单测 `ObserveArmKeepsJudgementBitIdentical` 锁死）。
-- **`false` 时输出是全透传**：`out_v/out_w` 取输入原值，**不**做 `v_cap/w_cap` 限幅、**不**做 `SLOW` 裁剪、**不**因 `STOP_*` 零速。限幅也是链路中断，保留它会让两臂差异混入 cap 因素。
-- **超预算闸一并短路**：`BUDGET_EXCEEDED` 原本强制零速。关闭时只记诊断、不停车——否则"机器算得慢"会被记成"算法被限制"，把算法评估污染成算力评估。
-- **迟滞记忆照常推进**（`prev_state_` / `recover_count_`）：两臂的判定状态机必须同步，否则第二拍起就分叉。
-- **不新增 `SafetyState` 取值**：`STOP_COLLISION` 在观察臂里仍是真实判定（"若启用会怎样"）。"这一拍有没有真动手"由 `SafetyDecision::enforced` 独立表达，消费方**不得**从 `state` 反推干预。
-- **空中侧同构**：`SafetyShield` 的 `safety.enabled` 改了语义——从"连判定一起关"（旧的提前 return 会丢掉圆盘集 / 不可行 / 归因）改成"只关执行"。`apply` 的所有返回点经 `finalize()` 收口，观察臂保留 `infeasible` / `reason` / `action` / `rings_*`，只把 `ref` 还原成 `desired`、`modified=false`。
-
-**消费方向**（否则产物会撒谎）：
-
-| 消费方 | 改法 |
-|---|---|
-| `run_logger` 的 `cm_action_` | 只认 `enforced=true` 的判定；观察臂记 0，反事实单独计数 |
-| `run_logger` 的 action 新鲜度门 | 判据取**观测到的** `enforced`，不取 launch 标签 |
-| `summary.json` 的 `shield_layer_enabled` | 观测优先（`safety_enforce_observed`），标签与行为脱节时产物说真话 |
-| 地面卡死恢复 | 只使用执行模式的判定。观察模式仍运行进展检测和自身恢复预算，同一执行开关由 launch 透传到命令源。见 [ADR-0054](0054-ground-stuck-recovery-and-bounded-stop.md#top)。 |
-| `check_safety_layer_live.py` | 关闭时**不适用**：显式 SKIP，不静默绿也不假红 |
-
-**取证形式**：`/agc/ground/safety_status` 带 `enforce`（配置）与 `enforced`（本拍）两个字段；空中侧 `/agc/air/tracking_status` 带 `shield_enforced`。
-
-**入口**（单一来源，逐层透传，不各写一个布尔）：
-
-| 层 | 载体 |
-|---|---|
-| 命令行 | `run_demo.sh --safety-enforce on\|off`（默认不传 = 执行臂） |
-| 统一入口 | `main.launch.py` 的 `safety_enforce:=`（同时驱动 `ground_bringup` 与 `run_logger` 标签） |
-| 节点参数 | `ground_safety_filter` 的 `enforce`；`air.yaml` 的 `safety.enabled` |
-| 工作台 | `配置 → 安全层执行方式`（`enforce` / `observe`），`observe` 才传 `--safety-enforce off` |
-
-**产物判定**：`summary.json` 的 `command_attribution` 写 `safety_enforce_observed`（观测值）、`judged_ticks`（判定拍数）、`counterfactual_ticks`（判定会介入但没执行）、`not_deployable`、`intervention_applicable`。观察臂的 `intervened_ticks` 恒 0 且 `intervention_applicable=false`——**不得**拿它算介入率。
-
+### (h) 方向化定档：`d_corridor_m`
 <a id="directional"></a>
-### (l) 方向化定档：`d_corridor_m` 只量运动方向，取消"圆形禁行区"语义
 
-- 定档输入是 `d_corridor_m`：**只量**「沿当前运动方向、车体宽度带内（`|横向偏移| ≤ footprint_half_width + cell_epsilon`）」的纵向间隙。侧方 2 m 内的柱子不参与定档；前方 2 m 内障碍、原地旋转扫到车角、转向扫到侧方仍**停车**（后两者走 `swept_blocked`）。
-- **数值不变**：`d_emergency` / `d_collision`（2.0 m）/ `d_safety` 的绝对值与三档顺序不变量照旧；取消的只是「车体外缘到**任意方向**最近阻挡格」这圈禁行区语义——车笔直沿走廊走、永远不会碰到的侧方柱子不再判停车档。误停来自判据而非地图：密图面积覆盖约 7%、相邻障碍最小边缘间隙 0.99 m，而车宽 0.57 m。
-- 四条口径**同时**成立：前方只按运动方向量（倒车时车头前障碍不算前方）；侧方只经制动轨迹扫掠（含 ω 偏航）生效，距离档不再各向同性地判一次；原地旋转（`v≈0 ∧ w≠0`）退化为各向同性但**只限速、不判停**；静止（`v≈0 ∧ w≈0`）按最近距离判。
-- `d_corridor_m < 0`（带内无阻挡）⇒ 前方净空为**无穷**，`emergency / collision / slow` 三档**一律不成立**，**不得**退化回各向同性——否则侧方 1.2 m 外的柱子照样判停车档，变更等于没做。`SLOW` 降速比例与恢复门槛同用 `d_corridor`，否则侧方障碍会把车**永久钉在降级态**。
-- 与失效语义的关系：(c) 的「输入闸 → 可停性闸 → 定档」顺序不变，本小节只换定档距离的来源；未知格仍按 (b) 判「非已知自由」，走廊量到未知格同样 fail-closed。出生位落在碰撞档内不是判据能修的，由配置与几何闸门挡（`test_dense_map_spawn_is_not_inside_collision_tier`）。
-- 代价 / 限制：走廊取**当前运动方向**，高速急转时车体实际扫过更宽区域，由 `swept_blocked` 兜住、**不是**走廊判据兜住；走廊带是常值矩形近似；0.5 m 规划层分辨不了 < 1.5 m 的缝（0.99 m 物理缝只剩 0–1 格，车宽 0.571 m）。
-- **不做**：不把 `d_collision` 从 2.0 m 降到 1.0 m（被否理由：破坏已标定的安全停车保证，只是用安全性换通行率）；不改三档绝对值；不让安全层订阅第二份障碍数据；不改全局规划器与密图撒点区。
+- 定档距离只量**沿当前运动方向、车体宽度带内**的纵向间隙 `d_corridor_m`，取消各向同性“圆形禁行区”误停；侧方与转向碰撞由制动扫掠（`swept_blocked`）兜住。
+- 带内无阻挡（`d_corridor_m < 0`）即前方净空无穷，不得回退各向同性；原地旋转只限速不判停；静止按最近距离判；三档数值与未知 fail-closed 语义不变。
 
 ## 不做什么
 
-- **不**做全局 / 局部规划、绕行、建图、传感器融合、任务 FSM、碰撞裁决、动态障碍预测、三维障碍模型；**不**做 Nav2 兼容层。
-- **不**从直连激光放行，不读二维扫描、costmap 或真值几何，不自建平行栅格。
-- **不**新增路线分支开关：自研层是**唯一**地面安全层，不保留「两套实现由开关选择」。
-- **不**把 `enforce` 当成路线分支：它切的是**执行**而非实现，判定路径只有一条（见 (k)）；两臂判定逐拍相同是可测事实。
-- **不**把 `enforce=false` 的产物当安全结论：该臂的 `intervened_ticks` 恒 0、碰撞不受保护，`not_deployable`。
-- **不**改唯一执行口语义、**不**改消息 ABI、**不**新增第二 ROS 命令者。
-- **不**把二维地图与相机可见性边界外推为三维安全保证。
-- **不**在标定前把任何数值写成契约：配套规范里的数值一律标「待标定」。
-- **不**把「横向逃逸」写进安全层的承诺；**不**用安全层降速来补能力缺口。
-- **不**放宽反应窗口 `T`；**不**改三档距离绝对值；**不**改安全层的判定顺序与失效语义。
-- **不**修改既有 `scenarios.yaml` 的格子来顺手满足几何；新场景单独登记。
-- **不**新增第二障碍来源、第二命令发布者或路线分支开关。
-- **继续用 Nav2 安全层、只换观测源为地图** —— 被否：它没有地图栅格源类型，接地图须自写源类并链接其私有头；且启动静默与停发抑制两个坑仍在。
-- **保留 Nav2 作对照臂、自研层作主链** —— 被否：同一功能两套实现由开关选择，属[路线分支治理](../conventions/路线分支治理.md#rule)明令禁止；对照应在独立脚本里做。
-- **未知一律放行** —— 被否：把「没看过」读成「可通行」是安全方向的错误。
-- **未知一律阻挡（含制动距离之外）** —— 被否：地图只覆盖作业区一部分，这会让车在未知区边缘永久零速，把「覆盖不足」变成「不可通行」。
-- **把逐格元数据拉进实时判定** —— 被否：单帧数 MB、2 Hz，换不到判定精度。
-- **按「静止后停发」的语义** —— 被否：那是活性缺陷，下游看门狗与任务门控都会卡死。
-- **用 lifecycle 节点承载安全层** —— 被否：`unconfigured` 期间不发消息，等于把「启动静默」制度化。
+- **不**做规划、绕行、建图、Nav2 兼容层、动态障碍预测或三维安全承诺。
+- **不**允许从直连激光放行，不新增第二命令发布者或双安全层切换开关。
+- **不**把 `enforce=false` 当路线分支或把其产物当作可部署安全结论。
 
 ## Consequences
 
-- **正面**：输入、判据、失效语义**全部归本仓自有定义**，可逐条单测；不再依赖 Nav2 私有参数、错误码或插件接口。启动静默、输入自身无时效、状态边沿发布、停发抑制四个已验证缺口一并消除。风险图的「车心进入即擦碰」档第一次进入安全判定，比二值 lethal 多一档真实信息。判定从「某区域里有 N 个点」变成「能不能在这个速度下停住」，阈值因此有物理量纲、可被真实车标定与重放。
-- **代价 / 限制（不得据此宣称能力）**：
-  - **`0.65 m` 只对该底盘 / 该摩擦面成立**：换底盘、换摩擦、改 footprint 须重标；样本量小（每批 3 次），它是保守下沿而非平均能力。
-  - **`SLOW` 事实上不降速**：在 `d_collision..d_safety` 带内车仍以原速度走，只靠 `STOP_COLLISION` / `STOP_EMERGENCY` 兜底；安全带内没有减速缓冲，该风险由三档距离承担。
-  - 地图之外的直连激光可见性受近距盲环、车体遮挡、束间距、高度带与 20 m 量程限制；细杆等场景能力未验收。
-  - **不覆盖动态障碍**：地图内容来自静态几何的感知重建，没有动态层。
-  - **不覆盖三维**：二维 footprint + 地面平面。
-  - **判据依赖地图新鲜度**：地图链断流期间车只能停，这是有意的 fail-closed。
-  - **指标口径必须换版本**：判据换了，可行性率的分子分母都会变，须新增版本标识并标注**不可与其它版本逐值对照**，不得静默重算。
-  - **Nav2 依赖不在实时链**：残留包依赖与旧状态日志须在实施任务中清理，对旧节点的断言改为防复活闸门而不是删除。
-- **执行开关的代价**：`enforce=false` 时安全层**完全**不保护（连 fail-closed 也关：地图断流、`odom_valid` 失效仍按原始命令驱动）。这是对照臂的**意图**——评估算法本身、不受感知链抖动污染——不是缺陷；但它把「仿真里没撞」与「算法更好」之间的因果彻底分开，必须靠反事实计数（`counterfactual_ticks`）与真值碰撞统计交叉读，不得单看成功率。
-- **`SLOW` 不降速使两臂差异偏窄**：`slow_min_ratio = 1.0` 意味着开启臂的"限速"档事实上不降速，两臂差异主要来自 `STOP_*`。做限速相关的 A/B 前必须先确认这一点，否则会得到"开关没效果"的错误结论。
-- **已知未完成项（不得当作已达标）**：
-  - **三档的整链证据只在标定场景里取得**，缺失「最小障碍场景」的快速回归能力：车对立柱场景在当前口径下**几何上无法产出障碍**（柱子尺寸小、无人机近掠射、像素余量极薄）——这是相机视野与单平面激光差异的独立复现。重建它须新造「障碍足够大且车必须逼近」的场景，属新建场景、须按场景轴登记规则另立。
-  - **`STOP_EMERGENCY` 在整链上未被触发且不是缺陷**：车在碰撞档扫掠判据处已被截住，不会靠近到紧急档；它正确的触发条件是「障碍单拍突现在 footprint 内」，属故障注入，由活节点核查覆盖。
-  - **可行性率只统计障碍介入**：有障碍场景下该值会变，已标注不可与其它版本逐值对照。
+- **正面**：消除 Nav2 启动静默、停发与私有接口耦合；判据有物理量纲且可离线逐拍重放；方向化定档消除侧方柱子误停。
+- **限制**：`slow_min_ratio = 1.0` 意味着 `SLOW` 档事实不降速，风险由 `STOP_*` 距离承担；直连激光受近距盲环、束间距与量程限制；地图断流期间按设计 fail-closed 停车。
 
 ## 代码位置
 
-- 判定类：`src/agc_ground/include/agc_ground/safety_policy.hpp`（`slowRatioFloor` / `step`）
-- 节点：`src/agc_ground/src/ground_safety_filter.cpp`（20 Hz）
-- 配置：`src/agc_ground/config/ground.yaml`（档位距离、`slow_min_ratio`、超时、`enforce`）
-- 执行中继：`src/agc_ground/`（仿真侧命令话题唯一 ROS 写入者）
-- 核查：`scripts/checks/check_safety_layer_live.py`（节点级黑盒，专用 domain）、`scripts/checks/check_safety_tiers_escape.py`（整链三档）、`scripts/checks/check_safety_calibration.py`（分阶段标定）、`src/agc_ground/test/safety_replay.cpp`（离线重放）、`src/agc_ground/test/`（45+ 条单测）
+- 纯判定核与节点：`src/agc_ground/include/agc_ground/safety_policy.hpp`、`src/agc_ground/src/ground_safety_filter.cpp`
+- 配置：`src/agc_ground/config/ground.yaml`
+- 单测与核查：`src/agc_ground/test/`（含 `safety_replay.cpp`）、`scripts/checks/check_safety_layer_live.py`、`scripts/checks/check_safety_tiers_escape.py`。离线回放核对策略行为，不重新标定真实制动能力。
 
 ## 参考
 
-- 契约：[#hard-constraints](0020-package-boundaries-and-runtime-topology.md#hard-constraints) / [#execution-port](0020-package-boundaries-and-runtime-topology.md#execution-port) / [#messages](0020-package-boundaries-and-runtime-topology.md#messages) / [#params](0020-package-boundaries-and-runtime-topology.md#params)
-- 上游表示：[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#layers) / [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top) / [ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)
-- 安全口径：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top) / [ADR-0004](0004-ground-control-stack-and-shared-control-lib.md#top)
-- 规范：[地面安全层判定与标定](../conventions/地面安全层判定与标定.md#top)、[包边界 #testable](../conventions/包边界.md#testable)、[路线分支治理](../conventions/路线分支治理.md#rule)
+- 契约：[ADR-0020](0020-package-boundaries-and-runtime-topology.md#hard-constraints)｜安全阈值：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)｜双源感知：[ADR-0064](0064-dual-source-ground-obstacle-perception.md#top)
+- 操作规范：[地面安全层判定与标定](../../src/agc_ground/README.md#top)、[包边界](../conventions/包边界.md#testable)
 - 并入：《地面横向逃逸能力裁定》

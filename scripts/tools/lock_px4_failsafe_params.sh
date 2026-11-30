@@ -4,41 +4,28 @@
 # 用途：把 `COM_OF_LOSS_T` / `COM_OBL_RC_ACT` / `NAV_DLL_ACT` 的**确定性值**注入 SITL 启动
 # 参数文件，使**每次 SITL 启动**的 failsafe 行为确定化（不以源码默认代填运行值）。
 # 配置文件：src/agc_task/config/px4_failsafe_lock.yaml（**配置文件**，非 ROS 节点参数）。
-# 机制：main.launch.py backend:=full 以 cwd=<build>/px4_sitl_default 起 PX4；rcS 末段 `. px4-rc.params`
-# （PATH 含 `${R}etc/init.d-posix`，R=<pwd>/）→ source 本脚本写出的
-# `<build>/etc/init.d-posix/px4-rc.params`。
-# 隔离：若设置 `AGC_PX4_ETC_DIR`，写入该 worker 私有 etc
-# （`${AGC_PX4_ETC_DIR}/init.d-posix/px4-rc.params`），不触碰共享 build；
-# 未设置时路径与既有共享 build 行为逐字一致。
-# 本脚本只**运行时写入 build 产物**，**不**改 PX4 源码（只读）。
-#
-# 行为：写前若 `.agc-orig` 不存在则备份一次原文件；SITL 目录不存在则告警并 exit 0
-# （不阻断 launch）；最后把 NAME=VALUE 三行打印到 stdout（供 launch 日志 / 证据）。
-set -o pipefail
+# 仅写 launch 提供的私有 etc。命令失败会阻止 PX4 就绪门继续。
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-YAML="${ROOT}/src/agc_task/config/px4_failsafe_lock.yaml"
-ETC_DIR="${AGC_PX4_ETC_DIR:-${ROOT}/toolchain/PX4-Autopilot/build/px4_sitl_default/etc}"
-PARAMS_DIR="${ETC_DIR}/init.d-posix"
+YAML="${AGC_PX4_LOCK_YAML:-${ROOT}/src/agc_task/config/px4_failsafe_lock.yaml}"
+ETC_DIR="$(realpath -e "${AGC_PX4_ETC_DIR:?必须提供 PX4 私有 etc}")"
+PARAMS_DIR="$(realpath -e "${ETC_DIR}/init.d-posix")"
 OUT="${PARAMS_DIR}/px4-rc.params"
 
-if [ ! -f "${YAML}" ]; then
-  echo "WARN [lock_px4_failsafe_params] lock yaml not found: ${YAML} → skip (exit 0)"
-  exit 0
-fi
-if [ ! -d "${PARAMS_DIR}" ]; then
-  echo "WARN [lock_px4_failsafe_params] SITL params dir not found: ${PARAMS_DIR} → skip (exit 0)"
-  exit 0
-fi
-
-# 备份原文件一次（.agc-orig）；已存在则不再覆盖备份（保留首次原始快照）
-if [ -f "${OUT}" ] && [ ! -f "${OUT}.agc-orig" ]; then
-  cp -a "${OUT}" "${OUT}.agc-orig"
+case "${PARAMS_DIR}/" in
+  */toolchain/PX4-Autopilot/build/*) echo "拒绝写入共享 PX4 构建目录" >&2; exit 1 ;;
+esac
+if [[ -L "${OUT}" ]]; then
+  echo "PX4 参数文件不能是符号链接：${OUT}" >&2
+  exit 1
 fi
 
 python3 - "${YAML}" "${OUT}" <<'PY'
+import os
 import sys
+import tempfile
 import yaml
 
 yaml_path, out_path = sys.argv[1], sys.argv[2]
@@ -49,6 +36,8 @@ cob = cfg['com_obl_rc_act']
 dll = cfg['nav_dll_act']
 synct = cfg.get('uxrce_dds_synct')
 magsim = cfg.get('sensor_en_magsim')
+ptcfg_env = os.environ.get('AGC_UXRCE_DDS_PTCFG', '').strip()
+ptcfg = int(ptcfg_env) if ptcfg_env else cfg.get('uxrce_dds_ptcfg')
 lines = (
     "# 本文件由 scripts/tools/lock_px4_failsafe_params.sh 生成（ADR-0010）。\n"
     "# 单一来源：src/agc_task/config/px4_failsafe_lock.yaml（勿手改本文件）。\n"
@@ -67,8 +56,18 @@ if magsim is not None:
     # 本行必须在 `px4-rc.simulator` 被 source **之前**生效：rcS 第 232 行 source 本文件、
     # 第 239 行才 source px4-rc.simulator，故此处注入的时机是对的。
     lines += "param set SENS_EN_MAGSIM %s\n" % magsim
-with open(out_path, 'w') as f:
-    f.write(lines)
+if ptcfg is not None:
+    # 启用 Discovery Server 时设为 2（Custom），使 PX4 走 create_participant_ref("px4_participant")
+    # 命中 FastDDS XML profile（而非默认 create_by_xml 覆盖掉 Discovery Server/transport 配置）。
+    lines += "param set UXRCE_DDS_PTCFG %s\n" % ptcfg
+with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(out_path), delete=False) as f:
+    try:
+        f.write(lines)
+        f.close()
+        os.replace(f.name, out_path)
+    except BaseException:
+        os.unlink(f.name)
+        raise
 print("COM_OF_LOSS_T=%s" % cot)
 print("COM_OBL_RC_ACT=%s" % cob)
 print("NAV_DLL_ACT=%s" % dll)
@@ -76,4 +75,6 @@ if synct is not None:
     print("UXRCE_DDS_SYNCT=%s" % synct)
 if magsim is not None:
     print("SENS_EN_MAGSIM=%s" % magsim)
+if ptcfg is not None:
+    print("UXRCE_DDS_PTCFG=%s" % ptcfg)
 PY

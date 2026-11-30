@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 启动就绪门：以可观测判据替代固定秒数
 
-> **结论**：启动依赖只允许由可观测事实承载，固定秒数只作上界或可选下限；实体创建是事务、PX4 由事件链启动、复位失败有界重试。生命周期可重建（configure 幂等、cleanup 释放、shutdown / error 完整清理），bond 失联双向可判，控制权只在悬停后移交。
+> **结论**：启动依赖只允许由可观测事实承载，固定秒数只作上界或可选下限；实体创建是事务、PX4 由事件链启动、复位失败有界重试。生命周期可重建、bond 失联双向可判；空中控制权按复位 epoch 收回，只在当轮悬停后释放。
 
 ## Status
 
@@ -62,7 +62,7 @@ create 服务被发现
 初始场景与 create、时钟共用启动预算，GUI 与 headless 都等同一个服务应答再创建首个实体。
 两种模式均由 `world_bringup.launch.py` 将派生 SDF 直接交给 `gz sim -s`。GUI 模式在创建门成功退出后另起 `gz sim -g` 接入同一世界，保留 SDF 中的 GUI 配置。Gazebo 联合启动需要 GUI 经 `/gazebo/starting_world` 交接世界路径，在交接丢失时服务端会一直等待。直接加载取消了这个启动依赖。[Gazebo Harmonic 服务端源码](https://github.com/gazebosim/gz-sim/blob/gz-sim8/src/gz.cc)
 
-创建门失败会记录退出原因并关闭运行栈。Gazebo 服务端或 GUI 进程退出也结束 launch。评估 runner 在等待就绪时监测 launch 退出，记录为起始基础设施失败，跳过任务启动服务调用及 episode 等待。
+创建门失败会记录退出原因并关闭运行栈。Gazebo 服务端或 GUI 进程退出也结束 launch。评估 runner 在等待就绪时监测 launch 退出，记录为起始基础设施失败，跳过任务启动服务调用及 episode 等待。独立启动时间线记录两段观测，不替代这些判据。世界加载与本地 PX4 参数注入可并行，PX4 仍在参数注入成功后才启动；`px4_graph_stable_hold_s` 和 `air_odom_window_s` 可做显式对照，不以未验证的较短窗口替换生产默认。
 
 `allow_renaming=False` 是**语义要求**而非偏好：允许改名时"创建成功"与"我们看到的那个实体"
 会分叉，事务就不再可判定。
@@ -200,7 +200,8 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 - **bond 拓扑（故意偏离 `nav2_util` 一处）**：`bond::Bond("bond", get_name, shared_from_this)` + `setHeartbeatPeriod(bond_heartbeat_period)` + `setHeartbeatTimeout(4.0)`；节点侧**不**置 `bond_disable_heartbeat_timeout`（保留节点侧心跳超时，使节点能检出 manager 失联），launch `bond_timeout` 由 `0.0` 改为 **5.0**；manager 5 s / 节点心跳 0.1 s 不动。manager 检出节点死亡 → 硬复位；节点检出 manager 死亡 → 失效停机回 UNCONFIGURED。
 - **失效判据**：`on_activate` 建 **250 ms** 看门狗轮询 `bond_->isBroken`；**仅当 bond 曾建立**（`on_formed` 置位）后断开才触发 `on_bond_broken`（默认真实 `deactivate→cleanup`、停发 setpoint）；从未建立（无 manager 的 standalone / 既有台架）**不**误停。bond 改在 `on_activate` 建立（与 manager 的 activate 侧 bond 同拍），`on_configure` 不再建。
 - **启动 prewarm**：`air_lifecycle_prewarm.py` 对四个被管节点各调一次 `/<node>/get_state`（3 次重试，容忍首次发现超时），**只预热、不改状态**；失败打印 `[prewarm] ... unavailable/timed out`。它只是可选性能优化，正确性由 (e) 的真实信号承载。
-- **控制权交接**：`takeoff_controller` 是**唯一**发 ARM / Offboard-mode 的节点；`task_manager` 在 `reset_phase` 后等「起飞完成（悬停）」再调 `/agc/air/release_control`。悬停判据 = `/agc/air/odom` 世界 ENU z 相对起飞前最小 z（本次起飞前实测）的爬升量 ≥ `air_hover_climb_m`（默认 **2.3**；对齐 `air.yaml` 的 `takeoff_altitude_m=2.5` / `hover_tolerance_m=0.25`），`air_hover_timeout_s`（默认 **45.0**）超时如实拒绝 start（`INFRA_FAILURE`）；悬停约在 start 后 10–14 s，提前 release 会停其 tick → **永不 arm**，或以近地高度为基准不再爬升。参数 `release_service` / `air_odom_topic` / `air_hover_climb_m` / `air_hover_timeout_s` 单一来源 `base.yaml`；`release_control` 每进程一次（`released_` 锁存）→ 每次 launch 单 episode，多 episode 需重启 launch。
+- **控制权交接**：`takeoff_controller` 保持唯一 PX4 命令写者。物理复位推进 epoch 时，跟踪许可失效；正在跟踪时收回到悬停，不重设地面高度或触发再起飞。起始事务先等复位世代推进；高度越过门限不能代替真正悬停。只有 `takeoff_controller` 已接管、收到 `/agc/air/hover_ready_epoch` 上与当轮复位 epoch 完全一致的锁存状态（`std_msgs/Int32`，`-1` 表示未就绪；周期重发，按 ROS 仿真时间的接收年龄判新），并且新鲜空中 odom 证明相对起飞前基准的爬升量达标，才请求 `release_control`。释放不按 launch 锁存；下一轮重新过门，不复用旧许可与指令。悬停门超时仍拒绝 start，归为 `INFRA_FAILURE`。这只解除空中交接的单次限制，不等于全链多回合验收。
+- **PX4 状态门**：`AirVehicleStatus` v2 由后端归一化发布，接收与源时间均须新鲜。`failsafe` 优先；未知或矛盾状态、版本不匹配与断流一律撤销放行，不改订原始 PX4 话题。预检与 EKF 有效才允许请求 arm，实际 armed 后才请求 Offboard；爬升、悬停和跟踪还须实际处于 armed / Offboard。起飞预流不授予控制权，且状态失效后同样停止发送。
 - **姿态字段序**：`VehicleOdometry.q` 为 `float32[4]` Hamilton `[w,x,y,z]`（`q[0]=w`）；实测按此解析 ENU 偏航 **32.7°**（PX4 `vehicle_attitude` 31.9°、被令偏航 32.7°、目标方位约 33°），按 `[x,y,z,w]` 得 **89.5°**（错约 58°）。`px4AttitudeToEnu` 按 `w=q[0]` 解析（它是 `/agc/air/odom` 姿态的唯一归一化入口，依赖该姿态 / 机体速度的结论须复核）；单测 identity 字面 `{0,0,0,1}` 改 `{1,0,0,0}`，回归用例 `AttitudeFieldOrderIsPx4HamiltonWxyz`（58.1° NED → 31.9° ENU，容差 1e-3°）拦字段序回退。修后因果链：相位复位 → 悬停 → `release_control` → tracker 接管 → `start OK`（`TRACKING_SUCCESS`、`visibility_rate=0.982`；错解析时约 1.4% → `TIMEOUT`）。
 - **被否 / 未实现**：`undeclare_parameter` 做 cleanup；节点侧关心跳超时（manager 死则静默继续）；固定延时启动 manager / 自写 manager / 关 bond / 延长超时；`takeoff_controller` 自动释放；按「差角补偿」修姿态或只在 `air_perception` 内修。`bond_respawn` 未启用、实机独立急停不在范围；感知 v2（站距上限约 11.5 m 或量程 16 m 二选一）另立决策；`range_max_m=30.0` 由相机能力反算（物理上限 112.9 m：640×480 / hfov 1.74 rad → 367.8 px/rad，高亮球 1.2 m，`min_area_px=12`），`rmax` 占比偏高是真问题。
 - **代码**：`src/agc_air/include/agc_air/lifecycle_node_base.hpp`、`agc_lifecycle_node.hpp`；`src/agc_air/src/px4_adapter.cpp`、`test/test_attitude_field_order.cpp`；`src/agc_air/launch/air_lifecycle_prewarm.py`；`src/agc_task/src/task_manager.cpp`、`src/agc_task/config/base.yaml`。
@@ -215,8 +216,8 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 
 ## 不做什么
 
-- **不**新增路线分支：不加 `xxx_source` / `xxx_mode` 开关，不提供"计时派 / 就绪派"二选一。
-- **不**改契约硬约束、坐标系、终态语义、冻结消息 ABI（新状态用 `std_msgs/Bool`）。
+- **不**为就绪门增加固定计时替代分支。
+- **不**改契约硬约束、坐标系、终态语义或冻结消息 ABI。实体与初始复位就绪布尔量不承载空中控制许可。
 - **不**改 PX4 工具链、failsafe 锁定、目标模型与轨迹、安全阈值。
 - **不**把节点内已有门禁（`task_manager` 五门、dwell 判据）改成 sleep —— 那些是**判据**，不是等待。
 - **不**删除 `own_px4_delay_s` / `target_px4_delay_s` / `px4_warmup`：它们是 A/B 与极端负载回退口，
@@ -229,12 +230,13 @@ prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失�
 **正面**
 
 - 快机器上不再白等：车 / 目标在实体就绪后**立即**创建，不再固定等满 15 s；整段事务（含存在校验）在数十秒内完成。
-- 己方 PX4 在图稳定后**立即**放行，且**不再**出现 `create entities failed: participant: 255`——旧 25 s 所保护的事实被显式判据接管。
+- 己方 PX4 在图稳定后放行；显式判据降低撞上发现风暴的风险，不保证 `create entities failed: participant: 255` 不再出现。
 - 慢机器上不再静默失败：spawn / 复位失败会**大声报**并给出未就绪项，而不是让任务层对着空气跑。
 - 两个入口行为一致，"同一 PX4 在 `air_bringup` 里 12 s、在 `main` 里 25 s"的矛盾消失。
 - 每段等待都有名字（`px4_own_gate` / `px4_target_gate` / `air_lifecycle_gate` / `scene_spawn_gate`），
   日志里能直接看出卡在哪一段。
 - 启动失败与任务失败可区分：启动期是"没就绪"，任务期才是"没做到"。
+- **历史观测基线**：旧单回合链路中曾观测到 start 后约 10–14 s 到达悬停。这不是固定等待值，也不能归因于现行交接。分别报告 bringup 与实际调用 start 后的事务；只测 bringup 时，start 仍记 `not_run`。[任务 action 台架](../../src/agc_task/test/test_run_mission_action.py)覆盖旧 epoch 即使已接管且高度达标也不能释放、跌落不下移起飞基准；[空中后端台架](../../src/agc_air/test/test_air_backend.py)覆盖合成 PX4 状态失效和运动学后端复位接管。两者均不是 Gazebo/PX4 整链多回合时序证据。
 
 **代价 / 限制**
 

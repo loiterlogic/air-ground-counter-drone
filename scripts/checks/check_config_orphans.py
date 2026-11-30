@@ -162,7 +162,7 @@ def main(argv=None):
         for cfg_rel, _name in orphans:
             print('  %s' % cfg_rel)
         print('\nFAIL：以下配置全仓零引用。处置二选一：')
-        print('  · 删掉（`git rm`），并在 docs/conventions/路线分支治理.md 的退役台账登记；')
+        print('  · 删掉（`git rm`）并同步清理活引用；')
         print('  · 确有引用但形态特殊（xacro / SDF 间接加载）→ 加进本文件的 EXEMPT 表并写理由。')
         print('=' * 68)
         return 1

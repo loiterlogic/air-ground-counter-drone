@@ -29,6 +29,8 @@
 #include <tf2_ros/buffer.h>
 
 #include <agc_msgs/msg/agc_task_state.hpp>
+#include <agc_msgs/msg/ground_goal_status.hpp>
+#include <agc_msgs/msg/ground_safety_status.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -36,9 +38,11 @@
 #include <std_msgs/msg/string.hpp>
 
 #include "agc_control/controller.hpp"
+#include "agc_control/param_reader.hpp"
+#include "agc_control/qos_profiles.hpp"
+#include "agc_control/sim_clock_guard.hpp"
 #include "agc_ground/planning_policy.hpp"
 #include "agc_ground/progress_monitor.hpp"
-#include "agc_control/param_reader.hpp"
 
 namespace
 {
@@ -52,19 +56,6 @@ double yawFromQuat(const geometry_msgs::msg::Quaternion & q)
                     1.0 - 2.0 * (q.y * q.y + q.z * q.z));
 }
 
-double wrapPi(double a)
-{
-  while (a > kPi) {a -= 2.0 * kPi;}
-  while (a < -kPi) {a += 2.0 * kPi;}
-  return a;
-}
-
-// 从伴随诊断 `valid=<0|1>;...` 解析目标有效性。含 `valid=0` → false；否则 true（默认有效，
-// 兼容无此话题 / 消息的旧运行，保持既有行为）。
-bool parseGoalInfoValid(const std::string & s)
-{
-  return s.find("valid=0") == std::string::npos;
-}
 }  // namespace
 
 using agc_ground::blocksDirectLink;
@@ -80,10 +71,11 @@ public:
   explicit GroundBaseline(const rclcpp::NodeOptions & options)
   : nav2_util::LifecycleNode("ground_baseline", "", options),
     planner_loader_("nav2_core", "nav2_core::GlobalPlanner"),
-    ctrl_loader_("agc_control", "agc_control::Controller")
+    ctrl_loader_("agc_control", "agc_control::Controller"),
+    qos_monitor_(get_logger())
   {
     base_frame_ = declare_parameter<std::string>("base_frame_id", "car/base_link");
-    global_frame_ = declare_parameter<std::string>("global_frame_id", "world");
+    global_frame_ = declare_parameter<std::string>("global_frame_id", "agc_world");
     rate_hz_ = declare_parameter<double>("rate_hz", 20.0);
     planner_plugin_ = declare_parameter<std::string>(
       "planner_plugin", "nav2_navfn_planner::NavfnPlanner");
@@ -140,22 +132,27 @@ public:
       "costmap", std::string(get_namespace()), "",
       get_parameter("use_sim_time").as_bool());
 
-    cmd_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(cmd_raw_topic_, 10);
-    path_pub_ = create_publisher<nav_msgs::msg::Path>(path_topic_, 1);
+    cmd_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
+      cmd_raw_topic_, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(cmd_raw_topic_));
+    path_pub_ = create_publisher<nav_msgs::msg::Path>(
+      path_topic_, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(path_topic_));
     // 非命令型诊断：与 RL 命令源同名字段（`arm` 标明实验臂；基线条无恢复动作）。
     recovery_status_pub_ = create_publisher<std_msgs::msg::String>(
-      recovery_status_topic_, rclcpp::QoS(1).transient_local());
+      recovery_status_topic_, agc_control::stateLatchedQoS(),
+      qos_monitor_.pubOptions(recovery_status_topic_));
     if (recovery_safety_enforce_) {
-      safety_status_sub_ = create_subscription<std_msgs::msg::String>(
-        safety_status_topic_, rclcpp::QoS(1).transient_local(),
-        [this](std_msgs::msg::String::SharedPtr m) {
-          safety_state_ = agc_ground::progress::safetyStateOf(m->data);
-          safety_non_driving_ = agc_ground::progress::isNonDrivingSafetyState(safety_state_);
-        });
+      safety_status_sub_ = create_subscription<agc_msgs::msg::GroundSafetyStatus>(
+        safety_status_topic_, agc_control::stateLatchedQoS(),
+        [this](agc_msgs::msg::GroundSafetyStatus::ConstSharedPtr m) {
+          if (m->schema_version != m->VERSION) {return;}
+          safety_state_ = m->state;
+          safety_non_driving_ = !m->driving;
+        },
+        qos_monitor_.subOptions(safety_status_topic_));
     }
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      odom_topic_, 20,
+      odom_topic_, agc_control::sensorStreamQoS(),
       [this](nav_msgs::msg::Odometry::SharedPtr m) {
         x_ = m->pose.pose.position.x; y_ = m->pose.pose.position.y;
         yaw_ = yawFromQuat(m->pose.pose.orientation);
@@ -164,9 +161,10 @@ public:
         vx_ = std::cos(yaw_) * vb.x - std::sin(yaw_) * vb.y;
         vy_ = std::sin(yaw_) * vb.x + std::cos(yaw_) * vb.y;
         have_odom_ = true;
-      });
+      },
+      qos_monitor_.subOptions(odom_topic_));
     goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
-      goal_topic_, 20,
+      goal_topic_, agc_control::controlCmdQoS(),
       [this](geometry_msgs::msg::PoseStamped::SharedPtr m) {
         // **移除**「任意浮点变化（>1e-6）即强制重规划」——重规划改由 needReplan 的
         // 位移阈值（replan_disp_m_）/ 地图变化 / 时限 / 周期触发（对齐 Nav2 GoalUpdated 离散事件，
@@ -174,21 +172,23 @@ public:
         goal_x_ = m->pose.position.x;
         goal_y_ = m->pose.position.y;
         if (!have_goal_) {have_goal_ = true; force_replan_ = true;}
-      });
+      },
+      qos_monitor_.subOptions(goal_topic_));
     // 消费目标有效性伴随诊断——valid=false → 目标失效，安全停车（见 tick）。
-    goal_info_sub_ = create_subscription<std_msgs::msg::String>(
-      goal_info_topic_, rclcpp::QoS(1).transient_local(),
-      [this](std_msgs::msg::String::SharedPtr m) {
-        const bool v = parseGoalInfoValid(m->data);
+    goal_info_sub_ = create_subscription<agc_msgs::msg::GroundGoalStatus>(
+      goal_info_topic_, agc_control::stateLatchedQoS(),
+      [this](agc_msgs::msg::GroundGoalStatus::ConstSharedPtr m) {
+        const bool v = m->schema_version == m->VERSION && m->valid;
         if (v != goal_valid_) {
           goal_valid_ = v;
           RCLCPP_WARN(
-            get_logger(), "目标有效性 goal_valid=%s（%s）；ADR-0013",
-            v ? "true" : "false", m->data.c_str());
+            get_logger(), "目标有效性 goal_valid=%s（reason=%u）；ADR-0013",
+            v ? "true" : "false", static_cast<unsigned>(m->reason));
         }
-      });
+      },
+      qos_monitor_.subOptions(goal_info_topic_));
     state_sub_ = create_subscription<agc_msgs::msg::AgcTaskState>(
-      state_topic_, 20,
+      state_topic_, agc_control::stateLatchedQoS(),
       [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {
         // 进入可规划态 ＝ 新 episode：进展窗口/事件计数不跨 episode。
         if (m->state == agc_msgs::msg::AgcTaskState::GROUND_APPROACH &&
@@ -197,16 +197,31 @@ public:
           progress_monitor_.reset();
         }
         state_ = m->state;
-      });
+      },
+      qos_monitor_.subOptions(state_topic_));
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3));
-    timer_ = create_wall_timer(
+    timer_ = create_timer(
       std::chrono::duration_cast<std::chrono::nanoseconds>(period),
       std::bind(&GroundBaseline::tick, this));
+
+    clock_guard_.attach(get_clock(), get_logger());
+    clock_guard_.trackTimer(timer_);
+    clock_guard_.onJump([this](const agc_control::ClockJumpEvent & ev) {
+      if (!ev.backward) {return;}
+      have_odom_ = false;
+      have_goal_ = false;
+      path_valid_ = false;
+      force_replan_ = true;
+      last_plan_s_ = -1.0e9;
+      last_status_s_ = -1.0e9;
+      progress_monitor_.reset();
+    });
   }
 
   ~GroundBaseline() override
   {
+    clock_guard_.stop();
     planner_.reset();
     costmap_thread_.reset();
   }
@@ -218,6 +233,7 @@ protected:
     costmap_ros_->configure();
     costmap_thread_ = std::make_unique<nav2_util::NodeThread>(costmap_ros_);
     tf_ = costmap_ros_->getTfBuffer();
+    clock_guard_.trackTfBuffer(tf_);
     try {
       planner_ = planner_loader_.createUniqueInstance(planner_plugin_);
       planner_->configure(shared_from_this(), planner_id_, tf_, costmap_ros_);
@@ -839,12 +855,14 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr recovery_status_pub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr safety_status_sub_;
+  rclcpp::Subscription<agc_msgs::msg::GroundSafetyStatus>::SharedPtr safety_status_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr goal_info_sub_;   // 目标有效性伴随诊断（ADR-0013）
+  rclcpp::Subscription<agc_msgs::msg::GroundGoalStatus>::SharedPtr goal_info_sub_;
   rclcpp::Subscription<agc_msgs::msg::AgcTaskState>::SharedPtr state_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  agc_control::QosEventMonitor qos_monitor_;
+  agc_control::SimClockGuard clock_guard_;
 };
 
 int main(int argc, char ** argv)

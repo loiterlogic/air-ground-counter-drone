@@ -7,8 +7,8 @@
  1. **运行状态文件**（`experiments/demo/.run/`）—— 让 `stop` 能在**另一个终端**里按
  PID / PGID 找到并回收本次启动，而不靠 `pkill -f`（[整链排障速查](../../docs/conventions/整链排障速查.md#0-三条环境铁律)）。
  2. **进程组回收** —— SIGINT（优雅）→ 轮询 → SIGKILL（清理游离子进程）→ 轮询确认。
- 纪律与 [`scripts/tools/episode_runner.py`](../tools/episode_runner.py) 的 `_reap_process_group` 同源：
- **只**回收本 run 的进程组（`start_new_session=True`），不按裸名匹配、不杀其它会话。
+ 供[共享执行层](../lib/simulation.py) 和外部 `stop` 使用：只回收本 run 的进程组
+ （`start_new_session=True`），不按裸名匹配、不杀其它会话。
  3. **人话错误** —— 统一的 `[run_demo] 错误：…` + 建议行，绝不把 Python 栈丢给使用者。
  4. **证据落点** —— `experiments/demo/<timestamp>/`（实验产物规范 campaign=demo）。
 
@@ -19,7 +19,11 @@
 import json
 import os
 import re
+import select
+import shutil
 import signal
+import stat
+import sys
 import socket
 import subprocess
 import time
@@ -59,6 +63,211 @@ GZ_PLUGIN_DIR = os.path.join(ROOT, 'install', 'agc_sim', 'lib')
 # 进程组回收时间预算（与 episode_runner 的同名常量口径一致：优雅 → 强杀各一段）。
 REAP_SIGINT_S = 12.0
 REAP_SIGKILL_S = 6.0
+
+
+_SCOPE_UNIT = re.compile(r'agc-w(?:[0-9]{1,3}|single)-[A-Za-z0-9_-]{1,96}-[a-f0-9]{32}\.scope\Z')
+_AGC_CGROUP_SCOPE = re.compile(r'agc-w(?:[0-9]{1,3}|single)-[A-Za-z0-9_-]+\.scope\Z')
+_SCOPE_OWNER = re.compile(r'AGC run ownership [a-f0-9]{32}\Z')
+_SCOPE_ENV = 'AGC_INTERNAL_USER_SCOPE'
+_SCOPE_PROPERTIES = ('-p', 'KillSignal=SIGINT', '-p', 'TimeoutStopSec=12s',
+                     '-p', 'SendSIGKILL=yes')
+
+
+def _user_systemd(argv, *, timeout):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                          env=dict(os.environ, LC_ALL='C'))
+
+
+def _scope_limits(env):
+    limits = []
+    for key, prop, pattern in (
+        ('AGC_RUN_MEMORY_MAX', 'MemoryMax', r'[1-9][0-9]*[KMGT]?'),
+        ('AGC_RUN_CPU_QUOTA', 'CPUQuota', r'[1-9][0-9]*%'),
+    ):
+        if value := env.get(key):
+            if not re.fullmatch(pattern, value):
+                raise ValueError(f'{key} has an invalid value: {value!r}')
+            limits.extend(('-p', f'{prop}={value}'))
+    return limits
+
+
+def probe_systemd_user_scope(env=None):
+    """Check native cgroup v2, the caller's user bus and actual scope support."""
+    env = os.environ if env is None else env
+    if os.path.exists('/.dockerenv') or os.path.exists('/run/.containerenv'):
+        return False, 'container PID namespace'
+    if env.get('AGC_WORKER_SHM_ISOLATED') == '1':
+        return False, 'already inside a private worker namespace'
+    if sys.platform != 'linux' or not os.path.isfile('/sys/fs/cgroup/cgroup.controllers'):
+        return False, 'native cgroup v2 unavailable'
+    if not (shutil.which('systemctl') and shutil.which('systemd-run')):
+        return False, 'systemd user tools unavailable'
+    runtime = env.get('XDG_RUNTIME_DIR', '')
+    try:
+        # A path alone is not proof that the manager can launch transient scopes.
+        if not os.path.isabs(runtime):
+            return False, 'XDG_RUNTIME_DIR not set to an absolute path'
+        runtime_stat = os.stat(runtime)
+        if not stat.S_ISDIR(runtime_stat.st_mode) or runtime_stat.st_uid != os.getuid():
+            return False, 'XDG_RUNTIME_DIR is not owned by the current user'
+        if not stat.S_ISSOCK(os.stat(os.path.join(runtime, 'bus')).st_mode):
+            return False, 'systemd user bus socket unavailable'
+        probe = subprocess.run([
+            'systemd-run', '--user', '--scope', '--collect', '--quiet',
+            f'--unit=agc-scope-probe-{uuid.uuid4().hex}.scope', *_SCOPE_PROPERTIES,
+            '--', '/usr/bin/true',
+        ], env=dict(env, LC_ALL='C'), capture_output=True, text=True, timeout=5)
+        if probe.returncode:
+            return False, (probe.stderr.strip() or f'systemd scope probe exited {probe.returncode}')
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f'systemd scope probe unavailable: {exc}'
+    return True, 'systemd user scope available'
+
+
+def _scope_identity_valid(identity):
+    return (isinstance(identity, dict)
+            and isinstance(identity.get('scope_unit'), str)
+            and _SCOPE_UNIT.fullmatch(identity['scope_unit']) is not None
+            and isinstance(identity.get('scope_owner'), str)
+            and _SCOPE_OWNER.fullmatch(identity['scope_owner']) is not None)
+
+
+def process_scope(pid):
+    """Read the innermost AGC user scope from the unified cgroup, not from process names."""
+    with open(f'/proc/{int(pid)}/cgroup') as stream:
+        for line in stream:
+            if line.startswith('0::'):
+                return next((unit for unit in reversed(line[3:].strip().split('/'))
+                             if _AGC_CGROUP_SCOPE.fullmatch(unit)), None)
+    return None
+
+
+def inherited_scope(env=None):
+    """Accept an inherited scope only when the kernel shows we are actually inside it."""
+    env = os.environ if env is None else env
+    try:
+        identity = json.loads(env.get(_SCOPE_ENV, 'null'))
+        if _scope_identity_valid(identity) and process_scope(os.getpid()) == identity['scope_unit']:
+            return identity
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def prepare_scope(argv, env, *, worker_id=None, run_id):
+    """Wrap an already-built command (including unshare) exactly once, before spawning."""
+    if not argv:
+        raise ValueError('missing scope command')
+    if worker_id is None:
+        worker = 'single'
+    else:
+        worker = str(worker_id)
+        if not re.fullmatch(r'0|[1-9][0-9]{0,2}', worker) or int(worker) > 200:
+            raise ValueError(f'invalid scope worker ID: {worker_id!r}')
+    if not isinstance(run_id, str) or re.fullmatch(r'[A-Za-z0-9_-]{1,96}', run_id) is None:
+        raise ValueError(f'invalid scope run ID: {run_id!r}')
+    limits = _scope_limits(env)
+    child_env = dict(env)
+    child_env.pop(_SCOPE_ENV, None)
+    ok, reason = probe_systemd_user_scope(env)
+    if not ok:
+        if limits:
+            raise RuntimeError(f'requested resource limits require a user scope: {reason}')
+        backend = 'container' if reason == 'container PID namespace' else 'pgid'
+        return list(argv), child_env, None, backend, reason
+    identity = {'scope_unit': f'agc-w{worker}-{run_id}-{uuid.uuid4().hex}.scope',
+                'scope_owner': f'AGC run ownership {uuid.uuid4().hex}'}
+    child_env[_SCOPE_ENV] = json.dumps(identity, separators=(',', ':'))
+    command = ['systemd-run', '--user', '--scope', '--collect',
+               f'--unit={identity["scope_unit"]}', f'--description={identity["scope_owner"]}',
+               *_SCOPE_PROPERTIES, *limits, '--', *argv]
+    return command, child_env, identity, 'scope', reason
+
+
+def scope_status(identity):
+    """Return (active/inactive/unknown, diagnostic); a same-name unit is not sufficient."""
+    if not _scope_identity_valid(identity):
+        return 'unknown', 'invalid AGC scope identity'
+    unit = identity['scope_unit']
+    try:
+        info = _user_systemd(['systemctl', '--user', 'show', '--no-pager',
+                              '--property=LoadState,ActiveState,Description,ControlGroup', '--', unit],
+                             timeout=3)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 'unknown', str(exc)
+    props = dict(line.split('=', 1) for line in info.stdout.splitlines() if '=' in line)
+    active = props.get('ActiveState')
+    if props.get('LoadState') == 'not-found' and active == 'inactive':
+        return 'inactive', None
+    if info.returncode or props.get('LoadState') != 'loaded':
+        return 'unknown', info.stderr.strip() or 'user scope status unverifiable'
+    if props.get('Description') != identity['scope_owner']:
+        return 'unknown', 'scope name collision: ownership description does not match'
+    cgroup = props.get('ControlGroup', '')
+    if cgroup.rsplit('/', 1)[-1] != unit and (cgroup or active not in ('inactive', 'failed')):
+        return 'unknown', 'scope control group does not match'
+    if active in ('inactive', 'failed'):
+        return 'inactive', None
+    if active in ('active', 'activating', 'deactivating', 'reloading', 'refreshing'):
+        return 'active', None
+    return 'unknown', f'unrecognized scope state: {active!r}'
+
+
+def reap_scope(identity, *, proc=None, launch_pgid=None, launch_owner=None):
+    """Give owned ros2 launch a grace period, then reap only a revalidated scope."""
+    t0 = time.monotonic()
+    unit = identity.get('scope_unit') if isinstance(identity, dict) else None
+    res = {'scope_unit': unit, 'confirmed': False, 'sigint_sent': False, 'sigkill_sent': False,
+           'members_before': [], 'members_after': [], 'cleaned_count': 0, 'returncode': None}
+    state, error = scope_status(identity)
+    # Popen may succeed before systemd-run submits the D-Bus request. Do not mistake
+    # a not-yet-created scope for a completed stop of our still-running launcher.
+    deadline = t0 + 3
+    while state == 'inactive' and proc is not None and proc.poll() is None:
+        if time.monotonic() >= deadline:
+            state, error = 'unknown', 'scope is absent but its launcher is still running'
+            break
+        time.sleep(0.05)
+        state, error = scope_status(identity)
+    if state == 'active':
+        if launch_owner is not None:
+            # systemd-run is the Popen PID; find the actual launch leader in its
+            # private process group, scope and run, and pin it before signalling.
+            res['sigint_sent'] = scope_launch_sigint(unit, launch_pgid, launch_owner)
+            deadline = time.monotonic() + 9.0
+            while state == 'active' and time.monotonic() < deadline:
+                time.sleep(0.1)
+                state, error = scope_status(identity)
+        else:
+            # The outer envelope may have no direct ros2 launch child. The
+            # supervisor is expected to finalize its own run before this fallback.
+            try:
+                stopped = _user_systemd(['systemctl', '--user', 'stop', '--', unit], timeout=15)
+                res['sigint_sent'] = stopped.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            state, error = scope_status(identity)
+        if state == 'active':
+            try:
+                killed = _user_systemd(['systemctl', '--user', 'kill', '--kill-whom=all',
+                                        '--signal=SIGKILL', '--', unit], timeout=3)
+                res['sigkill_sent'] = killed.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            deadline = time.monotonic() + 3
+            while state == 'active' and time.monotonic() < deadline:
+                state, error = scope_status(identity)
+                if state == 'active':
+                    time.sleep(0.1)
+    if proc is not None:
+        try:
+            res['returncode'] = proc.wait(timeout=2) if state == 'inactive' else proc.poll()
+        except subprocess.TimeoutExpired:
+            state, error = 'unknown', 'scope launcher did not exit'
+    res.update(confirmed=state == 'inactive', wall_s=round(time.monotonic() - t0, 2))
+    if not res['confirmed']:
+        res['error'] = error or 'scope still active'
+    return res
 
 
 # --------------------------------------------------------------------------------------
@@ -203,12 +412,31 @@ def read_stat(pid):
     if cut < 0:
         return None
     fields = data[cut + 2:].split()
-    if len(fields) < 3:
+    if len(fields) < 20:
         return None
     try:
-        return {'state': fields[0], 'ppid': int(fields[1]), 'pgrp': int(fields[2])}
+        return {'state': fields[0], 'ppid': int(fields[1]), 'pgrp': int(fields[2]),
+                'start_ticks': int(fields[19])}
     except ValueError:
         return None
+
+
+def boot_id():
+    try:
+        with open('/proc/sys/kernel/random/boot_id') as stream:
+            return stream.read().strip() or None
+    except OSError:
+        return None
+
+
+def supervisor_matches(record, pid):
+    if type(pid) is not int or pid <= 1:
+        return False
+    st = read_stat(pid)
+    return bool(st and st['state'] != 'Z' and record.get('supervisor_start_ticks') is not None
+                and st['start_ticks'] == record['supervisor_start_ticks']
+                and record.get('supervisor_boot_id') is not None
+                and record['supervisor_boot_id'] == boot_id())
 
 
 def proc_pgid(pid):
@@ -282,21 +510,73 @@ def pgid_alive(pgid):
         return True
 
 
-def signal_group(pgid, sig):
-    if not pgid:
+def process_environment(pid):
+    with open(f'/proc/{int(pid)}/environ', 'rb') as stream:
+        return stream.read().split(b'\0')
+
+
+def process_matches(pid, expected, *, scope_unit=None):
+    try:
+        if process_scope(pid) != scope_unit:
+            return False  # Never cross scope boundaries via PID/PGID cleanup.
+        env = process_environment(pid)
+        for key, value in expected.items():
+            prefix = os.fsencode(key + '=')
+            values = {item for item in env if item.startswith(prefix)}
+            if values != (set() if value is None else {prefix + os.fsencode(str(value))}):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def signal_owned_pid(pid, sig, predicate):
+    """Pin the PID before comparing identity. Never signal a reused numeric PID."""
+    if type(pid) is not int or pid <= 1 or pid == os.getpid():
+        return False
+    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
         return False
     try:
-        os.killpg(int(pgid), sig)
-        return True
-    except ProcessLookupError:
+        fd = os.pidfd_open(pid)
+        try:
+            if not predicate(pid):
+                return False
+            signal.pidfd_send_signal(fd, sig)
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
         return False
+
+
+def scope_launch_sigint(unit, pgid, owner):
+    """A matching wrapper, executable name or recorded PGID alone is not ownership."""
+    if type(pgid) is not int or pgid <= 1 or pgid == os.getpgrp() or not owner:
+        return False
+
+    def matches(pid):
+        st = read_stat(pid)
+        if not st or st['state'] == 'Z' or st['pgrp'] != pgid or not process_matches(
+                pid, owner, scope_unit=unit):
+            return False
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as stream:
+                argv = stream.read().rstrip(b'\x00').split(b'\x00')
+        except OSError:
+            return False
+        # A Python shebang presents [python3, /path/to/ros2, launch, ...].
+        return any(os.path.basename(argv[i]) == b'ros2' and argv[i + 1:i + 4] ==
+                   [b'launch', b'agc_task', b'main.launch.py'] for i in range(min(2, len(argv))))
+
+    candidates = [pid for pid, _ in pgid_members(pgid) if matches(pid)]
+    return len(candidates) == 1 and signal_owned_pid(candidates[0], signal.SIGINT, matches)
 
 
 def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
-                       on_tick=None, proc=None):
+                       on_tick=None, proc=None, *, expected=None, scope_unit=None):
     """受限进程组回收：SIGINT → 等待 → SIGKILL → 轮询确认整组退出。
 
- 与 `episode_runner._reap_process_group` 的纪律一致（**只**动本 run 的进程组）；
+ **只**动本 run 的进程组；
  本实现额外**计数**被回收的成员并支持进度回调，因为演示过程要把"已清理 N 个进程"
  如实告诉使用者。
 
@@ -304,23 +584,41 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
  returncode, wall_s}`。
     """
     t0 = time.monotonic()
-    before = pgid_members(pgid)
+    valid = type(pgid) is int and pgid > 1 and pgid != os.getpgrp()
+    before = pgid_members(pgid) if valid else []
     res = {'pgid': pgid, 'members_before': [{'pid': p, 'cmd': c} for p, c in before],
-           'cleaned_count': len(before), 'sigint_sent': False, 'sigkill_sent': False,
+           'cleaned_count': 0, 'sigint_sent': False, 'sigkill_sent': False,
            'confirmed': True, 'returncode': None, 'wall_s': 0.0}
+    if pgid is not None and not valid:
+        return dict(res, confirmed=False, members_after=[], error='invalid launch PGID')
+
+    def signal_members(sig):
+        if expected is None:
+            return False  # A recorded PGID alone is not ownership proof.
+
+        def matches(pid):
+            st = read_stat(pid)
+            return bool(st and st['pgrp'] == pgid and process_matches(
+                pid, expected, scope_unit=scope_unit))
+
+        sent = [signal_owned_pid(pid, sig, matches) for pid, _ in pgid_members(pgid)]
+        return any(sent)
     if not pgid or not before:
         # 进程组已空：仍需确认 leader 已回收（Popen 可能尚未 wait）
         if proc is not None:
             try:
                 proc.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
-                pass
+                res.update(confirmed=False, error='launch process did not exit')
             res['returncode'] = proc.returncode
         res['wall_s'] = round(time.monotonic() - t0, 2)
         res['members_after'] = []
         return res
 
-    res['sigint_sent'] = signal_group(pgid, signal.SIGINT)
+    res['sigint_sent'] = signal_members(signal.SIGINT)
+    if not res['sigint_sent'] and pgid_members(pgid):
+        return dict(res, confirmed=False, members_after=res['members_before'],
+                    error='live PGID has no verified owned members')
     deadline = time.monotonic() + sigint_s
     last_tick = 0.0
     while pgid_members(pgid) and time.monotonic() < deadline:
@@ -338,8 +636,8 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
                 on_tick(len(pgid_members(pgid)), t)
 
     if pgid_members(pgid):
-        res['sigkill_sent'] = signal_group(pgid, signal.SIGKILL)
-        deadline = time.monotonic() + sigkill_s
+        res['sigkill_sent'] = signal_members(signal.SIGKILL)
+        deadline = time.monotonic() + (sigkill_s if res['sigkill_sent'] else 0)
         while pgid_members(pgid) and time.monotonic() < deadline:
             time.sleep(0.2)
 
@@ -357,7 +655,8 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
     # 若用 `and not pgid_alive(pgid)`，会出现"members_after=[] 但 confirmed=False"的自相矛盾
     # （实测于 Ctrl-C 回收：36 个进程全清、无任何残留进程，却被判 FAIL）。
     # → 以**非僵尸成员清零**为判据；僵尸组单独记 `zombie_group_remaining` 供审计。
-    res['confirmed'] = not after
+    res['confirmed'] = not after and (proc is None or proc.returncode is not None)
+    res['cleaned_count'] = len({p for p, _ in before} - {p for p, _ in after})
     res['pgid_still_visible'] = pgid_alive(pgid)
     res['zombie_group_remaining'] = bool(not after and res['pgid_still_visible'])
     res['wall_s'] = round(time.monotonic() - t0, 2)
@@ -382,7 +681,8 @@ STALE_RULES = (
 )
 
 
-def reap_orphan_processes(keep_pgids=(), sigkill_s=REAP_SIGKILL_S, on_tick=None):
+def reap_orphan_processes(keep_pgids=(), sigkill_s=REAP_SIGKILL_S, on_tick=None,
+                          *, expected):
     """回收**本项目特征的孤儿进程**（不属于任何登记 PGID 的那些）。
 
     ## 为什么需要它（2026-11-10 实测）
@@ -400,7 +700,7 @@ def reap_orphan_processes(keep_pgids=(), sigkill_s=REAP_SIGKILL_S, on_tick=None)
 
     * 只杀 `project_processes()` 命中的**本项目特征进程**（7 类规则，与 preflight 同一口径）；
     * 显式**排除** `keep_pgids` 的成员——正在运行的实例绝不能被 `stop` 误杀；
-    * 只杀**本用户**的进程（`project_processes` 已按 uid 过滤）；
+    * 只回收本用户且带本工作区演示归属标识的进程；永不按特征杀批跑 worker；
     * 先 SIGTERM 再 SIGKILL（给 run_logger / PX4 落盘机会），并如实返回每一步结果。
 
     返回 `{candidates, killed, survivors, wall_s}`。
@@ -408,13 +708,30 @@ def reap_orphan_processes(keep_pgids=(), sigkill_s=REAP_SIGKILL_S, on_tick=None)
     t0 = time.monotonic()
     keep = {int(g) for g in keep_pgids if g}
     candidates = []
-    for p in project_processes():
-        st = read_stat(p['pid'])
-        if st is None:
+    own_net = process_network_namespace(os.getpid())
+    for p in project_processes() if own_net is not None else ():
+        if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+            break  # Never signal a recycled PID if pidfds are unavailable.
+        try:
+            fd = os.pidfd_open(p['pid'])
+        except OSError:
             continue
-        if st['pgrp'] in keep:
-            continue                      # 属于正在运行的实例 → 绝不动
-        candidates.append(p)
+        accepted = False
+        try:
+            st = read_stat(p['pid'])
+            if st is None:
+                continue
+            if st['pgrp'] in keep:
+                continue
+            accepted = (process_network_namespace(p['pid']) == own_net
+                        and process_matches(p['pid'], expected))
+            if accepted:
+                candidates.append(dict(p, pidfd=fd))
+        except OSError:
+            continue
+        finally:
+            if not accepted:
+                os.close(fd)
 
     res = {'candidates': [{'pid': c['pid'], 'cmd': c['cmd']} for c in candidates],
            'killed': [], 'survivors': [], 'wall_s': 0.0}
@@ -422,37 +739,34 @@ def reap_orphan_processes(keep_pgids=(), sigkill_s=REAP_SIGKILL_S, on_tick=None)
         res['wall_s'] = round(time.monotonic() - t0, 2)
         return res
 
-    # ① SIGTERM：给节点落盘 / 优雅退出的机会
-    for c in candidates:
-        try:
-            os.kill(c['pid'], signal.SIGTERM)
-        except OSError:
-            pass
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        alive = [c for c in candidates if _alive_non_zombie(c['pid'])]
-        if not alive:
-            break
-        time.sleep(0.2)
-        if on_tick is not None:
-            on_tick(len(alive), time.monotonic() - t0)
+    def still_running(entries):
+        fds = [c['pidfd'] for c in entries]
+        poller = select.poll()
+        for fd in fds:
+            poller.register(fd, select.POLLIN)
+        ended = {fd for fd, _ in poller.poll(0)}
+        return [c for c in entries if c['pidfd'] not in ended]
 
-    # ② SIGKILL：仍存活的（忽略 SIGTERM 的，实测 gz sim 常见）
-    alive = [c for c in candidates if _alive_non_zombie(c['pid'])]
-    for c in alive:
-        try:
-            os.kill(c['pid'], signal.SIGKILL)
-        except OSError:
-            pass
-    deadline = time.monotonic() + sigkill_s
-    while time.monotonic() < deadline:
-        if not any(_alive_non_zombie(c['pid']) for c in candidates):
-            break
-        time.sleep(0.2)
-
-    for c in candidates:
-        (res['killed'] if not _alive_non_zombie(c['pid']) else res['survivors']).append(
-            {'pid': c['pid'], 'cmd': c['cmd']})
+    alive = candidates
+    try:
+        for sig, budget in ((signal.SIGTERM, 5.0), (signal.SIGKILL, sigkill_s)):
+            for c in alive:
+                try:
+                    signal.pidfd_send_signal(c['pidfd'], sig)
+                except OSError:
+                    pass
+            deadline = time.monotonic() + budget
+            while (alive := still_running(alive)) and time.monotonic() < deadline:
+                if on_tick is not None:
+                    on_tick(len(alive), time.monotonic() - t0)
+                time.sleep(0.2)
+        survivor_fds = {c['pidfd'] for c in alive}
+        for c in candidates:
+            res['survivors' if c['pidfd'] in survivor_fds else 'killed'].append(
+                {'pid': c['pid'], 'cmd': c['cmd']})
+    finally:
+        for c in candidates:
+            os.close(c['pidfd'])
     res['wall_s'] = round(time.monotonic() - t0, 2)
     return res
 
@@ -463,6 +777,13 @@ def _alive_non_zombie(pid):
     if st is None or st['state'] == 'Z':
         return False
     return pid_alive(pid)
+
+
+def process_network_namespace(pid):
+    try:
+        return os.readlink('/proc/%s/ns/net' % pid)
+    except OSError:
+        return None
 
 
 def project_processes():
@@ -565,24 +886,29 @@ def acquire_instance(run_dir, **meta):
     """登记本次启动的唯一身份。已有活实例 → 抛 `DemoError`（exit 4，不抢占）。"""
     fd, cur = _try_lock()
     if fd is None:
-        sup = (cur or {}).get('supervisor_pid')
-        alive = pid_alive(sup) and (cur or {}).get('state') == 'running'
-        if alive:
-            raise DemoError(
-                '已有一个演示实例在运行（pid=%s，目录=%s）' % (cur.get('supervisor_pid'),
-                                                              cur.get('run_dir')),
-                ['同一时刻只允许一个演示实例（同机仿真必须串行）。',
-                 '停止它：./run_demo.sh stop',
-                 '查看它：tail -f %s' % os.path.join(cur.get('run_dir') or '?', 'progress.log')],
-                exit_code=4, detail={'existing': cur})
-        # 陈旧状态文件（上一个实例被硬杀）：接管，但把它如实记进新实例的证据。
-        stale = dict(cur or {})
-        with open(fd, 'w') as f:
-            f.write('%d\n' % os.getpid())
-    else:
+        cur = cur or {}
+        # The held lock is authoritative even before the holder registers its PID.
+        raise DemoError('已有演示实例占用运行锁（pid=%s，目录=%s）' % (
+            cur.get('supervisor_pid'), cur.get('run_dir')),
+            ['同一工作区只允许一个演示实例。', '停止它：./run_demo.sh stop'],
+            exit_code=4, detail={'existing': cur})
+    stale = read_json(CURRENT_JSON, {}) or {}
+    if stale.get('scope_unit') or stale.get('scope_identity'):
+        status, detail = scope_status(stale.get('scope_identity'))
+        if status != 'inactive':
+            os.close(fd)
+            raise DemoError(f'上一演示的作用域未确认退出：{detail or status}',
+                            ['先运行 ./run_demo.sh stop；保留了原状态及产物。'], exit_code=4)
+    if stale.get('state') == 'leaked' or (stale.get('cleanup_backend') in ('pgid', 'container')
+            and stale.get('state') in ('starting', 'running', 'terminating')):
+        os.close(fd)
+        raise DemoError('上一演示未确认回收', ['先运行 ./run_demo.sh stop。'], exit_code=4)
+    if stale.get('state') not in ('starting', 'running'):
         stale = None
-        with open(fd, 'w') as f:
-            f.write('%d\n' % os.getpid())
+    with os.fdopen(os.dup(fd), 'w') as f:
+        f.seek(0)
+        f.truncate()
+        f.write('%d\n' % os.getpid())
 
     doc = {
         'schema': 'demo-instance-v1',
@@ -591,41 +917,41 @@ def acquire_instance(run_dir, **meta):
         'run_dir': run_dir,
         'supervisor_pid': os.getpid(),
         'supervisor_pgid': os.getpgid(0),
+        'supervisor_start_ticks': (read_stat(os.getpid()) or {}).get('start_ticks'),
+        'supervisor_boot_id': boot_id(),
         'launch_pid': None,
         'launch_pgid': None,
         'started_at': now_iso(),
         'stale_previous': stale,
     }
     doc.update(meta)
-    write_json(CURRENT_JSON, doc)
-    _write_pids(doc)
+    update_instance(doc, replace=True)
     return fd, doc
 
 
-def update_instance(patch):
-    """更新运行状态（read-modify-write；字段级合并）。"""
-    cur = read_json(CURRENT_JSON, {}) or {}
-    cur.update(patch)
-    write_json(CURRENT_JSON, cur)
-    _write_pids(cur)
-    return cur
+def update_instance(patch, *, instance_id=None, replace=False):
+    """Serialize record updates across a running supervisor, stop and a new start."""
+    import fcntl
+
+    ensure_dir(STATE_DIR)
+    with open(os.path.join(STATE_DIR, 'state.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cur = read_json(CURRENT_JSON, {}) or {}
+        if instance_id is not None and cur.get('instance_id') != instance_id:
+            return None
+        cur = dict(patch) if replace else dict(cur, **patch)
+        write_json(CURRENT_JSON, cur)
+        _write_pids(cur)
+        return cur
 
 
 def release_instance(fd, final_state='finished', keep_record=True):
     """退出时释放锁；`current.json` 置终态（保留为证据，`stop` 见非 running 即幂等返回）。"""
-    cur = read_json(CURRENT_JSON, {}) or {}
-    cur['state'] = final_state
-    cur['released_at'] = now_iso()
-    write_json(CURRENT_JSON, cur)
-    _write_pids(cur)
     try:
+        return update_instance(dict(state=final_state, released_at=now_iso()))
+    finally:
         if fd is not None:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
-    except OSError:
-        pass
-    return cur
 
 
 def _write_pids(doc):

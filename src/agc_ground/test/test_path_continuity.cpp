@@ -45,7 +45,7 @@ struct Grid
     g.resolution = kRes;
     g.origin_x = kOrigin;
     g.origin_y = kOrigin;
-    g.frame = "world";
+    g.frame = "agc_world";
     g.stamp_s = 1.0;
     return g;
   }

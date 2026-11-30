@@ -450,6 +450,31 @@ TEST(TaskFsm, EnteringNonActiveStateResetsDwell)
   EXPECT_FALSE(fsm.dwell_active());
 }
 
+TEST(TaskFsm, ResetEpisodeClearsMilestoneAndDwell)
+{
+  // 同进程多回合：新 episode 必须清零 tracking_milestone_met_，否则第二回合 milestone_met_now 永不置位。
+  auto fsm = to_ground_approach();
+  auto in = fresh_inputs(10.0);
+  in.tracking_milestone_is_terminal = false;
+  fsm.step(in);
+  in.now_s = 13.5;
+  const auto d1 = fsm.step(in);
+  EXPECT_TRUE(d1.milestone_met_now);
+  EXPECT_TRUE(fsm.tracking_milestone_met());
+
+  fsm.reset_episode();
+  EXPECT_FALSE(fsm.tracking_milestone_met());
+  EXPECT_FALSE(fsm.dwell_active());
+
+  fsm.force_state(AgcTaskState::GROUND_APPROACH);
+  in.now_s = 20.0;
+  fsm.step(in);
+  in.now_s = 23.5;
+  const auto d2 = fsm.step(in);
+  EXPECT_TRUE(d2.milestone_met_now);
+  EXPECT_TRUE(fsm.tracking_milestone_met());
+}
+
 int main(int argc, char ** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

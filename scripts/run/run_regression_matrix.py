@@ -45,6 +45,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, 'scripts', 'lib'))
+from summary_schema import SummarySchemaError, load_summary  # noqa: E402
+
 ROS_SETUP = '/opt/ros/jazzy/setup.bash'
 WS_SETUP = os.path.join(ROOT, 'install', 'setup.bash')
 
@@ -99,8 +102,9 @@ def _latest_summary(campaign, scene, seed):
     cands.sort()
     # 只取最近一个（本次运行写入的）
     try:
-        with open(cands[-1][1], encoding='utf-8') as f:
-            return json.load(f)
+        return load_summary(cands[-1][1])
+    except SummarySchemaError:
+        raise
     except (OSError, ValueError):
         return None
 
@@ -181,7 +185,11 @@ def run_case(category, scene, expected, desc, motion, kind, seed,
                 'ready': rec.get('ready'), 'start_message': rec.get('start_message'),
                 'log': out[-2500:]}
 
-    summary = _latest_summary(campaign, scene, seed)
+    try:
+        summary = _latest_summary(campaign, scene, seed)
+    except SummarySchemaError as exc:
+        return {'ok': False, 'weak': False, 'infra': True, 'elapsed': elapsed,
+                'terminal': got, 'detail': str(exc), 'log': out[-2500:]}
     problems = (_assert_negative if kind == 'negative' else _assert_positive)(rec, summary)
 
     term_ok = (got == expected) and bool(rec.get('pass'))

@@ -11,10 +11,10 @@
 |---|---|---|
 | `entry` | 跟踪的 shell / Python 文件可被解析器读懂（`scripts/checks/check_entry_syntax.py`） | 入口坏掉时其他组的绿灯毫无意义 |
 | `geometry` | 几何派生链：地图配置文件 → 世界 SDF 展开一致（`scripts/checks/check_scene_geometry.py`） | 改地图/材质最常踩的坑，纯静态 |
-| `messages` | 9 消息 ABI 字段与顺序不变 + `AgcTaskState` 9 个状态常量 | 契约红线，离线可判 |
-| `docs` | 活跃文档本地链接与锚点可解析 + **计数与实况一致**（`scripts/checks/docs/docs_link_check.py` + `scripts/checks/check_doc_counts.py`） | 改 README / 计划文档后必跑 |
-| `index` | 脚本索引与实际文件集合一致（`scripts/tools/adr_index.py --check` + `scripts/checks/self/test_scripts_index.py`） | 索引漂移靠测试拦，不靠纪律 |
-| `offline` | `scripts/checks/self/` 全部离线单测（不启 ROS 节点 / 不启仿真） | 演示入口、视觉接线、Gazebo 车与目标模型等回归 |
+| `config` | 配置孤儿：`src/*/config` 下每个 YAML 都被引用（`scripts/checks/check_config_orphans.py`） | 防死配置长期滞留 |
+| `deps` | 直接依赖声明、包边界、禁止依赖和依赖环 | 秒级静态检查 |
+| `messages` | 冻结和版本化的 `agc_msgs` 接口快照 + `AgcTaskState` 状态常量 | 契约红线，离线可判 |
+| `offline` | `scripts/checks/self/` 全部工程离线单测（不启 ROS 节点 / 不启仿真） | 演示入口、视觉接线、Gazebo 车与目标模型、感知与规划等回归 |
 | `dds` | DDS 契约：不写死发现范围 / launch 不覆盖 | 写死 `LOCALHOST` 曾两次让收发链静默零送达 |
 | `toolchain` | PX4 工具链 pin 清单与实机一致 | 外部依赖，缺失时如实 FAIL 而非静默跳过 |
 | `buildtype` | 已构建 CMake 包的 `CMAKE_BUILD_TYPE` 一致 | 混合构建类型会影响整链行为 |
@@ -44,12 +44,16 @@
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+sys.path.insert(0, ROOT)
+from scripts.run.run_affected import changed_paths, docs_only  # noqa: E402
 ROS_SETUP = '/opt/ros/jazzy/setup.bash'
 WS_SETUP = os.path.join(ROOT, 'install', 'setup.bash')
 
@@ -70,36 +74,20 @@ GROUPS = [
     # 仍被安装、仍被当成"配置目录的一部分"，没有任何门槛能发现。纯静态、秒级。
     ('config', '配置孤儿：src/*/config 下每个 YAML 都被引用',
      [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_config_orphans.py')]]),
-    ('messages', '9 消息 ABI 字段序 + AgcTaskState 状态常量',
+    ('deps', '直接依赖声明及 ADR-0020 包边界',
+     [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_package_boundaries.py')]]),
+    ('messages', '冻结 ABI、版本化消息快照与 AgcTaskState 状态常量',
      [[sys.executable, '-m', 'pytest', '-q',
+       os.path.join(ROOT, 'src', 'agc_msgs', 'test', 'test_interface_contract.py'),
+       '-k', 'not installed_contract'],
+      [sys.executable, '-m', 'pytest', '-q',
        os.path.join(ROOT, 'scripts', 'checks', 'self', 'test_demo_observability.py'),
        '-k', 'message or state']]),
-    ('docs', '文档当前态 / 规范 / 链接 / 计数一致性',
-     [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'docs', 'docs_link_check.py')],
-      [sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_doc_counts.py')],
-      [sys.executable, os.path.join(ROOT, 'scripts', 'checks',
-                                    'check_adr_self_containment.py')],
-      [sys.executable, os.path.join(ROOT, 'scripts', 'checks',
-                                    'check_docs_current_state.py')],
-      [sys.executable, os.path.join(ROOT, 'scripts', 'checks',
-                                    'check_conventions_normative.py')],
-      [sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_plan_dir.py')],
-      [sys.executable, os.path.join(ROOT, 'scripts', 'checks',
-                                    'check_experiments_layout.py'), '--static']]),
-    ('index', 'ADR 索引 + 脚本索引一致性',
-     [[sys.executable, os.path.join(ROOT, 'scripts', 'tools', 'adr_index.py'), '--check'],
-      [sys.executable, '-m', 'pytest', '-q',
-       os.path.join(ROOT, 'scripts', 'checks', 'self', 'test_scripts_index.py')]]),
-    ('offline', 'scripts/checks/self 全部离线单测',
+    ('offline', 'scripts/checks/self 全部工程离线单测',
      [[sys.executable, '-m', 'pytest', '-q', os.path.join(ROOT, 'scripts', 'checks', 'self')]]),
-    # 2026-11-04：DDS 契约闸门。**必须留在默认冒烟里**——写死 LOCALHOST 曾两次让整条
-    # 收发链静默零送达（本机 `lo` 无 IFF_MULTICAST），每次都花掉一整轮定位。
-    # 纯静态、秒级；判据见 scripts/checks/check_dds_contract.py 的 case e。
+    # DDS 契约闸门：写死 LOCALHOST 曾两次让整条收发链静默零送达。
     ('dds', 'DDS 契约：不得写死 LOCALHOST / launch 不覆盖发现范围',
      [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_dds_contract.py')]]),
-    # 「PX4/toolchain 可复现构建逐步固化」（2026-11-04）：pin 清单与实机一致性。
-    # 纯只读、秒级；此前有单测但**没接任何门槛**，等于不跑。判据见 ADR-0005(d)。
-    # 前提是 `toolchain/` 在本机存在（外部依赖、不入 git）；缺失时如实 FAIL 而不是静默跳过。
     ('toolchain', '工具链 pin 清单与实机一致（ADR-0005）',
      [[sys.executable, os.path.join(ROOT, 'scripts', 'tools', 'toolchain_pin_check.py')]]),
     ('buildtype', '已构建 CMake 包的构建类型一致',
@@ -108,14 +96,50 @@ GROUPS = [
 
 GREEN, RED, YELLOW, DIM, RESET = '\033[32m', '\033[31m', '\033[33m', '\033[2m', '\033[0m'
 
-# 可选组：**不**进 `GROUPS`，因此默认组数不变（`scripts/checks/check_doc_counts.py` 的判据 b 会抓）。
-# 它们是"证据核查"（`scripts/run/run_evidence_checks.py` 的那 22 项）：判据是"历史 run 的证据仍在
-# 且自洽"，读 `experiments/` 且会写新证据目录——空证据根下如实 FAIL，违反冒烟
-# "只读 + 无产物也全绿"两条前提，故只能按需追加。分类口径见 [scripts/README](../README.md#categories)。
+# 可选组（按需 `--only docs` / `--with-evidence` 手动运行，不阻塞日常工程冒烟）
 OPTIONAL_GROUPS = [
+    ('docs', '文档链接与 ADR 索引核对（按需手动运行）',
+     [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'docs', 'docs_link_check.py')],
+      [sys.executable, os.path.join(ROOT, 'scripts', 'tools', 'adr_index.py'), '--check']]),
     ('evidence', '证据核查（读 experiments/，需真实证据根）',
      [[sys.executable, os.path.join(ROOT, 'scripts', 'run', 'run_evidence_checks.py')]]),
+    ('sanitizers', '只运行已构建的 ASan/UBSan/TSan C++ 单测',
+     [[sys.executable, os.path.join(ROOT, 'scripts', 'checks', 'check_sanitizers.py'),
+       '--mode', 'all', '--read-only']]),
+    ('cpp_unit', '只运行已构建主工作区的 C++ gtest',
+     [[sys.executable, os.path.join(ROOT, 'scripts', 'run', 'run_affected.py'), '--cpp-unit']]),
 ]
+
+
+def fast_groups(paths):
+    """Filter only where the offline test scope is known; otherwise run all defaults."""
+    if paths and all(p.startswith(('docs/', 'workbench_ui/')) for p in paths):
+        # Asset edits can affect the dashboard smoke and tests of the whole UI.
+        offline_files = sorted(Path(ROOT, 'scripts/checks/self').glob('test_workbench_*.py'))
+        offline_files.append(Path(ROOT, 'scripts/checks/self/test_p0_perf_and_dashboard.py'))
+        return [('offline', '工作台与 dashboard 离线单测',
+                 [[sys.executable, '-m', 'pytest', '-q', *map(str, offline_files)]])]
+    if paths and all(p.startswith(('docs/', 'src/')) for p in paths):
+        affected = [Path(p) for p in paths if p.startswith('src/')]
+        # Geometry is generated from configuration/launch/assets, not C++ source.
+        # Keep cross-package contracts; skip only independently scoped pytest modules.
+        if all(len(p.parts) >= 4 and p.parts[2] in {'src', 'include', 'test'}
+               and p.suffix in {'.c', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.hh', '.hxx'}
+               and (Path(ROOT) / p.parts[0] / p.parts[1] / 'package.xml').is_file()
+               for p in affected):
+            result = []
+            for name, desc, cmds in GROUPS:
+                if name in {'geometry', 'messages', 'toolchain'}:
+                    continue
+                if name == 'offline':
+                    excluded = ('test_workbench_assets.py', 'test_workbench_run_meta_copy.py',
+                                'test_toolchain_pin_check.py', 'test_systemd_scope.py',
+                                'test_evidence_archive.py')
+                    ignores = [f'--ignore={Path(ROOT, "scripts/checks/self", file)}' for file in excluded]
+                    cmds = [cmd + ignores for cmd in cmds]
+                result.append((name, desc, cmds))
+            return result
+    return GROUPS
 
 
 def _color(text, code, enabled):
@@ -145,21 +169,15 @@ def _env():
 
 def _shell(cmd):
     """把命令包在 source 之后的 bash 里（ROS 环境只能靠 shell 设置）。"""
-    quoted = ' '.join(_quote(a) for a in cmd)
+    quoted = ' '.join(shlex.quote(a) for a in cmd)
     pre = []
     if os.path.isfile(ROS_SETUP):
-        pre.append('. %s >/dev/null 2>&1' % _quote(ROS_SETUP))
+        pre.append('. %s >/dev/null 2>&1' % shlex.quote(ROS_SETUP))
     if os.path.isfile(WS_SETUP):
-        pre.append('. %s >/dev/null 2>&1' % _quote(WS_SETUP))
-    pre.append('cd %s' % _quote(ROOT))
-    pre.append(quoted)
+        pre.append('. %s >/dev/null 2>&1' % shlex.quote(WS_SETUP))
+    pre.append('cd %s' % shlex.quote(ROOT))
+    pre.append('exec ' + quoted)
     return ' && '.join(pre)
-
-
-def _quote(value):
-    if not value or any(c in value for c in ' \t"\'$`\\*?[](){}<>|&;#~'):
-        return "'" + value.replace("'", "'\\''") + "'"
-    return value
 
 
 def _tail(text, lines=20):
@@ -190,8 +208,11 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(add_help=True,
                                  description='AGC 冒烟门槛（5 分钟内全绿）')
-    ap.add_argument('--only', action='append', default=[], metavar='GROUP',
-                    help='只跑指定组（可多次）：%s' % ', '.join(g[0] for g in GROUPS))
+    lane = ap.add_mutually_exclusive_group()
+    lane.add_argument('--only', action='append', default=[], metavar='GROUP',
+                      help='只跑指定组（可多次）：%s' % ', '.join(g[0] for g in GROUPS + OPTIONAL_GROUPS))
+    lane.add_argument('--fast', action='store_true', help='只跑受 Git 变更影响的默认冒烟组')
+    ap.add_argument('--base', default='HEAD', help='--fast 的 Git 比较基准（默认 HEAD）')
     ap.add_argument('--with-evidence', action='store_true',
                     help='追加可选组 evidence（证据核查；读 experiments/，需真实证据根）')
     ap.add_argument('--experiments-root', default=os.path.join(ROOT, 'experiments'),
@@ -202,20 +223,22 @@ def main(argv=None):
                     help='单组超时秒数（默认 %d）' % GROUP_TIMEOUT_S)
     args = ap.parse_args(argv)
 
-    optional = OPTIONAL_GROUPS if args.with_evidence else []
+    if args.timeout <= 0:
+        ap.error('--timeout must be positive')
+    if args.fast and args.with_evidence:
+        ap.error('--fast runs only default smoke groups; use --only evidence separately')
     if args.list:
         print('AGC 冒烟门槛（整轮预算 %d s）' % TOTAL_BUDGET_S)
         for name, desc, cmds in GROUPS:
             print('\n[%s] %s' % (name, desc))
             for cmd in cmds:
                 print('  %s' % ' '.join(cmd))
-        if args.with_evidence:
-            print('\n--- 可选组（默认不跑，需 --with-evidence）---')
-            for name, desc, cmds in OPTIONAL_GROUPS:
-                print('\n[%s] %s' % (name, desc))
-                for cmd in cmds:
-                    print('  %s %s' % (' '.join(cmd),
-                                       '--experiments-root %s' % args.experiments_root))
+        print('\n--- 可选组（默认不跑，需 --only；evidence 也可 --with-evidence）---')
+        for name, desc, cmds in OPTIONAL_GROUPS:
+            print('\n[%s] %s' % (name, desc))
+            for cmd in cmds:
+                extra = ' --experiments-root %s' % args.experiments_root if name == 'evidence' else ''
+                print('  %s%s' % (' '.join(cmd), extra))
         return 0
 
     known = [g[0] for g in GROUPS] + [g[0] for g in OPTIONAL_GROUPS]
@@ -224,11 +247,23 @@ def main(argv=None):
         print('未知组：%s（可用：%s）' % (', '.join(unknown), ', '.join(known)),
               file=sys.stderr)
         return 2
-    # `--only` 指名可选组时自动启用它，避免"选了却报未运行"的静默差异。
-    if args.only and not args.with_evidence:
-        if any(n in args.only for n in (g[0] for g in OPTIONAL_GROUPS)):
-            optional = OPTIONAL_GROUPS
-    selected = [g for g in GROUPS + optional if not args.only or g[0] in args.only]
+    if args.fast:
+        try:
+            paths = changed_paths(Path(ROOT), args.base)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            print('[smoke/fast] %s' % exc, file=sys.stderr)
+            return 2
+        if not paths:
+            print('[smoke/fast] no changes')
+            return 0
+        if docs_only(paths):
+            print('[smoke/fast] docs-only; run ./run_demo.sh test --only docs')
+            return 0
+        selected = fast_groups(paths)
+    elif args.only:
+        selected = [g for g in GROUPS + OPTIONAL_GROUPS if g[0] in args.only]
+    else:
+        selected = GROUPS + [g for g in OPTIONAL_GROUPS if g[0] == 'evidence' and args.with_evidence]
 
     color = sys.stdout.isatty() and os.environ.get('NO_COLOR') is None
     print('=' * 74)
@@ -242,8 +277,10 @@ def main(argv=None):
     for name, desc, cmds in selected:
         sys.stdout.write('%-10s %-46s ' % (name, desc))
         sys.stdout.flush()
-        if name in [g[0] for g in OPTIONAL_GROUPS]:
+        if name == 'evidence':
             cmds = [cmd + ['--experiments-root', args.experiments_root] for cmd in cmds]
+        elif name in {'cpp_unit', 'sanitizers'}:
+            cmds = [cmd + ['--timeout', str(args.timeout)] for cmd in cmds]
         ok, elapsed, log = run_group(name, cmds, args.verbose, args.timeout)
         results.append((name, ok, elapsed, log))
         print('%s %6.2f s' % (_color('OK' if ok else 'FAIL', GREEN if ok else RED, color),

@@ -16,50 +16,98 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 OffboardInterface::OffboardInterface(
   rclcpp_lifecycle::LifecycleNode & node,
-  const OffboardParams & params)
-: node_(node), params_(params)
+  const OffboardParams & params,
+  agc_control::QosEventMonitor & qos_monitor)
+: node_(node), params_(params), qos_monitor_(qos_monitor)
 {
   // 局部原点：PX4 `TrajectorySetpoint.position` 在**局部 NED**（相对 EKF 原点），
   // 而本接口对外收发的都是世界 ENU；发布前须减去该原点。取值与 px4_adapter 同源（launch 注入 spawn 位姿）。
   // **幂等**声明（先 has_parameter）→ `cleanup→configure` 二轮不抛重复声明异常。
-  const auto origin_pose = node_.has_parameter("origin_pose") ?
-    node_.get_parameter("origin_pose").as_string() :
-    node_.declare_parameter<std::string>("origin_pose", "0,0,0.2,0,0,0");
-  if (!parseSpawnPositionXyz(origin_pose, origin_enu_)) {
-    RCLCPP_WARN(
-      node_.get_logger(), "origin_pose='%s' 解析失败 → 局部原点按 (0,0,0) 处理", origin_pose.c_str());
-    origin_enu_ = Vector3::Zero();
-  }
+  const auto origin_xyz = node_.has_parameter("origin_xyz_m") ?
+    node_.get_parameter("origin_xyz_m").as_double_array() :
+    node_.declare_parameter<std::vector<double>>("origin_xyz_m", {0.0, 0.0, 0.0});
+  origin_enu_ = enuOriginFromXyz(origin_xyz);
 }
 
 void OffboardInterface::configure()
 {
-  // 归一化话题：odom 走 SENSOR_DATA 档；状态由 px4_adapter 以可靠发布，此处按内部数据订阅
-  const auto reliable = rclcpp::QoS(rclcpp::KeepLast(1)).reliable();
-  const auto sensor = rclcpp::SensorDataQoS();
-
+  // 归一化话题：odom 走 SensorStreamQoS；状态由 px4_adapter 以最新覆盖可靠档发布
+  agc_control::SubEventHooks odom_hooks;
+  odom_hooks.on_upstream_lost = [this]() {
+    have_odom_ = false;
+  };
   odom_sub_ = node_.create_subscription<nav_msgs::msg::Odometry>(
-    params_.odom_topic, sensor,
+    params_.odom_topic, agc_control::sensorStreamQoS(),
     [this](nav_msgs::msg::Odometry::SharedPtr msg) {
       odom_ = *msg;
       odom_stamp_ = node_.now();
       have_odom_ = true;
-    });
+    },
+    qos_monitor_.subOptions(params_.odom_topic, rclcpp::SubscriptionOptions{},
+      std::move(odom_hooks)));
 
-  status_sub_ = node_.create_subscription<px4_msgs::msg::VehicleStatus>(
-    params_.status_topic, reliable,
-    [this](px4_msgs::msg::VehicleStatus::SharedPtr msg) {status_ = *msg;});
+  agc_control::SubEventHooks status_hooks;
+  status_hooks.on_upstream_lost = [this]() {have_status_ = false;};
+  status_sub_ = node_.create_subscription<agc_msgs::msg::AirVehicleStatus>(
+    params_.status_topic, agc_control::controlCmdQoS(),
+    [this](agc_msgs::msg::AirVehicleStatus::ConstSharedPtr msg) {
+      const bool known_nav = msg->nav_state == msg->NAV_OFFBOARD ||
+        msg->nav_state == msg->NAV_OTHER;
+      const bool known_arming = msg->arming_state == msg->ARM_ARMED ||
+        msg->arming_state == msg->ARM_DISARMED;
+      if (msg->schema_version != msg->VERSION || msg->backend_mode != "px4_uxrce" ||
+        msg->header.frame_id != params_.world_frame || msg->header.stamp.sec < 0 ||
+        msg->header.stamp.nanosec >= 1000000000U || !known_nav || !known_arming ||
+        msg->armed != (msg->arming_state == msg->ARM_ARMED) ||
+        msg->offboard != (!msg->failsafe && msg->nav_state == msg->NAV_OFFBOARD) ||
+        (msg->failsafe && msg->preflight_pass))
+      {
+        have_status_ = false;
+        return;
+      }
+      status_ = *msg;
+      status_rx_ = node_.now();
+      status_stamp_ = rclcpp::Time(msg->header.stamp, status_rx_.get_clock_type());
+      have_status_ = true;
+    },
+    qos_monitor_.subOptions(params_.status_topic, rclcpp::SubscriptionOptions{},
+      std::move(status_hooks)));
+}
+
+bool OffboardInterface::odomValid() const
+{
+  if (!have_odom_) {return false;}
+  const double age = (node_.now() - odom_stamp_).seconds();
+  return age >= 0.0 && age < params_.odom_timeout_s;
+}
+
+bool OffboardInterface::statusValid() const
+{
+  if (!have_status_) {return false;}
+  const auto now = node_.now();
+  const double rx_age = (now - status_rx_).seconds();
+  const double source_age = (now - status_stamp_).seconds();
+  return rx_age >= 0.0 && rx_age < params_.status_timeout_s &&
+         source_age >= 0.0 && source_age < params_.status_timeout_s;
+}
+
+AirBackendStatus OffboardInterface::status() const
+{
+  if (!statusValid()) {return {};}
+  return {true, status_.preflight_pass, status_.ekf_valid, status_.armed, status_.offboard,
+    status_.failsafe};
 }
 
 void OffboardInterface::activate()
 {
-  const auto reliable = rclcpp::QoS(rclcpp::KeepLast(1)).reliable();
-  // PX4 uXRCE-DDS 侧的默认 writer 为 reliable，故用 reliable keep_last(1) 匹配
-  ocm_pub_ = node_.create_publisher<px4_msgs::msg::OffboardControlMode>(params_.ocm_topic,
-      reliable);
-  sp_pub_ = node_.create_publisher<px4_msgs::msg::TrajectorySetpoint>(params_.setpoint_topic,
-      reliable);
-  cmd_pub_ = node_.create_publisher<px4_msgs::msg::VehicleCommand>(params_.command_topic, reliable);
+  onClockJump();
+  const auto px4_in = agc_control::px4InQoS();
+  ocm_pub_ = node_.create_publisher<px4_msgs::msg::OffboardControlMode>(
+    params_.ocm_topic, px4_in, qos_monitor_.pubOptions(params_.ocm_topic));
+  sp_pub_ = node_.create_publisher<px4_msgs::msg::TrajectorySetpoint>(
+    params_.setpoint_topic, px4_in, qos_monitor_.pubOptions(params_.setpoint_topic));
+  cmd_pub_ = node_.create_publisher<px4_msgs::msg::VehicleCommand>(
+    params_.command_topic, px4_in, qos_monitor_.pubOptions(params_.command_topic));
   ocm_pub_->on_activate();
   sp_pub_->on_activate();
   cmd_pub_->on_activate();
@@ -72,23 +120,11 @@ void OffboardInterface::deactivate()
   if (cmd_pub_) {cmd_pub_->on_deactivate();}
 }
 
-void OffboardInterface::releaseSetpointPublishers()
+void OffboardInterface::onClockJump()
 {
-  if (ocm_pub_) {ocm_pub_->on_deactivate();}
-  if (sp_pub_) {sp_pub_->on_deactivate();}
-  ocm_pub_.reset();
-  sp_pub_.reset();
-}
-
-void OffboardInterface::cleanup()
-{
-  odom_sub_.reset();
-  status_sub_.reset();
-  ocm_pub_.reset();
-  sp_pub_.reset();
-  cmd_pub_.reset();
   have_odom_ = false;
-  // 写入记账清零（可再 configure/activate）。
+  have_status_ = false;
+  odom_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
   setpoint_write_count_ = 0;
   first_setpoint_write_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
   last_setpoint_write_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
@@ -138,6 +174,7 @@ void OffboardInterface::publishSetpoint(
   const Vector3 & pos_enu, const Vector3 & vel_enu,
   const Vector3 & acc_cmd_enu, double yaw_enu)
 {
+  publishControlMode();
   // 位置项含 0.5·a·dt² 前馈；
   // 世界 ENU → 局部 ENU（减 EKF 局部原点）→ PX4 NED。速度/加速度是与原点无关的自由矢量。
   const Vector3 pos_local_enu = pos_enu - origin_enu_;
@@ -149,13 +186,25 @@ void OffboardInterface::publishSetpoint(
     enuYawToPx4(yaw_enu));
 }
 
-void OffboardInterface::sendArm(bool arm)
+void OffboardInterface::arm()
+{
+  sendCommand(px4_msgs::msg::VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0F);
+}
+
+void OffboardInterface::enterOffboard()
+{
+  // PX4 custom main mode 6 with MAV_MODE_FLAG_CUSTOM_MODE_ENABLED.
+  sendCommand(px4_msgs::msg::VehicleCommand::VEHICLE_CMD_DO_SET_MODE, 1.0F, 6.0F);
+}
+
+void OffboardInterface::sendCommand(std::uint32_t command, float param1, float param2)
 {
   if (!cmd_pub_ || !cmd_pub_->is_activated()) {return;}
   px4_msgs::msg::VehicleCommand c{};
   c.timestamp = nowMicros();
-  c.command = px4_msgs::msg::VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM;
-  c.param1 = arm ? 1.0F : 0.0F;
+  c.command = command;
+  c.param1 = param1;
+  c.param2 = param2;
   c.target_system = params_.target_system;
   c.target_component = 1;
   c.source_system = params_.source_system;
@@ -164,37 +213,12 @@ void OffboardInterface::sendArm(bool arm)
   cmd_pub_->publish(c);
 }
 
-void OffboardInterface::sendOffboardMode()
+OutputDiagnostics OffboardInterface::outputDiagnostics() const
 {
-  if (!cmd_pub_ || !cmd_pub_->is_activated()) {return;}
-  px4_msgs::msg::VehicleCommand c{};
-  c.timestamp = nowMicros();
-  // 与 PX4 自身 `commander mode offboard` 等价：DO_SET_MODE(custom_enabled, MAIN_MODE_OFFBOARD)
-  // 注意 param2 用 PX4 的 **自定义主模式号**（6），而非 NAVIGATION_STATE_*（14）。
-  c.command = px4_msgs::msg::VehicleCommand::VEHICLE_CMD_DO_SET_MODE;
-  c.param1 = 1.0F;    // MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
-  c.param2 = 6.0F;    // PX4_CUSTOM_MAIN_MODE_OFFBOARD
-  c.target_system = params_.target_system;
-  c.target_component = 1;
-  c.source_system = params_.source_system;
-  c.source_component = params_.source_component;
-  c.from_external = true;
-  cmd_pub_->publish(c);
-}
-
-std::size_t OffboardInterface::countSetpointPublishers() const
-{
-  // **仅作告警**——图内省计数含**静默 publisher**、且 DDS 发现延迟不保证事件顺序，
-  // 故**不**单独决定控制权威（唯一权威由显式控制许可判定，见 ADR-0010）。
-  return node_.count_publishers(params_.setpoint_topic);
-}
-
-double OffboardInterface::setpointRateHz() const
-{
-  // 自写入速率（Hz）= 计数 /（末次 − 首次）；跨度 ≤ 0 → 0（单次写入无速率）。
+  // DDS discovery is diagnostic only; it never grants control authority.
   const double span = (last_setpoint_write_ - first_setpoint_write_).seconds();
-  if (setpoint_write_count_ == 0 || span <= 0.0) {return 0.0;}
-  return static_cast<double>(setpoint_write_count_) / span;
+  return {node_.count_publishers(params_.setpoint_topic),
+    span > 0.0 ? static_cast<double>(setpoint_write_count_) / span : 0.0};
 }
 
 }  // namespace agc_air

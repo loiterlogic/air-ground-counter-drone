@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "agc_ground/goal_projection.hpp"
 #include "agc_ground/path_continuity.hpp"
 #include "agc_ground/planner_engine.hpp"
 #include "agc_ground/planner_interface.hpp"
@@ -282,7 +283,7 @@ int main(int argc, char ** argv)
       "       [--no-corridor] [--no-optimization] [--budget <s>]\n"
       "       [--smooth-window <m>] [--kappa-max <1/m>] [--w-acc-max <rad/s2>]\n"
       "       [--anchor <ahead_m>] [--anchor-from <s>] [--start-speed <m/s>]\n"
-      "       [--benchmark-json <path>] [--validate-path <poses.txt>]\n"
+      "       [--project-goal <radius_m> <arrival_tol_m>] [--benchmark-json <path>] [--validate-path <poses.txt>]\n"
       "       [--channel-comparison baseline|unguided-split|guided]\n"
       "       [--open-bias <x>] [--gate-deviation <x>] [--trace <path>]\n"
       "       [--path-guide-comparison unguided-first|guided-first]\n", argv[0]);
@@ -295,6 +296,8 @@ int main(int argc, char ** argv)
   double anchor_from_s = 1.0;
   double start_speed = 0.0;
   std::string benchmark_json;
+  std::optional<double> projection_radius;
+  double arrival_tolerance = 0.3;
   std::string validation_path;
   std::optional<replay::Mode> comparison_mode;
   std::optional<bool> path_guide_order;
@@ -328,6 +331,20 @@ int main(int argc, char ** argv)
       anchor_from_s = std::atof(argv[++i]);
     } else if (a == "--start-speed" && i + 1 < argc) {
       start_speed = std::atof(argv[++i]);
+    } else if (a == "--project-goal" && i + 2 < argc) {
+      try {
+        size_t end = 0;
+        const std::string radius = argv[++i];
+        projection_radius = std::stod(radius, &end);
+        ASSERT_VALID(end == radius.size() && std::isfinite(*projection_radius) &&
+          *projection_radius >= 0.0, "invalid projection radius");
+        const std::string tolerance = argv[++i];
+        arrival_tolerance = std::stod(tolerance, &end);
+        ASSERT_VALID(end == tolerance.size() && std::isfinite(arrival_tolerance) &&
+          arrival_tolerance >= 0.0, "invalid arrival tolerance");
+      } catch (const std::exception &) {
+        return fail("invalid projection arguments");
+      }
     } else if (a == "--benchmark-json" && i + 1 < argc) {
       benchmark_json = argv[++i];
     } else if (a == "--validate-path" && i + 1 < argc) {
@@ -376,7 +393,7 @@ int main(int argc, char ** argv)
   }
   grid.width = w;
   grid.height = h;
-  grid.frame = "world";
+  grid.frame = "agc_world";
   grid.stamp_s = 0.0;
   std::vector<int8_t> data(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
   for (auto & c : data) {
@@ -398,6 +415,12 @@ int main(int argc, char ** argv)
   snap.replan_reason = "replay";
   snap.params = params;
   snap.start_speed = start_speed;
+  if (projection_radius) {
+    ASSERT_VALID(!comparison_mode && !path_guide_order && gridGeometryOk(grid),
+      "invalid grid or comparison mode for goal projection");
+    snap.goal = projectGoalToPassable(
+      grid, snap.goal, snap.start, params, *projection_radius, arrival_tolerance, nullptr).pose;
+  }
 
   if (path_guide_order) {
     ASSERT_VALID(argc == 4,
@@ -519,7 +542,8 @@ int main(int argc, char ** argv)
       if (i) {json << ',';}
       json << '[' << r.poses[i].x << ',' << r.poses[i].y << ']';
     }
-    json << ']';
+    json << "],\"poses\":";
+    writePoses(json, r.poses);
     if (r.success) {
       json << ",\"validation\":";
       writeValidationJson(json, snap, r.poses);

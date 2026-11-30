@@ -22,13 +22,13 @@
 # **约定**：并行数组长度必须等于 `points` 长度；全 0/空串表示"本点无该类信息"
 # （空数组与全默认值等价，便于旧发布端与单测构造）。
 
-std_msgs/Header header       # 观测时刻（传感器时间）；frame_id=world
+std_msgs/Header header       # 观测时刻（传感器时间）；frame_id=agc_world
 	builtin_interfaces/Time stamp
 		int32 sec
 		uint32 nanosec
 	string frame_id
 string obstacle_id           # 所属观测批次的标识（跨帧关联前的临时 id，仅供诊断）
-geometry_msgs/Point[] points # world 系足迹点（x/y=平面位置，z=该点高度）
+geometry_msgs/Point[] points # agc_world 系足迹点（x/y=平面位置，z=该点高度）
 	float64 x
 	float64 y
 	float64 z
@@ -60,7 +60,7 @@ uint8[] point_class
 # **约定**：与 `points` **同下标**、长度相等；空数组 = 本发布端不提供该信息
 # （等价于"全 0 协方差" = 无信息，下游**不得**当成"非常准"）。
 
-# 每个点位置的 2×2 协方差上三角（world XY，单位 m²）：
+# 每个点位置的 2×2 协方差上三角（agc_world XY，单位 m²）：
 #   xx = Var(x), xy = Cov(x,y), yy = Var(y)
 # 下游用最大特征值开方得到"最坏方向 1σ"；本仓 `map_adapter` 用它做半格门控。
 float32[] point_cov_xx

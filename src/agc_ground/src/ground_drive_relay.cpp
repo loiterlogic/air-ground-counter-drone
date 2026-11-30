@@ -11,15 +11,21 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 
+#include "agc_control/qos_profiles.hpp"
+#include "agc_control/sim_clock_guard.hpp"
+
 class GroundDriveRelay : public rclcpp::Node
 {
 public:
   GroundDriveRelay()
-  : Node("ground_drive_relay")
+  : Node("ground_drive_relay"),
+    qos_monitor_(get_logger())
   {
     in_topic_ = declare_parameter<std::string>("in_topic", "/agc/ground/cmd_vel");
     out_topic_ = declare_parameter<std::string>("out_topic", "/model/agc_car/cmd_vel");
     watchdog_s_ = declare_parameter<double>("watchdog_s", 0.3);
+    // 可选 DDS Deadline（ms）；仿真模式下默认 0（避免低 RTF / 暂停误触发），真机可按需开启。
+    cmd_deadline_ms_ = std::max<int64_t>(0, declare_parameter<int64_t>("cmd_deadline_ms", 0));
     // —— 新增（默认保守值；由 launch/config 单一注入，ADR-0020 的 #params）——
     expected_frame_id_ = declare_parameter<std::string>("expected_frame_id", "car/base_link");
     max_sample_age_s_ = declare_parameter<double>("max_sample_age_s", 0.5);
@@ -27,12 +33,38 @@ public:
     max_linear_velocity_ = declare_parameter<double>("max_linear_velocity", 1.5);
     max_angular_velocity_ = declare_parameter<double>("max_angular_velocity", 2.0);
 
-    pub_ = create_publisher<geometry_msgs::msg::Twist>(out_topic_, 10);
+    pub_ = create_publisher<geometry_msgs::msg::Twist>(
+      out_topic_, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(out_topic_));
+
+    agc_control::SubEventHooks cmd_hooks;
+    cmd_hooks.on_upstream_lost = [this]() {
+      have_ = false;
+      pub_->publish(geometry_msgs::msg::Twist{});
+    };
+    if (cmd_deadline_ms_ > 0) {
+      cmd_hooks.on_deadline_missed = [this](const rclcpp::QOSDeadlineRequestedInfo &) {
+        have_ = false;
+        pub_->publish(geometry_msgs::msg::Twist{});
+      };
+    }
     sub_ = create_subscription<geometry_msgs::msg::TwistStamped>(
-      in_topic_, 10,
-      [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {on_command(*m);});
-    timer_ = create_wall_timer(
+      in_topic_,
+      agc_control::controlCmdQoS(std::chrono::milliseconds(cmd_deadline_ms_)),
+      [this](geometry_msgs::msg::TwistStamped::SharedPtr m) {on_command(*m);},
+      qos_monitor_.subOptions(in_topic_, rclcpp::SubscriptionOptions{}, std::move(cmd_hooks)));
+    timer_ = create_timer(
       std::chrono::milliseconds(50), std::bind(&GroundDriveRelay::tick, this));
+
+    clock_guard_.attach(get_clock(), get_logger());
+    clock_guard_.trackTimer(timer_);
+    clock_guard_.onJump([this](const agc_control::ClockJumpEvent & ev) {
+      if (!ev.backward) {return;}
+      // 仿真复位时钟回退：清空旧周期指令缓存与 max_stamp_，防止复位后合法新指令被误判为重放。
+      have_ = false;
+      have_stamp_ = false;
+      max_stamp_ = 0.0;
+      last_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    });
   }
 
 private:
@@ -102,25 +134,29 @@ private:
     have_ = true;
     have_stamp_ = true;
     max_stamp_ = std::max(max_stamp_, stamp);
-    last_rx_mono_ = std::chrono::steady_clock::now();
+    last_rx_ = now();
+    // Zero must reach the sole actuator relay even if the ROS timer's clock is frozen.
+    if (v == 0.0 && w == 0.0) {pub_->publish(last_);}
   }
 
   void tick()
   {
-    // 看门狗：单调钟判接收年龄（与 ROS 时钟无关）→ 超时 / 从未收到即发零速。
-    const double age_s =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - last_rx_mono_).count();
+    // 看门狗：在 ROS 仿真时钟域判接收年龄 → 低 RTF / 暂停时不误急停，超时或负年龄即发零速。
     geometry_msgs::msg::Twist out;
-    if (have_ && age_s < watchdog_s_) {
-      out = last_;
+    if (have_) {
+      const double age_s = (now() - last_rx_).seconds();
+      if (age_s >= 0.0 && age_s < watchdog_s_) {
+        out = last_;
+      }
     }
     pub_->publish(out);
   }
 
   std::string in_topic_, out_topic_, expected_frame_id_;
-  // 节流日志用**稳定钟**：不随 ROS 时钟冻结/回拨而失效（场景下仍能给出告警）。
+  // wall_clock_ok: 日志节流钟（不参与任何控制/超时决策）
   rclcpp::Clock throttle_clock_{RCL_STEADY_TIME};
   double watchdog_s_{0.3};
+  int64_t cmd_deadline_ms_{0};
   double max_sample_age_s_{0.5};
   double frame_id_tolerance_{0.05};
   double max_linear_velocity_{1.5};
@@ -128,11 +164,13 @@ private:
   bool have_{false};
   bool have_stamp_{false};
   double max_stamp_{0.0};
-  std::chrono::steady_clock::time_point last_rx_mono_{};
+  rclcpp::Time last_rx_{0, 0, RCL_ROS_TIME};
   geometry_msgs::msg::Twist last_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr pub_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  agc_control::QosEventMonitor qos_monitor_;
+  agc_control::SimClockGuard clock_guard_;
 };
 
 int main(int argc, char ** argv)

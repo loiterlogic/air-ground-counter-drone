@@ -55,19 +55,19 @@ accepted（2026-11-09）
 
 ### (e) 最小可测尺寸用物理量，不用像素
 
-- 门限 `min_obstacle_side_m = 0.24 m`，**每帧按 GSD 实时换算**成像素：`min_area_px = (min_side / GSD)²`，`GSD = H/f`，`H = 机体 z + kCamMountZ`。
+- 门限 `min_obstacle_side_m = 0.24 m`，**每帧按 GSD 实时换算**成像素：`min_area_px = (min_side / GSD)²`，`GSD = H/f`，`H` 为相机光心离地高度。
 - **为什么必须改**：像素门限的物理含义是「最小可测障碍尺寸」。一旦高度可变，固定像素门限会让判据**随高度漂移**：飞低了突然多出一堆 0.05 m 碎片，飞高了细杆被静默吞掉。
 - 高度无效（odom 未就绪）时退回 **1 像素**（不额外过滤），**不**退回一个猜的高度——那会让门限静默变成另一个物理含义。
 - 退化输入（GSD≤0 / 尺寸≤0）返回 **≥1**，**绝不返回 0**（0 会让所有碎片通过门限）。
 
-### (f) 相机口径：1152×1152 @130° @10 Hz
+### (f) 相机几何与降载边界
 
 - 正下视透视恒等式 **GSD = 2R/N**（与高度、FOV 都无关）⇒ 给定像素数，「覆盖半径 / 最小可测尺寸」的比值恒定；**FOV 只决定在哪个高度上拿到它**。
-- 选 1152²：`GSD = H/f = 5.30 cm/px`，保持 `min_area_px=20 ↔ 0.24 m` 的精度口径，覆盖半径 **30.5 m**。
+- 选 1152²。机体高 14 m、机腹相机偏移 −0.242 m 时，`GSD = H/f ≈ 5.12 cm/px`，0.24 m 边长对应约 22 像素面积，正下视理论半宽约 **29.5 m**。
 - **为什么不是 2048²**：`GSD = 2R/N` 说明提 N 与扩 R 是同一个旋钮的两端，1152² 已在「精度不变」前提下把覆盖翻倍；2048² 的精度增益不改变这个恒等式，且显著增加渲染与传输开销。
-- **为什么 10 Hz 够**：下游 `/agc/map` 发布 2 Hz，10 Hz 已是需求的五倍。
+- 默认纯深度相机按 6 Hz 采样，保留 1152² 的空间采样；在线不消费 RGB 或分割。768² 与 512² 是显式消融档，512² 必须启用车体 3D LiDAR。分割只按需启用，分辨率变更不得替代 0.24 m 细杆回归。
 - **不用鱼眼**：正下视透视的地面与像面平行，GSD 全场均匀；鱼眼反而让边缘 GSD 恶化 `1/cosθ`。
-- **原生 Linux 运行基线**：`1152²@130°@10 Hz` headless 整链 RTF 约 **0.94–0.98**，可走到 `TRACKING_SUCCESS`；每回合整机 CPU / GPU 占用、各节点 CPU 与感知单帧耗时由 `run_logger` 持久化到 `summary.json`（`resource_metrics`）。
+- 性能按当前相机配置与有效硬件渲染器分别报告；不能把旧 RGBD 10 Hz 画像或降载的理论像素比例当作新配置实测。
 
 ### (g) 未知空间策略：未知不可走 + 目标在未知区走直连兜底
 
@@ -88,7 +88,7 @@ accepted（2026-11-09）
 
 投影端与地图端曾**各算一套相机几何**：地图端把画幅当成「以相机地面投影为中心的轴对齐矩形」、把相机当成永远正下视无旋转，相机一转向 / 倾斜就错位。
 
-- **几何唯一来源**：`include/agc_perception/camera_geometry.hpp`（**不依赖 OpenCV**）承载安装高度 / 四元数 / 相机位姿 / 内参 / 轴映射 / 光轴落点 / 像素→世界 / 位姿时间查询。投影端与地图端都 include 它，不再各自复制常量。
+- **几何唯一来源**：投影端与地图共用 `include/agc_perception/camera_geometry.hpp` 的像素几何；安装外参与坐标树见 [ADR-0064](0064-dual-source-ground-obstacle-perception.md#top)。
 - **画幅是四边形**：图像四角（主点 ± 半幅）经同一套几何投影到地面，得到凸四边形（倾斜时是梯形）。边界距离用多边形射线求交，内外判定用同号判据。轴对齐重载只保留给单测 / 诊断。
 - **射线起点是光轴落点**，不是机体位置、也不是安装点；姿态异常（光轴不落地）时本帧**不做负证据**。
 - **障碍高度用稳健值**：每个角度箱取 z 样本的**中位数**，不用单个最近点的 z——阴影长度对高度极敏感，单点噪声会让阴影远边跳数米。
@@ -242,7 +242,8 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - `ObstacleFootprintArray` 增两个与 `points` **等长的并行数组**：`string[] point_instance_id`（空串 = 未归属，与 `/agc/obstacles` 的 `obstacle_id` 同命名空间）、`uint8[] point_class`（`0` 未分类 / `1` 屋顶 / `2` 墙·侧墙 / `3` 边缘 / `4` 遮挡）。**不给点结构加字段**：24 B/点 × 10 Hz × 3–7 MB/s 的热路径数组不能被只有发布时才用的标签撑大；并行数组沿用 `kept` 的「同下标」纪律。
 - `point_class` 与 `kept` 用同一个 `z_cut`，但**兜底时不改类别**：立面为主时 `kept` 全置 1 只为不开洞，点的类别仍是「墙」——用一次兜底抹掉语义，评价就再也看不出「这批点不可信」。
 - **发布必须在跨帧关联之后**，否则点永远拿不到实例 id；`aggregateObbs` 必须显式输出每个 OBB 的连通域 label（它会跳过空段，OBB 下标 ≠ label，用下标猜会把 id 贴错且错得很安静）。
-- **实例层接入主链，作为一次观测注入证据层，不直写 100**：大建筑被画幅切碎时逐点累积天然跨帧合并（实例会分裂），1–3 格小障碍则靠实例的跨帧一致几何（逐点边界点在相邻格之间跳）。替换会让覆盖率崩，只有逐点则小障碍不稳。
+- **旧足迹源的实例层作为一次观测注入证据层，不直写 100**：大建筑被画幅切碎时逐点累积天然跨帧合并（实例会分裂），1–3 格小障碍则靠实例的跨帧一致几何（逐点边界点在相邻格之间跳）。替换会让覆盖率崩，只有逐点则小障碍不稳。
+  在线 `nadir_depth` 的实例只标注实测格归属，栅格占据来自通过校验的实测回波。见 [ADR-0064](0064-dual-source-ground-obstacle-perception.md#top)。
   直写 `fine[idx] = 100` 会让「实例活着」直接等于「这格占据」，而实例的生死是**一帧内整批**判定的（连续 miss 到阈值即撤销 `confirmed`），于是一次判定就让整批格同时出现或同时消失：实测 `|Δoccupied|` 成对尖峰（`up=426 down=0` 紧接 `up=0 down=287`），仅实例层一项就解释了 99% 的翻动量（`corr(Δoccupied, 实例新增) = 0.994`，log-odds 自身只占 9%），单帧实例数还能从 20 跳到 108。
   现在走 `LogOddsGrid::observeInstanceHit`：与足迹点同权加一次 hit、按**地图帧**去重并计入确认次数，进出 occupied 一律过 `occupied_threshold` / `min_hits_for_occupied` / `occupied_exit_threshold` / `occupied_expire_frames`。实例消失退化为「不再有新的 hit」，由既有的证据生命周期决定何时退出，不再有布尔量的整批翻转。
 - 实例半径取质心的 **90% 分位**（不是最大值：一个错位点就能把 0.30 m 撑到 5 m）；中心不确定度用质心标准误 `σ/√n`，不用点的散布（散布大 ≠ 中心不确定）。**实例栅格化用按朝向的椭圆** `(u/hx)²+(v/hy)² ≤ 1`，不是外接圆：0.6×0.15 m 长条的外接圆面积是矩形的 **3.34 倍**，整图 occupied 会翻倍。椭圆仍偏保守（矩形外四角被多算），量级相当、方向安全。
@@ -308,7 +309,7 @@ r_trust = cam_h · (N/2) / f × edge_ratio(0.95)
 - 投影与点池：`src/agc_perception/src/nadir_projection.cpp`、`nadir_geometry.hpp`
 - 栅格与地图：`src/agc_perception/src/map_adapter.cpp`、`src/agc_perception/include/agc_perception/log_odds_grid.hpp`
 - 规划判据：`src/agc_ground/include/agc_ground/planning_policy.hpp`（`classifyCell`）
-- 配置：`src/agc_perception/config/perception.yaml`、`src/agc_sim/models/agc_x500_nadir/model.sdf`
+- 配置：`src/agc_perception/config/perception.yaml`、`src/agc_sim/models/agc_x500_nadir/model.sdf.xacro`
 - 传输：`scripts/demo/dds_transport.py`（`segment_size`）
 - 分层与距离场：`src/agc_perception/include/agc_perception/multi_res_grid.hpp`、`src/agc_perception/src/sdf_map.cpp`、`src/agc_perception/include/agc_perception/obstacle_instances.hpp`
 - 核查：`scripts/checks/self/test_perception_map_consistency.py`、`test_perception_quality_diagnostics.py`；`src/agc_perception/test/test_multi_res_grid.cpp`、`test_obstacle_instances.cpp`、`test_nadir_geometry*`、`test_log_odds_grid.cpp`

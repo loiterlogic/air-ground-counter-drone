@@ -12,9 +12,6 @@
 namespace agc_perception
 {
 
-// 相机安装高（m）：与 model.sdf 的 nadir_cam_joint z 偏移**同值**，全仓唯一常量。
-constexpr double kCamMountZ = 0.242;
-
 struct Vec3
 {
   double x{0.0}, y{0.0}, z{0.0};
@@ -26,7 +23,7 @@ struct Quat
   double x{0.0}, y{0.0}, z{0.0}, w{1.0};
 };
 
-// 机体位姿：`body_pos` 是**机体**原点，相机在其上方 `kCamMountZ`。
+// 位姿配对使用机体原点；投影函数接收由相机外参换算后的光心和下视投影坐标轴。
 struct CamPose
 {
   Vec3 body_pos;
@@ -115,6 +112,34 @@ inline Vec3 rotateByQuat(const Quat & q, const Vec3 & v)
     (xz - wy) * v.x + (yz + wx) * v.y + (1.0 - (xx + yy)) * v.z};
 }
 
+inline Quat quatMul(const Quat & a, const Quat & b)
+{
+  return {
+    a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+inline CamPose nadirProjectionPose(const Vec3 & origin, const Quat & world_from_camera_flu)
+{
+  // The calibrated projector uses nominal nadir axes. Remove the basis change
+  // from those axes to Gazebo camera FLU, whose viewing direction is +X.
+  constexpr double half_sqrt2 = 0.7071067811865475244;
+  return {origin, normalizeQuat(quatMul(
+      world_from_camera_flu, {0.0, -half_sqrt2, 0.0, half_sqrt2}))};
+}
+
+inline CamPose nadirProjectionPose(const CamPose & world_from_body, const CamPose & body_from_camera)
+{
+  const auto & p = world_from_body.body_pos;
+  const auto & q = world_from_body.body_q;
+  const auto offset = rotateByQuat(q, body_from_camera.body_pos);
+  return nadirProjectionPose(
+    {p.x + offset.x, p.y + offset.y, p.z + offset.z},
+    quatMul(q, body_from_camera.body_q));
+}
+
 // 像素 (u,v) → 相机系射线（z=1 归一化），与给定内参一致于
 // image_geometry::PinholeCameraModel::projectPixelTo3dRay。
 inline Vec3 pixelRay(const CamIntrinsics & k, double u, double v)
@@ -130,11 +155,9 @@ inline Vec3 opticalRayToBody(const Vec3 & ray)
   return {-ray.y, -ray.x, -ray.z};
 }
 
-// 相机原点（world）：机体位置 + 姿态旋转后的安装偏移。
 inline Vec3 cameraWorldOrigin(const CamPose & pose)
 {
-  const Vec3 mount = rotateByQuat(pose.body_q, Vec3{0.0, 0.0, kCamMountZ});
-  return {pose.body_pos.x + mount.x, pose.body_pos.y + mount.y, pose.body_pos.z + mount.z};
+  return pose.body_pos;
 }
 
 // 像素 + **深度** → 该像素对应的真实 3D 点（world 系）。这是 起的**主路径**。

@@ -6,7 +6,7 @@
 # 与 `flight_altitude` 同款论证：某张图上"车从哪出发"是**地图事实**，不是全局常量。
 # 缺省（不写 `per_map` 或该图不在表内）→ 用下方顶层坐标（`minimal` / `yard` / `open_field`
 # 三图**逐值不变**，历史证据基线不受影响）。
-# 解析口径（单一实现：`agc_task/launch/scene_spawn.py` 的 `load_spawn_layout`）：
+# 解析口径（单一实现：`agc_task/agc_task/scene_spawn.py` 的 `load_spawn_layout`）：
 #   顶层 `car/target/own_uav` 提供**完整缺省**；`per_map.<map>` 只写**要覆盖的键**（深合并一层）。
 # 未登记的地图名 → 拒绝运行（不静默回落，避免"换图不换出生位"静默漂移）。
 spawn_layout:

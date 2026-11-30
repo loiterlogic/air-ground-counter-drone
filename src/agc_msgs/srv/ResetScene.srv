@@ -1,0 +1,8 @@
+# A request ID identifies one reset attempt, including retransmissions.
+string<=64 request_id
+---
+string<=64 request_id
+bool success
+int32 committed_epoch -1
+builtin_interfaces/Time committed_at
+string message

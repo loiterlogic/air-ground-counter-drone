@@ -215,6 +215,38 @@ TEST(SafetyPolicy, FutureStampIsClockAnomalyNotFresh)
   EXPECT_DOUBLE_EQ(d.out_v, 0.0);
 }
 
+TEST(SafetyPolicy, OnlyOdomMayLeadClockWithinInclusiveSkew)
+{
+  SafetyPolicy policy;
+  Fixture f;
+  policy.setParams(f.p);
+  auto in = f.inputs(0.8, 0.1);
+  in.body.stamp_s = in.now_s + f.p.clock_skew_tolerance_s;
+  auto d = policy.step(in);
+  EXPECT_EQ(d.state, SafetyState::kPass);
+  EXPECT_NEAR(d.diag.body_age_s, -f.p.clock_skew_tolerance_s, 1e-12);
+  EXPECT_EQ(d.diag.minor_negative_skew_count, 1u);
+  policy.reset();
+  in.body.stamp_s = std::nextafter(in.body.stamp_s, std::numeric_limits<double>::infinity());
+  d = policy.step(in);
+  EXPECT_EQ(d.state, SafetyState::kClockAnomaly);
+  EXPECT_DOUBLE_EQ(d.out_v, 0.0);
+  EXPECT_DOUBLE_EQ(d.out_w, 0.0);
+  EXPECT_EQ(d.diag.minor_negative_skew_count, 1u);
+
+  for (int source = 0; source < 3; ++source) {
+    in = f.inputs(0.8, 0.1);
+    double * stamps[] = {&in.command.stamp_s, &in.map.stamp_s, &in.permit.stamp_s};
+    *stamps[source] += 0.004;
+    EXPECT_EQ(policy.step(in).state, SafetyState::kClockAnomaly);
+  }
+  in = f.inputs(0.8, 0.1);
+  in.body.stamp_s = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_EQ(policy.step(in).state, SafetyState::kClockAnomaly);
+  f.p.clock_skew_tolerance_s = std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(validateParams(f.p).empty());
+}
+
 TEST(SafetyPolicy, NoPermitIsZero)
 {
   SafetyPolicy pol;
@@ -1044,4 +1076,48 @@ TEST(LidarSweep, NarrowObstacleVetoesOnlyIntersectingSweep)
   EXPECT_TRUE(hits(-0.95, 0.15, -1.0, 0.0));
   EXPECT_FALSE(hits(-0.95, 0.15, 1.0, 0.0));
   EXPECT_TRUE(hits(0.6, 0.7, 1.0, 1.0));
+}
+
+TEST(LidarSweep, RecycleOnlyDiscardedPointStorage)
+{
+  using namespace agc_ground;
+  std::deque<LidarWorldFrame> frames;
+  LidarWorldFrame::Points recycled;
+  LidarVoxelDedupWorkspace dedup;
+  for (int stamp = 1; stamp <= 25; ++stamp) {
+    LidarWorldFrame frame{static_cast<double>(stamp), {}};
+    frame.points.reserve(stamp == 1 ? 64 : 32);
+    frame.points.push_back({static_cast<double>(stamp), 0.0});
+    rememberLidarFrame(frames, std::move(frame), 0.0, dedup, &recycled);
+  }
+  ASSERT_EQ(frames.size(), 24u);
+  EXPECT_EQ(frames.front().stamp, 2.0);
+  EXPECT_TRUE(recycled.empty());
+  EXPECT_GE(recycled.capacity(), 64u);
+
+  LidarWorldFrame next{26.0, {}};
+  next.points.swap(recycled);
+  EXPECT_TRUE(next.points.empty());
+  EXPECT_GE(next.points.capacity(), 64u);
+  next.points.push_back({26.0, 0.0});
+  rememberLidarFrame(frames, std::move(next), 0.0, dedup, &recycled);
+
+  SafetyPolicy policy;
+  SafetyInputs in;
+  in.now_s = 26.0;
+  DualSourceSafetyConfig cfg;
+  cfg.lidar_memory_s = 2.0;
+  LidarSweepWorkspace sweep;
+  DualSourceSafetyResult result;
+  stepSafety(policy, in, cfg, {}, std::nullopt, frames, sweep, result, &recycled);
+  ASSERT_EQ(frames.size(), 3u);
+  EXPECT_EQ(frames.front().stamp, 24.0);  // exactly at the age limit is still retained
+  ASSERT_EQ(frames.back().points.size(), 1u);
+  EXPECT_EQ(frames.back().points[0][0], 26.0);
+
+  in.now_s = 1.0;
+  stepSafety(policy, in, cfg, {}, std::nullopt, frames, sweep, result, &recycled);
+  EXPECT_TRUE(frames.empty());
+  EXPECT_TRUE(recycled.empty());
+  EXPECT_GE(recycled.capacity(), 64u);
 }

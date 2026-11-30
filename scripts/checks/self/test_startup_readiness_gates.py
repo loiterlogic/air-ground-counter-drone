@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shlex
 from pathlib import Path
@@ -31,6 +32,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 WORLD_BRINGUP = ROOT / 'src' / 'agc_sim' / 'launch' / 'world_bringup.launch.py'
 MAIN_LAUNCH = ROOT / 'src' / 'agc_task' / 'launch' / 'main.launch.py'
+PX4_LAUNCH = ROOT / 'src/agc_task/agc_task/px4_launch.py'
 AIR_BRINGUP = ROOT / 'src' / 'agc_air' / 'launch' / 'air_bringup.launch.py'
 SCENARIO_RESET = ROOT / 'src' / 'agc_task' / 'src' / 'scenario_reset.cpp'
 STARTUP_GATE = ROOT / 'src' / 'agc_sim' / 'scripts' / 'startup_gate.py'
@@ -76,7 +78,27 @@ def test_world_spawn_has_no_fixed_delay_timer():
         'world_bringup 未调用事务式 spawn 就绪门 scene_spawn_gate.py')
 
 
-@pytest.mark.parametrize(('world_map', 'height'), [('yard', 0.1505), ('sparse_map', 0.143)])
+def test_world_launch_resolves_gazebo_paths_without_start_script(monkeypatch):
+    from ament_index_python.packages import get_package_prefix, get_package_share_directory
+    from launch import LaunchContext
+    from launch.actions import AppendEnvironmentVariable
+
+    monkeypatch.setenv('GZ_SIM_RESOURCE_PATH', '/external/models')
+    monkeypatch.delenv('GZ_SIM_SYSTEM_PLUGIN_PATH', raising=False)
+    world = _load_module(WORLD_BRINGUP, 'world_portable_paths')
+    context = LaunchContext()
+    for action in world.generate_launch_description().entities:
+        if isinstance(action, AppendEnvironmentVariable):
+            action.execute(context)
+    assert context.environment['GZ_SIM_SYSTEM_PLUGIN_PATH'] == str(
+        Path(get_package_prefix('agc_sim')) / 'lib')
+    assert context.environment['GZ_SIM_RESOURCE_PATH'].split(os.pathsep) == [
+        str(Path(get_package_share_directory('agc_sim')) / 'models'),
+        str(Path(get_package_share_directory('agc_sim')).parent), '/external/models',
+    ]
+
+
+@pytest.mark.parametrize(('world_map', 'height'), [('yard', 0.143), ('sparse_map', 0.143)])
 def test_world_spawn_action_resolves_ground_height(world_map, height, monkeypatch, capsys):
     launch = pytest.importorskip('launch')
     actions = pytest.importorskip('launch.actions')
@@ -163,8 +185,8 @@ def test_world_spawn_gate_fails_loudly():
 def test_px4_start_is_event_driven_not_timed():
     """own / target PX4 必须由就绪事件驱动，且延时默认值不得是经验秒数。"""
     src = _read(MAIN_LAUNCH)
-    assert '_px4_startup_gates' in src, '缺少 PX4 就绪门编排函数'
-    assert 'startup_gate.py' in src, '未使用就绪门脚本'
+    assert 'px4_startup_gates(' in src, '缺少 PX4 就绪门编排函数'
+    assert 'startup_gate.py' in _read(PX4_LAUNCH), '未使用就绪门脚本'
     # 旧实现的两个经验值不得作为**默认**回来（允许作为显式可选下限参数存在）。
     for knob, old in (('own_px4_delay_s', '25.0'), ('target_px4_delay_s', '35.0')):
         m = re.search(r"'%s',\s*default_value='([0-9.]+)'" % knob, src)
@@ -177,7 +199,7 @@ def test_px4_start_is_event_driven_not_timed():
 
 def test_target_px4_waits_for_own_link_not_clock():
     """目标机 PX4 的启动条件必须是「己方 air odom 新鲜」——两个 uXRCE 参与者不得并发。"""
-    src = _read(MAIN_LAUNCH)
+    src = _read(PX4_LAUNCH)
     # 抓 target_gate 的 --await 列表
     m = re.search(r"target_gate = ExecuteProcess\((.*?)\)\n", src, re.S)
     assert m, '未找到 target_gate'
@@ -189,7 +211,7 @@ def test_target_px4_waits_for_own_link_not_clock():
 
 def test_own_px4_waits_for_entities_ready():
     """己方 PX4 的启动条件必须是实体就绪（不是"过了 N 秒"）。"""
-    src = _read(MAIN_LAUNCH)
+    src = _read(PX4_LAUNCH)
     m = re.search(r"own_gate = ExecuteProcess\((.*?)\)\n", src, re.S)
     assert m, '未找到 own_gate'
     assert 'entities_ready' in m.group(1), '己方 PX4 未等实体就绪信号'
@@ -435,39 +457,31 @@ def test_spawn_gate_entity_args_use_equals_form():
 # h. 就绪门不得形成循环等待（2026-11-10 实测死锁）
 # --------------------------------------------------------------------------------------
 def test_no_gate_waits_on_its_own_downstream_output():
-    """启动门不得等**它自己所门控的那条链**产出的 ROS 话题。
-
-    病灶（2026-11-10 实测，代价 = 每次启动白等 150 s + 任务必然 `air_hover_timeout`）：
-    `air_lifecycle_gate` 等 `/agc/air/odom` 新鲜，但该话题由 `px4_adapter` 在
-    **on_activate 之后**才发布；而 activate 由 `lifecycle_manager` 执行，manager 又排在
-    该门之后 ⇒ 循环等待，必然超时。
-
-    同理 `px4_target_gate` 也不能等 `/agc/air/odom`（那是 own PX4 起来并 activate 后
-    才有的，而本门控制的是"目标机 PX4 何时起"）。
-
-    判据：门等的话题必须是**上游**（PX4 uXRCE 直发 / gz 侧事实），不是本链 ROS 节点的输出。
-    """
-    src = _code(MAIN_LAUNCH)     # 去掉注释：注释里**应当**写明"为什么不用 /agc/air/odom"
-    for gate_name in ('air_lifecycle_gate', 'px4_target_gate'):
-        i = src.index("'--name', '%s'" % gate_name)
-        block = src[i:i + 1200]
-        assert "'--await', 'topic:/agc/air/odom" not in block, (
-            '%s 在等 /agc/air/odom —— 该话题由 px4_adapter 在 on_activate 之后才发布，'
-            '而 activate 又排在本门之后 ⇒ 循环等待（实测 150 s 死锁）。'
-            '请改用上游信号 /fmu/out/vehicle_odometry。' % gate_name)
+    """PX4 readiness uses the raw PX4 stream, which exists before adapter activation."""
+    shared_air = ROOT / 'src/agc_air/agc_air/control_launch.py'
+    for path, gate_name in ((shared_air, 'air_lifecycle_gate'), (PX4_LAUNCH, 'px4_target_gate')):
+        source = _code(path)
+        block = source[source.index("'--name', '%s'" % gate_name):][:1200]
+        assert 'topic:/agc/air/odom' not in block
+        assert 'topic:/fmu/out/vehicle_odometry' in block
+        assert 'service:/px4_adapter/get_state' not in block
 
 
-def test_lifecycle_gate_waits_on_px4_upstream():
-    """空中 lifecycle 门必须等 PX4 **原始** uXRCE 话题（不依赖任何 lifecycle 节点）。"""
-    src = _code(MAIN_LAUNCH)
-    i = src.index("'--name', 'air_lifecycle_gate'")
-    block = src[i:i + 1200]
-    assert '/fmu/out/vehicle_odometry' in block, (
-        'air_lifecycle_gate 未等 PX4 原始链路（/fmu/out/vehicle_odometry）')
-    # 也不该在这里等 lifecycle 服务：manager 自己会 wait_for_service（Nav2 范式）
-    assert "'--await', 'service:/px4_adapter/get_state'" not in block, (
-        'air_lifecycle_gate 在等 lifecycle get_state —— 该服务在节点 configure 后才可用，'
-        '在此等待会把"节点还没被 manager 拉起"变成启动门超时')
+def test_gate_only_releases_processes_on_success():
+    from types import SimpleNamespace
+
+    from launch import LaunchContext
+    from launch.actions import ExecuteProcess
+    from agc_sim.launch_gates import start_after_gate
+
+    gate = ExecuteProcess(cmd=['false'])
+    downstream = ExecuteProcess(cmd=['true'])
+    register, actual_gate = start_after_gate(gate, [downstream], 'example')
+    callback = register.event_handler.handle
+    assert actual_gate is gate
+    assert callback(SimpleNamespace(returncode=0), LaunchContext()) == [downstream]
+    failed = callback(SimpleNamespace(returncode=1), LaunchContext())
+    assert len(failed) == 1 and type(failed[0]).__name__ == 'EmitEvent'
 
 
 def test_topic_probe_subscribes_when_topic_is_discovered(monkeypatch):

@@ -24,7 +24,7 @@ namespace planner
 //
 // **为什么不用 `DBL_MAX`**：`DBL_MAX + q²` 仍是 `DBL_MAX`，`DBL_MAX − DBL_MAX = 0`，
 // 靠浮点溢出「恰好不发生」不该是正确性的前提。有界哨兵让这个失效模式不可达。
-// （感知侧 `inflation_field.hpp` 的 `kSeedInf` 是同一论证。）
+// （`inflation_field.hpp` 的 `kSeedInf` 是同一论证。）
 constexpr double kDistSeedInf = 1e18;
 constexpr double kDistNoSeedThreshold = 5e17;
 

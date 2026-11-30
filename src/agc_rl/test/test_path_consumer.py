@@ -21,12 +21,12 @@ class _Header:
 
 
 class _Path:
-    def __init__(self, pts, frame_id='world'):
+    def __init__(self, pts, frame_id='agc_world'):
         self.header = _Header(frame_id)
         self.poses = [_PoseStamped(x, y) for x, y in pts]
 
 
-WORLD = 'world'
+WORLD = 'agc_world'
 PARAMS = {'search_dist_m': 0.0, 'lookahead_m': 1.0, 'goal_tol_m': 0.3}
 
 
@@ -47,7 +47,7 @@ def test_gate_too_short():
 
 
 def test_gate_frame_mismatch():
-    r = pc.check_path_gate(_Path([(0, 0), (1, 0)], frame_id='map'), WORLD, 0.0, 5.0, True)
+    r = pc.check_path_gate(_Path([(0, 0), (1, 0)], frame_id='world'), WORLD, 0.0, 5.0, True)
     assert r.reason == pc.FRAME_MISMATCH
 
 
@@ -271,7 +271,30 @@ def test_pilot_binding_keeps_approach_mode_for_best_approach_paths():
     assert pc.pilot_binding_ok(3, (30.0, 0.0), path, 1.0, 0.0) is False
 
 
+def test_pilot_binding_allows_far_lidar_frontier_only_with_forward_progress():
+    pilot = (35.0, 0.0)
+    frontier = _Path([(0.0, 0.0), (2.0, 0.0)], frame_id=WORLD)
+    retreat = _Path([(0.0, 0.0), (-2.0, 0.0)], frame_id=WORLD)
+    assert not pc.pilot_binding_ok(3, pilot, frontier, 1.0, 30.0)
+    assert pc.pilot_binding_ok(3, pilot, frontier, 1.0, float('inf'))
+    assert not pc.pilot_binding_ok(3, pilot, retreat, 1.0, float('inf'))
+
+
 def test_pilot_binding_approach_still_rejects_reverse_paths():
     """接近模式不得放行朝反方向走的路径（防退化条件仍在）。"""
     path = _Path([(0.0, 0.0), (-5.0, 0.0)], frame_id=WORLD)   # 远离领航点
     assert pc.pilot_binding_ok(3, (10.0, 0.0), path, 1.0, 30.0) is False
+
+
+def test_rl_yaml_approach_allow_covers_yard_long_range_frontier():
+    """100x100 m yard 远距起步（如 (-19,1)->(27.5,-21)，首段前沿 12 m、剩余 41 m）在 FULL 下须放行。"""
+    import pathlib
+    import yaml
+    cfg = yaml.safe_load(
+        (pathlib.Path(__file__).resolve().parents[1] / 'config/rl.yaml').read_text(encoding='utf-8'))
+    allow = float(cfg['ground_policy_rl']['ros__parameters']['path']['approach_allow_m'])
+    pilot = (27.5, -21.0)
+    frontier = _Path([(-19.0, 1.0), (-8.5, -4.0)], frame_id=WORLD)   # end_gap ≈ 40.0 m < start_gap 51.5 m
+    retreat = _Path([(-19.0, 1.0), (-25.0, 4.0)], frame_id=WORLD)
+    assert pc.pilot_binding_ok(1, pilot, frontier, 1.0, allow) is True
+    assert pc.pilot_binding_ok(1, pilot, retreat, 1.0, allow) is False

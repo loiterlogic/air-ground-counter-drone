@@ -92,9 +92,9 @@ accepted（2026-11-10）
 
 ## 代码位置
 
-- 地图真源：`src/agc_sim/config/maps/dense_map.yaml`；清单 `src/agc_sim/launch/world_map.py`
+- 地图真源：`src/agc_sim/config/maps/dense_map.yaml`；清单 `src/agc_sim/agc_sim/world_map.py`
 - 布局生成：`scripts/tools/gen_dense_map.py`（`SEED` / `MIN_GAP` / `CORE_HALF` / `TARGET_OBSTACLES`）
-- 出生位：`src/agc_task/config/spawn_layout.yaml`（`per_map`）、`src/agc_task/launch/scene_spawn.py`（`load_spawn_layout`）
+- 出生位：`src/agc_task/config/spawn_layout.yaml`（`per_map`）、`src/agc_task/agc_task/scene_spawn.py`（`load_spawn_layout`）
 - 场景：`src/agc_task/config/scenarios.yaml`（`dense_scene`）
 - 地面剥离：`src/agc_sim/launch/world_bringup.launch.py`（`_strip_ground_decor`、`ground_style`）
 - 门控实现：`src/agc_ground/include/agc_ground/safety_policy.hpp`

@@ -35,23 +35,119 @@
 """
 
 
+import math
 import os
 from pathlib import Path
+import struct
 import xml.etree.ElementTree as ET
 
 import yaml
 
+from agc_control import DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.conditions import LaunchConfigurationEquals, LaunchConfigurationNotEquals
-from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes
+from launch_ros.descriptions import ComposableNode
 from launch_ros.parameter_descriptions import ParameterValue
 
 
 FALLBACK_WORLD_MAP = 'empty_field'
+XACRO = '{http://www.ros.org/wiki/xacro}'
+STL_TRIANGLE = struct.Struct('<12fH')
+
+
+def _geometry_values(text, length, description):
+    values = [float(value) for value in (text or '').split()]
+    if len(values) != length or not all(map(math.isfinite, values)):
+        raise ValueError(f'{description}: expected {length} finite numbers')
+    return values
+
+
+def _pose_values(element):
+    pose = element.find('pose')
+    if pose is None:
+        return [0.0] * 6
+    if pose.attrib:
+        raise ValueError(f'{element.get("name")}: expected a local XYZ/RPY pose')
+    return _geometry_values(pose.text, 6, f'{element.get("name")} pose')
+
+
+def _visual_stl_bounds(visual, model_dir):
+    mesh = visual.find('geometry/mesh')
+    uri = mesh.findtext('uri', '').strip() if mesh is not None else ''
+    prefix = 'model://agc_car/'
+    relative = Path(uri.removeprefix(prefix))
+    if (not uri.startswith(prefix) or relative.is_absolute() or '..' in relative.parts
+            or relative.suffix.lower() != '.stl' or mesh.find('submesh') is not None):
+        raise ValueError(f'{visual.get("name")}: expected an agc_car STL resource')
+    scale = _geometry_values(mesh.findtext('scale', '1 1 1'), 3, f'{uri} scale')
+    if min(scale) <= 0.0:
+        raise ValueError(f'{uri}: STL scale must be positive')
+
+    tx, ty, tz, roll, pitch, yaw = _pose_values(visual)
+    sr, cr = math.sin(roll), math.cos(roll)
+    sp, cp = math.sin(pitch), math.cos(pitch)
+    sy, cy = math.sin(yaw), math.cos(yaw)
+    rotation = (
+        (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+        (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+        (-sp, cp * sr, cp * cr),
+    )
+    stl = (model_dir / relative).read_bytes()
+    triangles = struct.unpack_from('<I', stl, 80)[0] if len(stl) >= 84 else 0
+    if triangles == 0 or len(stl) != 84 + triangles * STL_TRIANGLE.size:
+        raise ValueError(f'{uri}: expected a nonempty binary STL')
+
+    minimum, maximum = [math.inf] * 3, [-math.inf] * 3
+    for triangle in STL_TRIANGLE.iter_unpack(memoryview(stl)[84:]):
+        for offset in (3, 6, 9):
+            x, y, z = triangle[offset:offset + 3]
+            vertex = (x * scale[0], y * scale[1], z * scale[2])
+            for axis, (row, origin) in enumerate(zip(rotation, (tx, ty, tz))):
+                coordinate = origin + row[0] * vertex[0] + row[1] * vertex[1] + row[2] * vertex[2]
+                if not math.isfinite(coordinate):
+                    raise ValueError(f'{uri}: nonfinite vertex')
+                minimum[axis] = min(minimum[axis], coordinate)
+                maximum[axis] = max(maximum[axis], coordinate)
+    if any(lo >= hi for lo, hi in zip(minimum, maximum)):
+        raise ValueError(f'{uri}: degenerate STL bounds')
+    return minimum + maximum
+
+
+def _car_visual_boxes(sdf, model_dir, model_params):
+    model = sdf.find("./model[@name='agc_car']")
+    if model is None:
+        raise ValueError('car model is missing')
+    base = model.find("link[@name='car/base_link']")
+    if base is None or any(_pose_values(base)):
+        raise ValueError('car/base_link must coincide with the model frame')
+    visuals = base.findall('visual')
+    if not visuals:
+        raise ValueError('car/base_link has no visual geometry')
+    boxes = [_visual_stl_bounds(visual, model_dir) for visual in visuals]
+
+    # Each wheel rotates about Y. Its envelope comes from the wheel cylinder dimensions.
+    radius = float(model_params['wheel_radius'])
+    half_width = float(model_params['wheel_width']) / 2.0
+    if not all(math.isfinite(v) and v > 0.0 for v in (radius, half_width)):
+        raise ValueError('invalid car wheel dimensions')
+    wheels = model.findall(f'{XACRO}wheel_link')
+    names = {wheel.get('name') for wheel in wheels}
+    if len(wheels) != 4 or len(names) != 4 or not all(names):
+        raise ValueError('expected four distinct car wheels')
+    for wheel in wheels:
+        name = wheel.get('name')
+        x, y, z, roll, pitch, yaw = _geometry_values(wheel.get('pose'), 6, f'{name} pose')
+        joint = model.find(f"joint[child='car/{name}']")
+        if (roll or pitch or yaw or joint is None or joint.findtext('parent') != 'car/base_link'
+                or _geometry_values(joint.findtext('axis/xyz'), 3, f'{name} axis') != [0, 1, 0]):
+            raise ValueError(f'{name}: expected alignment to the vehicle Y axis')
+        boxes.append([x - radius, y - half_width, z - radius,
+                      x + radius, y + half_width, z + radius])
+    return [coordinate for box in boxes for coordinate in box]
 
 
 def _check_geometry_fallback(context, *args, **kwargs):
@@ -87,6 +183,8 @@ def generate_launch_description():
 
     declared = [
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('clock_skew_tolerance_s',
+                              default_value=DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S),
         DeclareLaunchArgument('target_occlusion_floor_m', default_value='0.0'),
         DeclareLaunchArgument('entities', default_value='all', choices=['target', 'air', 'all']),
         # `target_source` 保留：gt_adapter 用它决定自己是否发布 `/agc/targets`。
@@ -104,73 +202,131 @@ def generate_launch_description():
                                           '回退副本仅支持 minimal，其余须由上层派生注入'),
         DeclareLaunchArgument('scenario_version', default_value='',
                               description='场景 / 源版本（由上层按场景轴选择；折入地图内容身份 hash）'),
+        DeclareLaunchArgument(
+            'target_container', default_value='',
+            description='外部高频感知容器名（非空时以 LoadComposableNodes 注入以与 ros_gz_bridge '
+                        '共享进程内零拷贝；空时自行拉起 agc_perception_container）'),
+        DeclareLaunchArgument(
+            'control_container', default_value='',
+            description='拆分拓扑的外部控制桥容器；非空时承载地面 odom 适配及其真值源'),
     ]
 
     sim = Path(get_package_share_directory('agc_sim'))
     car = yaml.safe_load((sim / 'config/car.yaml').read_text())['agc_sim']['car']
     model = car['model']
-    sdf = ET.parse(sim / 'models/agc_car/agc_car.sdf.xacro')
-    mount = [float(x) for x in sdf.findtext(".//link[@name='car/lidar_link']/pose").split()]
-    if len(mount) != 6 or any(mount[i] != 0.0 for i in (0, 1, 3, 4, 5)):
-        raise RuntimeError('lidar consumers require a level, centered sensor mount')
+    car_model_dir = sim / 'models/agc_car'
+    sdf = ET.parse(car_model_dir / 'agc_car.sdf.xacro')
+    extrinsics = yaml.safe_load((sim / 'config/sensor_extrinsics.yaml').read_text())
+    ground_lidar = extrinsics['car_lidar']
+    overhead = extrinsics['drone_nadir']
+    mount = ground_lidar['pose']
+    scan = sdf.find(".//link[@name='car/lidar_link']//sensor[@name='lidar3d']/lidar/scan")
+    max_points = int(scan.findtext('horizontal/samples')) * int(scan.findtext('vertical/samples'))
     roof_height = float(car['spawn']['z']) + mount[2]
-    lidar_params = {'lidar_mount_z_m': mount[2],
+    lidar_params = {'lidar_max_points': max_points,
                     'lidar_h_top_m': roof_height,
                     'lidar_h_min_m': float(car['perception']['min_obstacle_height_m'])}
     common = [params_file, {'use_sim_time': use_sim_time}]
 
-    # ---- · 适配层（gt_bypass / ground_odom_adapter）----
-    shared_a = [
-        Node(package='agc_perception', executable='gt_bypass',
-             name='gt_bypass', parameters=common, output='screen'),
-        Node(package='agc_perception', executable='ground_odom_adapter',
-             name='ground_odom_adapter', parameters=common, output='screen',
-             condition=LaunchConfigurationEquals('entities', 'all')),
-    ]
+    intra = [{'use_intra_process_comms': True}]
+    car_visual_boxes = _car_visual_boxes(sdf, car_model_dir, model)
 
-    # ---- · 地图 ----
-    map_node = Node(package='agc_perception', executable='map_adapter',
-                    name='map_adapter',
-                    condition=LaunchConfigurationNotEquals('entities', 'target'),
-                    parameters=common + [lidar_params, {'map_file': map_file,
-                                           'self_filter_half_length_m': model['body_length'] / 2,
-                                           'self_filter_half_width_m': model['body_width'] / 2,
-                                          'obstacles_file': obstacles_file,
-                                          # 障碍唯一来源 = 感知观测；该值只折入内容身份 hash，
-                                          # 不控制任何加载分支（无路线分支）。
-                                          'obstacles_source': 'nadir_depth_car_lidar',
-                                          'scenario_version': scenario_version}],
-                    output='screen')
-
+    # ---- 组件描述：同一多线程感知容器内共享 DDS Participant 与进程内零拷贝 ----
+    gt_bypass_comp = ComposableNode(
+        package='agc_perception',
+        plugin='agc_perception::GtBypass',
+        name='gt_bypass',
+        parameters=common,
+        extra_arguments=intra,
+    )
+    ground_odom_comp = ComposableNode(
+        package='agc_perception',
+        plugin='agc_perception::GroundOdomAdapter',
+        name='ground_odom_adapter',
+        parameters=common + [{'clock_skew_tolerance_s': ParameterValue(
+            LaunchConfiguration('clock_skew_tolerance_s'), value_type=float)}],
+        extra_arguments=intra,
+    )
+    gt_adapter_comp = ComposableNode(
+        package='agc_perception',
+        plugin='agc_perception::GtAdapter',
+        name='gt_adapter',
+        parameters=common + [{'target_source': target_source}, extrinsics['drone_front']],
+        extra_arguments=intra,
+    )
+    map_adapter_comp = ComposableNode(
+        package='agc_perception',
+        plugin='agc_perception::MapAdapter',
+        name='map_adapter',
+        parameters=common + [lidar_params, {
+            'camera_frame': overhead['camera_frame'],
+            'cam_info_topic': overhead['camera_info_topic'],
+            'footprint_topic': overhead['footprint_topic'],
+            'body_frame': ground_lidar['body_frame'],
+            'lidar_frame': ground_lidar['cloud_frame'],
+            'lidar_topic': ground_lidar['points_topic'],
+            'map_file': map_file,
+            'self_filter_half_length_m': model['body_length'] / 2,
+            'self_filter_half_width_m': model['body_width'] / 2,
+            'obstacles_file': obstacles_file,
+            # 障碍唯一来源 = 感知观测；该值只折入内容身份 hash，不控制加载分支。
+            'obstacles_source': 'nadir_depth_car_lidar',
+            'scenario_version': scenario_version,
+        }],
+        extra_arguments=intra,
+    )
     # 正下视只读 RGBD 深度；语义标签不参与在线感知。
-    body_z = float(sdf.findtext(".//collision[@name='base_collision']/pose").split()[2])
-    half_h = model['body_height'] / 2
-    car_box = [model['body_length'] / 2, model['body_width'] / 2,
-               body_z - half_h, max(body_z + half_h, mount[2])]
-    nadir_node = Node(package='agc_perception', executable='nadir_projection',
-                      name='nadir_projection', parameters=common + [{
-                          'car_body_box': car_box, 'h_min_m': lidar_params['lidar_h_min_m'],
-                          'target_occlusion_floor_m': ParameterValue(
-                              LaunchConfiguration('target_occlusion_floor_m'), value_type=float),
-                      }], output='screen',
-                      condition=LaunchConfigurationNotEquals('entities', 'target'))
+    nadir_comp = ComposableNode(
+        package='agc_perception',
+        plugin='agc_perception::NadirProjection',
+        name='nadir_projection',
+        parameters=common + [{
+            'car_visual_boxes': car_visual_boxes,
+            'camera_info_topic': overhead['camera_info_topic'],
+            'footprint_topic': overhead['footprint_topic'],
+            'h_min_m': lidar_params['lidar_h_min_m'],
+            'require_ground_pose': ParameterValue(
+                PythonExpression(["'", LaunchConfiguration('entities'), "' == 'all'"]),
+                value_type=bool),
+            'target_occlusion_floor_m': ParameterValue(
+                LaunchConfiguration('target_occlusion_floor_m'), value_type=float),
+        }],
+        extra_arguments=intra,
+    )
 
-    # ---- 真值链：唯一发布者 gt_adapter ----
-    # `air_fusion` 已于 退役；`air_perception`（agc/air/obs）及其无消费者的
-    # 通道配置已于 一并删除。本链现在只剩 gt_adapter 一个节点。
-    gt_node = Node(package='agc_perception', executable='gt_adapter',
-                   name='gt_adapter',
-                   condition=LaunchConfigurationNotEquals('entities', 'target'),
-                   parameters=common + [{'target_source': target_source}],
-                   output='screen')
+    def _wire_perception_container(context):
+        target = LaunchConfiguration('target_container').perform(context).strip()
+        control = LaunchConfiguration('control_container').perform(context).strip()
+        entities = LaunchConfiguration('entities').perform(context).strip()
+        odom_components = [gt_bypass_comp]
+        if entities == 'all':
+            odom_components.append(ground_odom_comp)
+        components = [] if control else odom_components.copy()
+        if entities != 'target':
+            components.extend([gt_adapter_comp, map_adapter_comp, nadir_comp])
+        actions = []
+        if control:
+            # 适配器并不消费桥出的 raw odom；必须同时搬走其 gt_bypass 真值源。
+            if control == (target or 'agc_perception_container'):
+                raise RuntimeError('control_container must differ from the perception container')
+            actions.append(LoadComposableNodes(
+                target_container=control, composable_node_descriptions=odom_components,
+            ))
+        if target and components:
+            actions.append(LoadComposableNodes(
+                target_container=target, composable_node_descriptions=components,
+            ))
+        elif not target and components:
+            actions.append(ComposableNodeContainer(
+                name='agc_perception_container', namespace='', package='rclcpp_components',
+                executable='component_container_mt', composable_node_descriptions=components,
+                output='screen',
+            ))
+        return actions
 
     ld = LaunchDescription()
     for a in declared:
         ld.add_action(a)
     ld.add_action(OpaqueFunction(function=_check_geometry_fallback))
-    for n in shared_a:
-        ld.add_action(n)
-    ld.add_action(gt_node)
-    ld.add_action(map_node)
-    ld.add_action(nadir_node)
+    ld.add_action(OpaqueFunction(function=_wire_perception_container))
     return ld

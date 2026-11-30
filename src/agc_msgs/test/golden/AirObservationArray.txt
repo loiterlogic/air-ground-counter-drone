@@ -1,4 +1,4 @@
-std_msgs/Header header                 # 数组发布时刻；frame_id=world
+std_msgs/Header header                 # 数组发布时刻；frame_id=agc_world
 	builtin_interfaces/Time stamp
 		int32 sec
 		uint32 nanosec

@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 
 import grid_geometry as G  # noqa: E402
 
-INFLATION_HPP = (ROOT / 'src' / 'agc_perception' / 'include' / 'agc_perception'
+INFLATION_HPP = (ROOT / 'src' / 'agc_ground' / 'include' / 'agc_ground'
                  / 'inflation_field.hpp')
 
 

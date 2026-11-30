@@ -105,7 +105,7 @@ def test_full_regression_entry_is_real(check):
     """整链回归入口不得是空壳：必须有场景、有 report 判据、有 INFRA 分类。"""
     path = ROOT / 'scripts' / 'run' / 'run_full_regression.py'
     src = path.read_text(encoding='utf-8')
-    assert 'SCENES' in src and src.count("'s") >= 3, '场景表为空或不足 3 个'
+    assert 'SCENES' in src, '缺少场景表'
     assert 'report.json' in src, '判据必须取 episode_runner 的 report.json'
     assert 'INFRA' in src, '必须区分 infra 与能力失败'
     assert 'expected_terminal' in src or 'expected' in src, '必须按期望终态判定'
@@ -116,6 +116,39 @@ def test_full_regression_entry_is_real(check):
     assert r.returncode == 0, r.stderr
     for scene in ('custom', 'timeout_check'):
         assert scene in r.stdout, '缺少场景 %s' % scene
+
+
+@pytest.mark.parametrize('returncode, report_seed, expected', [(0, 1, False), (0, 0, True), (124, 0, False)])
+def test_full_regression_uses_current_report_and_exit(monkeypatch, tmp_path, returncode, report_seed, expected):
+    import json
+    import shlex
+    from types import SimpleNamespace
+
+    path = ROOT / 'scripts' / 'run' / 'run_full_regression.py'
+    spec = importlib.util.spec_from_file_location('full_regression', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(mod, '_env', dict)
+    campaign_dir = tmp_path / 'experiments/full-regression'
+    row = dict(scene='custom', seed=0, backend='full', ready=True, classification='mission',
+               terminal_state='TRACKING_SUCCESS', **{'pass': True})
+
+    def report(run_id, record):
+        dest = campaign_dir / run_id / 'metrics/report.json'
+        dest.parent.mkdir(parents=True)
+        dest.write_text(json.dumps({'episodes': [record]}), encoding='utf-8')
+
+    def runner(argv, **kwargs):
+        command = shlex.split(argv[-1])
+        current_id = command[command.index('--run-id') + 1]
+        report(current_id, dict(row, seed=report_seed))
+        report('different-run', row)
+        return SimpleNamespace(returncode=returncode, stdout='', stderr='')
+
+    monkeypatch.setattr(mod.subprocess, 'run', runner)
+    result = mod.run_scene('custom', 'TRACKING_SUCCESS', 300, 'full-regression', 0, False)
+    assert result['ok'] is expected
 
 
 def test_regression_matrix_entry_is_real():
@@ -152,8 +185,7 @@ def test_perception_axis_and_no_target_scene_are_retired(check):
 
  原 `test_n3_negative_scene_is_registered` 守护的是"诚实标注 s17 不可用"；本次
  「彻底删」后改为守护**不复活**：场景表不得再声明 `perception` 轴、承载者表
- 不得再有该轴、`s17` 场景号不得回来。完整清退台账与闸门见
- `scripts/checks/self/test_retirement_ledger.py` 与治理规范。
+ 不得再有该轴、`s17` 场景号不得回来。
     """
     import yaml
     with open(ROOT / 'src/agc_task/config/scenarios.yaml', encoding='utf-8') as f:

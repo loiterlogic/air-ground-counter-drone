@@ -20,6 +20,8 @@
   <depend>agc_control</depend>
   <depend>pluginlib</depend>
   <depend>tf2_ros</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <depend>message_filters</depend>
   <depend>eigen3_cmake_module</depend>
   <!-- ground_baseline 直接链接 Eigen3::Eigen（CMakeLists `find_package(Eigen3)`） -->
   <build_depend>eigen</build_depend>
@@ -37,8 +39,10 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
 
+  <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>rclpy</test_depend>
+  <test_depend>rosgraph_msgs</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

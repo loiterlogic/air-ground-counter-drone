@@ -247,6 +247,7 @@ struct FragmentMergeParams
   double max_gap_m{1.5};
   // 高度一致性：碎片与母体的 z 包络间隙不得超过此值（m）。
   double max_dz_m{1.0};
+  int min_fragment_area_px{1};
 };
 
 // 前向声明：点池收集完就调用它算屋顶带掩码（定义在下方，因为它需要 ComponentPoints 完整）。
@@ -276,8 +277,8 @@ inline ComponentPoints collectComponentPoints(
   // 深度图尺寸必须与掩码一致，否则 (v,u) 索引会越界读。
   const bool have_depth = (depth != nullptr) && !depth->empty() &&
     depth->size() == mask.size() && depth->type() == CV_32FC1;
-  cv::Mat labels, stats, centroids;
-  const int n = cv::connectedComponentsWithStats(mask, labels, stats, centroids, 8);
+  cv::Mat labels;
+  const int n = cv::connectedComponents(mask, labels, 8);
   cp.labels_n = n;
   const size_t nn = static_cast<size_t>(std::max(0, n));
   cp.begin.assign(nn, 0);
@@ -286,6 +287,7 @@ inline ComponentPoints collectComponentPoints(
 
   // ---- 第一遍：每段的点数 / 形心 / z 包络 ----
   std::vector<size_t> cnt(nn, 0);
+  std::vector<int> area(nn, 0);
   std::vector<double> sumx(nn, 0.0), sumy(nn, 0.0);
   std::vector<double> zlo(nn, std::numeric_limits<double>::infinity());
   std::vector<double> zhi(nn, -std::numeric_limits<double>::infinity());
@@ -297,9 +299,10 @@ inline ComponentPoints collectComponentPoints(
     for (int x = 0; x < mask.cols; ++x) {
       const int l = lrow[x];
       if (l <= 0) {continue;}
+      const size_t li = static_cast<size_t>(l);
+      ++area[li];
       const float wz = zrow[x];
       if (!std::isfinite(wz)) {continue;}   // 与原实现一致：z 非有限的像素不进 z 分布
-      const size_t li = static_cast<size_t>(l);
       ++cnt[li];
       sumx[li] += xrow[x];
       sumy[li] += yrow[x];
@@ -311,12 +314,17 @@ inline ComponentPoints collectComponentPoints(
 
   // ---- 合并判据：碎片（面积 < min_area）并入最近的达标母体 ----
   // 面积门限仍用 CC 的 AREA（与改造前口径逐字一致：不因 z 无效点而放宽）。
+  struct Center {double x, y; int label;};
+  std::vector<Center> parents;
   std::vector<char> big(nn, 0);
   for (int i = 1; i < n; ++i) {
     const size_t li = static_cast<size_t>(i);
     cp.group_of[li] = i;
     if (cnt[li] == 0) {continue;}
-    if (stats.at<int>(i, cv::CC_STAT_AREA) >= min_area) {big[li] = 1;}
+    if (area[li] < min_area) {continue;}
+    big[li] = 1;
+    const Center center{sumx[li] / cnt[li], sumy[li] / cnt[li], i};
+    if (std::isfinite(center.x) && std::isfinite(center.y)) {parents.push_back(center);}
   }
   auto findRoot = [&cp](int l) {
       int r = l;
@@ -334,25 +342,34 @@ inline ComponentPoints collectComponentPoints(
     };
   if (merge.max_gap_m > 0.0) {
     const double gap2 = merge.max_gap_m * merge.max_gap_m;
+    std::sort(parents.begin(), parents.end(), [](const Center & a, const Center & b) {
+      return a.x < b.x;
+    });
     for (int i = 1; i < n; ++i) {
       const size_t li = static_cast<size_t>(i);
-      if (cnt[li] == 0 || big[li]) {continue;}
+      if (cnt[li] == 0 || big[li] || area[li] < merge.min_fragment_area_px) {continue;}
       const double cxi = sumx[li] / static_cast<double>(cnt[li]);
       const double cyi = sumy[li] / static_cast<double>(cnt[li]);
+      if (!std::isfinite(cxi) || !std::isfinite(cyi)) {continue;}
       int best = 0;
       double best_d2 = std::numeric_limits<double>::infinity();
-      for (int j = 1; j < n; ++j) {
-        const size_t lj = static_cast<size_t>(j);
-        if (j == i || !big[lj]) {continue;}
+      const auto first = std::lower_bound(parents.begin(), parents.end(), cxi - merge.max_gap_m,
+        [](const Center & center, double x) {return center.x < x;});
+      for (auto parent = first; parent != parents.end() && parent->x <= cxi + merge.max_gap_m;
+        ++parent)
+      {
+        const size_t lj = static_cast<size_t>(parent->label);
         // 高度一致性：两段 z 包络的**间隙**（重叠时为 0）
         const double dz = std::max(
           0.0, std::max(zlo[li], zlo[lj]) - std::min(zhi[li], zhi[lj]));
         if (dz > merge.max_dz_m) {continue;}
-        const double cxj = sumx[lj] / static_cast<double>(cnt[lj]);
-        const double cyj = sumy[lj] / static_cast<double>(cnt[lj]);
-        const double d2 = (cxi - cxj) * (cxi - cxj) + (cyi - cyj) * (cyi - cyj);
+        const double dx = cxi - parent->x, dy = cyi - parent->y;
+        const double d2 = dx * dx + dy * dy;
         if (d2 > gap2) {continue;}
-        if (d2 < best_d2) {best_d2 = d2; best = j;}
+        if (d2 < best_d2 || (d2 == best_d2 && parent->label < best)) {
+          best_d2 = d2;
+          best = parent->label;
+        }
       }
       if (best == 0) {continue;}            // 没有母体可并 ⇒ 仍按原口径丢弃
       cp.group_of[li] = best;
@@ -463,8 +480,11 @@ inline void applyRoofBandFilter(ComponentPoints & cp, int min_area)
       zvals.push_back(wz);
     }
     const double band = roofBandThreshold(zhi - zlo);
-    std::sort(zvals.begin(), zvals.end());
-    const double z_cut = roofReferenceHeight(zvals) - band;
+    const size_t q_idx = std::min(
+      zvals.size() - 1,
+      static_cast<size_t>(kRoofReferenceQuantile * (zvals.size() - 1)));
+    std::nth_element(zvals.begin(), zvals.begin() + static_cast<std::ptrdiff_t>(q_idx), zvals.end());
+    const double z_cut = zvals[q_idx] - band;
 
     size_t kept_n = 0;
     for (size_t k = 0; k < m; ++k) {

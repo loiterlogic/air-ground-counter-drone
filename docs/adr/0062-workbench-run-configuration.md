@@ -34,6 +34,6 @@ accepted（2026-11-21，用户裁定）
 ## 代码位置
 
 - [运行配置登记](../../src/agc_task/config/scenarios.yaml)、[目标运动规则登记](../../src/agc_task/config/scenario_carriers.yaml)
-- [统一运行入口](../../src/agc_task/launch/main.launch.py)、[地图目录](../../src/agc_sim/launch/world_map.py)
+- [统一运行入口](../../src/agc_task/launch/main.launch.py)、[地图目录](../../src/agc_sim/agc_sim/world_map.py)
 - [工作台服务](../../scripts/demo/workbench.py)（`ASSETS` 定位静态资源）、[项目说明书目录](../manuals/)
 - [前端入口](../../workbench_ui/index.html)、[本地规范](../../workbench_ui/网页开发规范.md#palette)

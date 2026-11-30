@@ -174,18 +174,29 @@ class Probe(Node):
         self._ref_keys = []
         self._tref_keys = []
 
-        # 参考 / 位姿：两端均为 reliable，默认 QoS 即可
-        self.create_subscription(MultiDOFJointTrajectory, args.ref_topic,
-                                 self._on_ref, 10)
-        self.create_subscription(MultiDOFJointTrajectory, args.tracking_topic,
-                                 self._on_tref, 10)
-        self.create_subscription(Odometry, args.odom_topic, self._on_odom, 10)
+        from agc_control.qos_profiles import (
+            QosEventMonitor,
+            control_cmd_qos,
+            event_reliable_qos,
+            sensor_stream_qos,
+        )
+        self.qos_monitor = QosEventMonitor(self)
+        self.create_subscription(
+            MultiDOFJointTrajectory, args.ref_topic, self._on_ref, control_cmd_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(args.ref_topic))
+        self.create_subscription(
+            MultiDOFJointTrajectory, args.tracking_topic, self._on_tref, control_cmd_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(args.tracking_topic))
+        self.create_subscription(
+            Odometry, args.odom_topic, self._on_odom, sensor_stream_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(args.odom_topic))
         # 旁证（只读）：生效参考来源；缺失不影响主指标
-        self.create_subscription(String, args.status_topic, self._on_status, 10)
-        # `/clock` 由 ros_gz_bridge 发布，档位可能 best_effort → 订阅端用 best_effort 才兼容
-        # （reliable 订阅 + best_effort 发布 = 不兼容、收不到）。缺 clock 只影响 sim_window 记录。
-        self.create_subscription(Clock, args.clock_topic, self._on_clock,
-                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_subscription(
+            String, args.status_topic, self._on_status, event_reliable_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(args.status_topic))
+        self.create_subscription(
+            Clock, args.clock_topic, self._on_clock, sensor_stream_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks(args.clock_topic))
 
     # -- 回调 --
     def _on_ref(self, msg):

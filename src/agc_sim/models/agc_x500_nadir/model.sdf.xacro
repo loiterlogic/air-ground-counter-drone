@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- agc_x500_nadir: stock PX4 x500 plus a downward-looking depth payload.
+     PX4 requests agc_x500_nadir/model.sdf from the Gazebo server, which resolves
+     it from GZ_SIM_RESOURCE_PATH. Launch can stage a per-run variant of that asset.
+     The payload needs its own fixed link: an include merge rejects extra <link>
+     children and a second <link name="base_link"> conflicts with the stock x500.
+     Sensor +X points down after the positive 90° pitch in sensor_extrinsics.yaml.
+     At 14 m and hfov 130°, the ground half-width R is about 29.5 m; GSD = 2R/N.
+     Launch admits explicit 512² only with active car 3D LiDAR;
+     changing the resolution does not change the camera mount, FOV or clipping planes. -->
+<sdf version="1.9" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="nadir_camera_type" default="depth"/>
+  <xacro:arg name="nadir_resolution" default="768"/>
+  <xacro:arg name="nadir_update_rate_hz" default="6"/>
+  <xacro:arg name="enable_nadir_seg" default="false"/>
+  <xacro:arg name="visualize_nadir" default="true"/>
+  <xacro:property name="nadir" value="${xacro.load_yaml('../../config/sensor_extrinsics.yaml').drone_nadir.pose}"/>
+  <xacro:property name="camera_type" value="$(arg nadir_camera_type)"/>
+  <xacro:property name="rgbd" value="${camera_type == 'rgbd'}"/>
+
+  <xacro:macro name="nadir_intrinsics" params="">
+    <horizontal_fov>2.2689</horizontal_fov>
+    <image>
+      <width>$(arg nadir_resolution)</width>
+      <height>$(arg nadir_resolution)</height>
+    </image>
+    <clip>
+      <near>0.1</near>
+      <far>3000</far>
+    </clip>
+  </xacro:macro>
+
+  <model name="agc_x500_nadir">
+    <include merge="true">
+      <uri>model://x500</uri>
+    </include>
+
+    <link name="nadir_cam_link">
+      <pose relative_to="base_link">${' '.join(str(v) for v in nadir[:3])} 0 0 0</pose>
+      <inertial>
+        <pose>0 0 0 0 0 0</pose>
+        <mass>0.050</mass>
+        <inertia>
+          <ixx>0.00004</ixx>
+          <ixy>0.0</ixy>
+          <ixz>0.0</ixz>
+          <iyy>0.00004</iyy>
+          <iyz>0.0</iyz>
+          <izz>0.00004</izz>
+        </inertia>
+      </inertial>
+      <gravity>true</gravity>
+      <velocity_decay/>
+
+      <!-- Harmonic DepthCamera uses <topic> directly; RGBD appends /depth_image.
+           Both use the same explicit camera_info topic and stable bridge endpoints. -->
+      <sensor name="${'nadir_rgbd_camera' if rgbd else 'nadir_depth_camera'}"
+              type="${'rgbd_camera' if rgbd else 'depth_camera'}">
+        <pose>0 0 0 ${' '.join(str(v) for v in nadir[3:])}</pose>
+        <camera>
+          <camera_info_topic>/agc/air/nadir/camera_info</camera_info_topic>
+          <xacro:nadir_intrinsics/>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>$(arg nadir_update_rate_hz)</update_rate>
+        <visualize>$(arg visualize_nadir)</visualize>
+        <topic>${'/agc/air/nadir' if rgbd else '/agc/air/nadir/depth_image'}</topic>
+      </sensor>
+
+      <!-- Offline evaluation only. Match the depth pose and intrinsics; no rendering
+           unless a consumer subscribes, even when this sensor is explicitly enabled. -->
+      <xacro:if value="$(arg enable_nadir_seg)">
+        <sensor name="nadir_seg_camera" type="segmentation">
+          <pose>0 0 0 ${' '.join(str(v) for v in nadir[3:])}</pose>
+          <camera>
+            <segmentation_type>semantic</segmentation_type>
+            <camera_info_topic>/agc/air/nadir/seg/camera_info</camera_info_topic>
+            <xacro:nadir_intrinsics/>
+          </camera>
+          <always_on>0</always_on>
+          <update_rate>$(arg nadir_update_rate_hz)</update_rate>
+          <visualize>false</visualize>
+          <topic>/agc/air/nadir/seg</topic>
+        </sensor>
+      </xacro:if>
+    </link>
+
+    <joint name="nadir_cam_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>nadir_cam_link</child>
+    </joint>
+  </model>
+</sdf>

@@ -13,7 +13,7 @@ OccupancyGrid / Path / LaserScan / MarkerArray 是原生支持。分工：
   三机靠**辨识色**区分：车绿 / 己方机蓝 / 目标红）
 
 
-发布的 marker 全部**由配置文件派生**（经 `agc_sim/launch/world_map.py` 单一清单），
+发布的 marker 全部**由配置文件派生**（经 `agc_sim.world_map` 单一清单），
 不手写坐标；`/agc/viz/markers`（动态）与 `/agc/viz/markers/static`（静态，latched）
 只读不参与任何决策。
 
@@ -29,7 +29,13 @@ import os
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+
+from agc_control.qos_profiles import (
+    QosEventMonitor,
+    control_cmd_qos,
+    sensor_stream_qos,
+    state_latched_qos,
+)
 
 from geometry_msgs.msg import Point
 from std_msgs.msg import ColorRGBA, Int32
@@ -51,7 +57,7 @@ class VizMarkers(Node):
     def __init__(self):
         super().__init__('viz_markers')
         self.declare_parameter('world_map', '')
-        self.declare_parameter('frame_id', 'world')
+        self.declare_parameter('frame_id', 'agc_world')
         # 机体 mesh 的资源根：PX4 工具链的 gz 模型目录（launch 从 px4_paths 派生后传入）。
         # 空 = 找不到工具链 ⇒ 机体退回几何体，可视化照常工作。
         self.declare_parameter('px4_models_dir', '')
@@ -67,24 +73,35 @@ class VizMarkers(Node):
         self._pending_deletes = []
         self._target_ns = set()
         self._build_static()
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             reliability=ReliabilityPolicy.RELIABLE)
-        self.pub = self.create_publisher(MarkerArray, '/agc/viz/markers', latched)
+        self.qos_monitor = QosEventMonitor(self)
+        latched = state_latched_qos()
+        self.pub = self.create_publisher(
+            MarkerArray, '/agc/viz/markers', latched,
+            event_callbacks=self.qos_monitor.pub_callbacks('/agc/viz/markers'))
         # 静态层**单独** latched 发布器：动态消息不含静态 marker，混在一条流里时
         # 晚订阅者只拿到最后一条动态样本，静态背景就丢了。
         self.static_pub = self.create_publisher(
-            MarkerArray, '/agc/viz/markers/static', latched)
-        self.create_subscription(TargetTrackArray, '/agc/targets', self.on_targets, 10)
+            MarkerArray, '/agc/viz/markers/static', latched,
+            event_callbacks=self.qos_monitor.pub_callbacks('/agc/viz/markers/static'))
+        self.create_subscription(
+            TargetTrackArray, '/agc/targets', self.on_targets, control_cmd_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/targets'))
         # episode 身份 = task_manager 发布的 `/agc/task/episode`（ADR-0016：不用物理
         # reset_epoch——reset 失败时它也会动）。仅作可视化边界，不参与决策。
-        self.create_subscription(Int32, '/agc/task/episode', self.on_episode, latched)
+        self.create_subscription(
+            Int32, '/agc/task/episode', self.on_episode, latched,
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/task/episode'))
         # ** 用户裁定 **：障碍框层已整体退役。
         # 障碍**只以 `/agc/map` 栅格呈现**（RViz 的 Map display）——"车用的是什么就看到什么"。
         # 为什么删：框是"连通域的轴对齐外接矩形"，不是障碍本身
         # （框面积/真实足迹 1.65×，最差 14×35.5 m、fill=0.30），
         # 而且它与栅格是**两份表示**，必须保持同源却永远对不齐。
-        self.create_subscription(Odometry, '/agc/ground/odom', self.on_car_odom, 10)
-        self.create_subscription(Odometry, '/agc/air/odom', self.on_own_odom, 10)
+        self.create_subscription(
+            Odometry, '/agc/ground/odom', self.on_car_odom, sensor_stream_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/ground/odom'))
+        self.create_subscription(
+            Odometry, '/agc/air/odom', self.on_own_odom, sensor_stream_qos(),
+            event_callbacks=self.qos_monitor.sub_callbacks('/agc/air/odom'))
         # 静态层只在启动后 1 s 发一次（TRANSIENT_LOCAL 会保留给后订阅者），
         # 之后只发动态层 —— 278 个 marker 每秒重发是纯浪费。
         self._static_sent = False
@@ -163,15 +180,9 @@ class VizMarkers(Node):
 
     def _world_map(self):
         try:
-            import importlib.util
-            import os
             from ament_index_python.packages import get_package_share_directory
-            share = get_package_share_directory('agc_sim')
-            p = os.path.join(share, 'launch', 'world_map.py')
-            spec = importlib.util.spec_from_file_location('agc_world_map', p)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return share, mod
+            from agc_sim import world_map
+            return get_package_share_directory('agc_sim'), world_map
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning('viz_markers：读不到几何文件（%s），静态层跳过' % exc)
             return None

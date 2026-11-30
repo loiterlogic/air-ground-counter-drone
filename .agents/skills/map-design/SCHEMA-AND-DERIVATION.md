@@ -1,7 +1,7 @@
 # schema 与派生链（按需资源）
 
 本文件回答："yaml 该怎么写？改完之后哪些地方必须跟着变？"
-**schema 的唯一出口是代码**：[`world_map.py`](../../../src/agc_sim/launch/world_map.py)。
+**schema 的唯一出口是代码**：[`world_map.py`](../../../src/agc_sim/agc_sim/world_map.py)。
 本文只解释**怎么写才不会被拒跑、写了之后会派生到哪里**；两边冲突以代码为准。
 
 ## 1. 数据形态

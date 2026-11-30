@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -31,6 +32,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <agc_msgs/msg/agc_task_state.hpp>
+#include <agc_msgs/msg/ground_safety_status.hpp>
 #include <agc_msgs/msg/map_source_status.hpp>
 #include <agc_msgs/msg/obstacle_track_array.hpp>
 #include <agc_msgs/msg/target_track_array.hpp>
@@ -43,12 +45,17 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/string.hpp>
+
+#include "agc_control/qos_profiles.hpp"
+#include "agc_control/sim_clock_guard.hpp"
 #include <trajectory_msgs/msg/multi_dof_joint_trajectory.hpp>
 
 #include "agc_task/air_evidence.hpp"
 #include "agc_task/epoch_seconds.hpp"
 #include "agc_task/json_value.hpp"
+#include "agc_task/mission_opportunity.hpp"
 #include "agc_task/resource_metrics.hpp"
+#include "agc_task/run_logger_metrics.hpp"
 
 namespace fs = std::filesystem;
 
@@ -71,15 +78,7 @@ public:
 
 private:
   // 一次**真实碰撞事件**（GZ contact 真值；独立于 proxy_v1「触发拍代理」计数）。
-  struct CollisionEvent
-  {
-    double t_sim_s{0.0};   // now().seconds()（可能为 0 —— 仿真时间未起步；如实记录）
-    std::string other;     // 非车侧碰撞体名（含 pole / 其它实体）
-    bool have_depth{false};
-    double depth{0.0};     // 该对接触的最小穿透深度（无有效 depth → null）
-    bool have_pos{false};
-    double pos_x{0.0}, pos_y{0.0}, pos_z{0.0};  // 该对接触的首个接触点（world 系；无 → null）
-  };
+  using CollisionEvent = agc_task::ContactEventRecord;
 
   // （ADR-0016）：一次 episode 事件窗口（task 进入 active 开窗、离开 active（终态 / IDLE）关窗）。
   // 窗口内以**同时间快照 + 有效样本掩码**逐拍计数（陈旧 scan 一律进 ticks_invalid_scan）。
@@ -107,6 +106,11 @@ private:
 
   // ：目标观测新鲜度——tgt_age = now − header.stamp。
   void onTargets(const agc_msgs::msg::TargetTrackArray & m);
+  void recordOpportunityTarget(
+    const agc_msgs::msg::TargetTrackArray & m, const rclcpp::MessageInfo & info);
+  void recordOpportunityState(
+    const agc_msgs::msg::AgcTaskState & m, const rclcpp::MessageInfo & info);
+  void consumeOpportunityClockJump();
 
 
   // ：按 episode active 窗口逐拍判可见，记最长失联与恢复时长。
@@ -178,6 +182,7 @@ private:
   /// * `track_err_*` —— 需要配对样本；`paired_samples==0` → 分位为 null（不是 0）。
   /// * `obs_latency_*` —— 需要 `/agc/targets` 非空样本。
   void writeConfig();
+  std::string readFidelityJson();
 
   // episode_id 初值（-1 = 未收到）；收到 /agc/task/episode 后覆写。
   void writeEpisodePlaceholder() const;
@@ -194,7 +199,11 @@ private:
   int episode_id_{-1};
   bool have_episode_{false};
   bool dir_ok_{true};
-  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr episode_sub_;
+  bool episode_boundary_violated_{false};
+  bool finalize_started_{false};
+  std::string launch_instance_id_, fidelity_json_;
+  std::optional<int32_t> scenario_epoch_;
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr episode_sub_, scenario_epoch_sub_;
   int seed_{0};
   // （ADR-0016）：终态锁存——terminal_state_ = **首个**终态 state_name（空=未观测）；
   // last_state_name_ = 最后观测到的 state_name；terminal_latched_ 标注是否已锁存。
@@ -360,6 +369,10 @@ private:
   float target_confidence_{0.0f};
   uint64_t target_msgs_{0};
 
+  agc_task::MissionOpportunity mission_opportunity_;
+  std::atomic_bool opportunity_clock_discontinuity_{false};
+  agc_control::SimClockGuard opportunity_clock_guard_;
+
 
   // ---- 空中跟踪误差 / hold / 观测延迟取证 ----
   // 空中跟踪误差 / hold / 观测延迟取证（状态与算法在 AirEvidence，不在此复制）。
@@ -383,7 +396,7 @@ private:
   // 安全层状态（自研 ground_safety_filter 的 JSON 诊断话题，std_msgs/String）。
   // **不再**依赖 nav2_msgs（ADR-0045）：安全层已自研，读它的消息类型等于把 Nav2 私有
   // 接口变成持久依赖。
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr safety_sub_;
+  rclcpp::Subscription<agc_msgs::msg::GroundSafetyStatus>::SharedPtr safety_sub_;
   // 规划器诊断话题（`/agc/ground/planner_status`，JSON 字符串）。
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr planner_status_sub_;
   // 地面路径（`nav_msgs/Path`）：只为算横向误差包络，**不**参与任何判定。
@@ -404,6 +417,7 @@ private:
   std::condition_variable sampler_cv_;
   bool sampler_stop_{false};
   std::thread sampler_thread_;
+  agc_control::QosEventMonitor qos_monitor_;
 };
 
 #endif  // AGC_TASK_RUN_LOGGER_HPP_

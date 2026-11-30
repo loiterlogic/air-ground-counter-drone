@@ -14,7 +14,15 @@ from agc_rl import interface
 # 升级到 v2（新增目标 bearing / 相对速度 / 观测年龄；[ADR-0022](../../../docs/adr/0022-research-propositions-and-decision-rule.md#top)）：
 # v1 定义**永久保留**、可回放（旧权重不静默失效）。
 OBS_VERSION = 2
+ACTION_VERSION = interface.ACTION_VERSION
 ACTION_KIND = 'discrete'
+CHECKPOINT_META_VERSION = 2
+
+
+def require_action_version(version):
+    if type(version) is not int or version != ACTION_VERSION:
+        raise ValueError(f'unsupported action_version={version!r}; expected {ACTION_VERSION}')
+    return version
 
 
 class ActionSpaceDescriptor:
@@ -176,8 +184,10 @@ class CheckpointMeta:
     """
 
     def __init__(self, obs_version, action_space, norm_stats=None, num_sectors=12,
-                 params=None, git_commit='', created_at=None, note=''):
+                 params=None, git_commit='', created_at=None, note='', *,
+                 action_version=ACTION_VERSION):
         self.obs_version = int(obs_version)
+        self.action_version = action_version
         self.action_space = action_space
         self.norm_stats = norm_stats
         self.num_sectors = int(num_sectors)
@@ -189,8 +199,9 @@ class CheckpointMeta:
 
     def to_dict(self):
         return {
-            'meta_version': 1,
+            'meta_version': CHECKPOINT_META_VERSION,
             'obs_version': self.obs_version,
+            'action_version': self.action_version,
             'action_space': self.action_space.to_dict(),
             'num_sectors': self.num_sectors,
             'norm_stats': self.norm_stats.to_dict() if self.norm_stats else None,
@@ -202,10 +213,27 @@ class CheckpointMeta:
 
     @classmethod
     def from_dict(cls, d):
+        if not isinstance(d, dict):
+            raise ValueError('checkpoint metadata must be a JSON object')
+        header = d.get('meta_version')
+        if type(header) is not int or header not in (1, CHECKPOINT_META_VERSION):
+            raise ValueError(f'unsupported checkpoint meta_version={header!r}')
+        # Header v1 predates the action_version key; it used exactly action v1.
+        action_version = require_action_version(d.get('action_version', 1 if header == 1 else None))
+        obs_version = d.get('obs_version')
+        if type(obs_version) is not int or obs_version not in _BUILDERS:
+            raise ValueError(f'unsupported obs_version={obs_version!r}')
+        space = d.get('action_space')
+        if not isinstance(space, dict) or not isinstance(space.get('names'), dict):
+            raise ValueError('checkpoint is missing its action_space descriptor')
+        names = interface.ACTION_NAMES
+        if (type(space.get('n')) is not int or space['n'] != interface.N_ACTIONS or
+                space.get('kind') != ACTION_KIND or
+                space['names'] != {str(key): value for key, value in names.items()}):
+            raise ValueError('checkpoint action_space descriptor does not match this action version')
         return cls(
-            obs_version=d['obs_version'],
-            action_space=ActionSpaceDescriptor(
-                (d.get('action_space') or {}).get('n', interface.N_ACTIONS)),
+            obs_version=obs_version, action_version=action_version,
+            action_space=ActionSpaceDescriptor(space['n'], names),
             norm_stats=(NormStats.from_dict(d['norm_stats']) if d.get('norm_stats') else None),
             num_sectors=d.get('num_sectors', 12), params=d.get('params'),
             git_commit=d.get('git_commit', ''), created_at=d.get('created_at'), note=d.get('note', ''))
@@ -217,16 +245,22 @@ class CheckpointMeta:
             f.write('\n')
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, obs_version=OBS_VERSION, num_sectors=None):
+        """Read a compatible checkpoint header; request obs v1 explicitly for replay."""
         with open(path, encoding='utf-8') as f:
-            return cls.from_dict(json.load(f))
+            meta = cls.from_dict(json.load(f))
+        compatible, reasons = check_compatible(meta, obs_version, num_sectors)
+        if not compatible:
+            raise ValueError(f'{path}: ' + '; '.join(reasons))
+        return meta
 
 
 def build_checkpoint_meta(num_sectors=12, params=None, git_commit='', obs_version=OBS_VERSION,
-                          norm_stats=None, note=''):
+                          norm_stats=None, note='', *, action_version=ACTION_VERSION):
     """构造当前（或指定版本）checkpoint 元数据。"""
     return CheckpointMeta(
-        obs_version=obs_version, action_space=ActionSpaceDescriptor(), norm_stats=norm_stats,
+        obs_version=obs_version, action_version=require_action_version(action_version),
+        action_space=ActionSpaceDescriptor(), norm_stats=norm_stats,
         num_sectors=num_sectors, params=params, git_commit=git_commit, note=note)
 
 
@@ -238,9 +272,12 @@ def check_compatible(meta, current_version=OBS_VERSION, num_sectors=None):
     reasons = []
     if int(meta.obs_version) != int(current_version):
         reasons.append('obs_version 不同：checkpoint=%d，当前=%d' % (meta.obs_version, current_version))
+    if type(meta.action_version) is not int or meta.action_version != ACTION_VERSION:
+        reasons.append(f'action_version 不同：checkpoint={meta.action_version!r}，当前={ACTION_VERSION}')
     if num_sectors is not None and int(meta.num_sectors) != int(num_sectors):
         reasons.append('num_sectors 不同：checkpoint=%d，当前=%d' % (meta.num_sectors, num_sectors))
-    if (meta.action_space.kind != ACTION_KIND) or (meta.action_space.n != interface.N_ACTIONS):
+    if (meta.action_space.kind != ACTION_KIND or meta.action_space.n != interface.N_ACTIONS or
+            meta.action_space.names != interface.ACTION_NAMES):
         reasons.append('action 空间不同：checkpoint=%s，当前=%s/%d' % (
             meta.action_space.kind, ACTION_KIND, interface.N_ACTIONS))
     return (not reasons), reasons

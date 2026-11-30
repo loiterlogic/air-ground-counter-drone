@@ -8,8 +8,16 @@ w7:
   # 观测版本（T4 E4）：checkpoint 元数据据此区分；旧版本永久保留、可回放。
   # v2：v1 + 目标 bearing(sin/cos) / 相对速度 / 观测年龄；v1 仍可回放。
   obs_version: 2
-  # 步进模型：每 step 推进的**仿真秒**（异步实时，复用现栈）。
+  # 步进模式：realtime（实时联调/GUI 验收，默认）| lockstep_sync（同步锁步确定性加速）。
+  step_mode: realtime
+  # 步进模型：每 step 推进的**仿真秒**（lockstep_sync 下按 physics_dt_s=0.004 整除为 25 物理拍）。
   control_dt_s: 0.1
+  # Gazebo 物理单拍时长（与 agc_world.sdf max_step_size 对齐，250 Hz = 0.004 s）。
+  physics_dt_s: 0.004
+  # lockstep_sync 单拍墙钟安全超时（秒；超时如实判 infra 截断，绝不伪装成功）。
+  step_wait_timeout_s: 15.0
+  # lockstep_sync 是否等待感知与安全层本拍输出就绪。
+  step_wait_for_pipeline: true
   # 训练 horizon（step 数；0 = 不设，交由任务预算 / 墙钟看门狗）→ truncated 语义。
   max_steps: 0
   # episode 墙钟看门狗（秒；[ADR-0016](../../../docs/adr/0016-episode-window-and-sample-validity.md#top) 的

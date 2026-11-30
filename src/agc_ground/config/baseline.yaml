@@ -10,7 +10,7 @@
 ground_baseline:
   ros__parameters:
     base_frame_id: "car/base_link"
-    global_frame_id: "world"
+    global_frame_id: "agc_world"
     odom_topic: "/agc/ground/odom"
     goal_topic: "/agc/ground/goal"
     # 目标有效性 / 身份 / 时刻伴随诊断话题（std_msgs/String，transient_local，非命令者）；

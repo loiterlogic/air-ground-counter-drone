@@ -1,0 +1,30 @@
+# SimStep.srv —— 同步步进仿真控制服务（独立于冻结消息 ABI，ADR-0020）。
+# 由 agc_sim/sim_step_controller 提供，通过 gz-transport 精确驱动 Gazebo WorldControl，
+# 并等待仿真时钟及下游感知/安全输出就绪（带墙钟安全超时）。
+
+uint8 MODE_STEP=0
+uint8 MODE_PAUSE=1
+uint8 MODE_UNPAUSE=2
+
+# 请求模式：MODE_STEP（推进 multi_step 物理拍并保持暂停）| MODE_PAUSE | MODE_UNPAUSE
+uint8 mode 0
+# 仅 MODE_STEP 有效：要推进的物理步数；0 表示使用节点默认步数（由 control_dt_s / physics_dt_s 整除得出）
+uint32 multi_step 0
+# 墙钟等待上限（秒）；<=0 表示使用节点默认超时
+float64 wait_timeout_s 0.0
+# MODE_STEP: wait for the pipeline; MODE_PAUSE: first wait for the required map while running.
+bool wait_for_pipeline true
+---
+bool success
+string message
+builtin_interfaces/Time sim_time
+	int32 sec
+	uint32 nanosec
+uint32 steps_executed
+bool clock_reached
+bool odom_ready
+bool scan_ready
+bool safety_ready
+# A fresh, valid navigation map was observed for MODE_STEP (false when disabled).
+bool map_ready
+float64 wall_elapsed_ms

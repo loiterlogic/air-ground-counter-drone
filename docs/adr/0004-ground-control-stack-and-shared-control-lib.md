@@ -83,7 +83,7 @@ magnitude = min_offset + ratio*(max_offset - min_offset)
 - 配置：`src/agc_rl/config/rl.yaml`（`policy_algorithm` / `policy_file` / `max_offset` / `min_offset` / `clearance_ref_m`）、`src/agc_task/config/air_algorithms.yaml`（`air_controller` 启动参数登记）
 - 共享控制库：`src/agc_control/`（LQR + 轨迹生成器插件）
 - 安全层与唯一执行口：`src/agc_ground/config/ground.yaml`、`/agc/ground/cmd_vel` 中继
-- 单测：`src/agc_rl/test/test_interface.py`、`src/agc_rl/test/test_policy.py`、`scripts/checks/check_action_direction_escape.py`
+- 单测：`src/agc_rl/test/test_interface.py`、`src/agc_rl/test/test_policy.py`。方向符号由接口单测守护；旧活体探针依赖已退役的 Nav2 碰撞监视器，且绕过受门控复位，不再提供运行入口。
 
 ## 参考
 

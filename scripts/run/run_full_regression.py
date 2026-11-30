@@ -4,7 +4,7 @@
 ## 定位
 
 [`run_smoke.py`](./run_smoke.py) 是"每次提交跑"的**离线**门槛（秒级、不启仿真）；
-本文件是 要求的**另一条**：定时跑一条 `full` 整链，**失败可定位**。
+本入口跑带实际 ROS 图断言的 `full` 整链；判定只读取本次回合的证据。
 两者职责不重叠，不要互相替代（headless CI 不替代 GUI 验收，见
 [验收范围](../../docs/adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)）。
 
@@ -28,7 +28,7 @@
 ## 用法
 
 ```bash
-python3 scripts/run/run_full_regression.py                 # 默认 3 场景 × seed 0
+python3 scripts/run/run_full_regression.py                 # 默认 2 场景 × seed 0
 python3 scripts/run/run_full_regression.py --list          # 只列场景与命令
 python3 scripts/run/run_full_regression.py --scenes custom
 python3 scripts/run/run_full_regression.py --timeout 180 --keep-going
@@ -42,9 +42,12 @@ python3 scripts/run/run_full_regression.py --timeout 180 --keep-going
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime
+from uuid import uuid4
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 ROS_SETUP = '/opt/ros/jazzy/setup.bash'
@@ -62,18 +65,14 @@ READY_TIMEOUT_S = 120
 
 GREEN, RED, YELLOW, RESET = '\033[32m', '\033[31m', '\033[33m', '\033[0m'
 
-# infra 类（环境/启动问题），与"任务没打成"区分开
-INFRA_OUTCOMES = {'wall_watchdog_timeout', 'infra'}
-
-
 def _shell(argv):
     """把命令包在 source 之后的 bash 里（ROS 环境只能靠 shell 设置）。"""
     pre = []
     for f in (ROS_SETUP, WS_SETUP):
         if os.path.isfile(f):
-            pre.append('. %s >/dev/null 2>&1' % f)
-    pre.append('cd %s' % ROOT)
-    return ' && '.join(pre + [' '.join(argv)])
+            pre.append('. %s >/dev/null 2>&1' % shlex.quote(f))
+    pre.append('cd %s' % shlex.quote(ROOT))
+    return ' && '.join(pre + ['exec ' + shlex.join(argv)])
 
 
 def _env():
@@ -90,11 +89,11 @@ def _env():
 
 
 def run_scene(scene, expected, timeout_s, campaign, seed, verbose):
-    run_id = 'n3-%s-%d' % (scene.split('_')[0], seed)
+    now = datetime.now()
+    run_id = f'{now:%Y%m%d}-{scene}-{seed}-{now:%H%M%S}-{uuid4().hex[:4]}'
     argv = [sys.executable, os.path.join(ROOT, 'scripts', 'tools', 'episode_runner.py'),
             '--scenes', scene, '--seeds', str(seed), '--backend', 'full',
-            '--mode', 'headless', '--campaign', campaign, '--run-id',
-            '%s-%d' % (run_id, int(time.time())),
+            '--mode', 'headless', '--campaign', campaign, '--run-id', run_id,
             '--timeout', str(timeout_s), '--ready-timeout-s', str(READY_TIMEOUT_S)]
     if scene == 'custom':
         argv.extend(('--world-map', 'empty_field'))
@@ -107,34 +106,22 @@ def run_scene(scene, expected, timeout_s, campaign, seed, verbose):
         rc, out = 124, 'TIMEOUT：>%d s\n' % (timeout_s + 120)
     elapsed = time.monotonic() - t0
 
-    # episode_runner 的 report 是唯一判据（不解析日志文本，避免"看起来像成功"）
-    rec = None
+    report = os.path.join(ROOT, 'experiments', campaign, run_id, 'metrics', 'report.json')
     try:
-        camp_dir = os.path.join(ROOT, 'experiments', campaign)
-        cands = sorted((os.path.join(camp_dir, d) for d in os.listdir(camp_dir)),
-                       key=os.path.getmtime)
-        for d in reversed(cands):
-            p = os.path.join(d, 'metrics', 'report.json')
-            if os.path.isfile(p):
-                with open(p, encoding='utf-8') as f:
-                    rep = json.load(f)
-                eps = rep.get('episodes') or []
-                if eps:
-                    rec = eps[0]
-                    break
-    except (OSError, ValueError):
-        rec = None
-
-    if rec is None:
+        with open(report, encoding='utf-8') as f:
+            rec, = json.load(f)['episodes']
+        if (rec['scene'], rec['seed'], rec['backend']) != (scene, seed, 'full'):
+            raise ValueError('scene/seed/backend mismatch')
+    except (OSError, KeyError, TypeError, ValueError) as exc:
         return {'ok': False, 'infra': True, 'elapsed': elapsed, 'rc': rc,
-                'detail': '未找到 report.json（启动阶段失败）', 'log': out[-2000:]}
+                'detail': f'本轮 report.json 无有效证据：{exc}', 'report': report, 'log': out[-2000:]}
 
     got = rec.get('terminal_state')
     outcome = rec.get('outcome_class') or ''
-    infra = (not rec.get('ready', False)) or outcome in INFRA_OUTCOMES
-    ok = (got == expected) and bool(rec.get('pass'))
+    infra = (rc not in (0, 1) or not rec.get('ready') or rec.get('classification') == 'infra')
+    ok = rc == 0 and not infra and got == expected and rec.get('pass') is True
     return {'ok': ok, 'infra': infra, 'elapsed': elapsed, 'rc': rc,
-            'terminal': got, 'expected': expected, 'outcome': outcome,
+            'terminal': got, 'expected': expected, 'outcome': outcome, 'report': report,
             'ready': rec.get('ready'), 'started': rec.get('started'),
             'start_message': rec.get('start_message'),
             'log': (out[-3000:] if verbose else '')}
@@ -145,7 +132,7 @@ def main(argv=None):
     ap.add_argument('--scenes', nargs='+', default=None,
                     help='只跑指定场景（默认：%s）' % ' '.join(s for s, _t, _d in SCENES))
     ap.add_argument('--seed', type=int, default=0)
-    ap.add_argument('--campaign', default='n3-regression')
+    ap.add_argument('--campaign', default='full-regression')
     ap.add_argument('--timeout', type=float, default=float(SCENE_TIMEOUT_S),
                     help='单场景墙钟上限（秒，默认 %d）' % SCENE_TIMEOUT_S)
     ap.add_argument('--keep-going', action='store_true', help='失败后继续跑剩余场景')

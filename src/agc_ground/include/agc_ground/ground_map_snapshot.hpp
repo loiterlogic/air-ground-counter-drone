@@ -71,6 +71,7 @@ public:
 
 private:
   static constexpr int64_t kMaxAgeNs = 500000000;
+  static constexpr int64_t kOdomSkewNs = 100000000;
 
   const int8_t * verifiedCells(
     const nav_msgs::msg::OccupancyGrid & raw, const Snapshot & snapshot,
@@ -170,9 +171,9 @@ private:
     const int64_t source_ns = stampNs(snapshot.odom_stamp);
     const int64_t observation_ns = stampNs(snapshot.observation_stamp);
     const int64_t body_ns = stampNs(body.stamp);
-    return map_ns >= 0 && map_ns <= now_ns && source_ns >= 0 &&
-           observation_ns >= 0 && observation_ns <= now_ns && body_ns >= source_ns &&
-           body_ns <= now_ns;
+    return map_ns >= 0 && map_ns <= now_ns && source_ns >= 0 && source_ns <= now_ns &&
+           observation_ns >= 0 && observation_ns <= now_ns &&
+           body_ns + kOdomSkewNs >= source_ns && body_ns <= now_ns;
   }
 
   static int64_t stampNs(const builtin_interfaces::msg::Time & stamp)
@@ -199,7 +200,7 @@ private:
            origin.orientation.x == 0.0 && origin.orientation.y == 0.0 &&
            origin.orientation.z == 0.0 && std::fabs(origin.orientation.w) == 1.0 &&
            static_cast<uint64_t>(info.width) * info.height == raw.data.size() &&
-           embedded.data == raw.data;
+           (&embedded == &raw || embedded.data == raw.data);
   }
 
   std::vector<int8_t> cells_;

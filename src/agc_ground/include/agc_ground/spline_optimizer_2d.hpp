@@ -521,7 +521,13 @@ public:
   {
     Result res;
     (void)g;
+    // wall_clock_ok: elapsed diagnostics and the realtime-only deadline.
     const auto t0 = std::chrono::steady_clock::now();
+    const auto timed_out = [&]() {
+        // wall_clock_ok: optimization deadline only in realtime.
+        return p.budget_mode == BudgetMode::kWallTime && std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - t0).count() > p.optimization_time_budget_s;
+      };
     if (input.size() < 3 || !df.valid()) {
       res.poses = input;
       res.stopped_reason = "input_too_short";
@@ -569,9 +575,7 @@ public:
     int it = 0;
     std::string stop = "max_iterations";
     for (; it < p.optimization_max_iterations; ++it) {
-      const double elapsed = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - t0).count();
-      if (elapsed > p.optimization_time_budget_s) {
+      if (timed_out()) {
         res.timed_out = true;
         stop = "time_budget";
         break;
@@ -644,9 +648,7 @@ public:
           qy[i] += shrink * lr * gy[i];
         }
         lr *= 0.5;
-        if (std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - t0).count() > p.optimization_time_budget_s)
-        {
+        if (timed_out()) {
           res.timed_out = true;
           stop = "time_budget";
           break;
@@ -660,6 +662,7 @@ public:
     }
     if (it >= p.optimization_max_iterations) {stop = "max_iterations";}
 
+    // wall_clock_ok: optimizer diagnostics only.
     res.elapsed_s = std::chrono::duration<double>(
       std::chrono::steady_clock::now() - t0).count();
     res.poses.clear();

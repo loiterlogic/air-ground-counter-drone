@@ -11,7 +11,11 @@ src/agc_perception/test/test_nadir_geometry.cpp 的 gtest 覆盖。
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
+from xml.etree import ElementTree
+import xacro
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,7 +26,13 @@ NADIR_GEOM = PERCEPTION / 'include' / 'agc_perception' / 'nadir_geometry.hpp'
 CAM_GEOM = PERCEPTION / 'include' / 'agc_perception' / 'camera_geometry.hpp'
 FOOTPRINT_GEOM = PERCEPTION / 'include' / 'agc_perception' / 'footprint_geometry.hpp'
 NADIR_NODE = PERCEPTION / 'src' / 'nadir_projection.cpp'
-MAP_ADAPTER = PERCEPTION / 'src' / 'map_adapter.cpp'
+NADIR_CORE = PERCEPTION / 'include' / 'agc_perception' / 'nadir_projection_core.hpp'
+NADIR_TRACK_FILTER = PERCEPTION / 'include' / 'agc_perception' / 'nadir_track_filter.hpp'
+NADIR_PROJECTION = (NADIR_NODE, NADIR_CORE, NADIR_TRACK_FILTER)
+MAP_ADAPTER_NODE = PERCEPTION / 'src' / 'map_adapter.cpp'
+MAP_ADAPTER_CORE = PERCEPTION / 'include' / 'agc_perception' / 'map_adapter_core.hpp'
+MAP_ADAPTER_TYPES = PERCEPTION / 'include' / 'agc_perception' / 'map_adapter_types.hpp'
+MAP_ADAPTER = (MAP_ADAPTER_NODE, MAP_ADAPTER_CORE, MAP_ADAPTER_TYPES)
 GRID_HPP = PERCEPTION / 'include' / 'agc_perception' / 'log_odds_grid.hpp'
 PERC_CFG = PERCEPTION / 'config' / 'perception.yaml'
 BRINGUP = PERCEPTION / 'launch' / 'perception_bringup.launch.py'
@@ -30,15 +40,23 @@ COSTMAP = ROOT / 'src' / 'agc_ground' / 'config' / 'costmap.yaml'
 BASELINE = ROOT / 'src' / 'agc_ground' / 'src' / 'ground_baseline.cpp'
 
 
-def _text(p: Path) -> str:
+def _text(p: Path | tuple[Path, ...]) -> str:
+    if isinstance(p, tuple):
+        return '\n'.join(item.read_text(encoding='utf-8') for item in p)
     return p.read_text(encoding='utf-8')
 
 
-def _code(p: Path) -> str:
+def _code(p: Path | tuple[Path, ...]) -> str:
     """去注释（注释是给人看的证据，结构断言看代码本身）。"""
     txt = _text(p)
     txt = re.sub(r'/\*.*?\*/', '', txt, flags=re.S)
     return '\n'.join(re.sub(r'//.*$', '', ln) for ln in txt.splitlines())
+
+
+@lru_cache(maxsize=1)
+def _nadir_sdf() -> str:
+    model = ROOT / 'src/agc_sim/models/agc_x500_nadir/model.sdf.xacro'
+    return xacro.process_file(str(model)).toxml()
 
 
 # ---------------------------------------------------------------- ① 与物理世界一致
@@ -60,7 +78,7 @@ def test_projection_geometry_is_calibrated_not_guessed():
         'GUI 实测靶点（像素 299,199 → world 2,1）必须有数值回归单测')
     # 2026-11-08：主路径改为**深度反投影**，高度由深度直接观测并写入 size.z。
     # 判据随之反转：必须用 pixelDepthToWorld（而不是投到地面平面），且必须写 z。
-    node = _code(NADIR_NODE)
+    node = _code(NADIR_PROJECTION)
     assert 'pixelDepthToWorld' in node, (
         '障碍 3D 点必须由**深度反投影**得到（pixelDepthToWorld）；'
         '退回 pixelToGround 会把高层建筑的侧墙糊成影子（yard 实测 IoU 0.363）')
@@ -117,14 +135,14 @@ def test_intrinsics_and_extrinsics_are_not_hardcoded():
     assert 'ci.k[0]' in node and 'ci.k[4]' in node and 'ci.k[2]' in node and 'ci.k[5]' in node, (
         '内参须取 k[0]=fx / k[4]=fy / k[2]=cx / k[5]=cy，不得写死')
     # ros_gz_bridge 以 SENSOR_DATA（best-effort）发布 camera_info；订阅必须同为
-    # best-effort，否则 RELIABILITY_QOS_POLICY 不兼容、消息一条都收不到（实链取证）。
-    assert 'rclcpp::SensorDataQoS()' in node, (
-        'camera_info 订阅必须 SensorDataQoS（对齐桥的 best-effort 发布）')
+    # best-effort（统一走 agc_control::sensorStreamQoS()），否则 RELIABILITY_QOS_POLICY 不兼容。
+    assert 'agc_control::sensorStreamQoS()' in node, (
+        'camera_info 订阅必须使用 agc_control::sensorStreamQoS()（对齐桥的 best-effort 发布）')
     # 精确检查 info_topic_ 那次订阅（publisher 用 transient_local 是合理的，别误伤）
     info_sub = re.search(
-        r'info_topic_,\s*rclcpp::SensorDataQoS\(\)', node)
+        r'info_topic_,\s*agc_control::sensorStreamQoS\(\)', node)
     assert info_sub, (
-        'info_topic_ 的订阅必须用 SensorDataQoS；不得改 reliable/transient_local'
+        'info_topic_ 的订阅必须用 agc_control::sensorStreamQoS()；不得改 reliable/transient_local'
         '（与 ros_gz_bridge 的 best-effort 发布不兼容，实链取证）')
     assert 'poseFrom(msg)' in node, '外参须从 /agc/air/odom 读取'
     assert 'PoseSample' in node, 'odom 必须以带时间戳的样本存缓冲（按图像时间戳查询）'
@@ -133,35 +151,33 @@ def test_intrinsics_and_extrinsics_are_not_hardcoded():
     # 内参话题是分割相机自己的 camera_info（gz 实测发布），且由 config 注入
     cfg = _text(PERC_CFG)
     assert 'camera_info_topic: "/agc/air/nadir/camera_info"' in cfg
-    # 安装高只有一个常量来源（2026-11-09 移到 camera_geometry.hpp）
-    h = _text(CAM_GEOM)
-    assert h.count('kCamMountZ') >= 2, '相机安装高应为单一常量（声明 + 使用）'
-    assert '0.242' in h, '安装高 0.242 须与 model.sdf 的 nadir_cam_joint 一致'
+    assert 'sensor_extrinsics.yaml' in node
+    assert 'nadirProjectionPose(pose, camera_mount_)' in node
 
 
 # ---------------------------------------------------------------- ③ 感知新鲜
 def test_map_validity_depends_on_perception_freshness():
     """/agc/map/valid 不得恒 true；必须依赖感知源时效。"""
     code = _code(MAP_ADAPTER)
-    assert 'return cameraCurrent(time) || lidarCurrent(time);' in code
+    assert 'src.cam_valid = geometry_ok_ && cameraCurrent(time_s);' in code
+    assert 'src.lidar_valid = geometry_ok_ && lidarCurrent(time_s);' in code
+    assert 'out.valid = src.cam_valid || src.lidar_valid;' in code
+    assert 'snapshot_.valid = out.valid;' in code
     assert 'last_source_s_ = frame_stamp_s' in code
-    assert 'last_lidar_s_ = stamp' in code
-    assert 'age >= 0.0' in code and 'valid_pub_' in code
+    assert 'last_lidar_s_ = patch.stamp_s' in code
+    assert re.search(r'ObstacleEvidencePatch patch\{kGroundNearfieldSourceId,\s*'
+                     r'ObstacleSourceRole::kGroundNearfield,\s*stamp,', code)
+    assert 'age >= 0.0' in code
 
 
 
 # ---------------------------------------------------------------- ④ 规划与安全层同源
 def test_planner_and_safety_share_one_map_source():
     """/agc/map 唯一发布者、costmap static_layer 消费同一话题、无第二发布者。"""
-    # 唯一发布者：扫 src 下 create_publisher<nav_msgs::msg::OccupancyGrid>
-    pubs = []
-    for f in (ROOT / 'src').rglob('*.cpp'):
-        code = _code(f)
-        if 'nav_msgs::msg::OccupancyGrid' in code and 'create_publisher' in code:
-            if re.search(r'create_publisher<nav_msgs::msg::OccupancyGrid>', code):
-                pubs.append(str(f.relative_to(ROOT)))
-    assert pubs == ['src/agc_perception/src/map_adapter.cpp'], (
-        '/agc/map 的 OccupancyGrid 发布者必须只有 map_adapter，实际 %r' % pubs)
+    ground = ROOT / 'src' / 'agc_ground' / 'src'
+    for node in ('ground_safety_filter.cpp', 'hybrid_astar_se2_planner.cpp'):
+        code = _code(ground / node)
+        assert 'create_subscription<Navigation>' in code and 'map_topic' in code
     # costmap static_layer 订阅同一话题
     cm = _text(COSTMAP)
     assert 'map_topic: "/agc/map"' in cm and 'static_layer' in cm, (
@@ -181,20 +197,14 @@ def test_planner_and_safety_share_one_map_source():
 
 # ---------------------------------------------------------------- ⑤ 覆盖边界与文档一致
 def test_coverage_boundary_matches_documented_numbers():
-    """`/agc/map` 的两个覆盖边界必须与根 README 写的一致（改参数必须同步改文档）。
-
- 2026-11-08 用户裁定"小障碍交给车激光"后，这两个数字成了**解读地图数据的前提**：
-   * 视场半径 = H·tan(HFOV/2)，决定地图只覆盖 UAV 周边多大；
-   * 最小可测尺寸 = min_obstacle_side_m（**物理量**，2026-11-08 Q26 由像素门限改来），
-     决定哪些细杆不进地图。
- 任一参数被改而文档没跟上，读者就会拿错前提去解读规划结果。
-    """
+    """核对平地正下视视场和实例候选面积门槛的文档数值。"""
     import math
     # 相机参数从模型 SDF 读取，本文件不复述
-    sdf = _text(ROOT / 'src' / 'agc_sim' / 'models' / 'agc_x500_nadir' / 'model.sdf')
+    sdf = _nadir_sdf()
     hfov = float(re.search(r'<horizontal_fov>\s*([0-9.]+)\s*</horizontal_fov>', sdf).group(1))
     width = int(re.search(r'<width>\s*(\d+)\s*</width>', sdf).group(1))
-    mount = 0.242                      # nadir_cam_link 的 z 偏移（SDF fixed joint）
+    mount_pose = ElementTree.fromstring(sdf).findtext("./model/link[@name='nadir_cam_link']/pose")
+    mount = float(mount_pose.split()[2])
     own_alt = 14.0                     # yard 的 own_track_m（地图属性，见 maps/yard.yaml）
     H = own_alt + mount
     gsd = H / (width / 2.0 / math.tan(hfov / 2.0))
@@ -205,41 +215,22 @@ def test_coverage_boundary_matches_documented_numbers():
     m = re.search(r'^\s*min_obstacle_side_m:\s*([0-9.]+)', cfg, re.M)
     assert m, 'perception.yaml 缺少 min_obstacle_side_m（物理量门限）'
     min_side = float(m.group(1))
-    # 反向核对：该物理量在当前相机下换算出的像素门限必须与 README 的能力描述一致。
-    #
-    # **2026-11-09 定稿（相机 1152²@130°）**：判据改为**按恒等式推导**，不写死数值区间。
-    # 原因：写死区间（如"40–120 px"）在每次改相机时都会误报，而那正是相机该变的场合；
-    # 真正要守的是"**物理量 ↔ 像素数 ↔ 覆盖半径**三者自洽"，这可以用恒等式表达：
-    #
-    #   正下视透视：GSD = H/f = 2R/N   ⇒   min_area_px = (min_side/GSD)²
-    #   1152²@130°：f=268.6、GSD=5.30 cm/px ⇒ 0.24 m 对应 **20 px**
-    #   （恰好回到改造前的 20 px 口径 —— 这是选 1152² 而非 2048² 的核心收益：
-    #    精度口径不变，覆盖半径从 12.73 提到 30.5 m）
+    # 降采样不改世界尺度；以当前 SDF 焦距与 README 中的物理门槛核对，
+    # 不用历史 1152² 的像素数反调门槛。像素面积不是实测召回。
     min_area_px = (min_side / gsd) ** 2
     # 自洽判据：像素门限必须等于 (min_side·N/(2R))²，与直接算 GSD 的结果一致
     expected_px = (min_side * width / (2.0 * radius)) ** 2
     assert abs(min_area_px - expected_px) < 0.5, (
         'GSD 与"覆盖半径/像素数"两种算法不自洽：%.2f vs %.2f'
         % (min_area_px, expected_px))
-    # 精度口径必须保持在改造前的量级（20±3 px）：这是"不因扩覆盖而牺牲精度"的闸门
-    assert abs(min_area_px - 20.0) < 3.0, (
-        'min_obstacle_side_m=%.2f m 在当前相机下换算成 %.1f px，'
-        '偏离改造前 20 px 口径（20±3）——若这是有意的精度变更，须同步改 README'
-        % (min_side, min_area_px))
-
     readme = _text(ROOT / 'README.md')
-    # 半径：2026-11-08 Q22 扩覆盖后为 30.5 m（原 17 m 是**水平半宽**，且当时是 4:3 矩形）
-    assert abs(radius - 30.5) < 1.0, (
-        '视场半径推导值 %.2f m 与 README 的 30.5 m 不符（1152²@130°、H=%.2f m）'
-        % (radius, H))
-    assert '30.5' in readme, 'README 必须写明保证覆盖半径约 30.5 m'
-    # 必须写明"原 17 m 是水平半宽、实际是矩形"这段更正（否则读者会拿旧口径解读）
-    assert '水平半宽' in readme, 'README 必须说明旧口径"17 m"是水平半宽而非保证半径'
-    # 最小可测尺寸：README 写的是 0.24 m
-    assert abs(min_side - 0.24) < 0.02, (
-        'min_obstacle_side_m=%.3f m 与 README 的 0.24 m 不符——'
-        '改参数必须同步改 README 已知边界' % min_side)
-    assert '0.24' in readme, 'README 必须写明最小可测尺寸约 0.24 m'
+    documented_pixels = re.search(r'默认 (\d+)×(\d+) 下约 (\d+) 像素', readme)
+    assert documented_pixels and int(documented_pixels[1]) == int(documented_pixels[2]) == width
+    assert int(documented_pixels[3]) == round(min_area_px)
+    documented_radius = re.search(r'几何视场内切半径约 (\d+\.\d+) m', readme)
+    assert documented_radius and abs(radius - float(documented_radius[1])) < 0.1
+    documented_side = re.search(r'候选面积按 (\d+\.\d+) m 等效边长', readme)
+    assert documented_side and min_side == float(documented_side[1])
     # 细杆必须被点名（否则读者不知道"地图里没有灯杆"是设计而非 bug）
     for token in ('灯杆', '激光'):
         assert token in readme, 'README 已知边界必须写明细杆由车激光局部感知（缺 %r）' % token
@@ -310,7 +301,7 @@ def test_accumulation_size_comes_from_geometry_not_grid():
  表现为**地图永远 occupied=0**（且无任何报错，是静默失败）。
     """
     adapter = _code(MAP_ADAPTER)
-    assert 'lround(sx_ / res_)' in adapter, '累积层尺寸须由几何参数（sx_/res_）算'
+    assert 'lround(cfg_.size_x / cfg_.resolution)' in adapter, '累积层尺寸须由几何参数（size_x/resolution）算'
     assert 'accum_.reset(grid_.width, grid_.height' not in adapter, (
         '不得用 grid_.width/height 初始化累积层（首帧为 0，会导致地图永远空）')
 
@@ -342,43 +333,26 @@ def test_footprints_replace_boxes_as_the_map_input():
     # 0.5 m 只是规划消费格式，证据累积在 0.25 m 上。因此这里断言**意图**
     # （逐点 floor 取整）而不是某个变量名：变量名会随分层调整而变，
     # "不得先求包络再栅格化"才是要守的性质。
-    assert 'worldToGridChecked(p.x, ox_, fres, ix)' in adapter, (
+    assert 'worldToGridChecked(p.x, cfg_.origin_x, fres, ix)' in adapter, (
         '足迹点必须逐点落格，并使用统一 worldToGrid 几何函数')
-    assert 'worldToGridChecked(p.y, oy_, fres, iy)' in adapter, (
+    assert 'worldToGridChecked(p.y, cfg_.origin_y, fres, iy)' in adapter, (
         'y 方向同样必须逐点使用统一落格函数')
     # 落格用的格宽必须是**证据层**分辨率（ADR-0035）：若仍是规划层的 res_，
     # 说明证据层没有真的变细，0.5 m 的分辨率上限原样回来了。
-    assert 'const double fres = perception_resolution_;' in adapter, (
-        '逐点落格必须用证据层分辨率（perception_resolution_），'
-        '而不是规划层的 res_ —— 否则 0.5 m 仍在承担感知表达，分层没有发生')
+    assert 'const double fres = cfg_.perception_resolution;' in adapter, (
+        '逐点落格必须用证据层分辨率（perception_resolution），'
+        '而不是规划层的 resolution —— 否则 0.5 m 仍在承担感知表达，分层没有发生')
     # 话题必须在配置里单一来源
     assert 'footprint_topic' in cfg, 'footprint_topic 必须可配（单一来源）'
     assert '/agc/obstacle_footprints' in cfg
 
 
 def test_footprint_points_respect_physical_min_size():
-    """足迹点不得绕过"最小可测尺寸"判据。
-
-    若把整张 mask 的点全发出去，孤立噪点会绕过 min_obstacle_side_m，
-    让"细杆不进地图"这条已登记的能力边界失效。
-
-    **2026-11-09 判据迁移（性能修复，语义不变）**：过滤位置从 `publishFootprints`
-    内部（那里原先再跑一次 CC + `keep[]` 面积表）**前移**到点池
-    `collectComponentPoints`。理由：同一张 mask 被跑了两次
-    `connectedComponentsWithStats`，而 `aggregateObbs` 还按连通域各扫全图两遍
-    （O(C·N²)，1152² 下 C=30 就要 89 ms，10 Hz 预算 100 ms 的临界点）。
-
-    不变式本身没变，只是"在哪执行"变了，所以这里断言**新位置**执行同一件事：
-    面积门限必须仍在**像素级**生效，且足迹点只能来自点池（不得回到全 mask 扫描）。
-    """
-    node = _code(NADIR_NODE)
+    """障碍足迹复用按连通域像素数筛选的点池。"""
+    node = _code(NADIR_PROJECTION)
     geom = _code(NADIR_GEOM)
-    # 面积门限现在在点池收集处（头文件 collectComponentPoints）生效
-    assert 'CC_STAT_AREA' in geom, (
-        '连通域面积门限必须仍然生效；去掉它会让噪点绕过 min_obstacle_side_m')
-    assert 'min_area' in geom, '点池必须按面积门限筛选连通域'
-    # 2026-11-09：面积门限仍用 CC 的 AREA，但先做碎片合并（big/root 分组）
-    assert 'CC_STAT_AREA' in geom and 'big[' in geom, (
+    pool = geom.split('ComponentPoints collectComponentPoints(', 1)[1]
+    assert '++area[li]' in pool and 'if (area[li] < min_area)' in pool and 'big[' in pool, (
         '面积门限必须仍以连通域 AREA 为准（不得因 z 无效点放宽）')
     assert 'FragmentMergeParams' in geom, (
         '必须先把邻近且高度一致的碎片并入母体，再判面积门限')
@@ -389,7 +363,7 @@ def test_footprint_points_respect_physical_min_size():
     assert 'publishFootprints' in node, '必须有足迹点发布函数'
     # 反例闸门：publishFootprints 内部不得再出现第二次 connectedComponents
     fp = node[node.index('void publishFootprints'):]
-    fp = fp[:fp.index('footprint_pub_->publish(out);')]
+    fp = fp[:fp.index('footprint_pub_->publish(')]
     assert 'connectedComponents' not in fp, (
         'publishFootprints 内不得再跑一次连通域分析 —— 那正是本次修复消掉的重复开销')
     assert 'comp_points' in fp, 'publishFootprints 必须消费点池 comp_points'
@@ -425,18 +399,13 @@ def test_box_layer_fully_retired_no_resurrection_path():
 
 
 def test_map_grid_is_the_only_obstacle_representation():
-    """/agc/map 必须是障碍的**唯一**表示（不是"之一"）。
-
-    判据：全仓只能有一个 OccupancyGrid 发布者；且不存在任何把障碍
-    另发成第二份表示的活跃发布者（足迹点是**输入**不是表示，允许存在）。
-    """
-    pubs = []
-    for f in (ROOT / 'src').rglob('*.cpp'):
-        code = _code(f)
-        if re.search(r'create_publisher<nav_msgs::msg::OccupancyGrid>', code):
-            pubs.append(str(f.relative_to(ROOT)))
-    assert pubs == ['src/agc_perception/src/map_adapter.cpp'], (
-        '/agc/map 的 OccupancyGrid 发布者必须只有 map_adapter，实际 %r' % pubs)
+    """感知发布几何快照，地面派生和发布导航风险图。"""
+    adapter = _code(MAP_ADAPTER)
+    ground = _code(ROOT / 'src' / 'agc_ground' / 'src' / 'ground_costmap.cpp')
+    assert 'create_publisher<Evidence>' in adapter
+    assert 'publishOn<nav_msgs::msg::OccupancyGrid>(map)' in ground
+    assert 'map_pub_->publish(risk.map)' in ground
+    assert 'geometry_pub_->publish' in adapter and 'nav.risk' in ground
 
 
 # ---------------------------------------------------------------- ⑨ 聚合复杂度（2026-11-09）
@@ -524,34 +493,17 @@ def test_footprint_derives_from_intrinsics_not_hardcoded_hfov():
         '画幅/射线起点必须用 cameraWorldOrigin（机体位置 + 姿态旋转后的安装偏移）')
 
 
-def test_camera_mount_constant_single_source():
-    """安装高必须**只有一个定义**，且与 SDF 的 nadir_cam_joint 一致。
-
-    **2026-11-09 判据反转**：改造前 `map_adapter` 本地复制了一份 `kCamMountZ_`
-    （理由是不想为常量拉进 OpenCV），靠静态断言守住"两份同值"。
-    现在相机几何整体抽到 `camera_geometry.hpp`（不依赖 OpenCV），
-    两份变一份 —— 判据从"两份必须同值"改为"**不得有第二份**"。
-    """
-    cam = _text(CAM_GEOM)
-    m = re.search(r'constexpr double kCamMountZ\s*=\s*([0-9.]+)', cam)
-    assert m, 'camera_geometry.hpp 必须有 kCamMountZ'
-    truth = float(m.group(1))
-
-    # 唯一来源：其它头/源不得再定义同名常量
-    for f in (NADIR_GEOM, MAP_ADAPTER, NADIR_NODE):
-        code = _code(f)
-        assert not re.search(r'constexpr double kCamMountZ\s*=', code), (
-            '%s 不得再定义 kCamMountZ（唯一来源是 camera_geometry.hpp）' % f.name)
-        assert not re.search(r'kCamMountZ_\s*=\s*[0-9]', code), (
-            '%s 不得再本地复制一份安装高' % f.name)
-
-    # 与 SDF 的 fixed joint 一致
-    sdf = _text(ROOT / 'src' / 'agc_sim' / 'models' / 'agc_x500_nadir' / 'model.sdf')
-    mz = re.search(r'nadir_cam_joint[^>]*>[\s\S]{0,400}?<z>\s*([0-9.]+)\s*</z>', sdf)
-    if mz:
-        assert abs(float(mz.group(1)) - truth) < 1e-9, (
-            'kCamMountZ=%s 与 SDF nadir_cam_joint 的 z=%s 不一致'
-            % (truth, mz.group(1)))
+def test_camera_mount_matches_calibration():
+    config = ROOT / 'src/agc_sim/config/sensor_extrinsics.yaml'
+    calibrated = yaml.safe_load(config.read_text())['drone_nadir']['pose']
+    assert calibrated[2] == -0.242
+    sdf = ElementTree.fromstring(_nadir_sdf())
+    link = sdf.find("./model/link[@name='nadir_cam_link']")
+    mount = link.find('pose')
+    assert mount.get('relative_to') == 'base_link'
+    assert list(map(float, mount.text.split())) == calibrated[:3] + [0.0] * 3
+    for sensor in link.findall('sensor'):
+        assert list(map(float, sensor.findtext('pose').split())) == [0.0] * 3 + calibrated[3:]
 
 
 def test_carve_produces_negative_evidence_without_obstacles():
@@ -634,29 +586,23 @@ def test_evidence_unit_is_one_per_cell_per_frame():
     **像素采样密度**而不是时序观测。栅格中心一帧打满、障碍边缘只命中一两次，
     边缘格于是在 100 与中间值之间反复翻转 —— 实测 `|Δoccupied| p99 = 140`（判据 ≤50）。
 
-    判据落在**调用形态**上：`onFootprints` 必须先判"本帧该格是否已记过"再 `observeHit`，
-    且网格类必须提供该判定（`hitThisFrame`）与帧内幂等。
-    **2026-11-10（ADR-0035）判据升级**：改造后不再用 `hitThisFrame` 当场去重，而是
-    先用 `obstacle_mask_` 登记"本帧该格已见过"、把唯一格收进 `candidate_cells_`，
-    再对该格**判一次空间支持**（`observeHitWithSupport`）。去重机制仍在，只是从
-    "命中后去重"变成"命中前登记 + 逐格判一次"。因此本闸门改判**三条更本质的性质**：
-    ① 每格每帧只判一次（有唯一格集合）；② 走的是带空间支持的记账入口；
-    ③ 帧内幂等由网格类保证（`hit_frame_`）。
+    感知先登记唯一候选格；深度候选通过空间支持后才能进证据 patch。
+    每帧只合入一次，网格仍以 `hit_frame_` 守住记账幂等。
     """
-    adapter = _code(MAP_ADAPTER)
+    core = _code(MAP_ADAPTER_CORE)
     grid = _code(GRID_HPP)
-    body = adapter[adapter.index('void onFootprints'):]
-    # 截到 `onFootprints` 之后的第一个成员函数（`stale_after_frames` 的定义）
-    body = body[:body.index('stale_after_frames() const')]
+    body = core[core.index('bool onFootprints('):]
+    body = body[:body.index('bool onLidar(')]
     # ① 必须有唯一格集合（否则每个点都会记账）
     assert 'candidate_cells_' in body or 'hitThisFrame' in body, (
         'footprint 点必须先归到**唯一格**再记账；'
         '逐点直接 observeHit 会让证据强度取决于像素采样密度')
-    assert 'hit_cells_' in body, '去重结果必须收集（诊断与后续复用需要唯一格集合）'
-    # ② 必须走带空间支持的记账入口（ADR-0035：小障碍需多个点一致才成候选）
-    assert 'observeHitWithSupport' in body, (
-        '记账必须经过空间支持门槛；否则孤立错位点跨两帧就能建成 occupied')
-    assert 'observeHitWithSupport' in grid, 'LogOddsGrid 必须提供带空间支持的记账入口'
+    assert re.search(r'if \(obstacle_mask\[idx\]\).*?candidate_cells_\.push_back\(idx\)', body, re.S)
+    # 深度候选先通过空间支持，再进入唯一的 patch hit 列表。
+    assert re.search(r'for \(size_t idx : candidate_cells_\).*?support \* pixels_m2 >= '
+                     r'cfg_\.min_hit_area_m2.*?patch\.hits\.push_back\(idx\)', body, re.S)
+    assert body.count('applyEvidencePatch(patch)') == 1
+    assert 'for (const auto idx : patch.hits) {accum_.observeHit(idx);}' in core
     # 三项诊断口径必须分开，不得把原始点数当 hit 数
     assert 'footprint_points_' in body and 'footprint_dups_' in body, (
         '诊断必须区分 原始点数 / 唯一格数 / 重复点数；'
@@ -675,16 +621,16 @@ def test_snapshot_state_advances_only_on_map_frames():
     两次发布之间的 occupied→non→occupied 翻转被内部吃掉，对外只留一个状态，
     而稳定性指标是按 `/agc/map` 帧统计的 —— 口径与实现脱节。
     """
-    adapter = _code(MAP_ADAPTER)
-    body = adapter[adapter.index('void onFootprints'):]
-    body = body[:body.index('stale_after_frames() const')]
+    core = _code(MAP_ADAPTER_CORE)
+    body = core[core.index('bool onFootprints('):]
+    body = body[:body.index('bool onLidar(')]
     assert not re.search(r'\brebuild\s*\(', body), (
         '感知回调不得调 rebuild()：它内含 snapshot()，会把迟滞状态按感知帧推进；'
         '证据更新与地图拍必须分离（rebuild 只在 tick 里调）')
     assert 'evidence_frames_' in body, '证据更新拍必须单独计数（诊断用）'
     # tick 里必须仍然 rebuild
-    tick = adapter[adapter.index('void tick()'):]
-    tick = tick[:tick.index('struct Grid')]
+    tick = core[core.index('MapTickOutput tick('):]
+    tick = tick[:tick.index('private:')]
     assert re.search(r'\brebuild\s*\(', tick), '地图拍必须调 rebuild（快照生成只在这里发生）'
 
 
@@ -698,7 +644,7 @@ def test_confirmation_gate_counts_map_frames_not_sensor_frames():
     判据落在**时钟绑定**上：`beginMapFrame` 只能在 `rebuild()`（发布拍）里推进，
     不得在感知回调里推进。
     """
-    adapter = _code(MAP_ADAPTER)
+    core = _code(MAP_ADAPTER_CORE)
     grid = _code(GRID_HPP)
     # 网格侧：必须有独立的地图帧计数，且确认门用它
     assert 'map_frame_hits_' in grid, (
@@ -707,12 +653,12 @@ def test_confirmation_gate_counts_map_frames_not_sensor_frames():
     assert 'map_frame_hits_[i] >= need_hits' in grid, (
         '确认门必须读地图帧计数；读 hit_count_ 会让 K 的语义随感知帧率漂移')
     # 调用侧：只在 rebuild（发布拍）里推进，感知回调里不得推进
-    body = adapter[adapter.index('void onFootprints'):]
-    body = body[:body.index('stale_after_frames() const')]
+    body = core[core.index('bool onFootprints('):]
+    body = body[:body.index('bool onLidar(')]
     assert 'beginMapFrame' not in body, (
         '感知回调不得推进地图帧：那会让确认门槛回到按感知帧计数')
-    rebuild = adapter[adapter.index('bool rebuild('):]
-    rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
+    rebuild = core[core.index('bool rebuild('):]
+    rebuild = rebuild[:rebuild.index('bool buildCellMeta(')]
     assert 'beginMapFrame' in rebuild, (
         '地图帧必须在 rebuild()（发布拍）里推进，与 occupied_now_ 同一个时钟')
 
@@ -768,34 +714,37 @@ def test_quality_script_keeps_layered_metrics_and_signed_int8():
     assert 'inline int worldToGrid(double world, double origin, double resolution)' in cam
     assert 'std::floor((world - origin) / resolution)' in cam
     adapter = _code(MAP_ADAPTER)
-    assert 'worldToGridChecked(p.x, ox_, fres, ix)' in adapter
-    assert 'worldToGridChecked(p.y, oy_, fres, iy)' in adapter
-    assert 'worldToGrid(ex, ox_, fres)' in adapter
-    assert 'worldToGrid(ey, oy_, fres)' in adapter
-    assert 'std::floor((p.x - ox_) / fres)' not in adapter
-    assert 'std::floor((ex - ox_) / fres)' not in adapter
+    assert 'worldToGridChecked(p.x, cfg_.origin_x, fres, ix)' in adapter
+    assert 'worldToGridChecked(p.y, cfg_.origin_y, fres, iy)' in adapter
+    assert 'worldToGrid(ex, cfg_.origin_x, fres)' in adapter
+    assert 'worldToGrid(ey, cfg_.origin_y, fres)' in adapter
+    assert 'std::floor((p.x - cfg_.origin_x) / fres)' not in adapter
+    assert 'std::floor((ex - cfg_.origin_x) / fres)' not in adapter
 
 
 def test_hit_and_carve_share_observation_pose_and_stamp():
     """足迹消息时间戳查得的同一 pose 必须同时服务 hit 与 carve。"""
-    adapter = _code(MAP_ADAPTER)
-    start = adapter.index('void onFootprints')
-    end = adapter.index('void updateInstances', start)
-    body = adapter[start:end]
-    assert 'msg.header.stamp' in body and 'poseAtTime' in body
-    pose_at = body.index('poseAtTime')
+    node = _code(MAP_ADAPTER_NODE)
+    assert 'msg.header.stamp' in node
+    core = _code(MAP_ADAPTER_CORE)
+    start = core.index('bool onFootprints(')
+    end = core.index('bool onLidar(', start)
+    body = core[start:end]
+    assert 'msg.stamp_s' in body
+    assert 'declare_parameter<std::string>("camera_frame", "drone/nadir_camera")' in node
+    assert 'const rclcpp::Time frame_stamp(msg.header.stamp)' in node
+    assert 'lookupPose(msg.header.frame_id, camera_frame_, frame_stamp)' in node
+    assert 'frame.camera_pose = agc_perception::nadirProjectionPose' in node
+    pose_at = body.index('const auto & pose = msg.camera_pose')
     carve_at = body.index('carveNegativeEvidence(msg.points, msg.self_occlusion_points, pose)')
     assert pose_at < carve_at
-    assert 'if (!have_pose)' in body
-    no_pose = body[body.index('if (!have_pose)'):body.index('agc_perception::Vec3 cam_origin')]
-    assert 'carveNegativeEvidence(' not in no_pose
-    assert '无有效观测时刻位姿' in _text(MAP_ADAPTER)
+    assert 'poseAtTime' not in body
 
 
 def test_instances_are_online_rebuild_input_but_not_history_overlay():
     """实例确认必须在 rebuild 当前快照中并入，不得从轨迹历史直接补画。"""
-    adapter = _code(MAP_ADAPTER)
-    rebuild = adapter[adapter.index('bool rebuild('):adapter.index('std::string contentIdentityHash')]
+    core = _code(MAP_ADAPTER_CORE)
+    rebuild = core[core.index('bool rebuild('):core.index('bool buildCellMeta(')]
     assert 'stampConfirmedInstances' in rebuild
     assert 'accum_.observeInstanceHit(idx)' in rebuild
     assert 'planningSnapshot' in rebuild
@@ -829,7 +778,7 @@ def test_planning_layer_is_derived_from_evidence_layer():
     """
     adapter = _code(MAP_ADAPTER)
     rebuild = adapter[adapter.index('bool rebuild('):]
-    rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
+    rebuild = rebuild[:rebuild.index('MapAdapterConfig cfg_')]
     assert 'planningSnapshot' in rebuild, (
         '规划层必须经 planningSnapshot 派生（max-pool + 保守四态合并）')
     assert 'perception_geo_' in rebuild, '派生需要证据层几何'
@@ -846,7 +795,7 @@ def test_inflation_is_metric_not_cell_count():
     Nav2 的 `computeCost(distance)` 才是与分辨率无关的写法。
     """
     adapter = _code(MAP_ADAPTER)
-    cfg = _text(PERC_CFG)
+    cfg = _text(ROOT / 'src' / 'agc_ground' / 'config' / 'ground.yaml')
     assert 'inflation_radius_m' in cfg, '膨胀半径必须是以 _m 结尾的米制参数'
     assert 'inflation_robot_radius_m' in cfg, '车半径同样必须是米制参数'
     # 不得出现按格数算膨胀的写法
@@ -856,7 +805,7 @@ def test_inflation_is_metric_not_cell_count():
         assert bad not in adapter, (
             '膨胀不得按格数算（%s）—— 那会随分辨率静默改变物理余量' % bad)
     # 风险分档必须在米制上判
-    infl = _text(PERCEPTION / 'include' / 'agc_perception' / 'inflation_field.hpp')
+    infl = _text(ROOT / 'src' / 'agc_ground' / 'include' / 'agc_ground' / 'inflation_field.hpp')
     assert 'classifyRisk(double distance_m' in infl, '风险分档的入参必须是米'
 
 
@@ -867,16 +816,13 @@ def test_resolution_parameters_are_declared_before_geometry_validation():
     于是 `perception_resolution:=0.2`（非整数倍）**静默通过**校验，
     节点照常启动 —— 那正是"看着有保护、实际零覆盖"。
     """
-    adapter = _code(MAP_ADAPTER)
-    decl = adapter.index('declare_parameter<double>("perception_resolution"')
-    valid = adapter.index('validateStartupOrThrow();')
+    node = _code(MAP_ADAPTER_NODE)
+    decl = node.index('"perception_resolution"')
+    valid = node.index('std::make_unique<agc_perception::MapAdapterCore>(cfg')
     assert decl < valid, (
-        'perception_resolution 必须在 validateStartupOrThrow() 之前声明，'
+        'perception_resolution 必须在 MapAdapterCore 启动校验之前声明，'
         '否则校验读到默认值、非法配置静默通过')
-    # 校验里必须真的判整数倍
-    body = adapter[valid:]
-    body = body[:body.index('void loadMapGeometry')]
-    assert 'perception_resolution' in adapter[:valid], '校验函数要能读到它'
+    assert 'validateOrThrow' in _code(MAP_ADAPTER_CORE)
     assert '整数分之一' in _text(MAP_ADAPTER), (
         '启动期必须显式拒绝非整数倍分辨率')
 
@@ -905,7 +851,9 @@ def test_geometry_layer_carries_per_point_metadata():
     # 调用签名在 ADR-0035 里扩了（要带位姿/内参算逐点协方差），
     # 判据只关心**位置**，故用前缀匹配而不是完整字面量。
     pub_at = node.index('publishFootprints(')
-    assoc_at = node.index('associateNearest(obs, tracks_')
+    assoc_at = node.index('track_filter_.update(')
+    assert 'associateNearest(' in _code(NADIR_TRACK_FILTER), (
+        '跨帧关联纯核必须继续使用 associateNearest')
     assert assoc_at < pub_at, (
         '足迹点必须在**跨帧关联之后**发布；先发后关联会让点永远拿不到实例 id')
 
@@ -945,7 +893,7 @@ def test_instances_are_merged_into_evidence_layer_not_replacing_it():
     assert 'updateInstances' in adapter, 'map_adapter 必须消费实例层'
     assert 'stampConfirmedInstances' in adapter, '必须把已确认实例栅格化'
     rebuild = adapter[adapter.index('bool rebuild('):]
-    rebuild = rebuild[:rebuild.index('std::string contentIdentityHash')]
+    rebuild = rebuild[:rebuild.index('MapAdapterConfig cfg_')]
     # **表达方式 = 注入证据层观测，不是直写 100**（ADR-0035 (z) 补正）。
     # 直写 `fine[idx] = 100` 绕过 `occupied_now_` 迟滞与 log-odds，于是实例的
     # 生死（一帧内整批判定）直接等于整批格的出现/消失 —— 实测 `corr(up,实例新增)=0.994`。
@@ -967,21 +915,13 @@ def test_map_outputs_risk_tiers_not_bare_occupancy():
     三张逻辑图的分工：几何占据（证据层）/ 置信度（证据层）/ **规划风险**（/agc/map）。
     若 `/agc/map` 仍是裸占据，那"为了安全而膨胀"就没有任何载体。
     """
-    adapter = _code(MAP_ADAPTER)
-    cfg = _text(PERC_CFG)
-    assert 'risk_enabled' in cfg, '风险图必须有显式开关'
-    # **默认必须是 true**：主链要的就是风险分档。若默认 false，
-    # 那么"忘了配"就会静默退回裸占据 —— 安全膨胀不生效且看不出来。
-    import re as _re
-    m = _re.search(r'^\s*risk_enabled:\s*(\w+)', cfg, _re.M)
-    assert m and m.group(1).lower() == 'true', (
-        'risk_enabled 必须默认 true；默认 false 会让"忘了配"静默退回裸占据')
-    assert 'riskToGridValue' in adapter, '/agc/map 必须输出风险分档'
-    assert 'classifyRisk' in adapter, '风险分档必须按米制距离判'
-    assert 'distanceFieldMeters' in adapter, '必须用米制距离场'
-    # 未知格必须短路
-    assert 'if (geom < 0) {data[i] = -1; continue;}' in adapter, (
-        '未知格必须保持 -1，不得按距离判成 free')
+    cfg = _text(ROOT / 'src' / 'agc_ground' / 'config' / 'ground.yaml')
+    costmap = _code(ROOT / 'src' / 'agc_ground' / 'include' / 'agc_ground' / 'ground_costmap.hpp')
+    for key in ('risk_enabled', 'risk_cost_scaling', 'inflation_robot_radius_m', 'inflation_radius_m'):
+        assert key not in _text(PERC_CFG)
+    assert re.search(r'^\s*risk_enabled:\s*true', cfg, re.M)
+    assert 'riskToGridValue' in costmap and 'distanceFieldMeters' in costmap
+
 
 
 def test_costmap_reads_risk_tiers_as_costs_not_free():
@@ -1048,11 +988,11 @@ def test_cell_meta_publisher_is_wired_into_main_chain():
     `point_instance_id` 先发点、后关联，于是点永远拿不到 id。
     """
     adapter = _code(MAP_ADAPTER)
-    assert 'publishCellMeta' in adapter, '必须真有发布函数'
+    assert 'buildCellMeta' in adapter, '必须真有元数据构建函数'
     assert 'cell_meta_pub_->publish' in adapter, '必须有实际 publish 调用'
-    # 必须挂在发布拍上（与 /agc/map 同一个时钟），不能是独立 timer
-    assert 'publishCellMeta(stamp);' in adapter, (
-        '必须在 publishMap 的发布拍里调用（与 /agc/map 同一时刻）')
+    # 必须挂在发布拍上（与 /agc/map 同一个时钟），不能是独立 timer（支持按订阅按需构建）
+    assert 'buildCellMeta(time_s)' in adapter and 'out.has_cell_meta' in adapter, (
+        '必须在 tick/publishTickOutput 的发布拍里调用（与 /agc/map 同一时刻）')
 
 
 def test_occupancy_ratio_uses_fixed_denominator():

@@ -1,7 +1,7 @@
 <a id="top"></a>
 # uXRCE 启动可复现性：预热、错峰与种子协议
 
-> **结论**：启动依赖由可观测事实承载：进程清场、就绪门驱动错峰、可选预热；种子协议可追溯但不等同整链确定性。
+> **结论**：启动依赖由可观测事实承载：宿主作用域托管与按归属清场、就绪门驱动错峰、可选预热；种子协议可追溯但不等同整链确定性。
 
 ## Status
 
@@ -52,30 +52,14 @@ PX4 而不设变量时用其文档化兜底。上述范围澄清**不**要求改
 安装后实际执行文件指纹、PX4 上游 HEAD / 子模块 / 完整 dirty 清单、补丁、源码及二进制哈希，且运行 manifest
 与 own / target 的 GPS seed 日志一致。历史结论**保留原件、原 gate 与原 verdict**，只加版本归属、不回写历史
 manifest。**种子噪声流可追溯 ≠ 整链确定性**：seed 内调度 / 执行重复仍是实验设计的一部分，不能删除重复后
-称为完全复现。
+称为完全复现。运行产物另记实装 dpkg 与 Python 依赖版本指纹；指纹匹配只证明版本清单一致，不替代实际二进制与 seed 日志核对。
 
-### (c) 运行前清场（环境残留）
-`episode_runner` 在 `Popen` **之前**调用 `sweep_stale_processes`（本 run 进程尚未创建 ⇒ 命中者必为
-上次残留）。匹配口径 = `argv[0]` / `/proc/<pid>/exe`，**不**扫整条命令行子串（扫子串会把「命令行里
-提到这些字符串」的调试父 shell 误杀）；守卫（`agc_world` / `agc_car` / `agc_world.sdf`）取自参数；
-`gz sim` 因 `argv[0]` 为 `ruby` 按命令行匹配但**排除 shell**。证据入产物：`stale_swept_pids` /
-`stale_swept_cmds` + 该次 run 日志追加「清场」行。诱饵 / 负例测试：`install/agc_*` 诱饵与「桥 +
-`agc_world`」诱饵**被清**；无 `agc` 守卫的桥、非 AGC 进程、仅命令行提及字符串的 shell **存活**。
+<a id="process-ownership"></a>
+### (c) 作用域托管与按归属清场
 
-`run_demo.sh stop` 在按 `current.json` 登记的 PGID 回收**之后**追加一轮孤儿回收。外部终止（宿主只杀
-leader / 终端被关 / Ctrl-C 落在 supervisor）会让子进程逃出该组，此时只按 PGID 回收会报「已结束」而
-preflight 同时报残留，两条信息互相打架。实现约束：
-
-- 判定复用 `project_processes()` 的**同一套** 7 类特征规则（不另写第二份匹配表，否则 preflight 报 N 个、
-  stop 只收 M 个）；
-- **显式排除** `current.json` 登记 PGID 的成员——运行中的实例绝不被误杀；
-- 两段式信号：SIGTERM（给 run_logger / PX4 落盘机会）→ 等待 → SIGKILL；
-- **僵尸算已清理**（已回收、不再执行代码），否则每次正常退出都报残留，使用者会学会忽略这条警告；
-- **跳过判据是「实例实际已死」（无进程组成员 + supervisor 已退出），不是 `state` 字段**——外部终止会留下
-  `state=running` 但组已空的陈旧记录，那恰恰是要清理的场景。
-
-`/dev/shm/fastrtps_*` **不**由 runner 自动清（无法保证机器上无其它 DDS 系统，自动删段有误伤风险），仍为
-**人工 ops 前置**。段数随 run 数大致线性增长（单 run 约余 100 段，累积数百段曾致 SHM 端口初始化失败）。
+- 用轻量试运行确认 cgroup v2 用户 scope 可用；scope 在宿主侧建立，包住 `unshare` 及其后代，而不是在 user namespace 内请求宿主 systemd。演示与 episode runner 共用此边界；继承外层 scope 的子运行只回收自身已验证的进程组，整个 scope 由外层所有者回收。进程即使另建进程组仍留在该 scope。显式请求资源护栏时，不允许因 scope 不可用而无预算启动。
+- 启动前若无可用 scope 且未请求资源护栏，则降级为登记的进程组，并按工作区、运行和 worker 核对归属；容器内另受 PID 命名空间约束。若本次已登记 scope，停止须核对该 scope 的身份；身份不明则报告回收未确认，不改用宽泛清场。批跑预清场跳过已托管在 AGC scope 内的进程；只处理工作区、worker 与网络命名空间均匹配的残留。进程名称、命令行子串、DDS 端口和共享内存段数均不是归属证明。正常停止先给进程退出和落盘的机会，再强制终止所属残留。
+- 不自动删除宿主 `/dev/shm/fastrtps_*`，不因子进程失效而在同次运行中重启 PX4、桥或整个 launch。另起一次、单独留证的基础设施重试不算原地重启。
 
 ### (d) PX4 错峰（已降级为可选下限）
 两个 uXRCE participant 不得**并发创建**。现行手段是就绪门（[ADR-0038](0038-startup-readiness-gates.md#top)）：己方 PX4 等 `/agc/sim/entities_ready`，目标机 PX4 等己方 `/agc/air/odom` 新鲜。launch 参数 `own_px4_delay_s` / `target_px4_delay_s` 默认 **0**，设非零只为极端负载回退。
@@ -149,8 +133,7 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   patch + 构建脚本 + pin 更新）。
 - **不**把 `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` 设为默认（只作诊断 / 备选：长尾压到 ~0.55 s，但图刚起
   时首跑仍失败，且改变 transport 语义与吞吐）。
-- **不**用 watchdog 重启 own PX4（被 SIGKILL 后 gz 模型失去控制会失稳 / 坠落，重挂很可能接上已失稳
-  模型并牵连 arm / 起飞时序）。
+- **不**用 watchdog 原地重启进程（尤其是 own PX4：被终止后模型可能已失稳，重挂不能恢复先前的 arm / 起飞状态）。
 - **不**重试至成功、**不**把 infra 记为成功（改写终态语义，违反与 infra 单列原则）。
 - **不**由 runner 自动清 `/dev/shm`；**不**以清场替代多 worker 隔离；**不**宣称「种子流可追溯」等于整链确定性。
 
@@ -171,21 +154,15 @@ dirty/untracked 改动及子模块状态，**不放行**额外未登记改动（
   `w7b_arms_runner --timeout` 默认提高到 240 s；单 episode 最坏墙钟 ×(K+1)（K=3），报出的成功率含
   「重试后成功」⇒ **infra 率与重试分布必须随报告一并报出**；本篇**不**消除根因。若显式开启 warmup，
   每回合多一个 SIH 进程（约 6.5 s）并短暂产生 `/px4_3/fmu/out/*` 话题。
-- **验证**：种子协议的离线单测覆盖同 seed 重启一致、异 seed 区分、实例 0/1/3 私有、`seed=0` 映射
+- **进程回收判据**：[离线替身测试](../../scripts/checks/self/test_systemd_scope.py)覆盖 scope 不可用降级与禁止跨归属回收，不替代原生 systemd 和整链验证。
+- **种子协议离线验证**：覆盖同 seed 重启一致、异 seed 区分、实例 0/1/3 私有、`seed=0` 映射
   `0x6D2B79F5`、unset=1、非法值拒绝、uint32 边界接受；pin 校验覆盖补丁 sha256 与子模块状态。
-- **未决**：① 多 worker（[ADR-0020](0020-package-boundaries-and-runtime-topology.md#multi-worker)）下 warmup / 错峰是否仍成立（每 worker 独立 agent / netns 后应成立，需
-  验证）；② 若必须恢复 12/25 启动时序，须另立 ADR 并给出新的 1 s 预算方案；③ **清场与并行 worker
-  冲突**——`sweep_stale_processes` 按本项目特征 SIGKILL、**不区分进程属于哪个 worker**，同机并行时
-  后启动者会杀掉先启动者的进程，故在隔离手段（独立 `ROS_DOMAIN_ID` 前缀 + 进程标记 + 或每 worker
-  独占容器 / 网络命名空间）落地前**只允许单 worker 串行**；④ 残留孤儿的来源尚未定性（已确证「有孤儿
-  → 时延恶化 → infra」与「清场 → 恢复」，但未能区分外部终止与其它异常退出路径），当前由运行前清场
-  兜底；⑤ 运行生效核验（manifest `seed_protocol`、own/target GPS seed 日志）须在环境恢复后补验，
-  在此之前种子协议仍是 `seed_protocol_candidate_unvalidated`。
+- **未决**：多 worker 的 warmup / 错峰和资源准入仍按 [ADR-0020](0020-package-boundaries-and-runtime-topology.md#multi-worker) 独立验证；按归属清场不等于通过并行压测。运行生效核验（manifest `seed_protocol`、own/target GPS seed 日志）未完成前，种子协议仍是 `seed_protocol_candidate_unvalidated`。
 ## 代码位置
 
-- 清场：`scripts/tools/episode_runner.py` 的 `sweep_stale_processes`；`run_demo.sh stop` → `scripts/demo/common.py` 的 `reap_orphan_processes`
+- 作用域与归属：[`runtime_envelope.py`](../../scripts/tools/runtime_envelope.py)、[`common.py`](../../scripts/demo/common.py)、[`stop.py`](../../scripts/demo/stop.py)、[`episode_runner.py`](../../scripts/tools/episode_runner.py)。
 - 错峰 / warmup / 就绪门：`src/agc_task/launch/main.launch.py`（`own_px4_delay_s` / `target_px4_delay_s` / `px4_warmup`）
-- 种子协议：`src/agc_task/launch/composition.py`（`agc-px4-sim-seed-v1`）
+- 种子协议：`src/agc_task/agc_task/composition.py`（`agc-px4-sim-seed-v1`）
 - 时间源：`src/agc_task/config/px4_failsafe_lock.yaml`、`scripts/tools/lock_px4_failsafe_params.sh`、`src/agc_air/src/px4_adapter.cpp`（`Px4TimeMapper`）
 - 补丁 pin：`toolchain/README.md`、`scripts/tools/toolchain_pin_check.py`
 

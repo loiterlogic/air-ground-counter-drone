@@ -1,25 +1,11 @@
 #!/usr/bin/env python3
-"""toolchain_pin_check —— 工具链可重建 pin 清单一致性核查（**只读**）。
+"""只读核查 toolchain/README.md 中的 agc_toolchain_pins YAML 段。
 
-配置文件：`toolchain/README.md` 内的 ```yaml fenced 块（含 `agc_toolchain_pins:`），
-由 `yaml.safe_load` 解析。本脚本比对 README 记录值 vs 实测，逐项记 PASS / FAIL / SKIP：
-
- (a) artifacts：逐条算文件 sha256 与记录比对；文件缺失 -> FAIL（原因 `missing`）。
-  (b) git_repos：`git -C <path> rev-parse HEAD` 与 `head`；`describe --tags --exact-match`
-      或 `tag --points-at HEAD` 与 `tag`；仓库缺失 -> FAIL `missing`。
- (c) submodules：`git -C <px4> submodule status <path>` 首字符（空格=已初始化 / `-`=未初始化）
- 与 SHA 比对；未初始化 -> FAIL `not_initialized`。
- (d) dds_versions：`ros_fastrtps`/`ros_fastcdr` 用 `dpkg-query -W -f='${Version}'`（包
- `ros-jazzy-fastrtps`/`ros-jazzy-fastcdr`）——记录值须为实测版本号的**前缀匹配**；
- `host_spdlog`/`host_fmt` 同理（`libspdlog-dev`/`libfmt-dev`）；`sysroot_spdlog` 从
- `<sysroot>/usr/include/spdlog/version.h` 三段宏拼出；`sysroot_fmt` 从 `fmt/core.h` 的
- `FMT_VERSION` 宏换算（90100 -> 9.1.0）。`dpkg-query` 不可用 -> SKIP（非 FAIL）。
- (e) localdeps_debs：对 `toolchain/localdeps/debs/` 下每个 `.deb` 算 sha256 得实测集合；
- 与 README 记录的哈希集合做**集合比对**（双向差集须为空），报告缺失/多余文件。
-
-环境无关：**不** `source /opt/ros/jazzy`，只用 `dpkg-query` 与文件读取。
-
-输出 JSON 摘要（stdout）；`--out <path>` 落盘。用法：`python3 scripts/tools/toolchain_pin_check.py`。
+--mode source：构建前核查入库兼容头、补丁、Git 源及子模块、系统 DDS/fmt/spdlog。
+--mode full（默认）：宿主机核查，再检查预编产物、sysroot 与离线 debs。
+--runtime-only：检查 worker apt 锁，无需工具链源码或构建树。
+--pin-hash：输出 YAML 段与入库补丁、兼容头的组合 SHA-256。
+核查输出 JSON（stdout，也可 --out 落盘），存在 FAIL 时退出 1。
 """
 
 import argparse
@@ -29,10 +15,11 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import yaml
 
-ROOT = '/home/chen/AGC'
+ROOT = Path(__file__).resolve().parents[2]
 
 README_REL = os.path.join('toolchain', 'README.md')
 DEBS_REL = os.path.join('toolchain', 'localdeps', 'debs')
@@ -60,22 +47,16 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def _run(cmd, cwd=None):
-    """返回 (returncode, stdout.strip())。"""
+def _run(cmd, cwd=None, *, strip=True):
+    """返回 (returncode, stdout)，可保留 Git 状态的前导空格。"""
+    if cmd[0] == 'git':
+        cmd = ['git', '--no-optional-locks', *cmd[1:]]
     try:
         r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        return r.returncode, r.stdout.decode('utf-8', 'replace').strip()
+        out = r.stdout.decode('utf-8', 'replace')
+        return r.returncode, out.strip() if strip else out
     except OSError:
         return 127, ''
-
-
-def _raw_run(cmd, cwd=None):
-    """返回保留前导空白的 stdout（`git submodule status` 首字符是状态标记）。"""
-    try:
-        r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        return r.stdout.decode('utf-8', 'replace')
-    except OSError:
-        return ''
 
 
 def _check(checks, name, status, expected=None, actual=None, reason=''):
@@ -88,19 +69,54 @@ def _check(checks, name, status, expected=None, actual=None, reason=''):
     })
 
 
+def _pins_block(readme_text):
+    blocks = [block for block in FENCED_YAML.findall(readme_text)
+              if re.search(r'^agc_toolchain_pins\s*:', block, re.MULTILINE)]
+    if len(blocks) != 1:
+        raise ValueError('README 中须有唯一的 agc_toolchain_pins YAML 块')
+    return blocks[0]
+
+
 def extract_pins(readme_text):
-    """提取含 `agc_toolchain_pins:` 的 ```yaml 块并 safe_load。"""
-    for block in FENCED_YAML.findall(readme_text):
-        if 'agc_toolchain_pins:' in block:
-            return yaml.safe_load(block)
-    raise ValueError('README 中未找到含 agc_toolchain_pins: 的 ```yaml 块')
+    return yaml.safe_load(_pins_block(readme_text))
 
 
-def check_artifacts(pins, checks, root):
-    for art in pins.get('artifacts') or []:
+def read_pins(root):
+    return extract_pins((Path(root) / README_REL).read_text(encoding='utf-8'))['agc_toolchain_pins']
+
+
+def project_path(root, rel):
+    """Only accept relative paths that resolve within the declared project root."""
+    root = Path(root).resolve()
+    path = Path(rel)
+    if not path.parts or path.is_absolute() or '..' in path.parts:
+        raise ValueError(f'非法的相对路径：{rel!r}')
+    target = root / path
+    try:
+        resolved = target.resolve()
+    except RuntimeError as exc:
+        raise ValueError(f'路径不可解析：{rel!r}') from exc
+    if not resolved.is_relative_to(root):
+        raise ValueError(f'路径越过项目根：{rel!r}')
+    return target
+
+
+def pin_hash(root):
+    """Fingerprint the verbatim pin block and the named patch/header bytes, not host outputs."""
+    block = _pins_block((Path(root) / README_REL).read_text(encoding='utf-8'))
+    pins = yaml.safe_load(block)['agc_toolchain_pins']
+    inputs = pins['local_patches'] + pins['source_artifacts']
+    records = [('', hashlib.sha256(block.encode('utf-8')).hexdigest())]
+    for item in sorted(inputs, key=lambda value: value['path']):
+        records.append((item['path'], sha256_file(project_path(root, item['path']))))
+    return hashlib.sha256(json.dumps(records, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def check_artifacts(pins, checks, root, *, key='artifacts'):
+    for art in pins.get(key) or []:
         rel = art['path']
         exp = art['sha256']
-        abspath = os.path.join(root, rel)
+        abspath = project_path(root, rel)
         if not os.path.isfile(abspath):
             _check(checks, 'artifact:%s' % rel, 'FAIL', exp, None, 'missing')
             continue
@@ -111,11 +127,12 @@ def check_artifacts(pins, checks, root):
             _check(checks, 'artifact:%s' % rel, 'FAIL', exp, got, 'sha256_mismatch')
 
 
-def check_git_repos(pins, checks, root):
+def check_git_repos(pins, checks, root, *, strict=False):
     for repo in pins.get('git_repos') or []:
         rid = repo.get('id', repo.get('path'))
-        path = os.path.join(root, repo['path'])
-        if _run(['git', '-C', path, 'rev-parse', '--git-dir'])[0] != 0:
+        path = project_path(root, repo['path'])
+        rc, top = _run(['git', '-C', path, 'rev-parse', '--show-toplevel'])
+        if rc != 0 or Path(top).resolve() != path.resolve():
             _check(checks, 'git:%s' % rid, 'FAIL', repo.get('head'), None, 'missing')
             continue
         # HEAD
@@ -139,10 +156,13 @@ def check_git_repos(pins, checks, root):
         # submodules（`git submodule status` 首字符是状态标记：空格=已初始化，`-`=未初始化）
         for sm_path, sm_sha in (repo.get('submodules') or {}).items():
             name = 'submodule:%s' % sm_path
-            raw = _raw_run(['git', '-C', path, 'submodule', 'status', '--', sm_path])
-            line = raw.split('\n', 1)[0]
-            m = re.match(r'^([ \-+U])([0-9a-f]{40})\s', line)
-            if not m:
+            sm_path_abs = project_path(path, sm_path)
+            options = ['--recursive'] if strict else []
+            rc, raw = _run(['git', '-C', path, 'submodule', 'status', *options, '--', sm_path],
+                           strip=False)
+            lines = raw.splitlines()
+            m = re.match(r'^([ \-+U])([0-9a-f]{40})\s', lines[0]) if lines else None
+            if rc or not m:
                 _check(checks, name, 'FAIL', sm_sha, None, 'missing')
                 continue
             marker, got = m.group(1), m.group(2)
@@ -157,9 +177,13 @@ def check_git_repos(pins, checks, root):
                 _check(checks, name, 'PASS', sm_sha, got, '')
 
             # 子模块内已跟踪文件被改动同样属于未登记 dirty，不能只看 commit。
-            sm_path_abs = os.path.join(path, sm_path)
+            if strict:
+                nested_bad = [line for line in lines[1:] if not line.startswith(' ')]
+                _check(checks, name + ':nested', 'FAIL' if nested_bad else 'PASS', 'clean',
+                       nested_bad or 'clean', 'nested_submodule_mismatch' if nested_bad else '')
+            untracked = 'normal' if strict else 'no'
             rc_content, dirty = _run(['git', '-C', sm_path_abs, 'status', '--porcelain',
-                                      '--untracked-files=no'])
+                                      f'--untracked-files={untracked}', '--ignore-submodules=none'])
             name_dirty = '%s:content' % name
             if rc_content != 0:
                 _check(checks, name_dirty, 'FAIL', 'clean', None, 'submodule_unavailable')
@@ -167,16 +191,6 @@ def check_git_repos(pins, checks, root):
                 _check(checks, name_dirty, 'FAIL', 'clean', dirty, 'submodule_dirty')
             else:
                 _check(checks, name_dirty, 'PASS', 'clean', 'clean', '')
-
-
-def _porcelain_path(line):
-    """从 `git status --porcelain` 行提取路径（兼容 rename / quote）。"""
-    path = line[3:]
-    if ' -> ' in path:
-        path = path.split(' -> ', 1)[1]
-    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
-        path = path[1:-1]
-    return path
 
 
 def check_local_patches(pins, checks, root):
@@ -197,7 +211,7 @@ def check_local_patches(pins, checks, root):
             _check(checks, prefix + ':path', 'FAIL', 'path', None, 'missing_path')
             continue
 
-        patch_path = os.path.join(root, rel)
+        patch_path = project_path(root, rel)
         if not os.path.isfile(patch_path):
             _check(checks, prefix + ':sha256', 'FAIL', patch.get('sha256'), None, 'missing')
             continue
@@ -212,7 +226,7 @@ def check_local_patches(pins, checks, root):
         if repo is None:
             _check(checks, prefix + ':repo', 'FAIL', patch.get('repo'), None, 'unknown_repo')
             continue
-        repo_path = os.path.join(root, repo['path'])
+        repo_path = project_path(root, repo['path'])
         if not os.path.isdir(repo_path):
             _check(checks, prefix + ':repo', 'FAIL', repo['path'], None, 'missing_repo')
             continue
@@ -224,7 +238,7 @@ def check_local_patches(pins, checks, root):
                    'missing_source_files')
         for sf, exp in source_files.items():
             name = '%s:source:%s' % (prefix, sf)
-            sf_path = os.path.join(repo_path, sf)
+            sf_path = project_path(repo_path, sf)
             if not os.path.isfile(sf_path):
                 _check(checks, name, 'FAIL', exp, None, 'missing')
                 continue
@@ -251,26 +265,18 @@ def check_local_patches(pins, checks, root):
             _check(checks, prefix + ':worktree_equals_baseline_plus_patch', 'FAIL',
                    'clean', None, 'reverse_apply_failed: %s' % out)
 
-        # 除登记源文件外，不允许其它 tracked dirty / untracked（非 ignored）
-        rc, _ = _run(['git', '-C', repo_path, 'status', '--porcelain=v1',
-                      '--untracked-files=normal'])
-        out = _raw_run(['git', '-C', repo_path, 'status', '--porcelain=v1',
-                        '--untracked-files=normal'])
-        if rc != 0:
+        # NUL records cannot be mangled by names containing quotes, ' -> ' or newlines.
+        # Do not permit staging, renames or file type changes even on patched paths.
+        rc, out = _run(['git', '-C', repo_path, 'status', '--porcelain=v1', '-z',
+                        '--no-renames', '--untracked-files=normal', '--ignore-submodules=none'],
+                       strip=False)
+        if rc:
             _check(checks, prefix + ':extra_dirty', 'FAIL', 'clean', None, 'status_failed')
         else:
-            allowed = set(source_files)
-            extra = []
-            for line in (out or '').splitlines():
-                if not line.strip():
-                    continue
-                if _porcelain_path(line) not in allowed:
-                    extra.append(line)
-            if extra:
-                _check(checks, prefix + ':extra_dirty', 'FAIL', 'none', extra,
-                       'unregistered_changes')
-            else:
-                _check(checks, prefix + ':extra_dirty', 'PASS', 'none', 'none', '')
+            extras = [record for record in out.split('\0') if record and
+                      (record[:3] != ' M ' or record[3:] not in source_files)]
+            _check(checks, prefix + ':extra_dirty', 'FAIL' if extras else 'PASS', 'none',
+                   extras or 'none', 'unregistered_changes' if extras else '')
 
 
 def _dpkg_version(pkg):
@@ -280,24 +286,31 @@ def _dpkg_version(pkg):
     return None
 
 
-def check_dds_versions(pins, checks, root):
+def check_dds_versions(pins, checks, root, *, source=False):
     dds = pins.get('dds_versions') or {}
     dpkg_ok = _run(['dpkg-query', '--version'])[0] == 0
+    missing_status = 'FAIL' if source else 'SKIP'
     for key, pkg in DDS_PKG.items():
         if key not in dds:
+            if source:
+                _check(checks, 'dds:%s' % key, 'FAIL', 'pin', None, 'missing_pin')
             continue
         exp = dds[key]
         if not dpkg_ok:
-            _check(checks, 'dds:%s' % key, 'SKIP', exp, None, 'dpkg_query_unavailable')
+            _check(checks, 'dds:%s' % key, missing_status, exp, None, 'dpkg_query_unavailable')
             continue
         got = _dpkg_version(pkg)
         if got is None:
-            _check(checks, 'dds:%s' % key, 'SKIP', exp, None, 'package_not_installed')
+            _check(checks, 'dds:%s' % key, missing_status, exp, None, 'package_not_installed')
             continue
-        if got.startswith(exp):
+        # ROS package revisions contain a build stamp; Noble logger pins are exact.
+        matches = got == exp or (key.startswith('ros_') and got.startswith(exp + '-'))
+        if matches or (not source and got.startswith(exp)):
             _check(checks, 'dds:%s' % key, 'PASS', exp, got, '')
         else:
-            _check(checks, 'dds:%s' % key, 'FAIL', exp, got, 'version_prefix_mismatch')
+            _check(checks, 'dds:%s' % key, 'FAIL', exp, got, 'version_mismatch')
+    if source:
+        return
 
     # sysroot spdlog
     if 'sysroot_spdlog' in dds:
@@ -373,37 +386,111 @@ def check_localdeps_debs(pins, checks, root):
                'set_mismatch; ' + '; '.join(detail))
 
 
+def check_runtime(root, checks, *, check_apt=False, expected=None):
+    # Execute this checkout's collector even if an older workspace overlay is sourced.
+    collector = ROOT / 'src' / 'agc_task' / 'agc_task' / 'runtime_fingerprint.py'
+    try:
+        process = subprocess.run([sys.executable, str(collector)], capture_output=True,
+                                 text=True, check=True, timeout=20)
+        observed = json.loads(process.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        _check(checks, 'runtime:inventory', 'FAIL', 'inventory', None, str(exc))
+        observed = {'dpkg': None, 'python': None}
+    if check_apt:
+        lock = Path(root) / 'docker' / 'runtime-apt.lock'
+        try:
+            pins = dict(line.split('=', 1) for line in lock.read_text(encoding='utf-8').splitlines())
+            if not pins or any(not name or not version for name, version in pins.items()):
+                raise ValueError('empty package or version')
+        except (OSError, ValueError) as exc:
+            _check(checks, 'runtime:apt_lock', 'FAIL', 'package=version', None, str(exc))
+        else:
+            for name, version in pins.items():
+                actual = _dpkg_version(name)
+                _check(checks, f'runtime:apt:{name}', 'PASS' if actual == version else 'FAIL',
+                       version, actual, '' if actual == version else 'version_mismatch_or_missing')
+    for name, wanted in (expected or {}).items():
+        if wanted is None:
+            continue
+        actual = (observed[name] or {}).get('sha256')
+        _check(checks, f'runtime:{name}:sha256', 'PASS' if actual == wanted else 'FAIL',
+               wanted, actual, '' if actual == wanted else 'sha256_mismatch_or_missing')
+    return {name: (observed[name] or {}).get('sha256') for name in ('dpkg', 'python')}
+
+
+def check_source(pins, checks, root, *, strict):
+    check_artifacts(pins, checks, root, key='source_artifacts')
+    check_local_patches(pins, checks, root)
+    check_git_repos(pins, checks, root, strict=strict)
+    check_dds_versions(pins, checks, root, source=strict)
+    if 'local_patches' not in pins or (strict and not pins['local_patches']):
+        _check(checks, 'local_patches', 'FAIL', 'present', None, 'missing_local_patches')
+    if not strict:
+        return
+    for key in ('git_repos', 'source_artifacts'):
+        if not pins.get(key):
+            _check(checks, key, 'FAIL', 'non-empty', None, 'missing_pin')
+    patched = {patch['repo'] for patch in pins.get('local_patches') or []}
+    for repo in pins.get('git_repos', []):
+        if repo['id'] in patched:
+            # The patch checker allows exactly the recorded patched files.
+            continue
+        path = project_path(root, repo['path'])
+        rc, dirty = _run(['git', '-C', path, 'status', '--porcelain=v1',
+                          '--untracked-files=normal', '--ignore-submodules=none'])
+        _check(checks, f"git:{repo['id']}:content", 'FAIL' if rc or dirty else 'PASS',
+               'clean', dirty or None, 'status_failed' if rc else 'unregistered_changes' if dirty else '')
+
+
+def _sha256_arg(value):
+    if not re.fullmatch(r'[a-fA-F0-9]{64}', value):
+        raise argparse.ArgumentTypeError('expected 64 hexadecimal digits')
+    return value.lower()
+
+
 def main():
     ap = argparse.ArgumentParser(description='toolchain pin 清单一致性核查（只读）')
-    ap.add_argument('--root', default=ROOT, help='项目根（默认 %s）' % ROOT)
+    ap.add_argument('--root', default=ROOT, type=Path, help='项目根（默认 %s）' % ROOT)
     ap.add_argument('--out', default=None, help='JSON 摘要落盘路径（可选）')
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument('--mode', choices=('source', 'full'), default='full',
+                       help='source: 构建前核查；full: 再核查宿主 sysroot、离线包和预编产物')
+    modes.add_argument('--pin-hash', action='store_true', help='仅输出镜像 tag 用的 SHA-256')
+    modes.add_argument('--runtime-only', action='store_true', help='仅核查容器运行期 apt 锁，不检查 PX4')
+    ap.add_argument('--expect-dpkg-sha256', type=_sha256_arg)
+    ap.add_argument('--expect-python-sha256', type=_sha256_arg)
     args = ap.parse_args()
 
-    root = args.root
+    root = args.root.resolve()
+    if args.pin_hash:
+        if args.out or args.expect_dpkg_sha256 or args.expect_python_sha256:
+            ap.error('--pin-hash only writes the pin digest to stdout')
+        try:
+            print(pin_hash(root))
+        except (OSError, TypeError, KeyError, ValueError, yaml.YAMLError) as exc:
+            print(f'无法计算工具链 pin hash：{exc}', file=sys.stderr)
+            return 1
+        return 0
 
     checks = []
-    readme_path = os.path.join(root, README_REL)
-    err = None
-    try:
-        with open(readme_path, encoding='utf-8') as f:
-            pins = extract_pins(f.read())['agc_toolchain_pins']
-    except Exception as e:  # noqa: BLE001
-        pins = None
-        err = '%s: %s' % (type(e).__name__, e)
-
-    if pins is None:
-        _check(checks, 'readme_pins_block', 'FAIL', 'agc_toolchain_pins', None, err)
-    else:
-        _check(checks, 'readme_pins_block', 'PASS', 'agc_toolchain_pins',
-               'schema=%s' % pins.get('schema'), '')
-        check_artifacts(pins, checks, root)
-        check_local_patches(pins, checks, root)
-        if 'local_patches' not in pins:
-            _check(checks, 'local_patches', 'FAIL', 'present', None,
-                   'missing_local_patches')
-        check_git_repos(pins, checks, root)
-        check_dds_versions(pins, checks, root)
-        check_localdeps_debs(pins, checks, root)
+    runtime = None
+    if not args.runtime_only:
+        try:
+            pins = read_pins(root)
+            if not isinstance(pins, dict) or pins.get('schema') != 1:
+                raise ValueError('unsupported or missing pin schema')
+            _check(checks, 'readme_pins_block', 'PASS', 'agc_toolchain_pins',
+                   'schema=%s' % pins.get('schema'), '')
+            strict = args.mode == 'source'
+            check_source(pins, checks, root, strict=strict)
+            if not strict:
+                check_artifacts(pins, checks, root)
+                check_localdeps_debs(pins, checks, root)
+        except (OSError, TypeError, KeyError, ValueError, yaml.YAMLError) as exc:
+            _check(checks, 'pin_input', 'FAIL', 'readable, valid pins and paths', None, str(exc))
+    if args.runtime_only or args.expect_dpkg_sha256 or args.expect_python_sha256:
+        runtime = check_runtime(root, checks, check_apt=args.runtime_only, expected={
+            'dpkg': args.expect_dpkg_sha256, 'python': args.expect_python_sha256})
 
     summary = {
         'pass': sum(1 for c in checks if c['status'] == 'PASS'),
@@ -415,6 +502,8 @@ def main():
         'checks': checks,
         'summary': summary,
     }
+    if runtime is not None:
+        result['runtime_fingerprint'] = runtime
 
     text = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=False)
     print(text)

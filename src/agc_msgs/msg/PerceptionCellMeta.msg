@@ -23,7 +23,7 @@
 # **约定**：所有并行数组长度必须等于 `width × height`（行主序，与 OccupancyGrid 同序）。
 # 空数组 = 本发布端不提供该信息（下游按"无信息"处理，**不得**当成 0）。
 
-std_msgs/Header header          # 与同拍 /agc/map/evidence 同一时刻；frame_id=world
+std_msgs/Header header          # 与同拍 /agc/map/evidence 同一时刻；frame_id=agc_world
 uint32 width                    # 列数
 uint32 height                   # 行数
 float32 resolution              # 格宽（m）
@@ -67,12 +67,8 @@ float32[] last_seen_s
 # 用 int32 是因为格数 16 万，字符串会让消息大一个量级。
 int32[] source_instance_id
 
-# ---- 是否完整可见（temp.md 方向一）----
-# 1 = 该格完全在可信测量范围内且不在遮挡阴影里；0 = 部分/完全不可见。
-#
-# **为什么需要**：`unknown` 有两种完全不同的成因 ——
-# "没看过"（覆盖问题，不是算法错）与"看到了但看不清"（遮挡 / 画幅边缘）。
-# 混成一个 -1 就无法判断该怪谁。这个布尔把两者分开。
+# 深度源用实测落地端点或有效障碍命中标记为 1。
+# 旧足迹源沿有效视线标记为 1。0 表示本次无可见性证明。
 uint8[] fully_visible
 
 # ---- 实例可见性状态（temp.md 方向三）----

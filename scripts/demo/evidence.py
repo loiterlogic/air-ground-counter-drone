@@ -38,25 +38,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 
 RVIZ_EXE = 'rviz2'
 VIZ_MARKERS = 'viz_markers'
-TF_STATIC = 'static_transform_publisher'
+SENSOR_TF_EXE = 'sensor_transforms.py'
 
 MISSING, OK, NA = 'missing', 'ok', 'not_applicable'
-
-# 叠加层的 TF 是 **map→world** 恒等变换（`main.launch.py::_viz_actions`，RViz Fixed Frame=map 的前提）。
-# world_bringup 另有 2 个 car 相关 static_tf（car/base_link→car/lidar_link 等），**必须排除**，
-# 否则"单份"判据会被正常进程污染（实测：按可执行名计数得 3，实为 1 个叠加 + 2 个自带）。
-WORLD_TF_FRAMES = ('map world', 'map->world')
-
-
-def is_world_frame_tf(cmd):
-    """该 static_transform_publisher 是否是叠加层的 map→world（新旧两种参数写法都认）。"""
-    if 'world_frame_tf' in cmd:                 # 节点名（`-r __node:=world_frame_tf`）
-        return True
-    low = cmd.replace('"', '').replace("'", '')
-    if any(f in low for f in WORLD_TF_FRAMES):
-        return True
-    # 新式写法：--frame-id map --child-frame-id world
-    return ('--frame-id map' in low and '--child-frame-id world' in low)
 
 
 def _run(cmd, timeout=10):
@@ -104,7 +88,7 @@ def process_evidence(pgid):
             rviz.append({'pid': pid, 'cmd': cmd})
         if VIZ_MARKERS in joined:
             viz.append({'pid': pid, 'cmd': cmd})
-        if TF_STATIC in joined and is_world_frame_tf(cmd):
+        if SENSOR_TF_EXE in joined:
             tf.append({'pid': pid, 'cmd': cmd})
     return {
         'pgid': pgid,
@@ -114,17 +98,19 @@ def process_evidence(pgid):
         'gz_headless': gz_headless,
         'rviz2': rviz,
         'viz_markers': viz,
-        'world_frame_tf': tf,
+        'sensor_transforms': tf,
     }
 
 
 def launch_log_evidence(run_dir):
     """`launch.log` 里的**本 run** 进程启动行（进程回收后仍可查的"启动过"证据）。"""
-    path = os.path.join(run_dir, 'launch.log')
+    return launch_log_evidence_at(os.path.join(run_dir, 'launch.log'))
+
+
+def launch_log_evidence_at(path):
     if not os.path.exists(path):
         return {'status': MISSING, 'note': 'launch.log 不存在'}
     started = {}
-    world_tf_indexes = set()
     child_exits = []
     shutdown_started = False
     with open(path, errors='replace') as f:
@@ -145,11 +131,6 @@ def launch_log_evidence(run_dir):
                 started.setdefault(m.group(1), []).append(
                     {'pid': int(m.group(3)), 'launch_index': int(m.group(2))})
                 continue
-            # 叠加层 TF 的**内容**判据：日志正文出现 map→world 或节点名 world_frame_tf
-            mi = re.match(r'\[([a-z_]+)-(\d+)\]', line)
-            if mi and mi.group(1) == 'static_transform_publisher':
-                if "from 'map' to 'world'" in line or 'world_frame_tf' in line:
-                    world_tf_indexes.add(int(mi.group(2)))
     return {
         'status': OK if started else MISSING,
         'started_counts': {k: len(v) for k, v in sorted(started.items())},
@@ -161,11 +142,7 @@ def launch_log_evidence(run_dir):
         'gazebo_count': len(started.get('gazebo', [])),
         'rviz2_started': started.get('rviz2', []),
         'viz_markers_started': started.get('viz_markers', []),
-        # 全部 static_tf 的启动数（含 world_bringup 自带的 car TF，仅供对照，**不是**叠加层判据）
-        'all_static_tf_started_count': len(started.get('static_transform_publisher', [])),
-        # 叠加层 map→world 的启动数（内容判据；这才是"单份 RViz 叠加"的分子）
-        'world_tf_started_count': len(world_tf_indexes),
-        'world_tf_launch_indexes': sorted(world_tf_indexes),
+        'sensor_transforms_started': started.get(SENSOR_TF_EXE, []),
     }
 
 
@@ -315,7 +292,8 @@ def collect_running(run_dir, result, pgid, renderer_snapshot):
         'x11': x11_evidence(run_dir) if result.get('mode') == 'gui'
         else {'status': NA, 'note': 'headless 不需要图形显示'},
         'renderer_startup': renderer_probe(renderer_snapshot, run_dir, 'startup')
-        if result.get('mode') == 'gui' else {'status': NA, 'note': 'headless 无渲染客户端'},
+        if renderer_snapshot or result.get('mode') == 'gui' else {
+            'status': 'not_measured', 'note': '主机无头运行未隔离 OGRE 日志'},
         'screenshot_present': False,
         'screenshot_note': ('本 run 未启用 Gazebo Screenshot 插件（世界 SDF 未声明该 GUI 插件）；'
                             '按派工单不为 FAIL，但**不得**称本次有 GUI 截图'),
@@ -332,17 +310,21 @@ def collect_final(run_dir, result, pre, renderer_snapshot):
     log_ev = launch_log_evidence(run_dir)
     out['launch_log'] = log_ev
     proc_ev = (pre or {}).get('proc') or {'member_count': 0, 'gz_gui': [], 'gz_headless': [],
-                                          'rviz2': [], 'viz_markers': [], 'world_frame_tf': []}
+                                          'rviz2': [], 'viz_markers': [], 'sensor_transforms': []}
     out['proc_after_teardown'] = process_evidence(result.get('launch_pgid'))
 
     if mode == 'headless':
-        out['renderer'] = {'status': NA, 'note': 'headless（gz -s）无渲染客户端'}
+        if renderer_snapshot:
+            final = renderer_probe(renderer_snapshot, run_dir, 'final')
+            out['renderer_final'] = final
+            out['renderer'] = renderer_combine((pre or {}).get('renderer_startup'), final)
+        else:
+            out['renderer'] = {'status': 'not_measured', 'note': '主机无头运行未隔离 OGRE 日志'}
         out['rviz_singletons'] = {'status': NA, 'note': 'headless 的 RViz 窗口未验证',
                                   'started_count': len(log_ev.get('rviz2_started', []))}
         out['gui_claim'] = {
             'verdict': NA,
-            'reason': ('headless 形态：以 gz -s 运行，不产生 GUI / 渲染 / 窗口证据；'
-                       '**不得**据此宣称 GUI 通过'),
+            'reason': 'headless 形态不产生 Gazebo GUI 窗口证据，不得据此宣称 GUI 通过',
         }
     else:
         final = renderer_probe(renderer_snapshot, run_dir, 'final')
@@ -351,10 +333,10 @@ def collect_final(run_dir, result, pre, renderer_snapshot):
         rviz_n = max(len(proc_ev.get('rviz2') or []), len(log_ev.get('rviz2_started') or []))
         viz_n = max(len(proc_ev.get('viz_markers') or []),
                     len(log_ev.get('viz_markers_started') or []))
-        tf_n = max(len(proc_ev.get('world_frame_tf') or []),
-                   int(log_ev.get('world_tf_started_count') or 0))
+        tf_n = max(len(proc_ev.get('sensor_transforms') or []),
+                   len(log_ev.get('sensor_transforms_started') or []))
         out['rviz_singletons'] = {
-            'rviz2': rviz_n, 'viz_markers': viz_n, 'world_frame_tf': tf_n,
+            'rviz2': rviz_n, 'viz_markers': viz_n, 'sensor_transforms': tf_n,
             'status': OK if (rviz_n == 1 and viz_n == 1 and tf_n == 1) else MISSING,
             'note': '三者必须各**恰好 1**（viz 双注册缺陷的现场判据）',
         }

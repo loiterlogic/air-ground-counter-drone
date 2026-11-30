@@ -1,0 +1,139 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!--
+  AGC Blackbox Joint Diagnostic Layout for PlotJuggler 3.x.
+  Aligns ROS 2 MCAP bag topics and PX4 SITL .ulg logs on the shared sim_time timeline:
+    - Tab 1: Sim Time & Task State (/clock, /agc/task/state)
+    - Tab 2: PX4 EKF & Setpoint (ROS /fmu/* + PX4 .ulg vehicle_local_position / trajectory_setpoint)
+    - Tab 3: Ground Command & Safety (/agc/ground/cmd_vel, cmd_vel_raw, safety_status, odom)
+    - Tab 4: Joint Timeline Overlay (sim_time + PX4 EKF/Setpoint + /agc/ground/cmd_vel + safety_status)
+-->
+<root>
+ <tabbed_widget parent="main_window" name="Main Window">
+  <Tab containers="1" tab_name="Joint Timeline (SimTime + PX4 + Ground Safety)">
+   <Container>
+    <DockSplitter sizes="0.25;0.25;0.25;0.25" count="4" orientation="-">
+     <DockArea name="Sim Time &amp; Task State (/clock, /agc/task/state)">
+      <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+       <range right="60.0" top="10.0" left="0.0" bottom="0.0"/>
+       <limitY/>
+       <curve name="/clock/clock/sec" color="#1f77b4"/>
+       <curve name="/agc/task/state/state" color="#d62728"/>
+       <curve name="/agc/task/state/target_xy_distance_m" color="#2ca02c"/>
+       <curve name="/agc/task/state/target_obs_age_s" color="#ff7f0e"/>
+      </plot>
+     </DockArea>
+     <DockArea name="PX4 Own EKF vs Setpoint (/fmu/out + /fmu/in + ULog)">
+      <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+       <range right="60.0" top="20.0" left="0.0" bottom="-20.0"/>
+       <limitY/>
+       <curve name="/fmu/out/vehicle_odometry/position[0]" color="#1f77b4"/>
+       <curve name="/fmu/out/vehicle_odometry/position[1]" color="#2ca02c"/>
+       <curve name="/fmu/out/vehicle_odometry/position[2]" color="#9467bd"/>
+       <curve name="/fmu/in/trajectory_setpoint/position[0]" color="#aec7e8"/>
+       <curve name="/fmu/in/trajectory_setpoint/position[1]" color="#98df8a"/>
+       <curve name="/fmu/in/trajectory_setpoint/position[2]" color="#c5b0d5"/>
+       <curve name="vehicle_local_position/x" color="#17becf"/>
+       <curve name="vehicle_local_position/y" color="#bcbd22"/>
+       <curve name="vehicle_local_position/z" color="#e377c2"/>
+      </plot>
+     </DockArea>
+     <DockArea name="Ground Control (/agc/ground/cmd_vel vs cmd_vel_raw &amp; odom)">
+      <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+       <range right="60.0" top="2.0" left="0.0" bottom="-2.0"/>
+       <limitY/>
+       <curve name="/agc/ground/cmd_vel/twist/linear/x" color="#d62728"/>
+       <curve name="/agc/ground/cmd_vel/twist/angular/z" color="#ff7f0e"/>
+       <curve name="/agc/ground/cmd_vel_raw/twist/linear/x" color="#1f77b4"/>
+       <curve name="/agc/ground/cmd_vel_raw/twist/angular/z" color="#2ca02c"/>
+       <curve name="/agc/ground/odom/twist/twist/linear/x" color="#7f7f7f"/>
+      </plot>
+     </DockArea>
+     <DockArea name="Safety Status &amp; Readiness (/agc/ground/safety_status, valid gates)">
+      <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+       <range right="60.0" top="2.0" left="0.0" bottom="-0.2"/>
+       <limitY/>
+       <curve name="/agc/ground/safety_status/code" color="#d62728"/>
+       <curve name="/agc/ground/odom_valid/data" color="#2ca02c"/>
+       <curve name="/agc/map/valid/data" color="#1f77b4"/>
+       <curve name="/fmu/out/vehicle_status/nav_state" color="#9467bd"/>
+      </plot>
+     </DockArea>
+    </DockSplitter>
+   </Container>
+  </Tab>
+  <Tab containers="1" tab_name="PX4 Dual-Vehicle (Own vs Target)">
+   <Container>
+    <DockSplitter sizes="0.5;0.5" count="2" orientation="-">
+     <DockArea name="Own PX4 EKF Position &amp; Nav State">
+      <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+       <range right="60.0" top="20.0" left="0.0" bottom="-20.0"/>
+       <limitY/>
+       <curve name="/agc/air/odom/pose/pose/position/x" color="#1f77b4"/>
+       <curve name="/agc/air/odom/pose/pose/position/y" color="#2ca02c"/>
+       <curve name="/agc/air/odom/pose/pose/position/z" color="#d62728"/>
+       <curve name="/fmu/out/vehicle_status/arming_state" color="#ff7f0e"/>
+       <curve name="/fmu/out/vehicle_status/nav_state" color="#9467bd"/>
+      </plot>
+     </DockArea>
+     <DockArea name="Target PX4 (px4_1) EKF Position &amp; Setpoint">
+      <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+       <range right="60.0" top="20.0" left="0.0" bottom="-20.0"/>
+       <limitY/>
+       <curve name="/px4_1/fmu/out/vehicle_odometry/position[0]" color="#1f77b4"/>
+       <curve name="/px4_1/fmu/out/vehicle_odometry/position[1]" color="#2ca02c"/>
+       <curve name="/px4_1/fmu/out/vehicle_odometry/position[2]" color="#d62728"/>
+       <curve name="/px4_1/fmu/in/trajectory_setpoint/position[0]" color="#aec7e8"/>
+       <curve name="/px4_1/fmu/in/trajectory_setpoint/position[1]" color="#98df8a"/>
+       <curve name="/px4_1/fmu/out/vehicle_status/nav_state" color="#9467bd"/>
+      </plot>
+     </DockArea>
+    </DockSplitter>
+   </Container>
+  </Tab>
+  <!-- Import latency_series.csv and gz_stats.csv with sim_time_s as the time column. -->
+   <Tab containers="1" tab_name="Latency and Physics (Sim Time Axis)">
+    <Container>
+     <DockSplitter sizes="0.34;0.33;0.33" count="3" orientation="-">
+      <DockArea name="Simulation Data Age (ms)">
+       <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+        <limitY/>
+        <curve name="age_agc_obstacles_ms" color="#1f77b4"/>
+        <curve name="age_agc_targets_ms" color="#9467bd"/>
+        <curve name="age_agc_air_odom_ms" color="#2ca02c"/>
+        <curve name="safety_map_age_ms" color="#ff7f0e"/>
+        <curve name="safety_cmd_age_ms" color="#d62728"/>
+        <curve name="safety_body_age_ms" color="#17becf"/>
+       </plot>
+      </DockArea>
+      <DockArea name="Wall Time (ms; hops are approximate)">
+       <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+        <limitY/>
+        <curve name="nadir_frame_wall_ms" color="#9467bd"/>
+        <curve name="planner_wall_ms" color="#ff7f0e"/>
+        <curve name="safety_elapsed_wall_ms" color="#d62728"/>
+        <curve name="perception_to_map" color="#1f77b4"/>
+        <curve name="map_to_planner" color="#8c564b"/>
+        <curve name="plan_to_rl" color="#e377c2"/>
+        <curve name="raw_to_safety" color="#7f7f7f"/>
+        <curve name="safety_to_relay" color="#2ca02c"/>
+        <curve name="px4_to_adapter" color="#bcbd22"/>
+        <curve name="air_odom_to_setpoint" color="#17becf"/>
+       </plot>
+      </DockArea>
+      <DockArea name="Gazebo Transport Real-Time Factor">
+       <plot style="Lines" flip_x="false" flip_y="false" mode="TimeSeries">
+        <limitY/>
+        <curve name="rtf" color="#2ca02c"/>
+       </plot>
+      </DockArea>
+     </DockSplitter>
+    </Container>
+   </Tab>
+   <currentTabIndex index="0"/>
+ </tabbed_widget>
+ <use_relative_time_offset enabled="0"/>
+ <previouslyLoaded_Datafiles/>
+ <previouslyLoaded_Streamer name="ROS2 Topic Subscriber"/>
+ <customMathEquations/>
+ <snippets/>
+</root>

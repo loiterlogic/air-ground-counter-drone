@@ -8,7 +8,7 @@
 # * 本文件**已新增** `path.*` 段（节点本地 config，见下）；
 # * **未新增契约全局入口**：`#params` 清单无新条目。
 # * 有路径参数**不等于**具备路径跟踪能力（见下方 obs/策略边界）。
-# 规划路径话题固定为 `/agc/ground/path`（`nav_msgs/Path`，`frame_id=world`），由地面侧占位规划器发布。
+# 规划路径话题固定为 `/agc/ground/path`（`nav_msgs/Path`，`frame_id=agc_world`），由地面侧占位规划器发布。
 # **传输缝 ≠ 模型观测缝**：该话题存在只表示"路径在 ROS 上可被消费"，不表示本文件的 obs 空间
 # （`num_sectors` / `pose_norm_m` / `track_norm_m` 等）已含路径，也不表示训练策略会跟踪路径。
 # 本阶段消费路径的是**确定性占位消费者**；把路径并入策略 obs 属后续独立任务，
@@ -52,7 +52,7 @@ ground_policy_rl:
     path:
       enabled: true
       topic: "/agc/ground/path"
-      frame_id: "world"
+      frame_id: "agc_world"
       # 寿命上限（仿真钟，从**真正提交**起算）：与规划器 `ground.yaml` 的
       # `max_path_age_s` 必须同值 —— 两边口径不同会造出"规划器认为还有效、消费端已过期"
       # 的窗口。它是上限，不代表可盲走这么久：下面三项把剩余寿命换成逐拍速度上界。
@@ -74,9 +74,10 @@ ground_policy_rl:
       # 接近模式（ADR-0013 修订）：末端允许离 goal 多远仍算"朝目标推进"。
       # 0 = 关闭（末端必须 ≤ goal_consistency_m）。目标机在 12 m 高空飞越障碍区时，
       # 目标正下方不可通行，规划器只能推到最近可通行节点 → 必须允许"接近未到达"。
-      # 取 30 m：覆盖 sparse_map/dense_map 的整幅作业区（半边长 35 m），
-      # 且仍需满足"末端比起点更接近 goal"（防反向 / 防指向旧目标）。
-      approach_allow_m: 30.0
+      # 取 100 m：覆盖 100×100 m yard 整幅作业区（远距起步时相机局部视野仅覆盖近场，
+      # FULL 下有效 best_approach 前沿末端可距 goal >30 m），仍需满足"末端比起点更接近 goal"
+      # 与 rev 版本绑定（防反向 / 防指向旧目标）。
+      approach_allow_m: 100.0
 
     # 卡死检测 + 恢复 FSM（ADR-0054）——**纯诊断/内部状态**，动作仍只经既有
     # cmd_vel_raw → safety → 唯一执行口；不新增第二速度发布者，不写任务状态。

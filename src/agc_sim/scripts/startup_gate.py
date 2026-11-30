@@ -74,6 +74,8 @@ class RosProbe:
         self.rclpy = rclpy
         rclpy.init()
         self.node = rclpy.create_node('startup_gate')
+        from agc_control.qos_profiles import QosEventMonitor
+        self.qos_monitor = QosEventMonitor(self.node)
         self.services = {s: self.node.create_client(Trigger, s) for s in service_specs}
         self.topic_specs = list(topic_specs)
         self.subs = {}
@@ -86,9 +88,10 @@ class RosProbe:
         """话题出现后才建订阅（类型由 graph 动态解析；解析不到就保持未就绪）。"""
         if not self.topic_specs:
             return
-        from rclpy.qos import qos_profile_sensor_data
+        from agc_control.qos_profiles import sensor_stream_qos
 
         graph = dict(self.node.get_topic_names_and_types())
+        monitor = getattr(self, 'qos_monitor', None)
         for name, _ in self.topic_specs:
             if name in self.subs or name in self.unresolved:
                 continue
@@ -97,9 +100,12 @@ class RosProbe:
             if msg_cls is None:
                 continue
             self.unresolved.discard(name)
-            # BEST_EFFORT + VOLATILE 同时兼容 PX4 和普通 ROS 发布者。
+            # SensorStreamQoS（BEST_EFFORT + VOLATILE + KEEP_LAST(1)）同时兼容 PX4 和普通 ROS 发布者。
+            kwargs = {}
+            if monitor is not None:
+                kwargs['event_callbacks'] = monitor.sub_callbacks(name)
             self.subs[name] = self.node.create_subscription(
-                msg_cls, name, self._make_cb(name), qos_profile_sensor_data)
+                msg_cls, name, self._make_cb(name), sensor_stream_qos(), **kwargs)
 
     def _make_cb(self, name):
         def _cb(_msg):
@@ -298,6 +304,15 @@ def main(argv=None):
             return 0
         if probe is not None:
             probe.spin(0.05)
+            monitor = getattr(probe, 'qos_monitor', None)
+            if monitor is not None and monitor.has_blocking_anomaly:
+                details = ', '.join(
+                    f'{ev.kind}:{ev.topic}:{ev.policy_name}'
+                    for ev in monitor.recent_anomalies()
+                )
+                probe.destroy()
+                log('%s：检测到 QoS/类型不兼容异常，立即失败：%s' % (args.name, details))
+                return 1
         now = time.monotonic()
         if now - last_report >= 5.0:
             last_report = now

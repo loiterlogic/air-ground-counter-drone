@@ -50,7 +50,7 @@ class _Pose:
 
 
 class _Header:
-    def __init__(self, frame_id='world'):
+    def __init__(self, frame_id='agc_world'):
         self.frame_id = frame_id
 
 

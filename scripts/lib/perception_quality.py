@@ -1060,13 +1060,9 @@ def _instance_stability(frames, truth=None):
 
 
 def _verdict(spatial, stab, main=None):
-    """逐条判据。None 表示该指标不适用（如全图无占据格），不算失败。
+    """逐条判据。None 表示诊断项，汇总时只统计明确的失败。
 
-    **稳定性主判据自 ADR-0035 起换成三条空间量**（`main`）：
-    集合 IoU / 已知区边界抖动 / 实例中心位移。
-    理由：`delta_p99` 只数 occupied 数量差 —— 一个障碍整体平移一格时它可能是 0，
-    而空间位置已经完整变化（ADR-0035 (e) 的原始观察）。
-    旧的 `delta_p99` 保留为**诊断**，不再进 verdict。
+    `main` 提供边界抖动和实例中心位移。集合 IoU 与 `delta_p99` 用于诊断（ADR-0035）。
     """
     v = {}
     v['coverage'] = (spatial['coverage'] is None or
@@ -1076,7 +1072,6 @@ def _verdict(spatial, stab, main=None):
     v['iou'] = (spatial['iou'] is None or spatial['iou'] >= GATES['iou_min'])
     v['area_ratio'] = (spatial['area_ratio'] is None or
                        spatial['area_ratio'] <= GATES['area_ratio_max'])
-    # ---- 稳定性主判据（三条全满足）----
     main = main or {}
     # `set_iou_p50` **不进 verdict**（2026-11-19 用户裁定）：
     # 它在**整幅地图的 occupied 集合**上算，所有障碍的边界格一起参与翻滚，
@@ -1571,6 +1566,7 @@ def _collect_live(duration_s: float, min_frames: int):
         meta_frames.append({
             'stamp': msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
             'w': msg.width, 'h': msg.height, 'res': msg.resolution,
+            'ox': msg.origin_x, 'oy': msg.origin_y,
             'source_instance_id': list(msg.source_instance_id),
             'fully_visible': list(msg.fully_visible),
             'confidence': list(msg.confidence),
@@ -1586,17 +1582,27 @@ def _collect_live(duration_s: float, min_frames: int):
         # 而不是拿聚类伪影冒充（那会给出一个看起来合理的错数字）。
         pass
 
-    # **相机轨迹**（2026-11-09 用户裁定）：覆盖率只对"相机可识别范围"算，
-    # 所以必须同时记录相机位姿。高度用机体 z + 安装高（与 map_adapter 同口径）。
+    # 覆盖率按实际相机原点计算，安装偏移随曝光时刻的机体姿态旋转。
     from nav_msgs.msg import Odometry
+    import yaml
+
+    config = ROOT / 'src/agc_sim/config/sensor_extrinsics.yaml'
+    x, y, z = yaml.safe_load(config.read_text())['drone_nadir']['pose'][:3]
     poses = []   # (stamp, x, y, h)
 
     def on_odom(m):
+        p, q = m.pose.pose.position, m.pose.pose.orientation
+        tx = 2.0 * (q.y * z - q.z * y)
+        ty = 2.0 * (q.z * x - q.x * z)
+        tz = 2.0 * (q.x * y - q.y * x)
+        dx = x + q.w * tx + q.y * tz - q.z * ty
+        dy = y + q.w * ty + q.z * tx - q.x * tz
+        dz = z + q.w * tz + q.x * ty - q.y * tx
         poses.append((m.header.stamp.sec + m.header.stamp.nanosec * 1e-9,
-                      m.pose.pose.position.x, m.pose.pose.position.y,
-                      m.pose.pose.position.z + 0.242))
+                      p.x + dx, p.y + dy, p.z + dz))
 
-    node.create_subscription(Odometry, '/agc/air/odom', on_odom, 20)
+    from agc_control.qos_profiles import sensor_stream_qos
+    node.create_subscription(Odometry, '/agc/air/odom', on_odom, sensor_stream_qos())
 
     t0 = time.monotonic()
     while time.monotonic() - t0 < duration_s:
@@ -1705,7 +1711,10 @@ def main(argv=None):
     ap.add_argument('--save-frames', type=Path,
                     help='把原始栅格帧存成 .npz（供离线反复分析，不必重跑仿真）')
     ap.add_argument('--save-evidence-frames', type=Path, help='保存证据层帧到 NPZ')
+    ap.add_argument('--save-visibility-frames', type=Path, help='保存逐格实测可见性到 NPZ（需要 --live）')
     args = ap.parse_args(argv)
+    if args.save_visibility_frames and not args.live:
+        ap.error('--save-visibility-frames 需要 --live')
     try:
         timing = _read_map_timing(args.map_timing_log) if args.map_timing_log else None
     except (OSError, ValueError) as exc:
@@ -1729,6 +1738,11 @@ def main(argv=None):
             _save_frames(frames, args.save_frames)
         if args.save_evidence_frames and ev_frames:
             _save_frames(ev_frames, args.save_evidence_frames)
+        if args.save_visibility_frames:
+            if not meta_frames:
+                raise ValueError('未收到 /agc/map/cell_meta，无法保存可见性')
+            _save_frames([dict(frame, data=frame['fully_visible']) for frame in meta_frames],
+                         args.save_visibility_frames)
     except (OSError, ValueError) as exc:
         ap.error('无法保存栅格快照：%s' % exc)
     cams = [f.get('cam') for f in frames]
@@ -1761,9 +1775,6 @@ def main(argv=None):
         ('面积比', 'area_ratio', sp['area_ratio'], '%.3f', GATES['area_ratio_max'], '<='),
         ('形状抖动 p95', 'shape_jitter', st['shape_jitter_p95'], '%.3f',
          GATES['shape_jitter_p95_max'], '<='),
-        # ---- 稳定性主判据（ADR-0035）----
-        ('集合 IoU p50', 'set_iou', sm.get('set_iou_p50'), '%.3f',
-         GATES['set_iou_p50_min'], '>='),
         ('边界抖动 p90 m', 'boundary_jitter', sm.get('boundary_jitter_p90_m'), '%.2f',
          GATES['boundary_jitter_p90_max_m'], '<='),
         ('实例位移 p50 m', 'instance_drift', sm.get('instance_drift_p50_m'), '%.2f',
@@ -1800,9 +1811,10 @@ def main(argv=None):
         st['delta_p50'], st['delta_p90'], st['delta_max'], st['n_pairs']))
     # ---- 集合级诊断（**不参与判定**，用于区分"空间抖动"与"数量波动"）----
     # 只有 |Δ| 时无法判断：140 是"140 格离开"还是"500 格离开 + 360 格进入"。
-    print('  [诊断] 离开 p99=%s 进入 p99=%s 集合 IoU p50=%s 互换率 p50=%s' % (
+    print('  [诊断] 离开 p99=%s 进入 p99=%s 集合 IoU p50=%s（参考 ≥%.2f） 互换率 p50=%s' % (
         st['exit_p99'], st['enter_p99'],
         '%.3f' % st['set_iou_p50'] if st['set_iou_p50'] is not None else None,
+        GATES['set_iou_p50_min'],
         '%.3f' % st['churn_ratio_p50'] if st['churn_ratio_p50'] is not None else None))
     print('  [诊断] 离开格到真值边界 p90=%s 格  变化格贴地图外缘占比 p50=%s' % (
         st['exit_dist_p90'],
@@ -1810,7 +1822,7 @@ def main(argv=None):
     # 旧判据自 ADR-0035 起降为**诊断**：它只数 occupied 数量差，对"整体平移一格"
     # 这类真实抖动不敏感（ADR-0035 (e) 的原始观察）。保留它是因为与历史结论可比。
     print('  （|Δocc| p99 自 ADR-0035 起为**诊断**：只数数量差，对平移一格不敏感；'
-          '主判据见上表三条空间量）')
+          '主判据见上表）')
     # ---- 分层指标（ADR-0035，**不参与判定**）----
     #
     # 三层回答三个不同问题，不得互相冒充：
@@ -1890,14 +1902,13 @@ def main(argv=None):
               _fmt(se.get('instance_area_jitter_p50'), '%.3f'),
               _fmt(se.get('instance_area_jitter_p90'), '%.3f')))
     print('  （以上三套均为诊断量，**不参与判定**；既有判据见上表）')
-    all_ok = all(vd.values())
-    print('  总判定：%s' % ('✅ 全部通过' if all_ok else '❌ 有判据未通过：' +
-                           ', '.join(k for k, ok in vd.items() if not ok)))
+    failed = [key for key, ok in vd.items() if ok is not None and not ok]
+    print('  总判定：%s' % ('❌ 有判据未通过：' + ', '.join(failed) if failed else '✅ 全部通过'))
     if args.json:
         args.json.write_text(json.dumps(res, ensure_ascii=False, indent=1, default=str),
                              encoding='utf-8')
         print('  完整结果 → %s' % args.json)
-    return 0 if all_ok else 1
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+from env_capabilities import require_git_history, require_toolchain  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 VIZ = os.path.join(ROOT, 'src', 'agc_task', 'scripts', 'viz_markers.py')
@@ -69,6 +70,7 @@ def test_vehicle_is_mesh_only_no_arrow_no_label():
 
 
 def test_body_uses_scene_meshes():
+    require_toolchain("toolchain/PX4-Autopilot/Tools/simulation/gz/models")
     """机体主路径 = 真实 mesh，资产是**场景里同一批**，带缺失回退。
 
   四条不变量，每条都对应一种会静默画错的错法：
@@ -163,4 +165,4 @@ def test_static_layer_has_own_latched_publisher():
     src = _src()
     assert "'/agc/viz/markers/static'" in src
     assert 'self.static_pub' in src and 'self.static_pub.publish(first)' in src
-    assert 'DurabilityPolicy.TRANSIENT_LOCAL' in src
+    assert ('state_latched_qos()' in src or 'DurabilityPolicy.TRANSIENT_LOCAL' in src)

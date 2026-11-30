@@ -6,6 +6,22 @@ if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
+# P0-4：编译期告警（-Wall -Wextra -Wshadow）与 Sanitizer（asan-ubsan / tsan）门禁
+option(AGC_STRICT_WARNINGS "Enable -Wall -Wextra -Wshadow compiler warnings" OFF)
+set(AGC_SANITIZER "" CACHE STRING "Sanitizer mode: '' | 'asan-ubsan' | 'tsan'")
+if(AGC_STRICT_WARNINGS AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  add_compile_options(-Wall -Wextra -Wshadow)
+endif()
+if(AGC_SANITIZER STREQUAL "asan-ubsan")
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-optimize-sibling-calls -g)
+  add_link_options(-fsanitize=address,undefined)
+elseif(AGC_SANITIZER STREQUAL "tsan")
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=thread)
+elseif(NOT AGC_SANITIZER STREQUAL "")
+  message(FATAL_ERROR "Unsupported AGC_SANITIZER='${AGC_SANITIZER}' (expected '', 'asan-ubsan', or 'tsan')")
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
@@ -18,6 +34,8 @@ find_package(sensor_msgs REQUIRED)
 find_package(agc_control REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(message_filters REQUIRED)
 find_package(eigen3_cmake_module REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(nav2_core REQUIRED)
@@ -26,11 +44,15 @@ find_package(nav2_util REQUIRED)
 
 # 命令源为 agc_rl 的推理节点（Python）；原 ground_policy_placeholder 已退役。
 add_executable(ground_drive_relay src/ground_drive_relay.cpp)
-ament_target_dependencies(ground_drive_relay rclcpp geometry_msgs)
+ament_target_dependencies(ground_drive_relay rclcpp geometry_msgs agc_control)
 
 # 自体过滤（自返回置 inf，供包围式旋转/后向 zone 使用）
 add_executable(scan_self_filter src/scan_self_filter.cpp)
 ament_target_dependencies(scan_self_filter rclcpp sensor_msgs)
+
+add_executable(ground_costmap src/ground_costmap.cpp)
+target_include_directories(ground_costmap PRIVATE include)
+ament_target_dependencies(ground_costmap rclcpp nav_msgs std_msgs agc_msgs agc_control)
 
 # 地面安全层（自研，ADR-0045）：唯一障碍输入 = 任务1 的 `/agc/map`，不订阅 scan/costmap。
 # 判定逻辑在 `include/agc_ground/safety_policy.hpp`（纯类，可脱 ROS 单测）。
@@ -38,7 +60,8 @@ ament_target_dependencies(scan_self_filter rclcpp sensor_msgs)
 add_executable(ground_safety_filter src/ground_safety_filter.cpp)
 target_include_directories(ground_safety_filter PRIVATE include)
 ament_target_dependencies(ground_safety_filter
-  rclcpp geometry_msgs nav_msgs std_msgs agc_msgs sensor_msgs)
+  rclcpp geometry_msgs nav_msgs std_msgs agc_msgs sensor_msgs agc_control
+  tf2_ros tf2_geometry_msgs message_filters)
 
 # 离线对照基线（Nav2 planner 插件 + agc_control LQR 插件 + 内建 costmap）
 add_executable(ground_baseline src/ground_baseline.cpp)
@@ -57,9 +80,10 @@ ament_target_dependencies(ground_baseline
 add_executable(hybrid_astar_se2_planner src/hybrid_astar_se2_planner.cpp)
 target_include_directories(hybrid_astar_se2_planner PRIVATE include)
 ament_target_dependencies(hybrid_astar_se2_planner
-  rclcpp geometry_msgs nav_msgs std_msgs agc_msgs)
+  rclcpp geometry_msgs nav_msgs std_msgs agc_msgs agc_control)
 
 install(TARGETS
+  ground_costmap
   ground_drive_relay
   ground_baseline
   ground_safety_filter
@@ -79,8 +103,10 @@ if(BUILD_TESTING)
   add_executable(channel_gui_planner EXCLUDE_FROM_ALL src/hybrid_astar_se2_planner.cpp)
   target_include_directories(channel_gui_planner PRIVATE include test)
   target_compile_definitions(channel_gui_planner PRIVATE AGC_GROUND_GUI_CHANNEL_EXPERIMENT)
-  ament_target_dependencies(channel_gui_planner rclcpp geometry_msgs nav_msgs std_msgs agc_msgs)
+  ament_target_dependencies(channel_gui_planner rclcpp geometry_msgs nav_msgs std_msgs agc_msgs agc_control)
   ament_add_pytest_test(test_start_snapshot_wait test/test_start_snapshot_wait.py)
+  ament_add_pytest_test(test_clock_domain_resilience test/test_clock_domain_resilience.py TIMEOUT 45)
+  ament_add_pytest_test(test_qos_middleware_liveness test/test_qos_middleware_liveness.py TIMEOUT 45)
   # 未知空间规划策略：纯逻辑判定（不启 ROS / 不启仿真）。
   # 守护"未知不可走"这条口径 —— 它不依赖任何 Navfn 私有参数（与 Nav2 解绑）。
   ament_add_gtest(test_planning_unknown_policy test/test_planning_unknown_policy.cpp)
@@ -89,6 +115,13 @@ if(BUILD_TESTING)
   # 纯逻辑、不启 ROS：判定类若必须起 ROS 才能测，说明它没抽干净。
   ament_add_gtest(test_safety_policy test/test_safety_policy.cpp)
   target_include_directories(test_safety_policy PRIVATE include)
+  ament_add_gtest(test_ground_costmap test/test_ground_costmap.cpp)
+  target_include_directories(test_ground_costmap PRIVATE include)
+  # P0-2 离线黄金样本与固定 seed 控制/安全基线回放（零 ROS，毫秒级）
+  ament_add_gtest(test_safety_golden_replay test/test_safety_golden_replay.cpp)
+  target_include_directories(test_safety_golden_replay PRIVATE include test)
+  target_compile_definitions(test_safety_golden_replay PRIVATE
+    AGC_GROUND_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/golden")
   ament_add_gtest(test_ground_map_snapshot test/test_ground_map_snapshot.cpp)
   target_include_directories(test_ground_map_snapshot PRIVATE include)
   ament_target_dependencies(test_ground_map_snapshot agc_msgs geometry_msgs nav_msgs)
@@ -105,6 +138,9 @@ if(BUILD_TESTING)
   # 纯逻辑、合成小图，不启 ROS 就能判定（A1/A2 的离线能力）。
   ament_add_gtest(test_path_continuity test/test_path_continuity.cpp)
   target_include_directories(test_path_continuity PRIVATE include)
+  # 重规划触发优先级、端到端预算拆分、自适应锚点与失败分类（零 ROS 纯核）
+  ament_add_gtest(test_replan_policy test/test_replan_policy.cpp)
+  target_include_directories(test_replan_policy PRIVATE include)
   # 卡死判据（共享口径，ADR-0054）：进展窗口 / 噪声 / 暂停 / 换向失配 / 安全层归因。
   # 纯逻辑，不启 ROS；两实验臂使用同一门槛与分类字面。
   ament_add_gtest(test_progress_monitor test/test_progress_monitor.cpp)
