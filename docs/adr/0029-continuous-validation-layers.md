@@ -21,7 +21,7 @@ accepted（2026-11-04）
 | 入口 | 跑什么 | 何时 | 启仿真 | 预算 |
 |---|---|---|---|---|
 | `./run_demo.sh test` | 9 组离线冒烟（不编译） | 每次提交 | 否 | 300 s 上限 |
-| `scripts/run/run_full_regression.py` | `full` 整链 3 场景 | 定时 | 是 | ~240 s |
+| `scripts/run/run_full_regression.py` | `full` 整链 2 场景及实际地面执行口发布者 | 接线或启动语义变更、定时 | 是 | 单场景默认 300 s |
 | `scripts/run/run_regression_matrix.py` | 空地上静止、直线和圆周目标跟随 | 里程碑 | 是 | 按各组墙钟预算 |
 
 整链回归使用空地静态跟踪配置和短名预设 `timeout_check`。矩阵直接选择目标运动规则；丢包配置为三组共用条件。[ADR-0062](0062-workbench-run-configuration.md#top)
