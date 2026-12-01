@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,6 +19,41 @@
 
 namespace agc_task
 {
+
+// Silence measured at the subscriber, clipped to the active task window.
+class ObstacleArrivalWindow
+{
+public:
+  void start(double t)
+  {
+    *this = {};
+    last_s_ = t;
+  }
+
+  void observe(double t, double max_age_s)
+  {
+    if (!last_s_ || t < *last_s_) {return;}
+    const double gap = t - *last_s_;
+    longest_s_ = std::max(longest_s_, gap);
+    if (messages_ != 0 && gap > max_age_s) {++gaps_over_;}
+    ++messages_;
+    last_s_ = t;
+  }
+
+  std::optional<double> longestSilence(double end_s) const
+  {
+    if (!last_s_) {return std::nullopt;}
+    return std::max(longest_s_, end_s - *last_s_);
+  }
+
+  uint64_t messages() const {return messages_;}
+  uint64_t gapsOver() const {return gaps_over_;}
+
+private:
+  std::optional<double> last_s_;
+  double longest_s_{0.0};
+  uint64_t messages_{0}, gaps_over_{0};
+};
 
 // 将安全层诊断原因归入稳定统计桶（汇总至 summary.json）。
 inline std::string safetyReasonBucket(

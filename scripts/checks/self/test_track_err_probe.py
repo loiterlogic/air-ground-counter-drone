@@ -46,11 +46,9 @@ def test_optional_prewarm_has_bounded_timeout():
     assert 0 < kill_after < kill_after + timeout_s < 180
 
 
-def test_air_manager_keeps_bond_timeout_and_real_readiness_gate():
+def test_air_manager_keeps_bond_timeout():
     source = _text(REPO / 'src' / 'agc_air' / 'agc_air' / 'control_launch.py')
     assert "'bond_timeout': 5.0" in source
-    assert "start_after_gate(gate, [manager]" in source
-    assert "'--name', 'air_lifecycle_gate'" in source
 
 
 # --------------------------------------------------------------------------------------

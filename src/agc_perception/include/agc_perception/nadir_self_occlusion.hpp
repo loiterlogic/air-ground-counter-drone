@@ -25,7 +25,7 @@ inline constexpr double kCarRegistrationResolutionM = 0.05;
 inline constexpr double kCarDepthSigma = 3.0;
 
 inline std::optional<Vec3> estimateCarVisualOffset(
-  const std::vector<Vec3> & points, const CarVisualBox & bounds)
+  const std::vector<Vec3> & points, const CarVisualBox & bounds, const Vec3 & observer)
 {
   // Seek one connected, car-sized return near the odometry prior (ADR-0064).
   constexpr double resolution = kCarRegistrationResolutionM;
@@ -43,6 +43,11 @@ inline std::optional<Vec3> estimateCarVisualOffset(
   const double expected_y = 0.5 * (bounds.min.y + bounds.max.y);
   const double length = bounds.max.x - bounds.min.x;
   const double width = bounds.max.y - bounds.min.y;
+  const double forward = observer.x - expected_x;
+  const double height_above_roof = observer.z - bounds.max.z;
+  const bool end_view = std::abs(forward) >= length &&
+    std::abs(forward) >= 2.0 * std::abs(observer.y - expected_y) &&
+    height_above_roof > 0.0 && height_above_roof <= std::abs(forward);
   std::vector<std::vector<double>> xs(count), ys(count);
   for (const auto & p : points) {
     const int x = cell(p.x), y = cell(p.y);
@@ -60,26 +65,47 @@ inline std::optional<Vec3> estimateCarVisualOffset(
       return std::pair<double, double>{*low, *high};
     };
   std::optional<Vec3> match;
+  std::optional<Vec3> end_match;
+  bool end_ambiguous = false;
   for (int i = 1; i < count; ++i) {
     const double x = (centroids.at<double>(i, 0) + 0.5 - side / 2) * resolution;
     const double y = (centroids.at<double>(i, 1) + 0.5 - side / 2) * resolution;
     if (std::hypot(x - expected_x, y - expected_y) > kCarRegistrationLimitM + resolution ||
-      xs[i].size() < 12 ||
-      stats.at<int>(i, cv::CC_STAT_AREA) * resolution * resolution < 0.35 * length * width)
+      xs[i].size() < 12)
     {
       continue;
     }
     const auto [xlo, xhi] = interval(xs[i]);
     const auto [ylo, yhi] = interval(ys[i]);
-    const double w = xhi - xlo, h = yhi - ylo;
-    if (!(w >= 0.55 * length && h >= 0.55 * width && w <= length + 0.35 &&
-      h <= width + 0.35)) {continue;}
+    const double observed_length = xhi - xlo;
+    const double observed_width = yhi - ylo;
+    const double area = stats.at<int>(i, cv::CC_STAT_AREA) * resolution * resolution;
     const Vec3 offset{0.5 * (xlo + xhi) - expected_x, 0.5 * (ylo + yhi) - expected_y, 0.0};
-    if (std::hypot(offset.x, offset.y) > kCarRegistrationLimitM) {continue;}
-    if (match) {return std::nullopt;}
-    match = offset;
+    if (area >= 0.35 * length * width &&
+      observed_length >= 0.55 * length && observed_length <= length + 0.35 &&
+      observed_width >= 0.55 * width && observed_width <= width + 0.35 &&
+      std::hypot(offset.x, offset.y) <= kCarRegistrationLimitM)
+    {
+      if (match) {return std::nullopt;}
+      match = offset;
+      continue;
+    }
+
+    // A low view from one end can see both sides while the far end is occluded.
+    // Keep the longitudinal prior and use the width only when it agrees with the body.
+    if (end_view && observed_length >= 2.0 * resolution &&
+      area >= 0.35 * observed_length * width &&
+      observed_width >= 0.8 * width && observed_width <= width + 2.0 * resolution &&
+      xlo >= bounds.min.x - resolution && xhi <= bounds.max.x + resolution &&
+      std::copysign(1.0, forward) * offset.x >= -resolution &&
+      std::abs(offset.y) <= 0.5 * width + resolution)
+    {
+      end_ambiguous = end_ambiguous || end_match.has_value();
+      end_match = Vec3{0.0, offset.y, 0.0};
+    }
   }
-  return match;
+  if (match) {return match;}
+  return end_ambiguous ? std::nullopt : end_match;
 }
 
 inline std::optional<Vec3> matchCarVisualReturn(

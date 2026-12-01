@@ -63,7 +63,7 @@ MATRIX = [
     ('dynamic-normal-maneuver', 'custom', 'TRACKING_SUCCESS', '动态正常（圆周）', 'maneuver', 'positive'),
 ]
 
-INFRA_OUTCOMES = {'wall_watchdog_timeout', 'infra', 'infra_failure'}
+INFRA_OUTCOMES = {'wall_watchdog_timeout', 'launch_early_exit', 'infra', 'infra_failure'}
 
 
 def _env():

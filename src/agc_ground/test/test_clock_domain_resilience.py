@@ -300,6 +300,21 @@ def test_ground_safety_filter_clock_and_input_liveness(tmp_path, fault):
                 assert (0.0, 0.0) in outputs[n_out:], (elapsed, outputs[n_out:])
                 assert elapsed <= 0.5, elapsed
 
+                # A running ROS timer must not add a second stream of fault-zero commands.
+                if fault == 'odom':
+                    during_fault = len(outputs)
+                    start = time.monotonic()
+                    next_tick = start
+                    while time.monotonic() - start < 1.0:
+                        if time.monotonic() >= next_tick:
+                            sim_ms += 10
+                            publish_all(sim_ms, omit=('odom',))
+                            next_tick += 0.01
+                        exe.spin_once(timeout_sec=0.001)
+                    stopped = outputs[during_fault:]
+                    assert 14 <= len(stopped) <= 25, (len(stopped), log.read_text())
+                    assert all(v == (0.0, 0.0) for v in stopped)
+
                 # Clock alone must not replay the prior nonzero command (including clock resume).
                 after_stop = len(outputs)
                 for _ in range(8):

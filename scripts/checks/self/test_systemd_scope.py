@@ -144,7 +144,7 @@ def test_fallback_never_signals_foreign_pgid_or_scope_member(monkeypatch):
     sent = []
     monkeypatch.setattr(common, 'pgid_members', lambda _: list(group))
     monkeypatch.setattr(common, 'pgid_alive', lambda _: bool(group))
-    monkeypatch.setattr(common, 'read_stat', lambda _: {'pgrp': 900})
+    monkeypatch.setattr(common, 'read_stat', lambda _: {'pgrp': 900, 'state': 'S'})
     monkeypatch.setattr(common, 'process_scope', lambda pid: 'agc-w3-other.scope' if pid == 103 else None)
     monkeypatch.setattr(common, 'process_environment', lambda pid: [b'OWNER=ours' if pid != 102 else b'OWNER=other'])
     monkeypatch.setattr(common.os, 'pidfd_open', lambda pid: pid + 1000)
@@ -161,6 +161,35 @@ def test_fallback_never_signals_foreign_pgid_or_scope_member(monkeypatch):
     assert [row['pid'] for row in result['members_after']] == [102, 103]
     assert sent == [(1101, signal.SIGINT), (1101, signal.SIGKILL)]
     assert not common.reap_process_group(-1, expected={'OWNER': 'ours'})['confirmed']
+
+
+def test_episode_group_reaps_detached_members_only_with_exact_ownership(monkeypatch, identity):
+    owner = {'AGC_EPISODE_OWNER': '/test', 'AGC_EPISODE_RUN': 'this-run'}
+    unit = identity['scope_unit']
+    pids = {101, 102, 103}
+    sent = []
+    monkeypatch.setattr(common, 'pgid_members', lambda _: [])
+    monkeypatch.setattr(common, 'pgid_alive', lambda _: False)
+    monkeypatch.setattr(common, 'read_stat', lambda pid: {'state': 'S'} if pid in pids else None)
+    monkeypatch.setattr(common.os, 'listdir', lambda _: [str(pid) for pid in sorted(pids)])
+    monkeypatch.setattr(common, 'proc_cmdline', lambda pid: str(pid))
+    monkeypatch.setattr(common, 'process_scope', lambda pid: unit if pid != 103 else 'other.scope')
+    monkeypatch.setattr(common, 'process_environment', lambda pid: [
+        b'AGC_EPISODE_OWNER=/test', b'AGC_EPISODE_RUN=' + (b'this-run' if pid != 102 else b'other')])
+
+    def send(pid, sig, matches):
+        assert matches(pid)
+        sent.append((pid, sig))
+        if sig == signal.SIGKILL:
+            pids.remove(pid)
+        return True
+
+    monkeypatch.setattr(common, 'signal_owned_pid', send)
+    result = common.reap_process_group(900, sigint_s=0, sigkill_s=0, expected=owner,
+                                       scope_unit=unit, include_detached=True)
+    assert result['confirmed'] and result['members_after'] == []
+    assert result['members_before'] == [{'pid': 101, 'cmd': '101'}]
+    assert sent == [(101, signal.SIGINT), (101, signal.SIGKILL)]
 
 
 def test_worker_outer_reaps_after_inner_exit(monkeypatch, identity):

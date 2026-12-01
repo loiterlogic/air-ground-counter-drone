@@ -208,6 +208,17 @@ def test_depth_frame_does_not_need_semantics(tmp_path, height_bias, pitch_error,
                            and item['car_pose_dt_s'] == -1.0 for item in timing), (
                                timing, log.read_text())
 
+                # No usable depth returns: report why no footprint is published.
+                before_reject = len(timing)
+                valid_data = img.data
+                img.data = bytes(len(valid_data))
+                feed_stream(0.8, with_ground=True)
+                spin(0.15)
+                assert not frames
+                assert any(item['frame_status'] == 'ground_fit_failed'
+                           for item in timing[before_reject:]), timing
+                img.data = valid_data
+
                 first = len(timing)
                 first_snapshot = len(snapshots)
                 feed_stream(2.4, with_ground=True)

@@ -135,15 +135,20 @@ class Workbench:
             'target_motions': self.target_motions, 'entities': ENTITIES, 'default_entities': 'all',
             'planners': PLANNERS, 'trajectory_trackers': TRAJECTORY_TRACKERS,
             'safety_modes': SAFETY_MODES, 'default_safety_mode': 'enforce',
+            'default_rviz': 'on',
             'algorithms': ALGORITHMS, 'backend': common.DEFAULT_BACKEND, 'seed': common.DEFAULT_SEED,
         }
 
     def start(self, data):
         scene, gui = data.get('scene', common.DEFAULT_SCENE), data.get('gui')
+        # 未显式传 rviz 的旧客户端沿用原语义：RViz 与 Gazebo GUI 同向。
+        rviz = data.get('rviz', gui is True)
         if not isinstance(scene, str) or scene not in self.scenes:
             raise RequestError(HTTPStatus.BAD_REQUEST, '请选择已登记的场景预设。')
         if not isinstance(gui, bool):
             raise RequestError(HTTPStatus.BAD_REQUEST, '请选择是否开启 Gazebo GUI。')
+        if not isinstance(rviz, bool):
+            raise RequestError(HTTPStatus.BAD_REQUEST, '请选择是否开启 RViz。')
         preset = self.scenes[scene]
         world_map = data.get('map', preset['map'])
         target_motion = data.get('target_motion', preset['target_motion'])
@@ -163,6 +168,10 @@ class Workbench:
                 raise RequestError(HTTPStatus.BAD_REQUEST, f'请选择有效的{field}。')
         argv = [str(ENTRY), '--scene', scene, '--entities', entities,
                 '--gui' if gui else '--headless']
+        # RViz 的隐式缺省与 Gazebo GUI 同向（GUI 开=开）；只有显式选到相反状态时才多传参数，
+        # 让历史默认运行的 argv 保持逐字不变。
+        if rviz != gui:
+            argv.append('--viz' if rviz else '--no-viz')
         # 只在**选到观察臂**时才传：执行臂保持既有命令行逐字不变（默认不传 = 沿用 yaml 的 true）。
         if safety_mode == 'observe':
             argv.extend(('--safety-enforce', SAFETY_MODE_TO_ARG[safety_mode]))
@@ -185,7 +194,7 @@ class Workbench:
             self.config = {'scene': scene, 'map': world_map,
                            'target_motion': target_motion, 'entities': entities,
                            'planner': planner, 'trajectory_tracker': tracker,
-                           'safety_mode': safety_mode,
+                           'safety_mode': safety_mode, 'rviz': rviz,
                            'mode': 'gui' if gui else 'headless',
                            'backend': common.DEFAULT_BACKEND, 'seed': common.DEFAULT_SEED}
             self.stopping = False
@@ -250,7 +259,9 @@ class Workbench:
             config = dict(self.config) if self.config else None
 
         if cached_preflight is None:
-            want_gui = True if config is None else (config.get('mode') == 'gui')
+            # RViz 也是图形客户端：即使 Gazebo 走 headless，只要 RViz 开启就要按 GUI 预检显示/渲染。
+            want_gui = True if config is None else (
+                config.get('mode') == 'gui' or config.get('rviz') is True)
             preflight = perf_profile.run_preflight_checks(
                 common.ROOT, want_gui=want_gui)
             with self.lock:

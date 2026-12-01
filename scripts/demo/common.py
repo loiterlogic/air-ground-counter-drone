@@ -573,10 +573,11 @@ def scope_launch_sigint(unit, pgid, owner):
 
 
 def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
-                       on_tick=None, proc=None, *, expected=None, scope_unit=None):
+                       on_tick=None, proc=None, *, expected=None, scope_unit=None,
+                       include_detached=False):
     """受限进程组回收：SIGINT → 等待 → SIGKILL → 轮询确认整组退出。
 
- **只**动本 run 的进程组；
+ 只处理本 run 的进程组；episode 可凭独立运行令牌及同 scope 归属补收脱组子进程。
  本实现额外**计数**被回收的成员并支持进度回调，因为演示过程要把"已清理 N 个进程"
  如实告诉使用者。
 
@@ -585,7 +586,28 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
     """
     t0 = time.monotonic()
     valid = type(pgid) is int and pgid > 1 and pgid != os.getpgrp()
-    before = pgid_members(pgid) if valid else []
+    # The Gazebo Ruby wrapper can exit while its server is still running in a
+    # different PGID. Extend only for episodes with a per-launch ownership token.
+    match_detached = bool(include_detached and expected and
+                          expected.get('AGC_EPISODE_OWNER') and expected.get('AGC_EPISODE_RUN'))
+
+    def matches(pid):
+        st = read_stat(pid)
+        return bool(expected and st and st['state'] != 'Z' and
+                    (match_detached or st['pgrp'] == pgid) and
+                    process_matches(pid, expected, scope_unit=scope_unit))
+
+    def members():
+        group = dict(pgid_members(pgid))
+        if match_detached:
+            for entry in os.listdir('/proc'):
+                if entry.isdigit():
+                    pid = int(entry)
+                    if pid > 1 and pid != os.getpid() and pid not in group and matches(pid):
+                        group[pid] = proc_cmdline(pid)
+        return list(group.items())
+
+    before = members() if valid else []
     res = {'pgid': pgid, 'members_before': [{'pid': p, 'cmd': c} for p, c in before],
            'cleaned_count': 0, 'sigint_sent': False, 'sigkill_sent': False,
            'confirmed': True, 'returncode': None, 'wall_s': 0.0}
@@ -595,13 +617,7 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
     def signal_members(sig):
         if expected is None:
             return False  # A recorded PGID alone is not ownership proof.
-
-        def matches(pid):
-            st = read_stat(pid)
-            return bool(st and st['pgrp'] == pgid and process_matches(
-                pid, expected, scope_unit=scope_unit))
-
-        sent = [signal_owned_pid(pid, sig, matches) for pid, _ in pgid_members(pgid)]
+        sent = [signal_owned_pid(pid, sig, matches) for pid, _ in members()]
         return any(sent)
     if not pgid or not before:
         # 进程组已空：仍需确认 leader 已回收（Popen 可能尚未 wait）
@@ -616,12 +632,12 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
         return res
 
     res['sigint_sent'] = signal_members(signal.SIGINT)
-    if not res['sigint_sent'] and pgid_members(pgid):
+    if not res['sigint_sent'] and members():
         return dict(res, confirmed=False, members_after=res['members_before'],
                     error='live PGID has no verified owned members')
     deadline = time.monotonic() + sigint_s
     last_tick = 0.0
-    while pgid_members(pgid) and time.monotonic() < deadline:
+    while members() and time.monotonic() < deadline:
         if proc is not None and proc.poll() is None:
             try:
                 proc.wait(timeout=0.2)
@@ -633,12 +649,12 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
             t = time.monotonic() - t0
             if t - last_tick >= 2.0:
                 last_tick = t
-                on_tick(len(pgid_members(pgid)), t)
+                on_tick(len(members()), t)
 
-    if pgid_members(pgid):
+    if members():
         res['sigkill_sent'] = signal_members(signal.SIGKILL)
         deadline = time.monotonic() + (sigkill_s if res['sigkill_sent'] else 0)
-        while pgid_members(pgid) and time.monotonic() < deadline:
+        while members() and time.monotonic() < deadline:
             time.sleep(0.2)
 
     if proc is not None:
@@ -648,7 +664,7 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
             pass
         res['returncode'] = proc.returncode
 
-    after = pgid_members(pgid)
+    after = members()
     res['members_after'] = [{'pid': p, 'cmd': c} for p, c in after]
     # **判据口径**（实测修正）：`pgid_members` 只看**非僵尸**活进程，而
     # `killpg(pgid, 0)` 对"只剩僵尸"的组仍返回成功（僵尸已被回收、不再执行任何代码）。

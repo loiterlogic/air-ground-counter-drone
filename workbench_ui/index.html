@@ -62,14 +62,21 @@
               <select id="safety-mode" aria-describedby="safety-mode-note" required></select>
               <p id="safety-mode-note" class="field-note"></p>
             </div>
-            <fieldset class="window-mode" aria-describedby="rviz-note mode-note">
+            <fieldset class="window-mode" aria-describedby="mode-note">
               <legend>Gazebo GUI</legend>
               <div class="choices">
                 <label><input type="radio" name="mode" value="gui" checked><span>开启</span></label>
                 <label><input type="radio" name="mode" value="headless"><span>关闭</span></label>
               </div>
-              <p id="rviz-note" class="field-note"></p>
-              <p id="mode-note" class="field-note" hidden>Headless 规模统计受等价验证约束。</p>
+              <p id="mode-note" class="field-note" hidden></p>
+            </fieldset>
+            <fieldset class="window-mode" aria-describedby="rviz-note">
+              <legend>RViz</legend>
+              <div class="choices">
+                <label><input type="radio" name="rviz" value="on" checked><span>开启</span></label>
+                <label><input type="radio" name="rviz" value="off"><span>关闭</span></label>
+              </div>
+              <p id="rviz-note" class="field-note">与 Gazebo GUI 独立控制；无头模式也可单独开启。</p>
             </fieldset>
             <div class="launch-controls">
               <p class="meta" id="defaults"></p>

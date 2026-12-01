@@ -115,6 +115,24 @@ def test_single_run_fallback_preserves_host_dds_and_required_fails(monkeypatch):
                                        isolate=False, resource_scope=True)
 
 
+def test_interactive_demo_falls_back_to_private_discovery(monkeypatch):
+    monkeypatch.setattr(runtime_envelope.shutil, 'which', lambda name: name)
+    monkeypatch.setattr(worker_isolation, 'probe_unshare_capability',
+                        lambda **_: (False, 'blocked'))
+    argv = ['run', '--headless', '--viz']
+    cmd, env = runtime_envelope.build_command(
+        argv, {}, isolate=True, resource_scope=False, host_discovery=True)
+    assert cmd == argv
+    assert env['AGC_DDS_TRANSPORT_POLICY'] == 'discovery-server'
+    assert env['AGC_DDS_DISCOVERY_UDP_ONLY'] == '1'
+    assert 1024 <= int(env['AGC_DDS_DISCOVERY_PORT']) <= 65535
+    assert env['GZ_PARTITION'].startswith('agc_demo_')
+    # Explicitly shared runs are still possible for transport benchmarking.
+    explicit = {'AGC_DDS_TRANSPORT_POLICY': 'subnet-shm'}
+    assert runtime_envelope.build_command(
+        argv, explicit, isolate=True, resource_scope=False, host_discovery=True) == (argv, explicit)
+
+
 def test_probe_unshare_capability_returns_diagnostic_tuple():
     ok, msg = worker_isolation.probe_unshare_capability()
     assert isinstance(ok, bool)

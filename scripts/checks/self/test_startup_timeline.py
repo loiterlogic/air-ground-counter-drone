@@ -109,6 +109,21 @@ def test_unexpected_child_before_teardown_is_not_confused_with_shutdown(tmp_path
     assert 'exit code -9' not in (tmp_path / 'terminal_explanation.txt').read_text()
 
 
+def test_air_component_load_failure_keeps_specific_startup_reason(tmp_path):
+    timeline = open_timeline(tmp_path)
+    marker = ('air component load failed: /agc_air_container/_container/load_node: '
+              'px4_adapter: response timed out after 15s (execution unknown; not retried)')
+    timeline.log.write_text(f'[ERROR] [agc_air.component_loader]: {marker}\n')
+    timeline.end('bringup', 'failed', 'launch exited (code=0)')
+    timeline.before_teardown()
+    with timeline.log.open('a') as stream:
+        stream.write('[ERROR] [lifecycle_manager-1]: process has died [pid 9, exit code -6, cmd example]\n')
+    doc = json.loads(Path(timeline.save()).read_text())
+    assert doc['failure']['segment'] == 'bringup'
+    assert doc['failure']['reason'] == marker
+    assert 'child_exit' not in doc['failure']
+
+
 def test_missing_or_unwritable_evidence_degrades(tmp_path, monkeypatch):
     monkeypatch.setenv(st.PATH_ENV, str(tmp_path / 'export' / 'startup.json'))
     timeline = open_timeline(tmp_path, entities='target')

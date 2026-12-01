@@ -323,10 +323,26 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share, make_spawn_gate):
             return GroupAction([IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(ros_gz_sim_launch),
                 launch_arguments={
-                    'gz_args': shlex.join(args), 'on_exit_shutdown': 'true',
+                    'gz_args': shlex.join(args), 'on_exit_shutdown': 'false',
                 }.items(),
             )])
 
+        # The upstream on-exit action emits another Shutdown even while SIGINT is
+        # already tearing down launch_ros. Keep required-process semantics once.
+        gazebo_exited = False
+
+        def gazebo_finished(event, context):
+            nonlocal gazebo_exited
+            if context.is_shutdown or gazebo_exited:
+                return []
+            gazebo_exited = True
+            return [EmitEvent(event=Shutdown(
+                reason=f'{event.process_name} exited (returncode={event.returncode})'))]
+
+        actions.append(RegisterEventHandler(OnProcessExit(
+            target_action=lambda action: (action.process_details or {}).get(
+                'name', '').startswith('gazebo-'),
+            on_exit=gazebo_finished)))
         # Bind the SDF directly to the server. The optional GUI attaches only after spawn.
         split_gui = not any(flag in tokens for flag in ('-s', '--server-only', '-g', '--gui-only'))
         actions.append(gazebo(['-s', *replaced] if split_gui else replaced))

@@ -240,7 +240,7 @@ def test_fleet_uses_explicit_local_discovery_without_selecting_new_middleware(mo
     emitted = module._compose(ctx)
     commands = [[ ''.join(part.perform(ctx) for part in token) for token in node.cmd]
                 for node in emitted if type(node) is actions.ExecuteProcess]
-    assert ['fastdds', 'discovery', '-i', '1', '-l', '127.0.0.1', '-p', '11831'] in commands
+    assert ['fast-discovery-server', '-i', '1', '-l', '127.0.0.1', '-p', '11831'] in commands
     assert all('MicroXRCEAgent' not in cmd and 'zenoh' not in cmd for cmd in commands)
     manifest = json.loads((tmp_path / 'scene_manifest.json').read_text())
     assert manifest['fleet']['local_discovery_port'] == 11831

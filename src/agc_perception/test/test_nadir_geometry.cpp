@@ -49,6 +49,26 @@ TEST(NadirSelfOcclusion, RegisteredLateralToleranceKeepsAnchorInsideVehicle)
   EXPECT_FALSE(match(0.52, 0.7, tolerance));
 }
 
+TEST(NadirSelfOcclusion, EndViewRegistersOnlyTheObservedWidth)
+{
+  const agc_perception::CarVisualBox bounds{{-0.48, -0.34, -0.14}, {0.48, 0.34, 0.25}};
+  std::vector<Vec3> support;
+  for (int x = 0; x < 5; ++x) {
+    for (int y = 0; y < 21; ++y) {
+      support.push_back({0.17 + 0.04 * x, 0.30 + 0.034 * (y - 10), 0.24});
+    }
+  }
+  const Vec3 end_view{4.0, 0.0, 2.2};
+  const auto offset = agc_perception::estimateCarVisualOffset(support, bounds, end_view);
+  ASSERT_TRUE(offset);
+  EXPECT_DOUBLE_EQ(offset->x, 0.0);
+  EXPECT_NEAR(offset->y, 0.30, 0.02);
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, {-4.0, 0.0, 2.2}));
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, {0.0, 0.0, 4.0}));
+  for (auto & point : support) {point.x += 0.48;}
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, end_view));
+}
+
 namespace
 {
 

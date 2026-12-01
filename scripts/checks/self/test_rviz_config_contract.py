@@ -102,7 +102,7 @@ def test_no_odometry_display_and_no_enabled_debug_gizmos():
 
 def test_globals_groups_and_views_are_parseable():
     vm = _load()['Visualization Manager']
-    assert vm['Global Options']['Fixed Frame'] == 'map'
+    assert vm['Global Options']['Fixed Frame'] == 'agc_world'
     assert vm['Views']['Current']['Class'] == 'rviz_default_plugins/Orbit'
     displays = _displays(vm)
     assert len(displays) >= 11

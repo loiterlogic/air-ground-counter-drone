@@ -679,6 +679,9 @@ void RunLogger::onObstacleTrack(const agc_msgs::msg::ObstacleTrackArray &)
       obstacles_gap_max_s_ = std::max(obstacles_gap_max_s_, gap);
     }
     obstacles_last_rx_s_ = t;
+    if (task_active_) {
+      active_obstacles_.observe(t, obstacles_source_max_age_s_);
+    }
   }
 
 void RunLogger::writeStopSnapshot(const std::string & state, const std::string & reason)
@@ -976,6 +979,7 @@ void RunLogger::onState(const agc_msgs::msg::AgcTaskState & m)
       windows_.push_back(w);
       current_window_ = w.index;
       task_active_ = true;   // 安全层分时域记账的窗口边界
+      active_obstacles_.start(w.enter_s);
       if (task_enter_s_ < 0.0) {task_enter_s_ = w.enter_s;}   // map_valid 失效时长的切分点
     } else if (current_window_ >= 0 && (isTerminalState(s) || s == agc_msgs::msg::AgcTaskState::IDLE)) {
       EpisodeWindow & w = windows_[current_window_];

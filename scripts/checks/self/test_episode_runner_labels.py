@@ -96,6 +96,10 @@ def test_runner_rejects_duplicate_episode_keys(monkeypatch, capsys, options):
     (['--reuse-launch', '2', '--seeds', '1,2'], 'cannot change startup seeds'),
     (['--episode-run-id', '../other'], 'single path component'),
     (['--episode-run-id', 'tag', '--seeds', '1,2'], 'requires exactly one episode'),
+    (['--timeout', 'nan'], '--timeout must be finite positive'),
+    (['--wall-watchdog-s', 'inf'], '--wall-watchdog-s must be finite positive'),
+    (['--ready-timeout-s', '-1'], '--ready-timeout-s must be finite positive'),
+    (['--start-timeout-s', '0'], '--start-timeout-s must be finite positive'),
 ])
 def test_reuse_and_exact_id_reject_before_runtime(tmp_path, monkeypatch, capsys, options, reason):
     monkeypatch.setattr(er, 'ROOT', str(tmp_path))

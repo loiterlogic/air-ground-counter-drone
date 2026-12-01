@@ -342,12 +342,12 @@ void RunLogger::finalize()
         << ((safety_enforce_known_ ? safety_enforce_observed_ : shield_layer_enabled_) ?
             "true" : "false") << ",\n"
         // **观测到的**执行开关（安全层状态 `enforced`）。标签与行为分离时以本字段为准：
-        // false = 只判定不执行，本 run 的 `intervened_ticks` 必然为 0（输出透传）。
+        // false = 常规判定只做反事实；实时失联看门狗仍执行零速。
         << "    \"safety_enforce_observed\": "
         << (safety_enforce_known_ ? (safety_enforce_observed_ ? "true" : "false") : "null") << ",\n"
         << "    \"judged_ticks\": " << safety_observe_ticks_ << ",\n"
         << "    \"counterfactual_ticks\": " << safety_counterfactual_ticks_ << ",\n"
-        // 观察臂的产物**不是**安全结论（碰撞不受保护、fail-closed 也关），显式声明不可部署。
+        // 观察臂不执行常规碰撞判定，不能作为可部署安全结论。
         << "    \"not_deployable\": "
         << ((safety_enforce_known_ && !safety_enforce_observed_) ? "true" : "false") << ",\n"
         << "    \"raw_msgs_received\": " << raw_msgs_ << ",\n"
@@ -380,8 +380,8 @@ void RunLogger::finalize()
         << ", \"effective\": " << (eff_msgs_ == 0 ? "true" : "false")
         << ", \"paired_ticks\": " << (attr_ticks_paired_ == 0 ? "true" : "false")
         << ", \"clearance\": " << (attr_clearance_known_ ? "false" : "true") << "},\n"
-        << "    \"note\": \"无 shield 臂（shield_layer_enabled=false）时 effective≡raw → intervened_ticks=0；"
-           "纯仿真对照臂，**不**用于实际部署（ADR-0022）；净空口径 scan_fresh_v2（ADR-0016 修订）："
+        << "    \"note\": \"观察臂不执行常规安全裁剪，intervened_ticks 不适用；实时输入失联仍强制零速。"
+           "raw 与 effective 是独立发布流，接收数量不要求相同；观察臂不可部署。净空口径 scan_fresh_v2："
            "无回波拍记入 clearance_no_return_ticks（范围内无遮挡），clearance_min_m 仅取有限回波最小值\"\n"
         << "  },\n"
         << "  \"safety_diagnostics\": {\n"
@@ -473,7 +473,12 @@ void RunLogger::finalize()
       }
       out << over;
     }
-    out << "}\n  },\n"
+    out << "},\n    \"obstacles_active\": {\"msgs\": " << active_obstacles_.messages()
+        << ", \"inter_message_gaps_over_source_max_age\": " << active_obstacles_.gapsOver()
+        << ", \"longest_silence_s\": ";
+    const auto silence = has_window ? active_obstacles_.longestSilence(windows_.front().leave_s) :
+      std::nullopt;
+    out << (silence ? jsonNumber(*silence) : std::string("null")) << "}\n  },\n"
         // === ADR-0022 修订：可见性度量按**固定观测时长**（自首个 active 拍起
         // `obs_window_s` 秒；**不**随终态截断）——分母与"是否早成功"解耦（消除饱和 / 选择效应）===
         << "  \"visibility_metrics\": {\n"

@@ -140,10 +140,12 @@ def _walk(actions):
 
 
 def _count_nodes(actions, ctx):
+    from agc_air.control_launch import LoadAirComponents
+
     counts = {}
     for a in _walk(actions):
-        # 统计独立 Node 以及 ComposableNodeContainer / LoadComposableNodes 内的组件节点
-        comp_descs = (
+        # Count both native composition and the bounded air loader.
+        comp_descs = a.descriptions if isinstance(a, LoadAirComponents) else (
             getattr(a, '_ComposableNodeContainer__composable_node_descriptions', None)
             or getattr(a, '_LoadComposableNodes__composable_node_descriptions', None)
         )
@@ -188,6 +190,12 @@ def test_viz_registered_exactly_once_when_enabled(backend):
     assert counts == {k: 1 for k in VIZ_NODES}, (
         '%s + viz:=true 的叠加节点注册次数 %r（期望各 1 份）—— 重复注册会让 RViz2 起两个、'
         '同名节点互相抢 latched 话题；为 0 则说明顶层注册被误删' % (backend, counts))
+
+
+def test_rviz_uses_agc_world_without_an_alias_transform():
+    preset = Path(ROOT) / 'src/agc_task/config/agc_demo.rviz'
+    config = yaml.safe_load(preset.read_text(encoding='utf-8'))
+    assert config['Visualization Manager']['Global Options']['Fixed Frame'] == 'agc_world'
 
 
 @pytest.mark.parametrize('backend', ['full', 'lightweight'])

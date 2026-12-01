@@ -877,8 +877,9 @@ class DemoRun:
         env = self.sim_env = launch_env()
         self.result['launch_env'] = {
             k: v for k, v in env.items()
-            if k in ('ROS_AUTOMATIC_DISCOVERY_RANGE', 'ROS_DOMAIN_ID',
-                     'GZ_SIM_SYSTEM_PLUGIN_PATH', 'DISPLAY')}
+            if k in ('ROS_AUTOMATIC_DISCOVERY_RANGE', 'ROS_DOMAIN_ID', 'ROS_DISCOVERY_SERVER',
+                     'AGC_DDS_TRANSPORT_POLICY', 'AGC_DDS_DISCOVERY_UDP_ONLY',
+                     'AGC_WORKER_SHM_ISOLATED', 'GZ_PARTITION', 'GZ_SIM_SYSTEM_PLUGIN_PATH', 'DISPLAY')}
         # 先登记实例（含运行目录 / 监督 PID），再 Popen —— 保证 stop / Ctrl-C 一定能按 PGID 找到
         self.lock_fd, _doc = common.acquire_instance(
             self.run_dir, mode=self.result['mode'], backend=self.result['backend'],

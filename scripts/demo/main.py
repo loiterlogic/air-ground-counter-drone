@@ -131,7 +131,8 @@ def cmd_preflight(args):
     except ValueError as error:
         return common.fail(str(error))
     results = doctor.run_checks(
-        want_gui=not fidelity['headless'],
+        # RViz 独立于 Gazebo GUI：headless 下显式开 RViz 时仍按图形客户端预检。
+        want_gui=not fidelity['headless'] or bool(fidelity['viz']),
         only=set(BLOCKING),
         gui_render_backend=(getattr(args, 'gui_render_backend', '') or 'auto'),
         allow_software=bool(getattr(args, 'allow_software_render', False)),

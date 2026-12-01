@@ -154,19 +154,32 @@ def lifecycle_module():
 
 
 def run_scope_command(command, env, identity, *, stdout=None, timeout=None, evidence=None):
-    """Wait for the outer worker, then reap its scope from the host namespace."""
+    """Wait for the outer worker, then reap its scope from the host namespace.
+
+ `timeout` is an independent hard deadline owned by the caller (not the wrapped run's
+ own budget). On expiry the registered scope is still reaped and `124` is returned;
+ `evidence` records the hard-timeout fact plus the cleanup result.
+    """
     common = lifecycle_module()
     proc = subprocess.Popen(command, env=env, stdout=stdout, stderr=subprocess.STDOUT if stdout else None,
                             start_new_session=True)
+    hard_timeout = False
     try:
-        returncode = proc.wait() if timeout is None else proc.wait(timeout=timeout)
+        try:
+            returncode = proc.wait() if timeout is None else proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            hard_timeout = True
+            returncode = 124
     finally:
         result = common.reap_scope(identity, proc=proc)
         if evidence is not None:
             evidence.update(result)
+            if hard_timeout:
+                evidence.update(hard_timeout=True, hard_timeout_s=timeout)
+        if not result['confirmed']:
+            print('[runtime] scope cleanup unconfirmed: %s: %s' % (
+                identity['scope_unit'], result.get('error')), file=sys.stderr)
     if not result['confirmed']:
-        print('[runtime] scope cleanup unconfirmed: %s: %s' % (
-            identity['scope_unit'], result.get('error')), file=sys.stderr)
         return 3
     return returncode
 

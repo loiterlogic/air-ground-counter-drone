@@ -390,6 +390,7 @@ def _build_policy_env(
     if resolved == 'discovery-server':
         port = resolve_discovery_server_port(discovery_port)
         sid = resolve_discovery_server_id(server_id)
+        enable_shm = enable_shm and os.environ.get('AGC_DDS_DISCOVERY_UDP_ONLY') != '1'
         prefix_slots = ';' * sid
         return {
             'ROS_AUTOMATIC_DISCOVERY_RANGE': None,

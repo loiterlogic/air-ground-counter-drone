@@ -115,7 +115,7 @@ Visualization Manager:
   Enabled: true
   Global Options:
     Background Color: 238; 241; 244
-    Fixed Frame: map
+    Fixed Frame: agc_world
     Frame Rate: 20
   # 交互工具：空列表会让 RViz 无法拖动/缩放/选中（视角完全锁死）。
   # 类名按 ROS2 Jazzy 的 rviz_default_plugins/*；只取与本项目相关的，

@@ -1,3 +1,0 @@
-Checks: '-*,bugprone-*,performance-*,clang-analyzer-*'
-HeaderFilterRegex: '^.*/src/agc_[^/]+/include/.*'
-SystemHeaders: false

@@ -23,6 +23,8 @@ import importlib.util
 import os
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -143,7 +145,9 @@ def test_world_server_gets_sdf_and_gui_waits_for_spawn(gz_args, monkeypatch):
     def command(group):
         include = next(x for x in group.get_sub_entities()
                        if isinstance(x, actions.IncludeLaunchDescription))
-        return shlex.split(dict(include.launch_arguments)['gz_args'])
+        args = dict(include.launch_arguments)
+        assert args['on_exit_shutdown'] == 'false'
+        return shlex.split(args['gz_args'])
 
     server = command(spawn[-3])
     assert server[:4] == ['-s', '-r', '-v', '3']
@@ -160,6 +164,15 @@ def test_world_server_gets_sdf_and_gui_waits_for_spawn(gz_args, monkeypatch):
     event.returncode = 1
     failure = handler.handle(event, ctx)
     assert isinstance(failure[0].event, events.Shutdown)
+
+    exit_handler = spawn[-4].event_handler
+    sim_exit = SimpleNamespace(process_name='gazebo-1', returncode=1)
+    stopped = launch.LaunchContext()
+    stopped._set_is_shutdown(True)
+    assert exit_handler.handle(sim_exit, stopped) == []
+    crash = exit_handler.handle(sim_exit, ctx)
+    assert isinstance(crash[0].event, events.Shutdown)
+    assert exit_handler.handle(sim_exit, ctx) == []
 
 
 def test_world_spawn_gate_waits_for_real_signals():
@@ -361,6 +374,165 @@ def test_spawn_world_readiness_shares_deadline(monkeypatch):
     assert mod.main(['--timeout-s', '1', '--entity=agc_car', '--pose=0,0,0,0,0,0',
                      '--sdf=<sdf/>']) == 1
     assert len(deadlines) == 3 and len(set(deadlines)) == 1
+
+
+@pytest.mark.parametrize(('present', 'appear_after_timeout', 'acks', 'expected', 'requests'), [
+    (False, 'pose', [None], True, 1),
+    (False, 'scene', [None], True, 1),
+    (False, False, [None, True], True, 2),
+    (False, False, [None, None], False, 2),
+    (False, False, [False], False, 1),
+    (True, False, [], False, 0),
+    (None, False, [], False, 0),
+])
+def test_spawn_reconciles_lost_create_reply(monkeypatch, present, appear_after_timeout,
+                                            acks, expected, requests):
+    pytest.importorskip('gz.transport13')
+    mod = _load_module(SPAWN_GATE, 'scene_spawn_gate_ack')
+    gate = mod.Gate('test_world', 10)
+    attempts = []
+    replies = iter(acks)
+
+    def subscribe(msg_type, topic, callback):
+        assert topic == '/world/test_world/dynamic_pose/info'
+        callbacks['poses'] = (msg_type, callback)
+
+    callbacks = {}
+
+    def request(service, msg, *_args):
+        nonlocal present
+        if service == gate.scene_srv:
+            return present is not None, SimpleNamespace(
+                model=[SimpleNamespace(name='test_car')] if present else [])
+        assert service == gate.create_srv and msg.name == 'test_car' and not msg.allow_renaming
+        attempts.append(msg.name)
+        reply = next(replies)
+        if reply is None and appear_after_timeout == 'scene':
+            present = True
+        elif reply is None and appear_after_timeout == 'pose':
+            msg_type, callback = callbacks['poses']
+            poses = msg_type()
+            poses.pose.add(name='test_car', id=42)
+            callback(poses)
+        return reply is not None, SimpleNamespace(data=reply)
+
+    class FakeTime:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    clock = FakeTime()
+    monkeypatch.setattr(gate, 'node', SimpleNamespace(request=request, subscribe=subscribe))
+    monkeypatch.setattr(mod, 'time', clock)
+    monkeypatch.setattr(mod.gz_model_probe, 'time', clock)
+    assert gate.await_scene(0.25) is (present is not None)
+    gate.watch_entities(['test_car'])
+    assert gate.spawn('test_car', [0, 0, 0, 0, 0, 0, 1], '<sdf/>', attempts=2) is expected
+    assert len(attempts) == requests
+    if expected:
+        assert not gate.spawn('test_car', [0, 0, 0, 0, 0, 0, 1], '<sdf/>')
+        assert len(attempts) == requests
+
+
+def test_model_pose_probe_registers_nested_pose_type_and_closes_subscription():
+    pytest.importorskip('gz.transport13')
+    # Force the production import order without relying on pytest's global module cache.
+    code = """
+import scene_spawn_gate
+from types import SimpleNamespace
+callbacks = []
+unsubscribed = []
+node = SimpleNamespace(subscribe=lambda typ, topic, cb: callbacks.append((typ, cb)),
+                       unsubscribe=unsubscribed.append)
+probe = scene_spawn_gate.gz_model_probe.ModelPoseProbe(node, 'agc_world', ['agc_car'])
+msg_type, callback = callbacks[0]
+callback(msg_type.FromString(bytes.fromhex('120b12076167635f6361721801')))
+assert probe.present('agc_car')
+probe.close(node)
+probe.close(node)
+assert unsubscribed == ['/world/agc_world/dynamic_pose/info']
+"""
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, (
+        str(SPAWN_GATE.parent), str(SPAWN_GATE.parents[1]), os.environ.get('PYTHONPATH')))))
+    run = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True,
+                         text=True, timeout=10)
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize('clock_advances', [False, True])
+def test_spawn_gate_unsubscribes_clock_before_return(monkeypatch, clock_advances):
+    pytest.importorskip('gz.transport13')
+    mod = _load_module(SPAWN_GATE, 'scene_spawn_gate_clock_close')
+    gate = mod.Gate('test_world', 1)
+    stopped = []
+
+    def subscribe(typ, topic, cb):
+        assert topic == gate.clock_topic
+        if clock_advances:
+            cb(typ())
+            msg = typ()
+            msg.sim.sec = 1
+            cb(msg)
+        return True
+
+    monkeypatch.setattr(mod, 'time', SimpleNamespace(monotonic=lambda: 0.0 if clock_advances else 1.0))
+    monkeypatch.setattr(gate, 'node', SimpleNamespace(subscribe=subscribe, unsubscribe=stopped.append))
+    assert gate.await_clock_advancing(1.0) is clock_advances
+    assert stopped == [gate.clock_topic]
+
+
+@pytest.mark.parametrize(('visible', 'result'), [(False, 1), (True, 0)])
+def test_spawn_gate_closes_pose_probe_before_publishing_result(monkeypatch, visible, result):
+    pytest.importorskip('gz.transport13')
+    mod = _load_module(SPAWN_GATE, 'scene_spawn_gate_pose_close')
+    events = []
+    gate = SimpleNamespace(create_srv='/create', clock_topic='/clock', scene_srv='/scene/info',
+                           await_create_service=lambda _: True, await_clock_advancing=lambda _: True,
+                           await_scene=lambda _: True, watch_entities=lambda _: events.append('watch'),
+                           spawn=lambda *_: True, await_entity=lambda *_: visible,
+                           stop_watching_entities=lambda: events.append('close'))
+    monkeypatch.setattr(mod, 'Gate', lambda *_: gate)
+
+    def publish(_topic, ok, reason):
+        events.append(reason)
+        return int(not ok)
+
+    monkeypatch.setattr(mod, 'publish_and_exit', publish)
+    assert mod.main(['--entity=agc_car', '--pose=0,0,0,0,0,0', '--sdf=<sdf/>']) == result
+    assert events == ['watch', 'close', 'ok' if visible else 'entity_missing:agc_car']
+
+
+def test_px4_entity_gate_uses_fresh_exact_model_pose_before_rpc(monkeypatch):
+    transport = pytest.importorskip('gz.transport13')
+    from agc_sim import gz_model_probe
+
+    mod = _load_module(STARTUP_GATE, 'startup_gate_model_pose')
+    callbacks = []
+    request = Mock(return_value=(False, None))
+    monkeypatch.setattr(transport, 'Node', lambda: SimpleNamespace(
+        subscribe=lambda typ, topic, cb: callbacks.append((typ, topic, cb)), request=request))
+    now = [10.0]
+    monkeypatch.setattr(gz_model_probe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    probe = mod.GzProbe([('test_world', 'test_car')])
+    typ, topic, callback = callbacks[0]
+    assert topic == '/world/test_world/dynamic_pose/info'
+    msg = typ()
+    msg.pose.add(name='other_car', id=1)
+    msg.pose.add(name='test_car', id=0)
+    callback(msg)
+    assert not probe.entity_present('test_world', 'test_car')
+    msg.pose.add(name='test_car', id=42)
+    callback(msg)
+    request.reset_mock()
+    assert probe.entity_present('test_world', 'test_car')
+    request.assert_not_called()
+    now[0] += 1.0
+    assert not probe.entity_present('test_world', 'test_car')
+    request.assert_called_once()
 
 
 # --------------------------------------------------------------------------------------

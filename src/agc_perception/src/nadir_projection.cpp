@@ -350,42 +350,59 @@ private:
   {
     // wall_clock_ok: depth projection timing diagnostics only
     const auto frame_t0 = std::chrono::steady_clock::now();
-    if (!currentEpisodeStamp(msg->header.stamp) ||
-      msg->width == 0 || msg->height == 0 || msg->width > 4096 || msg->height > 4096 ||
+    const double stamp = stampSeconds(msg->header.stamp);
+    last_odom_dt_s_ = -1.0;
+    if (!currentEpisodeStamp(msg->header.stamp)) {
+      publishRejectedFrame(stamp, -1.0, "depth_stamp_outside_epoch");
+      return;
+    }
+    if (msg->width == 0 || msg->height == 0 || msg->width > 4096 || msg->height > 4096 ||
       msg->encoding != sensor_msgs::image_encodings::TYPE_32FC1 ||
       msg->step < msg->width * sizeof(float) ||
-      static_cast<uint64_t>(msg->step) * msg->height != msg->data.size()) {return;}
+      static_cast<uint64_t>(msg->step) * msg->height != msg->data.size())
+    {
+      publishRejectedFrame(stamp, -1.0, "invalid_depth_layout");
+      return;
+    }
     const auto frame_sequence = depth_frame_sequence_.accept(
       rclcpp::Time(msg->header.stamp).nanoseconds());
-    if (!frame_sequence) {return;}
-    const double stamp = stampSeconds(msg->header.stamp);
+    if (!frame_sequence) {
+      publishRejectedFrame(stamp, -1.0, "depth_nonmonotonic");
+      return;
+    }
     CamIntrinsics k;
     CamPose pose, car;
     agc_msgs::msg::TargetTrackArray::ConstSharedPtr targets;
     double car_pose_dt_s = -1.0;
-    bool have_air, have_car;
-    last_odom_dt_s_ = -1.0;
+    bool intrinsics_match, have_air = false, have_car = false;
     {
       // Copy the exposure-time inputs under the lock; projection runs independently.
       const std::lock_guard<std::mutex> lock(input_mutex_);
-      if (!have_intrinsics_ || msg->width != static_cast<uint32_t>(info_w_) ||
-        msg->height != static_cast<uint32_t>(info_h_)) {return;}
-      k = intrinsics_;
-      targets = targets_;
-      pose_samples_.assign(odom_buf_.begin(), odom_buf_.end());
-      have_air = agc_perception::poseAtTime(
-        pose_samples_, stamp, odom_tol_s_, pose, &last_odom_dt_s_);
-      pose_samples_.assign(ground_buf_.begin(), ground_buf_.end());
-      have_car = agc_perception::poseAtTime(
-        pose_samples_, stamp, odom_tol_s_, car, &car_pose_dt_s);
+      intrinsics_match = have_intrinsics_ && msg->width == static_cast<uint32_t>(info_w_) &&
+        msg->height == static_cast<uint32_t>(info_h_);
+      if (intrinsics_match) {
+        k = intrinsics_;
+        targets = targets_;
+        pose_samples_.assign(odom_buf_.begin(), odom_buf_.end());
+        have_air = agc_perception::poseAtTime(
+          pose_samples_, stamp, odom_tol_s_, pose, &last_odom_dt_s_);
+        pose_samples_.assign(ground_buf_.begin(), ground_buf_.end());
+        have_car = agc_perception::poseAtTime(
+          pose_samples_, stamp, odom_tol_s_, car, &car_pose_dt_s);
+      }
     }
-    if (!have_air || (require_ground_pose_ && !have_car)) {
-      publishUnpairedFrame(stamp, car_pose_dt_s, have_air ? "missing_ground_pose" : "missing_air_pose");
+    if (!intrinsics_match || !have_air || (require_ground_pose_ && !have_car)) {
+      const char * reason = !intrinsics_match ? "camera_info_mismatch" :
+        (have_air ? "missing_ground_pose" : "missing_air_pose");
+      publishRejectedFrame(stamp, car_pose_dt_s, reason);
       return;
     }
     pose = agc_perception::nadirProjectionPose(pose, camera_mount_);
     const auto axis = agc_perception::rotateByQuat(pose.body_q, {0.0, 0.0, -1.0});
-    if (axis.z > -0.90) {return;}
+    if (axis.z > -0.90) {
+      publishRejectedFrame(stamp, car_pose_dt_s, "camera_tilt");
+      return;
+    }
     std::optional<Vec3> target;
     double target_radius = 0.35;
     if (targets) {
@@ -412,7 +429,10 @@ private:
     }
     cv_bridge::CvImageConstPtr input;
     try {input = cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::TYPE_32FC1);}
-    catch (const cv_bridge::Exception &) {return;}
+    catch (const cv_bridge::Exception &) {
+      publishRejectedFrame(stamp, car_pose_dt_s, "depth_conversion_failed");
+      return;
+    }
 
     agc_perception::NadirProjectionConfig core_cfg;
     core_cfg.h_min_m = h_min_;
@@ -436,7 +456,10 @@ private:
     auto frame = agc_perception::processNadirDepthFrame(
       input->image, msg->header.stamp.sec, msg->header.stamp.nanosec, *frame_sequence,
       k, pose, have_car, car, target, target_radius, core_cfg, car_hold_, scratch_);
-    if (!frame.ok) {return;}
+    if (!frame.ok) {
+      publishRejectedFrame(stamp, car_pose_dt_s, "ground_fit_failed");
+      return;
+    }
 
     depth_edge_rejected_ = frame.depth_edge_rejected;
     min_area_px_ = frame.min_area_px;
@@ -617,14 +640,14 @@ private:
            timing_pub_->get_intra_process_subscription_count() > 0;
   }
 
-  void publishUnpairedFrame(double stamp, double car_pose_dt_s, const char * status)
+  void publishRejectedFrame(double stamp, double car_pose_dt_s, const char * status)
   {
     if (!timingObserved()) {return;}
-    char buf[230];
+    char buf[256];
     std::snprintf(buf, sizeof(buf),
-      "{\"frame_status\":\"%s\",\"depth_stamp_s\":%.6f,\"source_age_s\":%.3f,"
+      "{\"frame_status\":\"%s\",\"epoch_id\":%d,\"depth_stamp_s\":%.6f,\"source_age_s\":%.3f,"
       "\"air_pose_dt_s\":%.4f,\"car_pose_dt_s\":%.4f}",
-      status, stamp, now().seconds() - stamp, last_odom_dt_s_, car_pose_dt_s);
+      status, epoch_id_, stamp, now().seconds() - stamp, last_odom_dt_s_, car_pose_dt_s);
     std_msgs::msg::String msg;
     msg.data = buf;
     timing_pub_->publish(msg);
@@ -643,14 +666,15 @@ private:
       ? frame_budget_ms_ : 100.0;
     std::snprintf(
       buf, sizeof(buf),
-      "{\"frame_status\":\"published\",\"depth_stamp_s\":%.6f,\"air_pose_dt_s\":%.4f,"
+      "{\"frame_status\":\"published\",\"epoch_id\":%d,\"depth_stamp_s\":%.6f,\"air_pose_dt_s\":%.4f,"
       "\"frame_wall_ms\":%.3f,\"budget_ms\":%.3f,\"components\":%d,\"obbs\":%zu,"
       "\"raw_pixels\":%ld,\"footprint_points\":%ld,\"min_area_px\":%d,"
       "\"source_age_s\":%.3f,\"ground_height_at_camera_m\":%.4f,"
       "\"ground_slope_x\":%.4f,\"ground_slope_y\":%.4f,"
       "\"car_pose_dt_s\":%.4f,\"car_registration\":%s,\"car_offset_x\":%.4f,"
       "\"car_offset_y\":%.4f,\"car_registration_held\":%s,\"self_points\":%zu}",
-      stamp, last_odom_dt_s_, safe_ms, safe_budget, std::max(0, comp_points.labels_n - 1), obbs.size(),
+      epoch_id_, stamp, last_odom_dt_s_, safe_ms, safe_budget,
+      std::max(0, comp_points.labels_n - 1), obbs.size(),
       comp_points.raw_pixels, footprint_points_, min_area_px_, now().seconds() - stamp,
       ground.height_at_camera, ground.slope_x, ground.slope_y, car_pose_dt_s,
       car_offset ? "true" : "false", car_offset ? car_offset->x : 0.0,

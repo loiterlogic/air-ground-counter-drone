@@ -257,9 +257,9 @@ public:
     // 执行开关必须在启动日志里可见：关闭时输出是全透传（含不做的限幅与零速），
     // 谁看到这条日志都不该把它当成"安全层在工作"。
     if (realtime_) {
-      // wall_clock_ok: fail-safe zero on realtime simulator/input liveness loss.
+      // wall_clock_ok: fail-safe heartbeat independent of the ROS timer.
       wall_watchdog_ = create_wall_timer(std::chrono::milliseconds(50), [this]() {
-        (void)stopOnRealtimeInputLoss(now(), SteadyClock::now());
+        (void)stopOnRealtimeInputLoss(now(), SteadyClock::now(), true);
       });
     }
     if (!policy_.params().enforce) {
@@ -293,7 +293,8 @@ private:
     }
   };
 
-  bool stopOnRealtimeInputLoss(const rclcpp::Time & stamp, SteadyClock::time_point time)
+  bool stopOnRealtimeInputLoss(
+    const rclcpp::Time & stamp, SteadyClock::time_point time, bool wall_tick = false)
   {
     if (!realtime_) {return false;}
     clock_progress_.observe(stamp.nanoseconds());
@@ -307,7 +308,8 @@ private:
     }
     const auto state = no_clock ? agc_ground::SafetyState::kClockAnomaly :
       (no_odom ? agc_ground::SafetyState::kBodyInvalid : agc_ground::SafetyState::kNoCommand);
-    if (state != watchdog_state_) {
+    const bool new_fault = state != watchdog_state_;
+    if (new_fault) {
       // Clock/odom loss revokes the cached drive inputs. Nonzero can resume only with
       // samples newer than this ROS timestamp, checked again by the ordinary ROS-clock gates.
       if (no_clock || no_odom) {
@@ -324,6 +326,9 @@ private:
       if (trace_) {trace_->reset();}
       watchdog_state_ = state;
     }
+    // Stop on the first detection from either timer. A sustained fault has only
+    // the wall heartbeat; the ROS timer must not publish another zero stream.
+    if (!new_fault && !wall_tick) {return true;}
     agc_ground::SafetyDecision d;
     d.state = state;
     d.reason = no_clock ? "clock_progress_timeout" :

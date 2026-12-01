@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const windowMode = $('config').elements.namedItem('mode');
+const rvizMode = $('config').elements.namedItem('rviz');
 const phaseSteps = document.querySelectorAll('[data-phase]');
 const STAGES = {
   idle: '等待启动', preflight: '检查运行环境', world: '启动仿真世界',
@@ -185,9 +186,9 @@ function previewConfig() {
     ? SAFETY_MODE_NOTE[$('safety-mode').value] || '' : '仅三实体整链运行时适用。');
   showText($('entities-note'), entities === 'target' ? '观察目标运动，使用「停止本次运行」结束。'
     : entities === 'air' ? '观察空中感知，使用「停止本次运行」结束。' : '');
-  setText($('rviz-note'), entities === 'target' ? '仅目标模式请开启 Gazebo GUI 观察运动。'
-    : '开启 Gazebo GUI 时默认启动 RViz；无头模式默认关闭 RViz。');
-  $('mode-note').hidden = windowMode.value !== 'headless';
+  showText($('mode-note'), entities === 'target' ? '仅目标模式建议开启 Gazebo GUI 观察运动。'
+    : windowMode.value === 'headless'
+      ? 'Headless 模式不启动 Gazebo 渲染客户端；规模统计受等价验证约束。' : '');
 }
 
 function fillSelect(id, entries) {
@@ -436,7 +437,8 @@ function render() {
       ['实体组合', options.entities[entities]],
       ...(config.safety_mode ? [['安全层执行', options.safety_modes[config.safety_mode]
         || config.safety_mode]] : []),
-      ['Gazebo GUI', config.mode === 'gui' ? '开启' : '关闭']];
+      ['Gazebo GUI', config.mode === 'gui' ? '开启' : '关闭'],
+      ['RViz', config.rviz === false ? '关闭' : '开启']];
     if (config.scene !== options.default_scene) meta.unshift(['预设', options.scenes[config.scene]?.label || config.scene]);
     if (state.run_id) meta.push(['运行 ID', state.run_id]);
     entries($('run-meta'), meta);
@@ -709,6 +711,7 @@ function update(data) {
     $('trajectory-tracker').value = data.config.trajectory_tracker;
     if (data.config.safety_mode) $('safety-mode').value = data.config.safety_mode;
     windowMode.value = data.config.mode;
+    rvizMode.value = data.config.rviz === false ? 'off' : 'on';
     previewConfig();
   }
   syncedConfig = true;
@@ -775,6 +778,7 @@ async function init() {
     fillSelect('trajectory-tracker', Object.entries(options.trajectory_trackers));
     fillSelect('safety-mode', Object.entries(options.safety_modes));
     $('safety-mode').value = options.default_safety_mode;
+    rvizMode.value = options.default_rviz || 'on';
     $('scene').value = options.default_scene;
     $('entities').value = options.default_entities;
     applyPreset();
@@ -801,6 +805,7 @@ $('config').addEventListener('submit', event => {
     entities: $('entities').value, planner: $('planner').value,
     trajectory_tracker: $('trajectory-tracker').value,
     safety_mode: $('safety-mode').value, gui: windowMode.value === 'gui',
+    rviz: rvizMode.value === 'on',
   });
 });
 $('run-meta').addEventListener('click', async event => {

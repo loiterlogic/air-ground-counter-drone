@@ -1,53 +1,27 @@
-# ===== colcon 构建产物 =====
-/build/
-/install/
-/log/
-/build_san/
-/install_san/
-/log_san/
-/build_cov/
-/install_cov/
-/log_cov/
+# ===== 公开同步范围：GitHub 只含以下路径，其余一律忽略 =====
+# docker/ docs/ scripts/ src/ toolchain/ workbench_ui/
+# .dockerignore .gitignore README.md run_demo.sh
+/*
+!/.dockerignore
+!/.gitignore
+!/README.md
+!/run_demo.sh
+!/docker/
+!/docs/
+!/scripts/
+!/src/
+!/toolchain/
+!/workbench_ui/
 
-# ===== 外部工具链（忽略内容，仅放行 README 索引）=====
+# ===== 外部工具链：忽略内容，仅放行 README 索引 =====
 /toolchain/*
 !/toolchain/README.md
 
-# ===== 归档旧树（只读，不纳入版本控制）=====
-/reference/
-
-# ===== 外部参照项目（只读下载，不入版本控制；COLCON_IGNORE 已阻断 colcon 递归扫描）=====
-/refs/
-
-# ===== 实验产物：本地保留；仅 README 记录入库（ADR-0025 / 实验产物规范）=====
-/experiments/*
-!/experiments/README.md
-!/experiments/*/
-/experiments/*/*
-!/experiments/*/README.md
-/experiments/_archive/
-
-# ===== 临时脚本（ADR-0052）：用完即删，不入库 =====
+# ===== 临时脚本与草稿（ADR-0052）：用完即删，不入库 =====
 /scripts/temp/
+/docs/temp/
 
 # ===== Python 缓存 =====
 __pycache__/
 *.py[cod]
 .pytest_cache/
-
-# ===== 过程草稿（家见 docs/conventions/目录与命名规范.md）=====
-/docs/temp/
-
-# ===== 本机私人文档，不入库（ADR-0025）=====
-
-# ===== 编辑器本地设置 =====
-.vscode/
-
-# ===== 已退役的本地 Agent 配置（ADR-0025）=====
-/.trae/
-
-# ===== 本地任务与回报（ADR-0059）=====
-/.handoff/tasks/
-
-# ===== CodeGraph 本地索引（codegraph init 生成，非版本内容）=====
-/.codegraph/

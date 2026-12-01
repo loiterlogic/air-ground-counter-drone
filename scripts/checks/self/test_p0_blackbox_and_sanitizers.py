@@ -49,6 +49,8 @@ def test_default_mcap_command_excludes_raw_images_and_keeps_core_topics(tmp_path
     assert cmd[:4] == ['ros2', 'bag', 'record', '-s']
     assert cmd[4] == 'mcap'
     assert '--use-sim-time' in cmd
+    # Do not subscribe with default RELIABLE before the PX4 writers offer BEST_EFFORT.
+    assert '--include-unpublished-topics' not in cmd
     assert '-d' in cmd
     # Jazzy CLI 约束：--topics 白名单不得混用 --exclude-regex / --exclude-topic-types
     assert '--exclude-topic-types' not in cmd

@@ -286,6 +286,7 @@ private:
   double obstacles_last_rx_s_{-1.0};
   double obstacles_gap_max_s_{0.0};
   std::vector<double> obstacles_gaps_s_;
+  agc_task::ObstacleArrivalWindow active_obstacles_;
 
   // 停车拍地图快照：状态跳变进入非驱动档时落一行（车周窗格 + 位姿 + 触发原因）。
   // 只在状态**边沿**记录，不给每拍写盘；上限由参数封顶，避免长跑无限增长。

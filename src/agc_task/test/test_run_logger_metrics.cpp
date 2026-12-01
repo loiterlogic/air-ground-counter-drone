@@ -26,6 +26,22 @@ TEST(RunLoggerMetrics, SafetyReasonBucketingCoversAllCategories)
   EXPECT_EQ(agc_task::safetyReasonBucket("custom_reason"), "custom_reason");
 }
 
+TEST(RunLoggerMetrics, ActiveObstacleSilenceDoesNotIncludeStartupAndCountsWindowEdges)
+{
+  agc_task::ObstacleArrivalWindow window;
+  EXPECT_FALSE(window.longestSilence(12.0));
+  window.start(20.0);
+  EXPECT_DOUBLE_EQ(window.longestSilence(25.0).value(), 5.0);
+  window.observe(19.0, 1.0);
+  window.observe(20.2, 1.0);
+  window.observe(21.5, 1.0);
+  window.observe(21.4, 1.0);
+  window.observe(21.7, 1.0);
+  EXPECT_EQ(window.messages(), 3u);
+  EXPECT_EQ(window.gapsOver(), 1u);
+  EXPECT_NEAR(window.longestSilence(23.5).value(), 1.8, 1e-9);
+}
+
 TEST(RunLoggerMetrics, CampaignNameValidationEnforcesConvention)
 {
   std::string why;

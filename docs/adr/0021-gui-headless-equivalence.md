@@ -136,7 +136,7 @@ co-primary = **固定预算任务机会占比、任务成功率、超时率**；
 ### (l) 地面 RViz 视觉基线：六层分组、语义色板与 episode 边界
 
 - 背景浅灰 `#EEF1F4`；色板各只有一个维护点（Marker 值在 `viz_markers.py` 常量、原生图层色在 `.rviz`，两处不复制）：活动路径 `#005DB8`（线宽 0.18、`Pose Style: None`）、历史轨迹 `#647784`、地面车 `#006F68`、己方 UAV `#51478E`、目标 UAV `#AA3746`（显示尺度 4.7 vs 4.0）、扫描点 `#9A5BC4`、静态几何 `#6B7887`、作业区边界 `#3E4650`；类别不只靠颜色，线宽 / 明度 / mesh 轮廓共同承担。
-- 六组固定顺序：`World / Frame`（Grid 低对比、默认关；Axes 不在此组）、`Map / Risk`（`/agc/map`、`Draw Behind: true`、Alpha **0.72**，加默认开启的 `/agc/viz/markers/static`、alpha 0.45）、`Planning`（`/agc/ground/path`）、`Vehicles`（`/agc/viz/markers`）、`Sensing`（`/agc/ground/scan`）、`Evidence / Debug`（组级默认关，含 Axes、`/agc/map/evidence`）；Fixed Frame `map`，保存正俯视 / 斜视 3/4 / 近景跟随三个视角。
+- 六组固定顺序：`World / Frame`（Grid 低对比、默认关；Axes 不在此组）、`Map / Risk`（`/agc/map`、`Draw Behind: true`、Alpha **0.72**，加默认开启的 `/agc/viz/markers/static`、alpha 0.45）、`Planning`（`/agc/ground/path`）、`Vehicles`（`/agc/viz/markers`）、`Sensing`（`/agc/ground/scan`）、`Evidence / Debug`（组级默认关，含 Axes、`/agc/map/evidence`）；Fixed Frame 使用世界基准 `agc_world`（`map` 是其恒等子帧），保存正俯视 / 斜视 3/4 / 近景跟随三个视角。
 - **删除 `rviz_default_plugins/Odometry` 整条**（不是改 `Keep`）：`/agc/ground/odom` 话题保留（位姿输入），历史轨迹只由 `car_path` 单一 Marker 表达；任何 Pose / TF 箭头 display 不得进默认 preset，三机各一个模型 marker。
 - episode 清理唯一依据 `/agc/task/episode`（`Int32`、transient_local，仅 start / reset 成功后递增）：值变即清 `car_path`，并显式 `DELETE` 旧 `(car_path, 1)` 与 `target_*_body`；**不用**"收到 odom"、**不用**时间倒退判断（暂停 / 跳时 / 晚订阅都会误判）。静态几何走独立 latched 发布器，晚订阅可重建。
 - 可视化只读：清轨迹 / 删 marker 只走可视化输出，不向控制或规划话题发假路径 / 空速度；契约测试 `scripts/checks/self/test_rviz_config_contract.py`、`test_viz_markers_style.py` 锁死以上取值与「旧高饱和配色不得回流」。

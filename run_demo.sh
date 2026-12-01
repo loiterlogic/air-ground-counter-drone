@@ -281,10 +281,10 @@ if [ "$MODE" = start ] && [ "${AGC_DEMO_ENVELOPE_ENTERED:-}" != 1 ] && [[ " ${EX
     eval_headless|train_headless) _headless="${_headless:-1}" ;;
     minimal_ground) _headless="${_headless:-1}"; _backend="${_backend:-lightweight}" ;;
   esac
-  if [ "${AGC_IN_CONTAINER:-0}" != 1 ] && [ "$_headless" = 1 ] &&
-     [ "${_backend:-full}" = full ] && [ -z "${AGC_WORKER_ID:-}" ] &&
-     [ "$FIDELITY_PRESET" != eval_headless ]; then
-    _envelope_flags+=(--isolate)
+  if [ "${AGC_IN_CONTAINER:-0}" != 1 ] && [ "${_backend:-full}" = full ] &&
+     [ -z "${AGC_WORKER_ID:-}" ] && [ "$FIDELITY_PRESET" != eval_headless ]; then
+    _envelope_flags+=(--host-discovery)
+    if [ "$_headless" = 1 ]; then _envelope_flags+=(--isolate); fi
   fi
   if [ "${#_envelope_flags[@]}" != 0 ] || [ -n "${AGC_RUN_MEMORY_MAX:-}${AGC_RUN_CPU_QUOTA:-}" ]; then
     export AGC_DEMO_ENVELOPE_ENTERED=1

@@ -271,8 +271,9 @@ def build_ros2_bag_cmd(output_dir: str | os.PathLike[str],
         '--storage-preset-profile', preset,
         '--node-name', node_name,
         '--disable-keyboard-controls',
-        '--include-unpublished-topics',
     ]
+    # Let discovery see the first writer's offered QoS. A subscription made
+    # before any writer exists requests RELIABLE and misses late PX4 BEST_EFFORT.
     if use_sim_time:
         cmd.append('--use-sim-time')
     if mode == 'ring':

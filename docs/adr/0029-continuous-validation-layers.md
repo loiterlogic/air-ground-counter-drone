@@ -53,7 +53,7 @@ accepted（2026-11-04）
 <a id="infra"></a>
 ### (d) infra 与能力失败分开统计
 
-`ready=false`、`wall_watchdog_timeout`、`air_hover_timeout` 属 **infra**，标记为 `INFRA` 而非 `FAIL`。把它们混进「能力失败」会让通过率失去意义，也会诱导「改预算」这种假修复。
+`ready=false`、`wall_watchdog_timeout`、`launch_early_exit`、`air_hover_timeout` 属 **infra**，标记为 `INFRA` 而非 `FAIL`。把它们混进「能力失败」会让通过率失去意义，也会诱导「改预算」这种假修复。
 
 <a id="gui"></a>
 ### (e) GUI 验收独立留证

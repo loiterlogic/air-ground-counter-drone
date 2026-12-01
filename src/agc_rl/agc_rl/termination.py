@@ -43,11 +43,16 @@ def episode_outcome_match(terminal_state, reason_code, expected_terminal, expect
 
 
 def classify_episode_outcome(terminal_state, reason_code, expected_terminal, expected_reason,
-                             wall_elapsed_s, wall_watchdog_s, *, start_failure=None):
+                             wall_elapsed_s, wall_watchdog_s, *, start_failure=None,
+                             launch_exit_code=None):
     """episode 结束判定的**唯一来源**（eval adapter；train adapter 必须复用同一语义）。
 
  区分三类口径：mission_sim_budget（仿真时钟终态）/ episode_wall_watchdog（墙钟超时，
  判 infra、**不算成功**）/ 进程时长（logger，仅记录、不参与判定）。
+
+ `launch_exit_code` 非 None 表示 launch 在**任务终态之前**已退出（早退）：此时不得归为
+ `wall_watchdog_timeout`——那是"launch 仍在跑、只是等满了预算"，两者混在一起会把子进程
+ 崩溃伪装成看门狗超时（见 mission-anomaly-survey-recheck 验收缺口 #1）。
 
  返回字段含 `is_task_terminal`（真 = MDP terminated）与 `is_truncation`（真 = 外部截断，
  非任务终态）——供 Gymnasium 适配层直接映射 `terminated / truncated`。
@@ -73,6 +78,12 @@ def classify_episode_outcome(terminal_state, reason_code, expected_terminal, exp
                 'budget_kind': 'mission_sim_budget', 'counted_as_success': False,
                 'expected_match': bool(match), 'is_task_terminal': True, 'is_truncation': False,
                 'reason': reason_code}
+    if launch_exit_code is not None:
+        # launch 在任务终态前退出：infra，且与"看门狗等满预算"分开记账。
+        return {'outcome_class': 'launch_early_exit', 'classification': 'infra',
+                'budget_kind': None, 'counted_as_success': False, 'expected_match': False,
+                'is_task_terminal': False, 'is_truncation': True,
+                'reason': f'launch exited before mission terminal (code={launch_exit_code})'}
     # 未达终态：等待被墙钟看门狗停止（EPISODE_WALL_WATCHDOG 超时）→ 外部截断。
     return {'outcome_class': 'wall_watchdog_timeout', 'classification': 'infra',
             'budget_kind': 'episode_wall_watchdog', 'counted_as_success': False,

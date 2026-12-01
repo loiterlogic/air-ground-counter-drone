@@ -52,14 +52,13 @@ accepted（2026-11-10）
 create 服务被发现
   → 世界时钟推进（≥2 帧且严格增大）
   → scene/info 返回初始场景
-  → 创建 agc_car        → 校验 scene/info 出现
-  → 创建 target_uav   → 校验 scene/info 出现
+  → 创建 agc_car        → 确认 Gazebo 中存在
+  → 创建 target_uav   → 确认 Gazebo 中存在
   → 发布 /agc/sim/entities_ready = true（latched）
   → 退出码 0
 ```
 
-失败路径：任一步超时 / 被拒 → 发布 `false` + **非零退出**。
-初始场景与 create、时钟共用启动预算，GUI 与 headless 都等同一个服务应答再创建首个实体。
+初始场景与 create 服务发现、时钟共用世界就绪预算。创建前拒绝初始场景中已存在的同名模型及本门的重复创建请求；若 create 未应答，先在限时内用 `scene/info` 或本次请求后 Gazebo 发布的同名实体新鲜动态位姿确认，已创建则不重发。后续 PX4 的实体就绪门也接受同一世界内的这两种存在证据。明确拒绝、重试耗尽或最终存在性校验失败均发布 `false` 并非零退出。GUI 与 headless 共用此判据。
 两种模式均由 `world_bringup.launch.py` 将派生 SDF 直接交给 `gz sim -s`。GUI 模式在创建门成功退出后另起 `gz sim -g` 接入同一世界，保留 SDF 中的 GUI 配置。Gazebo 联合启动需要 GUI 经 `/gazebo/starting_world` 交接世界路径，在交接丢失时服务端会一直等待。直接加载取消了这个启动依赖。[Gazebo Harmonic 服务端源码](https://github.com/gazebosim/gz-sim/blob/gz-sim8/src/gz.cc)
 
 创建门失败会记录退出原因并关闭运行栈。Gazebo 服务端或 GUI 进程退出也结束 launch。评估 runner 在等待就绪时监测 launch 退出，记录为起始基础设施失败，跳过任务启动服务调用及 episode 等待。独立启动时间线记录两段观测，不替代这些判据。世界加载与本地 PX4 参数注入可并行，PX4 仍在参数注入成功后才启动；`px4_graph_stable_hold_s` 和 `air_odom_window_s` 可做显式对照，不以未验证的较短窗口替换生产默认。
@@ -67,9 +66,7 @@ create 服务被发现
 `allow_renaming=False` 是**语义要求**而非偏好：允许改名时"创建成功"与"我们看到的那个实体"
 会分叉，事务就不再可判定。
 
-为什么直接走 gz-transport 而不调 `ros_gz_sim create` 子进程：需要的事实是**服务应答**与
-**实体存在**；子进程退出码只说明"它自己退出了"。实测 `ros_gz_sim create` 在服务不可用时
-会无限重试打印 `Waiting for service … to become available ...`，无法作为就绪判据。
+直接走 gz-transport，以便区分明确拒绝和未应答，并独立确认实体存在；`ros_gz_sim create` 的进程退出码不能代替存在证据。
 
 <a id="px4"></a>
 ### (c) PX4 启动由事件链承载，两个 uXRCE 参与者**永不并发**
@@ -102,7 +99,7 @@ air_lifecycle_gate  等 /agc/air/odom 新鲜
       ↳ 而 manager 排在该门之后启动   ⇒ 循环
 ```
 
-**规则**：门的判据必须来自**该门上游**，不能是本门所门控的那条链的产出。空中链路门统一改用 `/fmu/out/vehicle_odometry`——那是 PX4 经 uXRCE **直发**的话题，不经过任何 lifecycle 节点，是「own 参与者已建立且 EKF 在发数据」的**最短可达**证据。lifecycle 服务本身**不**在门里等：manager 自己会 `wait_for_service`（lifecycle manager 的既有行为），等不到就是它该报的错。
+**规则**：门的判据必须来自**该门上游**，不能是本门所门控的那条链的产出。空中链路门统一改用 `/fmu/out/vehicle_odometry`——那是 PX4 经 uXRCE **直发**的话题，不经过任何 lifecycle 节点，是「own 参与者已建立且 EKF 在发数据」的**最短可达**证据。门不等待 lifecycle 激活后的输出；`get_state` 发现仍由 manager 负责，PX4 路径另外要求控制组件装载应答成功才启动 manager。
 
 <a id="qos"></a>
 #### (c-3) 探针 QoS 必须取最弱
@@ -141,7 +138,7 @@ ROS 2 的兼容规则是「订阅者不得比发布者**更强**」。`create_su
 odom 新鲜 / 能进 ACTIVE。旧链路把它当成 `lifecycle_manager` 的**唯一启动条件**（单事件依赖），
 于是"prewarm 退出"被误当作"空中链路就绪"。
 
-现在 manager 的启动由**真实信号**决定：`/agc/air/odom` 新鲜 + 被管节点的 `get_state` 服务可发现。
+PX4 路径的 manager 只在四个空中组件均装载成功、且己方原始 `/fmu/out/vehicle_odometry` 通过新鲜度门后启动。组件装载顺序发送；每次服务发现和应答均有墙钟上限，缺回包时执行状态未知，记录节点与服务名并结束 launch，不重发 `load_node`。这不是重试 PX4 启动，也不改变 lifecycle 交接。
 prewarm 仍先跑（暖连接），但**不再**是正确性前提——它失败、超时、甚至不跑，都不影响启动判定。
 
 <a id="entry"></a>

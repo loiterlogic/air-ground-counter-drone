@@ -555,7 +555,7 @@ inline NadirFrameResult processNadirDepthFrame(
           }
         }
       }
-      out.car_offset = estimateCarVisualOffset(scratch.car_support, cfg.car_visual_bounds);
+      out.car_offset = estimateCarVisualOffset(scratch.car_support, cfg.car_visual_bounds, car_camera);
     }
   }
 

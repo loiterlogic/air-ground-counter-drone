@@ -21,6 +21,7 @@ SOURCES = dict(zip(BRINGUP, (
 SOURCES.update(dict.fromkeys(TRANSACTION, r'\[task_manager[- ]'))
 PHASE = re.compile(r'\[task_manager\].*?\bstartup_phase=(\w+) wall_unix_ns=(\d+) mono_ns=(\d+) sim_ns=(-?\d+)')
 DIED = re.compile(r'^\[ERROR\] \[([^\]]+)-\d+\]: process has died \[pid \d+, exit code (-?\d+),')
+AIR_LOAD_FAILED = re.compile(r'^\[ERROR\] \[agc_air\.component_loader\]: (air component load failed: .+)$')
 
 
 class StartupTimeline:
@@ -135,9 +136,9 @@ class StartupTimeline:
     def _index_log(self):
         tails = {key: deque(maxlen=30) for key in (*SOURCES, 'launch')}
         tx_end = self._bounds.get('start_transaction', (None, None))[1]
-        child = None
+        child = load_failure = None
         if not self.log.is_file():
-            return tails, child
+            return tails, child, load_failure
         with self.log.open('rb') as stream:
             while raw := stream.readline():
                 offset, line = stream.tell(), raw.decode('utf-8', 'replace').rstrip()
@@ -152,17 +153,20 @@ class StartupTimeline:
                     name, wall, mono, sim = event.groups()
                     if self.request_mono_ns <= int(mono) <= tx_end:
                         self._mark('start_transaction', name, int(wall) * 1e-9, int(mono), int(sim) * 1e-9)
+                if load_failure is None and (match := AIR_LOAD_FAILED.match(line)):
+                    load_failure = match[1]
                 if child is None and (match := DIED.match(line)) and int(match[2]) != 0:
                     segment = next((key for key, (_, _, end) in self._bounds.items()
                                     if end is not None and offset <= end), 'observation')
                     child = (segment, f'unexpected child exit: {match[1]} (code={match[2]})', line)
-        return tails, child
+        return tails, child, load_failure
 
     def save(self):
-        tails, child = self.safe('launch_log_read', self._index_log) or ({'launch': ()}, None)
+        tails, child, load_failure = self.safe('launch_log_read', self._index_log) or ({'launch': ()}, None, None)
         self.doc['failure'] = None
-        if self.failure or child:
-            segment, reason = min(filter(None, (self.failure, child and child[:2])), key=lambda f: SEGMENTS.index(f[0]))
+        candidates = (load_failure and ('bringup', load_failure), self.failure, child and child[:2])
+        if any(candidates):
+            segment, reason = min(filter(None, candidates), key=lambda f: SEGMENTS.index(f[0]))
             row = self.doc[segment]
             marks = row['milestones']
             missing = next((m['name'] for m in marks if m['status'] == 'not_observed'), None)

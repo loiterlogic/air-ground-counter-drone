@@ -21,7 +21,7 @@
 ## 判据（退出码与 tests/ 约定一致）
 
 `0` = 全部场景达到**期望终态**且 `pass=True`；`1` = 任一不达；`2` = 用法 / 环境错误。
-`infra` 类失败（`ready=false`、`wall_watchdog_timeout`、`start_message=service unavailable`）
+`infra` 类失败（`ready=false`、`wall_watchdog_timeout`、`launch_early_exit`、`start_message=service unavailable`）
 单独标出——它**不是**能力回归，不要与"任务没完成"混为一谈（见
 [排障速查](../docs/conventions/整链排障速查.md#dds-transport)）。
 

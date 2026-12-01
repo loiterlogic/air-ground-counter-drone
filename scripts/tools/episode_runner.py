@@ -507,12 +507,21 @@ class Monitor(Node):
         return (self.sim_first, self.sim)
 
     def start(self, timeout=20.0):
-        if not self.cli.wait_for_service(timeout_sec=timeout):
-            return False, 'service unavailable'
+        deadline = time.monotonic() + timeout
+        while not self.cli.service_is_ready():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return False, 'service unavailable'
+            rclpy.spin_once(self, timeout_sec=min(0.1, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return False, 'start budget exhausted before request'
         if self.startup_observer is not None:
-            self.startup_observer.safe('start_request', self.startup_observer.request, timeout)
+            self.startup_observer.safe('start_request', self.startup_observer.request, remaining)
+        if time.monotonic() >= deadline:
+            return False, 'start budget exhausted before request'
         fut = self.cli.call_async(Trigger.Request())
-        rclpy.spin_until_future_complete(self, fut, timeout_sec=timeout)
+        rclpy.spin_until_future_complete(self, fut, timeout_sec=max(0.0, deadline - time.monotonic()))
         self.sim_at_start = self.sim   # ADR-0022：固定观测时长基准（start 时刻的仿真钟）
         if not fut.done():
             return None, 'timeout'  # 服务端可能仍在完成已发出的事务。
@@ -520,14 +529,14 @@ class Monitor(Node):
         return response.success, response.message
 
     def wait_terminal(self, timeout, launch_proc):
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout:
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0.0:
             if launch_proc.poll() is not None:
                 return False
-            rclpy.spin_once(self, timeout_sec=0.1)
+            rclpy.spin_once(self, timeout_sec=min(0.1, remaining))
             if self.state in TERMINALS:
                 return True
-        return False
+        return self.state in TERMINALS
 
 
 def wait_ready(mon, timeout_s, require_air=False, require_map_valid=False, *, launch_proc=None):
@@ -549,11 +558,11 @@ def wait_ready(mon, timeout_s, require_air=False, require_map_valid=False, *, la
             base = base and mon.map_valid_ok()
         return base and (mon.air_fresh() if require_air else True)
 
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < timeout_s:
+    deadline = time.monotonic() + timeout_s
+    while (remaining := deadline - time.monotonic()) > 0.0:
         if launch_proc is not None and launch_proc.poll() is not None:
             return False
-        rclpy.spin_once(mon, timeout_sec=0.1)
+        rclpy.spin_once(mon, timeout_sec=min(0.1, remaining))
         if _ok():
             return True
     return _ok()
@@ -823,9 +832,15 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     # Build the monitor before launch so it can observe /clock from startup.
     mon = Monitor()
     wall_start_s = time.monotonic()
+    # 就绪 / start / 观测共用同一墙钟预算：阶段等待不得各自重置或突破总预算。
+    deadline_s = wall_start_s + max(float(wall_watchdog_s), 0.0)
+
+    def remaining_budget_s():
+        return max(deadline_s - time.monotonic(), 0.0)
     # Epoch seconds are only used for independent PX4 ULog recovery, not summary ownership.
     wall_start_unix_s = time.time()
-    startup.safe('bringup_begin', startup.begin, 'bringup', ready_timeout_s)
+    startup.safe('bringup_begin', startup.begin, 'bringup',
+                 min(ready_timeout_s, remaining_budget_s()))
     mon.startup_observer = startup
     startup.safe('subscriptions', startup.attach, mon)
     try:
@@ -884,7 +899,8 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             bb_recorder.start()
             if hasattr(mon, 'blackbox_recorder'):
                 mon.blackbox_recorder = bb_recorder
-        ready = wait_ready(mon, ready_timeout_s, require_air=(backend == 'full'),
+        ready = wait_ready(mon, min(ready_timeout_s, remaining_budget_s()),
+                           require_air=(backend == 'full'),
                            require_map_valid=True, launch_proc=proc)
         result['ready'] = ready
         # ADR-0038：感知知识时效也是就绪判据（地面在场时）。单独记账，便于把
@@ -905,26 +921,35 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         if renderer_snapshot is not None:
             renderer_startup_probe = gui_renderer_evidence.probe(renderer_snapshot)
         # 有界稳定窗口（收集 /clock 起点），非固定 18 s 就绪依赖
-        t_settle = time.monotonic() + 2.0
-        while proc.poll() is None and time.monotonic() < t_settle:
-            rclpy.spin_once(mon, timeout_sec=0.1)
+        t_settle = min(deadline_s, time.monotonic() + 2.0)
+        while ready and proc.poll() is None and (remaining := t_settle - time.monotonic()) > 0.0:
+            rclpy.spin_once(mon, timeout_sec=min(0.1, remaining))
         t_start_wall = time.monotonic()   # start 调用时刻（用于 state 同 episode 关联）
         launch_exit = proc.poll()
         publishers = mon.ground_command_publishers() if ready and launch_exit is None else None
         result['ground_command_publishers'] = publishers
         topology_ok = publishers == ['/ground_safety_filter']
         if ready:
-            startup.safe('start_begin', startup.begin, 'start_transaction', start_timeout_s)
+            startup.safe('start_begin', startup.begin, 'start_transaction',
+                         min(start_timeout_s, remaining_budget_s()))
         if not ready or launch_exit is not None:
             ok = False
-            msg = ('readiness timeout' if launch_exit is None else
-                   f'launch exited before start (returncode={launch_exit})')
+            if launch_exit is not None:
+                msg = f'launch exited before start (returncode={launch_exit})'
+            elif remaining_budget_s() <= 0.0:
+                msg = 'readiness timeout: wall watchdog budget exhausted'
+            else:
+                msg = 'readiness timeout'
         elif not topology_ok:
             ok = False
             msg = (f'{CMD_TOPIC} must have exactly one endpoint owned by '
                    f'/ground_safety_filter; found {publishers!r}')
         else:
-            ok, msg = mon.start(timeout=start_timeout_s)
+            start_budget = min(start_timeout_s, remaining_budget_s())
+            if start_budget <= 0.0:
+                ok, msg = False, 'start budget exhausted before request'
+            else:
+                ok, msg = mon.start(timeout=start_budget)
         startup.safe('start_end', startup.end, 'start_transaction', 'passed' if ok else 'failed',
                      None if ok else msg)
         result['started'] = bool(ok)
@@ -933,27 +958,25 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             reached = mon.terminal_wall is not None and mon.terminal_wall >= t_start_wall
             result['start_failure'] = msg or 'start rejected'
         else:
-            remaining = max(wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
+            remaining = remaining_budget_s()
             startup.safe('observation_begin', startup.begin, 'observation', remaining)
             reached = mon.wait_terminal(remaining, proc)
         # ADR-0022：终态后**不立即拆除**——继续采到**固定观测时长**（自 start 起、按仿真钟），使
         # `visibility_metrics`（window_fixed_v1）的分母不随"早成功"截断（消除饱和 / 选择效应）。
         # 上限仍受墙钟看门狗约束（仿真不推进时如实早停）。
         if ok is not False and obs_horizon_s > 0 and mon.sim_at_start is not None:
-            t_lim = time.monotonic() + max(
-                wall_watchdog_s - (time.monotonic() - wall_start_s), 1.0)
-            while proc.poll() is None and time.monotonic() < t_lim:
-                rclpy.spin_once(mon, timeout_sec=0.2)
-                if mon.sim is None or (mon.sim - mon.sim_at_start) >= obs_horizon_s:
-                    break
+            while (mon.sim is not None and (mon.sim - mon.sim_at_start) < obs_horizon_s
+                   and proc.poll() is None and (remaining := remaining_budget_s()) > 0.0):
+                rclpy.spin_once(mon, timeout_sec=min(0.2, remaining))
             result['obs_horizon_s'] = obs_horizon_s
             result['obs_horizon_reached'] = bool(
                 mon.sim is not None and (mon.sim - mon.sim_at_start) >= obs_horizon_s)
         wall_end_s = time.monotonic()
+        rc = proc.poll()
+        result['launch_exit_code'] = rc
         result['terminal_state'] = mon.state_name if reached or ok is False else 'ACTIVE'
         result['reason_code'] = mon.reason
         result['terminal_reached'] = reached
-        rc = proc.poll()
         observation_failed = rc is not None or not reached or not result.get('obs_horizon_reached', True)
         why = (f'launch exited (code={rc})' if rc is not None else 'observation timeout')
         startup.safe('observation_end', startup.end, 'observation',
@@ -967,19 +990,21 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
         if mon is not None:
             startup.safe('destroy_monitor', mon.destroy_node)
         # 受限进程组回收（SIGINT 优雅 → wait → SIGKILL → wait），各步确认退出。
-        # 仅回收**本 run 的进程组**（start_new_session），不匹配裸名 / 不杀其它会话 / 不用 rm -rf。
+        # 独占 scope 整体回收；否则只清理归属可验证的本回合进程（含脱组子进程）。
         try:
             startup.safe('before_teardown', startup.before_teardown)
             result.update(scope_record)
             cleanup = scope.reap(proc, pgid, owner=scope_record['process_owner'],
-                                 sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S)
-            if scope.owns_scope:
-                result['scope_cleanup'] = cleanup
+                                 sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
+                                 include_detached=True)
+            cleanup_key = 'scope_cleanup' if scope.owns_scope else 'launch_cleanup'
+            result[cleanup_key] = cleanup
             result['proc_exit_confirmed'] = cleanup['confirmed']
             result['proc_returncode'] = cleanup['returncode']
             lifecycle.write_json(lifecycle_path, dict(
                 scope_record, confirmed=result['proc_exit_confirmed'],
-                scope_cleanup=result.get('scope_cleanup')))
+                scope_cleanup=result.get('scope_cleanup'),
+                launch_cleanup=result.get('launch_cleanup')))
         finally:
             path = startup.safe('startup_timeline_write', startup.save)
             if path:
@@ -1053,12 +1078,15 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
     exp_t, exp_r = result['expected_terminal'], result['expected_reason']
     result.update(classify_episode_outcome(
         result['terminal_state'], result['reason_code'], exp_t, exp_r,
-        result['wall_elapsed_s'], wall_watchdog_s, start_failure=result.get('start_failure')))
-    exits = launch_log_evidence_at(log).get('nonzero_child_exits', ())
-    crashes = [item for item in exits if item['exit_code'] < 0 and
-               item['exit_code'] not in (-signal.SIGINT, -signal.SIGTERM)]
+        result['wall_elapsed_s'], wall_watchdog_s, start_failure=result.get('start_failure'),
+        launch_exit_code=result.get('launch_exit_code')))
+    exits = launch_log_evidence_at(log).get('unexpected_child_exits', ())
+    crashes = [item for item in exits if item['exit_code'] < 0]
     result['unexpected_child_crashes'] = crashes
-    if crashes:
+    # A teardown crash invalidates a mission pass, but is not the cause of an
+    # already recorded start/readiness/watchdog failure.
+    if crashes and (result['classification'] == 'mission' or
+                    any(not item['during_shutdown'] for item in crashes)):
         result.update(outcome_class='unexpected_child_signal', classification='infra',
                       counted_as_success=False, expected_match=False,
                       reason='unplanned signal exit during run or shutdown')
@@ -1284,6 +1312,10 @@ def main():
                     help='P0-3 环形缓冲保留时长（秒，建议 30–60，默认 %.0f）'
                     % agc_blackbox.DEFAULT_RING_WINDOW_S)
     args = ap.parse_args()
+    for suffix in ('timeout', 'wall_watchdog_s', 'ready_timeout_s', 'start_timeout_s'):
+        seconds = getattr(args, suffix)
+        if seconds is not None and (not math.isfinite(seconds) or seconds <= 0.0):
+            ap.error('--%s must be finite positive seconds' % suffix.replace('_', '-'))
     try:
         seeds = [int(s) for s in args.seeds.split(',')]
         validate_reuse_count(args.reuse_launch, seeds)

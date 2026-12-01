@@ -102,7 +102,7 @@ accepted（2026-11-02）
 | `process_wall_duration` | 稳态时钟 | 运行日志 | `duration_s` | 进程时长（含预热 / 关闭），仅记录、不参与 episode 判定 |
 
 - 任务预算**必须**跟仿真时钟：暂停（时钟停发 / 实时因子为零）时任务时间不推进，**不得**判任务超时；墙钟只作外部兜底。仿真钟 ↔ 墙钟换算即实时因子（仿真增量 / 墙钟增量），跑批器逐 episode 记墙钟与仿真两组起止 / 耗时并汇总均值，运行日志摘要同步。
-- episode 结束判定**唯一**来源 `classify_episode_outcome(...)`：达任务终态（成功 / 失败 / 中止类）→ `mission_terminal` / 任务预算口径；终态为基础设施失败 → `infra_failure`；**未达终态被看门狗停止** → `wall_watchdog_timeout` / `infra` / 看门狗口径 / **不计成功**。train / eval adapter 复用同一函数，**不得**自造 step budget。
+- episode 结束判定**唯一**来源 `classify_episode_outcome(...)`：达任务终态（成功 / 失败 / 中止类）→ `mission_terminal` / 任务预算口径；终态为基础设施失败 → `infra_failure`；**未达终态被看门狗停止** → `wall_watchdog_timeout` / `infra` / 看门狗口径 / **不计成功**；**终态前 launch 已退出** → `launch_early_exit` / `infra`（与看门狗分开，不把子进程崩溃伪装成等满预算）。train / eval adapter 复用同一函数，**不得**自造 step budget。
 - 源时刻：参考 / 目标年龄按消息 `header.stamp` 计；未置源时间（全 0）才退回接收时刻。旧包重放按源时间判年龄，**过期即拒**、不因接收「变新鲜」。目标门 = 年龄在窗口内 **且** `confidence ≥ confidence_min`（默认 0.5 s / 0.5），低置信持续消息视为过期 / 冻结；年龄门限口径见 (b)。
 - 地面里程计适配器和地面安全层按同一 ROS 仿真时钟计算**有符号**源年龄 `now − stamp`。仅这两处的 odom 新鲜门允许默认 **20 ms** 的未来时间容差：年龄低于 −20 ms 判时钟异常，正向超龄仍判陈旧；不把年龄钳成 0，不把容差扩到空中、命令、地图或控制许可，也不拿它吸收真实时钟回退。地面 odom / TF 保留**源采样时刻**，无新样本停发并显式标无效，不外推。复位 epoch 变化清空速度历史（样本不足时速度输出 0），位置跳变另有守卫。
 - `rl_offset` 以**源时间**判寿命（超时归零）、应用时幅值限幅、仅正常跟踪模式生效（hold / base 不叠加）。已获目标后失参考 / 失目标 → 显式 `hold`（保持最后有效参考，速度 / 加速度前馈清零），**不**回落 `base`（[#hc-1](0020-package-boundaries-and-runtime-topology.md#hc-1)）；新 episode 重置获标 / 冻结标志与最后有效参考。

@@ -18,7 +18,7 @@
 |---|---|
 | `service:/abs/name` | ROS 服务已被发现 |
 | `topic:/abs/name:sec` | ROS 话题在 `sec` 秒内**收到过消息**（墙钟） |
-| `entity:<gz 世界>:<模型名>` | gz 世界里该模型存在（`scene/info`） |
+| `entity:<gz 世界>:<模型名>` | gz 世界里该模型存在（新鲜动态位姿或 `scene/info`） |
 | `gzservice:/world/x/create` | gz 服务已被发现 |
 | `graph-stable:<sec>:<min_nodes>` | ROS 节点数 ≥ `min_nodes` 且**连续 `sec` 秒不再变化**（发现风暴已平息） |
 
@@ -155,13 +155,19 @@ class RosProbe:
 
 
 class GzProbe:
-    """gz 侧判据：服务发现 + 模型存在（`scene/info`）。"""
+    """gz 侧判据：服务发现 + 模型存在（新鲜动态位姿或 `scene/info`）。"""
 
-    def __init__(self):
+    def __init__(self, entities=()):
         self.node = None
+        self.poses = {}
         try:
             import gz.transport13 as gz_transport
+            from agc_sim.gz_model_probe import ModelPoseProbe
+
             self.node = gz_transport.Node()
+            for world in {world for world, _ in entities}:
+                self.poses[world] = ModelPoseProbe(
+                    self.node, world, [model for w, model in entities if w == world])
         except Exception as exc:                         # noqa: BLE001
             log('gz-transport 不可用（entity/gzservice 判据将恒未就绪）：%s' % exc)
 
@@ -176,6 +182,9 @@ class GzProbe:
     def entity_present(self, world, model):
         if self.node is None:
             return False
+        poses = self.poses.get(world)
+        if poses is not None and poses.present(model):
+            return True
         try:
             import gz.msgs10.empty_pb2 as empty_pb
             import gz.msgs10.scene_pb2 as scene_pb
@@ -188,6 +197,14 @@ class GzProbe:
         if not ok:
             return False
         return any(m.name == model for m in reply.model)
+
+    def destroy(self):
+        """Stop transport callbacks before the gate process exits."""
+        node, self.node = self.node, None
+        if node is not None:
+            for probe in self.poses.values():
+                probe.close(node)
+        self.poses.clear()
 
 
 def parse_awaits(specs):
@@ -289,40 +306,43 @@ def main(argv=None):
 
     probe = (RosProbe(ros_services, ros_topics)
              if (ros_services or ros_topics or graph_stable) else None)
-    gz = GzProbe() if (gz_services or gz_entities) else None
+    gz = GzProbe(gz_entities) if (gz_services or gz_entities) else None
 
     deadline = time.monotonic() + args.timeout_s
     last_report = 0.0
     pending = []
-    while time.monotonic() < deadline:
-        pending = evaluate(ros_services, ros_topics, gz_services, gz_entities, probe, gz,
-                           graph_stable)
-        if not pending:
+    outcome, exit_code = '%s：超时 %.0f s' % (args.name, args.timeout_s), 1
+    try:
+        while time.monotonic() < deadline:
+            pending = evaluate(ros_services, ros_topics, gz_services, gz_entities, probe, gz,
+                               graph_stable)
+            if not pending:
+                outcome, exit_code = '%s：就绪' % args.name, 0
+                break
             if probe is not None:
-                probe.destroy()
-            log('%s：就绪' % args.name)
-            return 0
+                probe.spin(0.05)
+                monitor = getattr(probe, 'qos_monitor', None)
+                if monitor is not None and monitor.has_blocking_anomaly:
+                    details = ', '.join(
+                        f'{ev.kind}:{ev.topic}:{ev.policy_name}'
+                        for ev in monitor.recent_anomalies()
+                    )
+                    outcome = '%s：检测到 QoS/类型不兼容异常，立即失败：%s' % (args.name, details)
+                    break
+            now = time.monotonic()
+            if now - last_report >= 5.0:
+                last_report = now
+                log('%s：未就绪 %s' % (args.name, ', '.join(pending)))
+            time.sleep(args.poll_s)
+        else:
+            outcome += '，未就绪 ' + ', '.join(pending)
+    finally:
+        if gz is not None:
+            gz.destroy()
         if probe is not None:
-            probe.spin(0.05)
-            monitor = getattr(probe, 'qos_monitor', None)
-            if monitor is not None and monitor.has_blocking_anomaly:
-                details = ', '.join(
-                    f'{ev.kind}:{ev.topic}:{ev.policy_name}'
-                    for ev in monitor.recent_anomalies()
-                )
-                probe.destroy()
-                log('%s：检测到 QoS/类型不兼容异常，立即失败：%s' % (args.name, details))
-                return 1
-        now = time.monotonic()
-        if now - last_report >= 5.0:
-            last_report = now
-            log('%s：未就绪 %s' % (args.name, ', '.join(pending)))
-        time.sleep(args.poll_s)
-
-    if probe is not None:
-        probe.destroy()
-    log('%s：超时 %.0f s，未就绪 %s' % (args.name, args.timeout_s, ', '.join(pending)))
-    return 1
+            probe.destroy()
+    log(outcome)
+    return exit_code
 
 
 if __name__ == '__main__':

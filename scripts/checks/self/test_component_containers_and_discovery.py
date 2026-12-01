@@ -68,6 +68,125 @@ def _component_container(executable, name, log, env):
             _stop_process(proc)
 
 
+@pytest.mark.parametrize('fault', ['lost_reply', 'rejected', 'no_service', 'none', 'odom_load_race'])
+def test_air_component_loading_gates_lifecycle(monkeypatch, fault):
+    """Run the production launch actions with a deterministic composition RPC peer."""
+    from types import SimpleNamespace
+
+    from launch import LaunchDescription, LaunchService
+    from launch.actions import ExecuteProcess, OpaqueFunction, TimerAction
+    from launch.event_handlers import OnShutdown
+    from launch.events import Shutdown
+    from launch.events.process import ProcessExited
+    from launch_ros.actions import Node
+    from launch_ros import ros_adapters
+    from rclpy.task import Future
+
+    from agc_air import control_launch
+
+    # The lost-reply peer sees (and could execute) the first request, but never answers it.
+    seen = []
+    manager_starts = []
+    reasons = []
+    pending = Future()
+    last_reply = Future()
+    load_service = '/agc_air_container/_container/load_node'
+
+    class Client:
+        srv_name = load_service
+
+        def service_is_ready(self):
+            return fault != 'no_service'
+
+        def wait_for_service(self, *, timeout_sec):
+            return self.service_is_ready()
+
+        def call_async(self, request):
+            seen.append(request)
+            if fault == 'lost_reply' and len(seen) == 1:
+                return pending
+            if fault == 'none' and request.node_name == 'standoff_follower':
+                return last_reply
+            response = SimpleNamespace(success=fault != 'rejected',
+                                       full_node_name=f'/{request.node_name}',
+                                       error_message='injected rejection')
+            future = Future()
+            future.set_result(response)
+            return future
+
+    def create_client(srv, name):
+        assert name == load_service
+        return Client()
+
+    deferred_odom_exit = []
+
+    def destroy_client(client):
+        for context, event in deferred_odom_exit:
+            context.emit_event_sync(event)
+
+    ros_node = SimpleNamespace(create_client=create_client, destroy_client=destroy_client)
+    monkeypatch.setattr(ros_adapters, 'get_ros_adapter',
+                        lambda context: SimpleNamespace(ros_node=ros_node))
+    monkeypatch.setattr(control_launch, '_AIR_LOAD_TIMEOUT_S', 0.08, raising=False)
+
+    def visit_node(self, context):
+        self._perform_substitutions(context)
+        if self.node_name == '/lifecycle_manager_air':
+            manager_starts.append([request.node_name for request in seen])
+            # Do not let immediate shutdown mask a second manager release.
+            return [TimerAction(period=0.01, actions=[OpaqueFunction(function=lambda ctx:
+                ctx.emit_event_sync(Shutdown(reason='manager released')))])]
+
+    def exit_odom_gate(self, context):
+        assert any('topic:/fmu/out/vehicle_odometry:3.0' == ''.join(s.perform(context) for s in arg)
+                   for arg in self.cmd)
+        event = ProcessExited(action=self, name='test odom gate', cmd=[], cwd=None, env=None,
+                              pid=0, returncode=0)
+        if fault == 'odom_load_race':
+            # Client destruction queues odom completion just before the loader's
+            # task returns and enqueues its ExecutionComplete (both gates true).
+            deferred_odom_exit.append((context, event))
+        else:
+            context.emit_event_sync(event)
+
+    def reply_to_last(context):
+        assert not manager_starts, 'raw FMU odom alone must not activate the lifecycle chain'
+        last_reply.set_result(SimpleNamespace(success=True, full_node_name='/standoff_follower'))
+
+    monkeypatch.setattr(Node, 'execute', visit_node)
+    monkeypatch.setattr(ExecuteProcess, 'execute', exit_odom_gate)
+    actions = control_launch.air_control_actions('/unused', [], True)
+    launch = LaunchService()
+    launch.context.register_event_handler(OnShutdown(
+        on_shutdown=lambda event, _context: reasons.append(event.reason)))
+    launch.include_launch_description(LaunchDescription([
+        *actions,
+        TimerAction(period=0.02, actions=[OpaqueFunction(function=reply_to_last)])
+        if fault == 'none' else OpaqueFunction(function=lambda context: None),
+        TimerAction(period=0.5, actions=[OpaqueFunction(
+            function=lambda context: context.emit_event_sync(Shutdown(reason='test watchdog')))]),
+    ]))
+    assert launch.run() == 0
+
+    names = [request.node_name for request in seen]
+    if fault in ('none', 'odom_load_race'):
+        assert names == ['px4_adapter', 'takeoff_controller', 'trajectory_tracker', 'standoff_follower']
+        assert manager_starts == [names] and reasons == ['manager released']
+        assert all(any(p.name == 'use_intra_process_comms' and p.value.bool_value
+                       for p in request.extra_arguments) for request in seen)
+    else:
+        assert not manager_starts
+        assert len(reasons) == 1 and load_service in reasons[0]
+        if fault == 'no_service':
+            assert not seen and 'service discovery timed out' in reasons[0]
+        else:
+            assert names == ['px4_adapter']
+            if fault == 'lost_reply':
+                assert pending.cancelled() and 'execution unknown' in reasons[0]
+            else:
+                assert 'injected rejection' in reasons[0]
+
+
 def test_main_launch_component_topology_and_safety_isolation():
     """Verify container grouping, intra-process flags, default prewarm retirement, and safety isolation."""
     actions, ctx = viz_reg.emitted_actions('full', 'false')
@@ -85,7 +204,11 @@ def test_main_launch_component_topology_and_safety_isolation():
     exe_s = exe.perform(ctx) if hasattr(exe, 'perform') else str(exe)
     assert exe_s == 'component_container', 'air container must stay single-threaded'
 
-    air_descs = getattr(air_c, '_ComposableNodeContainer__composable_node_descriptions')
+    from agc_air.control_launch import LoadAirComponents
+
+    loader, = [a for a in walked if isinstance(a, LoadAirComponents) and a.container is air_c]
+    assert not air_c._ComposableNodeContainer__composable_node_descriptions
+    air_descs = loader.descriptions
     air_names = {str(getattr(d, '_ComposableNode__node_name')[0].perform(ctx)) for d in air_descs}
     assert air_names == {
         'px4_adapter', 'takeoff_controller', 'trajectory_tracker', 'standoff_follower',
@@ -249,7 +372,7 @@ def test_split_requires_full_and_excludes_standalone_bridge(backend, extra):
 
 
 def test_main_launch_wires_discovery_server_and_px4_custom_participant(monkeypatch, tmp_path):
-    """When ROS_DISCOVERY_SERVER points locally, launch starts fastdds discovery and wires PX4 refs."""
+    """Launch owns the real discovery server PID and wires the PX4 profiles."""
     port = _free_udp_port()
     ds_env = dds_transport.env_for(
         policy='discovery-server', tmpdir=str(tmp_path), discovery_port=port, server_id=0)
@@ -271,7 +394,7 @@ def test_main_launch_wires_discovery_server_and_px4_custom_participant(monkeypat
         return ' '.join(parts)
 
     cmds = [_cmd_str(p) for p in procs]
-    assert any(f'fastdds discovery -i 0 -l 127.0.0.1 -p {port}' in c for c in cmds), cmds
+    assert f'fast-discovery-server -i 0 -l 127.0.0.1 -p {port}' in cmds, cmds
 
     agent_cmds = [c for c in cmds if 'MicroXRCEAgent' in c]
     assert len(agent_cmds) == 2

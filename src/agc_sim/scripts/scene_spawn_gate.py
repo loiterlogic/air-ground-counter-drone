@@ -24,7 +24,7 @@
 
 * 只**创建**实体，不改世界物理、不写位姿（复位归 `scenario_reset`，ADR-0014）。
 * 直接走 gz-transport（不经 `ros_gz_sim create` 子进程）：需要的是**服务应答**与
-  **实体存在**这两个事实，不是"某个子进程退出码"。
+  **实体存在**（场景查询或新鲜动态位姿），不是"某个子进程退出码"。应答丢失时，先核对存在再决定是否重发。
 * 时间语义：本门用**墙钟**超时（启动阶段判「进程/服务是否就绪」）；仿真时间只用于
   判断时钟是否真的在推进（ADR-0038 (f)）。
 
@@ -45,6 +45,8 @@ import gz.msgs10.empty_pb2 as empty_pb
 import gz.msgs10.entity_factory_pb2 as entity_factory_pb
 import gz.msgs10.scene_pb2 as scene_pb
 import gz.transport13 as gz_transport
+
+from agc_sim import gz_model_probe
 
 
 _T0 = time.monotonic()
@@ -67,6 +69,16 @@ class Gate:
         self.control_srv = '/world/%s/control' % world
         self.clock_topic = '/world/%s/clock' % world
         self.clock_samples = []
+        self.scene_models = None
+        self.poses = None
+
+    def watch_entities(self, names):
+        self.poses = gz_model_probe.ModelPoseProbe(self.node, self.world, names)
+
+    def stop_watching_entities(self):
+        if self.poses is not None:
+            self.poses.close(self.node)
+            self.poses = None
 
     # ---- 世界就绪 ----------------------------------------------------------
     def await_create_service(self, deadline):
@@ -97,7 +109,15 @@ class Gate:
             # 取 sim 而非 real：要判的是**仿真**是否在推进（暂停的世界 real 照样走）。
             self.clock_samples.append((msg.sim.sec, msg.sim.nsec))
 
-        self.node.subscribe(clock_pb.Clock, self.clock_topic, _cb)
+        if not self.node.subscribe(clock_pb.Clock, self.clock_topic, _cb):
+            log('无法订阅世界时钟 %s' % self.clock_topic)
+            return False
+        try:
+            return self._wait_for_clock(deadline, allow_paused)
+        finally:
+            self.node.unsubscribe(self.clock_topic)
+
+    def _wait_for_clock(self, deadline, allow_paused):
         if allow_paused:
             import gz.msgs10.world_control_pb2 as world_control_pb
             req = world_control_pb.WorldControl()
@@ -148,11 +168,20 @@ class Gate:
                 return False
             names = self.model_names(timeout_ms)
             if names is not None and (name is None or name in names) and time.monotonic() <= deadline:
+                if name is None:
+                    self.scene_models = names
                 return True
             time.sleep(max(0.0, min(self.poll_s, deadline - time.monotonic())))
 
-    def await_entity(self, name, timeout_s=30.0):
-        return self.await_scene(time.monotonic() + float(timeout_s), name=name)
+    def await_entity(self, name, timeout_s=30.0, *, since=None):
+        deadline = time.monotonic() + float(timeout_s)
+        while time.monotonic() < deadline:
+            if self.poses is not None and self.poses.present(name, since=since):
+                return True
+            # Keep the independent pose stream responsive even if scene RPCs stall.
+            if self.await_scene(min(deadline, time.monotonic() + 0.5), name=name):
+                return True
+        return False
 
     # ---- 创建 --------------------------------------------------------------
     def spawn(self, entity, pose, sdf, attempts=20, per_try_ms=4000):
@@ -161,8 +190,7 @@ class Gate:
         为什么必须重试：`create` 服务**被发现**不等于服务端**能立刻应答**——世界还在加载
         几何 / 物理 / 渲染资源时，服务已在网络上注册，但请求会超时（实测：`create` 服务
         出现后 0.1 s 内的请求 10 s 超时，而同一请求在服务稳定后 0.3 s 内成功）。
-        这不是"重试掩盖错误"：重试的是**瞬时**不可用，最终结论仍由 `await_entity` 的
-        存在性校验给出——只有实体真的出现在 `scene/info` 里才算成功。
+        未应答不等于未执行；重发前先用 `await_entity` 核对 Gazebo 中的存在证据。
         """
         req = entity_factory_pb.EntityFactory()
         req.sdf = sdf
@@ -177,21 +205,29 @@ class Gate:
         req.pose.orientation.y = pose[4]
         req.pose.orientation.z = pose[5]
         req.pose.orientation.w = pose[6]
+        # Only this gate creates the declared models in this launch's world.
+        # Use the initial scene we already waited for: an extra blocking
+        # scene/info RPC per entity can itself time out during world startup.
+        if self.scene_models is None or entity in self.scene_models:
+            log('create 前无法确认实体不存在：%s（初始场景缺失或同名冲突）' % entity)
+            return False
+        started = time.monotonic()
         for attempt in range(1, attempts + 1):
             ok, reply = self.node.request(
                 self.create_srv, req, entity_factory_pb.EntityFactory, boolean_pb.Boolean,
                 per_try_ms)
             if ok and reply.data:
+                self.scene_models.add(entity)
                 return True
             if ok and not reply.data:
-                # 服务端**明确拒绝**（同名已存在 / SDF 非法）：重试不会改变结论。
                 log('create 被拒绝：%s（同名实体可能已存在或 SDF 非法）' % entity)
                 return False
-            log('create 第 %d/%d 次未应答（服务端可能仍在加载世界），重试…'
-                % (attempt, attempts))
-            # 短退避：世界加载完成后第一个应答通常在 1 s 内（ 0.3 s），
-            # 长退避只会把"就绪后还要再等一轮"的时间拉长。
-            time.sleep(0.5)
+            if self.await_entity(entity, timeout_s=1.0, since=started):
+                self.scene_models.add(entity)
+                log('create 未应答，但 Gazebo 已确认实体 %s；不再重发' % entity)
+                return True
+            if attempt < attempts:
+                log('create 第 %d/%d 次未应答且未查到实体，重试…' % (attempt, attempts))
         log('create 请求 %d 次均未应答：%s' % (attempts, entity))
         return False
 
@@ -296,18 +332,25 @@ def main(argv=None):
     if not gate.await_scene(world_deadline):
         return publish_and_exit(args.ready_topic, False, 'world_scene_unavailable')
     log('初始场景已就绪')
+    reason = 'ok'
+    if entities:
+        gate.watch_entities(ent['name'] for ent in entities)
+        try:
+            for ent in entities:
+                name = ent['name']
+                log('创建实体 %s pose=(%g,%g,%g)' % (name, *ent['pose'][:3]))
+                if not gate.spawn(name, ent['pose'], ent['sdf']):
+                    reason = 'spawn_failed:' + name
+                    break
+                if not gate.await_entity(name, args.verify_timeout_s):
+                    log('实体 %s 创建后 %.0f s 内未确认存在' % (name, args.verify_timeout_s))
+                    reason = 'entity_missing:' + name
+                    break
+                log('实体 %s 已确认存在于世界中' % name)
+        finally:
+            gate.stop_watching_entities()
 
-    for ent in entities:
-        name = ent['name']
-        log('创建实体 %s pose=(%g,%g,%g)' % (name, ent['pose'][0], ent['pose'][1], ent['pose'][2]))
-        if not gate.spawn(name, ent['pose'], ent['sdf']):
-            return publish_and_exit(args.ready_topic, False, 'spawn_failed:' + name)
-        if not gate.await_entity(name, args.verify_timeout_s):
-            log('实体 %s 创建后 %.0f s 内未出现在 scene/info' % (name, args.verify_timeout_s))
-            return publish_and_exit(args.ready_topic, False, 'entity_missing:' + name)
-        log('实体 %s 已确认存在于世界中' % name)
-
-    return publish_and_exit(args.ready_topic, True, 'ok')
+    return publish_and_exit(args.ready_topic, reason == 'ok', reason)
 
 
 def publish_and_exit(topic, ok, reason):

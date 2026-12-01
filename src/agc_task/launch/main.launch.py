@@ -345,13 +345,13 @@ def _local_discovery_server():
 
 
 def _discovery_server_actions(ds):
-    """启用本机 FastDDS Discovery Server 时自动拉起 `fastdds discovery` 进程。"""
+    """启动原生 Discovery Server，避免 CLI 包装器退出后遗留子进程。"""
     if ds is None:
         return []
     host, port, sid = ds
     return [
         ExecuteProcess(
-            cmd=['fastdds', 'discovery', '-i', str(sid), '-l', host, '-p', str(port)],
+            cmd=['fast-discovery-server', '-i', str(sid), '-l', host, '-p', str(port)],
             output='screen',
         ),
     ]

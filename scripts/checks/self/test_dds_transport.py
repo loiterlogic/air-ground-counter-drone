@@ -103,6 +103,15 @@ def test_workers_can_still_force_udp_for_isolation():
     assert env['FASTDDS_BUILTIN_TRANSPORTS'] == 'UDPv4'
 
 
+def test_host_discovery_does_not_reenable_shm(monkeypatch, tmp_path):
+    monkeypatch.setenv('AGC_DDS_DISCOVERY_UDP_ONLY', '1')
+    env = dds_transport.env_for(policy='discovery-server', tmpdir=str(tmp_path), discovery_port=46883)
+    profile = Path(env['FASTRTPS_DEFAULT_PROFILES_FILE']).read_text(encoding='utf-8')
+    assert '<type>SHM</type>' not in profile
+    assert '<address>127.0.0.1</address>' in profile
+    assert env['ROS_DISCOVERY_SERVER'] == '127.0.0.1:46883'
+
+
 def test_selection_does_not_rely_on_trial_traffic():
     """选择必须是**纯函数式判据**（读内核标志），不能"发一条试试通没通"。
 
