@@ -1,6 +1,6 @@
 # 论文第一步：基线收口与物理制动包络安全层形式化落地
 
-> 状态：方案 B 已实施，离线与活节点验收通过。`c3b735a` 的整链复验在目标机起飞故障处停下，计划未结档。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
+> 状态：方案 B 已实施，离线与活节点验收通过。目标机起飞恢复与 epoch 2 已通过短跑验证，A/B 整链复验待继续，计划未结档。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
 
 <a id="goal"></a>
 ## 目标
@@ -39,5 +39,5 @@
 - **基线与预检**：用户选定方案 B。相机断流任务已停止在主指标预检，正式配对未开始。本轮在隔离工作树收口代码并复测。
 - **复现环境**：地面与感知包按 `Release` 编译。离线冒烟使用现有 PX4/XRCE 工具链和本地静态检查配置，`.clang-tidy` 与 `cmake/colcon_mixins/sanitizers.mixin` 的内容可从 `402fb22^` 取回。
 - **取证准备**：就绪检查、取证探针和三档脚本共用启动器导出的 DDS 配置。启动器在仿真前执行几何预检，三档脚本读取同一场景和 run 的凭据。运行入口保存在工作树的 `experiments/braking-envelope-validation/README.md`。
-- **仿真资源**。`check_safety_tiers_escape.py` 需独占 Gazebo。下一次整链前先验证目标机能稳定爬升且任务启动复位成功，并采齐 `/fmu/...` 和 `/px4_1/fmu/...` 的飞控状态。
+- **起飞短跑**。`20261202-safety_tiers-42-185558-hover` 已验证去掉起飞固定航向后的爬升、epoch 2 和复位后目标机 armed/OFFBOARD 连续性。两臂整链仍需 `check_safety_tiers_escape.py` 独占 Gazebo，并采齐 `/fmu/...` 和 `/px4_1/fmu/...` 的飞控状态。
 - **下游衔接**：本步结档并删文件后，第二步立项构建「动态突发障碍反例场景 + 通信断流/降级统一预注册评测套件（含帕累托前沿与 Wilcoxon/CI 统计流水线）」。

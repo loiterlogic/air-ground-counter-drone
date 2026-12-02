@@ -633,7 +633,9 @@ class IntruderDriver(Node):
         sp = TrajectorySetpoint()
         sp.timestamp = ts
         sp.position = [float(tgt[0]), float(tgt[1]), float(tgt[2])]
-        sp.yaw = 0.0
+        # PX4 holds the current heading for NaN yaw. A fixed NED heading here
+        # would demand a quarter turn from the standard spawn while lifting off.
+        sp.yaw = math.nan if self.t0_ is None else 0.0
         self.pub_sp_.publish(sp)
 
         # ③ 起点协议：稳定判定 → episode t=0（未进入 episode 且已武装且未越界终止）

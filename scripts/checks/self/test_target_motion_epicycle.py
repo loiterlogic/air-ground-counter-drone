@@ -162,6 +162,30 @@ def test_hovering_target_keeps_takeoff_datum_on_episode_reset():
     assert driver.last_epoch_ == 2 and driver.t0_ == 60.0
 
 
+def test_takeoff_hover_leaves_yaw_at_current_heading():
+    driver = _driver('static')
+    driver.last_epoch_ = 1
+    driver.have_odom_ = True
+    driver.link_lost_ = False
+    driver.warmup_t0_ = 0
+    driver.armed_ = True
+    driver.nav_state_ = _DRIVER_MOD.OFFBOARD_NAV_STATE
+    driver.episode_armed_ = False
+    driver._now_us = lambda: 2_000_000
+    published = []
+    driver.pub_ocm_ = types.SimpleNamespace(publish=lambda msg: None)
+    driver.pub_sp_ = types.SimpleNamespace(publish=published.append)
+
+    driver.t0_ = None
+    driver._tick()
+    assert published[-1].position == pytest.approx(driver._start_pose())
+    assert math.isnan(published[-1].yaw)
+
+    driver.t0_ = 1_000_000
+    driver._tick()
+    assert published[-1].yaw == 0.0
+
+
 @pytest.mark.parametrize('state', [0, 4, 5, 6, 7, 8])
 def test_target_stays_at_spawn_while_no_new_task_is_active(monkeypatch, state):
     driver = _driver('static')
