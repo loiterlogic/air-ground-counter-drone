@@ -1,6 +1,6 @@
 # 论文第一步：基线收口与物理制动包络安全层形式化落地
 
-> 状态：方案 B 已实施，离线与活节点验收通过。固定经验臂三档整链复验失败，物理包络臂启动失败，仿真已停止。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
+> 状态：方案 B 已实施，离线与活节点验收通过。`c3b735a` 的整链复验在目标机起飞故障处停下，计划未结档。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
 
 <a id="goal"></a>
 ## 目标
@@ -28,7 +28,7 @@
 ## 出口判据
 
 全部满足方可结档进入第二步（动态突发障碍场景与预注册评测基准搭建）：
-- [ ] **整链复验**：方案 B 快照 `d752cc2` 已保留 B1/B2/B3 修复，论文分支为 `codex/paper-step1-safety-envelope`。固定经验臂三档判据失败，离线回放定位到零原始命令使定档由方向化净空转到各向同性净空，侧方代价格触发 `STOP_EMERGENCY`。epoch 2 目标机悬停和飞控状态连续，停机先确认 Gazebo 暂停，感知容器正常退出。物理包络臂在 PX4 就绪门退出，实际激光覆盖和制动标定缺证。证据见本地试验目录 `experiments/braking-envelope-validation`。
+- [ ] **整链复验**。`c3b735a` 已用四拍回放和包内测试验证零命令滑行的跳档修复。本轮固定经验臂 `20261202-safety_tiers-42-182054-a1` 在启动任务前发生目标机横滚失效，`reset_failed` 拒绝启动，三档和复位均失败，只见 epoch 1。停机先确认 Gazebo 暂停，launch 和感知容器正常退出，须记录 Gazebo SIGTERM 升级和孤儿进程回收。物理包络臂未启动，实际激光覆盖和制动标定缺证。证据保存在方案 B 工作树的 `experiments/braking-envelope-validation`。
 - [x] **理论文档归位**：ADR-0045 的物理制动包络章节记录了安全集合、有效净空、解析闭式解及条件性刹停证明。合成证据覆盖 $[0, 1.5]\text{ m/s}$。
 - [x] **纯核与消融可用**：`braking_envelope_enabled` 选择固定经验限速或物理包络。默认模式通过既有黄金回放，两个模式均通过活节点核查。
 - [x] **离线验收全绿**：`agc_ground`、`agc_perception`、`agc_task`、`agc_sim` 的 CTest 通过。工程离线冒烟、ADR 索引与包边界检查通过。
@@ -39,5 +39,5 @@
 - **基线与预检**：用户选定方案 B。相机断流任务已停止在主指标预检，正式配对未开始。本轮在隔离工作树收口代码并复测。
 - **复现环境**：地面与感知包按 `Release` 编译。离线冒烟使用现有 PX4/XRCE 工具链和本地静态检查配置，`.clang-tidy` 与 `cmake/colcon_mixins/sanitizers.mixin` 的内容可从 `402fb22^` 取回。
 - **取证准备**：就绪检查、取证探针和三档脚本共用启动器导出的 DDS 配置。启动器在仿真前执行几何预检，三档脚本读取同一场景和 run 的凭据。运行入口保存在工作树的 `experiments/braking-envelope-validation/README.md`。
-- **仿真资源**：`check_safety_tiers_escape.py` 需独占 Gazebo。按用户安排暂缓。
+- **仿真资源**。`check_safety_tiers_escape.py` 需独占 Gazebo。下一次整链前先验证目标机能稳定爬升且任务启动复位成功，并采齐 `/fmu/...` 和 `/px4_1/fmu/...` 的飞控状态。
 - **下游衔接**：本步结档并删文件后，第二步立项构建「动态突发障碍反例场景 + 通信断流/降级统一预注册评测套件（含帕累托前沿与 Wilcoxon/CI 统计流水线）」。
