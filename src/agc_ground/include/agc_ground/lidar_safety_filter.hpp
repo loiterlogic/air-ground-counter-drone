@@ -77,6 +77,8 @@ struct DualSourceSafetyConfig
   double lidar_ray_clear_blind_min_m{1.8};
   double lidar_ray_clear_margin_m{0.15};
   BrakingEnvelopeConfig braking_envelope;
+  bool simulation_skip_map_release{false};
+  bool simulation_skip_lidar_veto{false};
 };
 
 struct DualSourceSafetyInputs
@@ -716,7 +718,7 @@ inline DualSourceSafetyResult applyDualSourceSafety(
   const double speed = motion.speed_mps;
   const double distance = policy.brakingDistance(speed) + speed * cfg.lidar_max_age_s;
   const double stop_time = p.t_react + speed / p.a_brake + cfg.lidar_max_age_s;
-  if (lidarFramesSweepBlocked(
+  if (!cfg.simulation_skip_lidar_veto && lidarFramesSweepBlocked(
       lidar_frames, in.body.x, in.body.y, in.body.yaw, speed, motion.yaw_rate_radps,
       distance, stop_time,
       p.footprint_half_length, p.footprint_half_width, cfg.lidar_sweep_margin_m,
@@ -767,7 +769,7 @@ inline SafetyDecision stepSafety(
   DualSourceSafetyResult & source_result,
   LidarWorldFrame::Points * recycled_points = nullptr)
 {
-  auto decision = policy.step(in);
+  auto decision = policy.step(in, cfg.simulation_skip_map_release);
   source_result = applyDualSourceSafety(
     policy, in, cfg, ds_in, source, lidar_frames, decision, workspace, recycled_points);
   return decision;

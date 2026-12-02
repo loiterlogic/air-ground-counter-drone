@@ -566,7 +566,7 @@ public:
   }
 
   // 一拍判定。纯函数式：除 `prev_state_` / `recover_count_` 的迟滞记忆外不保留其它状态。
-  SafetyDecision step(const SafetyInputs & in)
+  SafetyDecision step(const SafetyInputs & in, bool simulation_skip_map_release = false)
   {
     SafetyDecision out;
     out.diag.v_raw = in.command.v;
@@ -699,6 +699,12 @@ public:
         out.reason = "task state=" + std::to_string(in.permit.state);
         return finish(out, in);
       }
+    }
+
+    if (simulation_skip_map_release) {
+      out.state = SafetyState::kPass;
+      out.reason = "simulation_skip_map_release";
+      return finish(out, in);
     }
 
     // ⑦ / ⑧ 可停性闸 + 定档。

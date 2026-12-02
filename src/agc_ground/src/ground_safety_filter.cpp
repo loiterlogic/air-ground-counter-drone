@@ -159,6 +159,16 @@ public:
     envelope.margin_m = declare_parameter<double>("braking_envelope_margin_m", envelope.margin_m);
     envelope.obstacle_speed_mps = declare_parameter<double>(
       "braking_envelope_obstacle_speed_mps", envelope.obstacle_speed_mps);
+    const auto ablation = declare_parameter<std::string>("simulation_ablation", "none");
+    if (ablation != "none") {
+      if ((ablation != "release" && ablation != "lidar_veto") ||
+        !get_parameter("use_sim_time").as_bool() || !p.enforce || envelope.enabled)
+      {
+        throw std::invalid_argument("invalid simulation safety ablation");
+      }
+      dual_config_.simulation_skip_map_release = ablation == "release";
+      dual_config_.simulation_skip_lidar_veto = ablation == "lidar_veto";
+    }
     if (envelope.enabled && (!envelope.valid() || envelope.period_s < 1.0 / hz)) {
       throw std::invalid_argument("invalid braking envelope settings or tick bound below period");
     }

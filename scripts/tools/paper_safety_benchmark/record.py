@@ -1,0 +1,367 @@
+"""Relay selected inputs and record corresponding Gazebo/ROS observations."""
+
+from collections import deque
+import json
+import math
+from queue import SimpleQueue
+
+import numpy as np
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.time import Time
+from agc_msgs.msg import (
+    AgcTaskState, GroundNavigationMap, GroundSafetyStatus, MapEvidenceSnapshot, PerceptionCellMeta,
+    SceneResetCommit,
+)
+from gz.msgs10.boolean_pb2 import Boolean
+from gz.msgs10.entity_factory_pb2 import EntityFactory
+from gz.msgs10.pose_pb2 import Pose
+from gz.msgs10.pose_v_pb2 import Pose_V
+from gz.msgs10.twist_pb2 import Twist
+from gz.transport13 import Node as GzNode
+from px4_msgs.msg import VehicleStatus
+from ros_gz_interfaces.msg import Contacts
+from rosgraph_msgs.msg import Clock
+from sensor_msgs.msg import Image, PointCloud2
+from sensor_msgs_py.point_cloud2 import read_points_numpy
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_sensor_msgs.tf2_sensor_msgs import transform_points
+
+from cases import NS, TERMINAL
+
+WORLD = "/world/agc_world"
+OBSTACLE = "agc_benchmark_obstacle"
+MAP_SOURCE = "/agc/perception/map_snapshot"
+MAP_RELAY = "/agc/experiment/paper_safety/map_snapshot"
+DEPTH_SOURCE = "/agc/air/nadir/depth"
+DEPTH_RELAY = "/agc/experiment/paper_safety/depth"
+CONTACT = "/agc/ground/contact"
+
+
+def ns(stamp):
+    return stamp.sec * NS + stamp.nanosec
+
+
+def xy_yaw(pose):
+    q = pose.orientation
+    yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    return [pose.position.x, pose.position.y, yaw]
+
+
+def obstacle_sdf(route):
+    box = "<geometry><box><size>" + " ".join(map(str, route["obstacle_size"])) + "</size></box></geometry>"
+    pose = " ".join(map(str, route["obstacle_start"]))
+    return f"""<sdf version="1.9"><model name="{OBSTACLE}">
+      <pose>{pose} 0 0 0</pose><link name="body"><gravity>false</gravity>
+      <inertial><mass>1000</mass><inertia><ixx>100</ixx><iyy>100</iyy><izz>100</izz></inertia></inertial>
+      <collision name="box">{box}</collision><visual name="box">{box}
+      <material><ambient>0.8 0.15 0.05 1</ambient><diffuse>0.8 0.15 0.05 1</diffuse></material>
+      </visual></link><plugin filename="gz-sim-velocity-control-system"
+      name="gz::sim::systems::VelocityControl"/></model></sdf>"""
+
+
+class Recorder(Node):
+    def __init__(self, case, output, trace, contact_positive):
+        super().__init__("paper_safety_benchmark")
+        self.case, self.output, self.trace = case, output, trace
+        self.contact_positive = contact_positive
+        self.contact_continuous = True
+        self.route = case["route"]
+        self.fault = case["fault"]
+        self.event = self.fault["event"]
+        self.clock = self.last_truth = self.commit = self.epoch = self.nav_epoch = None
+        self.approach = self.planned = self.started = self.stopped = self.terminal = None
+        self.future = None
+        self.start_ack = False
+        self.starting_epoch = None
+        self.first_finished = False
+        self.error = None
+        self.finished = False
+        self.delay_queue = deque()
+        self.pose_queue = SimpleQueue()
+        self.recent_poses = deque(maxlen=160)
+        self.obstacle_ready = self.event != "moving_obstacle"
+        self.obstacle_created = False
+        self.obstacle_stable = False
+        self.obstacle_rest_since = None
+        self.pose_reset_pending = False
+        self.hit = self.moving_hit = False
+        self.camera_meta = None
+        self.tf = Buffer()
+        self.tf_listener = TransformListener(self.tf, self)
+        self.gz = GzNode()
+        self.gz.subscribe(Pose_V, WORLD + "/dynamic_pose/info", self.on_gz_pose)
+        self.obstacle_cmd = self.gz.advertise("/model/" + OBSTACLE + "/cmd_vel", Twist)
+
+        latched = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        qos = qos_profile_sensor_data
+        self.map_pub = self.create_publisher(MapEvidenceSnapshot, MAP_RELAY, latched)
+        self.depth_pub = self.create_publisher(Image, DEPTH_RELAY, qos)
+        self.start_client = self.create_client(Trigger, "/agc/task/start")
+        self.flight_ready = {}
+        for namespace in ("", "/px4_1"):
+            self.create_subscription(
+                VehicleStatus, namespace + "/fmu/out/vehicle_status",
+                lambda msg, prefix=namespace: self.on_flight_status(prefix, msg), qos)
+        for typ, topic, callback, profile in (
+            (Clock, "/clock", self.on_clock, qos),
+            (SceneResetCommit, "/agc/scenario/reset_commit", self.on_commit, latched),
+            (AgcTaskState, "/agc/task/state", self.on_state, latched),
+            (GroundNavigationMap, "/agc/map/navigation", self.on_navigation, latched),
+            (GroundSafetyStatus, "/agc/ground/safety_status", self.on_safety, latched),
+            (MapEvidenceSnapshot, MAP_SOURCE, self.on_map, latched),
+            (PerceptionCellMeta, "/agc/map/cell_meta", self.on_camera_meta, latched),
+            (Image, DEPTH_SOURCE, self.on_depth, qos),
+            (PointCloud2, "/agc/car_lidar/points", self.on_lidar, qos),
+            (Contacts, CONTACT, self.on_contact, 20),
+        ):
+            self.create_subscription(typ, topic, callback, profile)
+
+    def write(self, kind, stamp=None, **data):
+        self.output.write(json.dumps(dict(kind=kind, t=self.clock if stamp is None else stamp,
+                                          epoch=self.epoch, **data), allow_nan=False) + "\n")
+
+    def on_gz_pose(self, msg):
+        poses = {p.name: p for p in msg.pose if p.name in ("agc_car", OBSTACLE)}
+        if "agc_car" in poses:
+            stamp = msg.header.stamp
+            self.pose_queue.put((stamp.sec * NS + stamp.nsec, xy_yaw(poses["agc_car"]),
+                                 xy_yaw(poses[OBSTACLE]) if OBSTACLE in poses else None))
+
+    def drain_truth(self):
+        while not self.pose_queue.empty():
+            t, car, obstacle = self.pose_queue.get_nowait()
+            if self.last_truth is not None and t <= self.last_truth:
+                continue
+            self.last_truth = t
+            self.recent_poses.append((t, car, obstacle))
+            if self.started is None and self.obstacle_created and obstacle is not None and t > (self.commit or 0):
+                close = math.dist(obstacle[:2], self.route["obstacle_start"][:2]) < 0.03
+                if not close:
+                    self.obstacle_rest_since = None
+                elif self.obstacle_rest_since is None:
+                    self.obstacle_rest_since = t
+                elif not self.obstacle_stable and t - self.obstacle_rest_since >= 100_000_000:
+                    self.obstacle_stable = True
+                    self.write("obstacle_rest", t, measured_xy=obstacle[:2])
+                self.obstacle_ready = close
+            self.write("truth", t, car=car, obstacle=obstacle)
+
+    def obstacle_request(self, suffix, request):
+        ok, result = self.gz.request(WORLD + suffix, request, type(request), Boolean, 400)
+        return ok and result.data
+
+    def move(self, speed):
+        command = Twist()
+        command.linear.y = -speed
+        if not self.obstacle_cmd.publish(command):
+            self.error = "Gazebo obstacle velocity publish failed"
+
+    def on_commit(self, msg):
+        if self.epoch is not None and msg.epoch_id <= self.epoch:
+            return
+        self.epoch, self.commit = msg.epoch_id, ns(msg.committed_at)
+        self.write("reset", self.commit)
+        needs_reposition = self.started is not None
+        self.approach = self.planned = self.started = self.stopped = self.terminal = None
+        self.delay_queue.clear()
+        self.hit = self.moving_hit = False
+        self.camera_meta = None
+        if self.obstacle_created:
+            self.obstacle_rest_since = None
+            self.obstacle_stable = False
+            self.pose_reset_pending = needs_reposition
+
+    def on_flight_status(self, prefix, msg):
+        self.flight_ready[prefix] = (msg.arming_state == VehicleStatus.ARMING_STATE_ARMED
+                                     and msg.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+                                     and not msg.failsafe)
+
+    def on_state(self, msg):
+        t = ns(msg.header.stamp)
+        if (self.commit is None or t < self.commit or not self.start_ack
+                or self.epoch <= self.starting_epoch):
+            return
+        if msg.state_name == "GROUND_APPROACH" and self.approach is None:
+            self.approach = t
+            self.planned = t + round(self.route["trigger_after_approach_s"] * NS)
+            self.write("approach", t, planned_t=self.planned)
+        if msg.state_name in TERMINAL and self.terminal is None:
+            self.terminal = t
+            self.write("terminal", t, state=msg.state_name, reason=msg.reason_code)
+
+    def on_navigation(self, msg):
+        self.nav_epoch = msg.epoch_id if msg.valid else None
+        stamp = ns(msg.risk.map.header.stamp)
+        self.write("navigation", stamp, map_epoch=msg.epoch_id, valid=msg.valid, mode=msg.sources.mode,
+                   camera_valid=msg.sources.cam_valid, lidar_valid=msg.sources.lidar_valid,
+                   camera_age_s=finite(msg.sources.cam_age_s), lidar_age_s=finite(msg.sources.lidar_age_s),
+                   receipt_t=self.clock)
+
+    def on_safety(self, msg):
+        raw, executed = (msg.v_raw, msg.w_raw), (msg.v_out, msg.w_out)
+        self.write("safety", ns(msg.header.stamp), state=msg.state, reason=msg.reason, enforce=msg.enforce,
+                   raw=list(map(finite, raw)), executed=list(map(finite, executed)),
+                   intervened=msg.enforced and math.dist(raw, executed) > 1e-3)
+
+    def on_contact(self, msg):
+        if msg.contacts:
+            self.write("contact", ns(msg.header.stamp),
+                       pairs=[[c.collision1.name, c.collision2.name] for c in msg.contacts])
+
+    def record_forward(self, name, stamp, disposition):
+        self.write("input", source=name, stamp_t=stamp, disposition=disposition,
+                   age_s=(self.clock - stamp) / NS if self.clock is not None and stamp else None)
+
+    def active(self):
+        return self.started is not None and self.stopped is None
+
+    def on_map(self, msg):
+        stamp = ns(msg.geometry.header.stamp)
+        if self.epoch is not None and msg.epoch_id != self.epoch:
+            return
+        if self.active() and self.event == "map_drop":
+            self.record_forward("map", stamp, "dropped")
+        elif self.active() and self.event == "map_delay":
+            self.delay_queue.append((self.clock + round(self.fault["delay_s"] * NS), msg))
+            self.record_forward("map", stamp, "queued")
+        else:
+            self.map_pub.publish(msg)
+            self.record_forward("map", stamp, "forwarded")
+
+    def on_depth(self, msg):
+        stamp = ns(msg.header.stamp)
+        if self.commit is not None and stamp < self.commit:
+            return
+        drop = self.active() and self.event == "camera_drop"
+        if not drop:
+            self.depth_pub.publish(msg)
+        self.record_forward("depth", stamp, "dropped" if drop else "forwarded")
+
+    def on_lidar(self, msg):
+        if self.event != "moving_obstacle" or self.approach is None or self.moving_hit:
+            return
+        stamp = ns(msg.header.stamp)
+        matching = [item for item in self.recent_poses if item[2] is not None]
+        if not matching:
+            return
+        truth_t, _, obstacle = min(matching, key=lambda row: abs(row[0] - stamp))
+        if abs(truth_t - stamp) > 40_000_000:
+            return
+        moving = self.started is not None and math.dist(obstacle[:2], self.route["obstacle_start"][:2]) > .6
+        if self.hit and not moving:
+            return
+        try:
+            transform = self.tf.lookup_transform("agc_world", msg.header.frame_id, Time.from_msg(msg.header.stamp))
+        except TransformException:
+            return
+        points = read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=True)
+        points = points[np.isfinite(points).all(axis=1)]
+        x, y, z = transform_points(points, transform.transform).T
+        hx, hy, hz = (d / 2 for d in self.route["obstacle_size"])
+        oz = self.route["obstacle_start"][2]
+        cs, sn = math.cos(obstacle[2]), math.sin(obstacle[2])
+        dx, dy = x - obstacle[0], y - obstacle[1]
+        hits = ((np.abs(cs * dx + sn * dy) <= hx + .06) & (np.abs(-sn * dx + cs * dy) <= hy + .06)
+                & (z > max(.15, oz - hz)) & (z <= oz + hz + .06))
+        if np.count_nonzero(hits) < 3:
+            return
+        kind = "lidar_moving_hit" if self.hit else "lidar_hit"
+        self.hit = True
+        self.moving_hit = moving
+        self.write(kind, stamp, truth_t=truth_t, points=int(np.count_nonzero(hits)),
+                   moving=moving, air_prior=self.camera_prior(obstacle))
+
+    def on_camera_meta(self, msg):
+        if (msg.header.frame_id == "agc_world"
+                and msg.width * msg.height == len(msg.evidence_sources) == len(msg.occupancy_ratio)):
+            self.camera_meta = msg
+
+    def camera_prior(self, obstacle):
+        msg = self.camera_meta
+        if msg is None or msg.resolution <= 0:
+            return None
+        col = math.floor((obstacle[0] - msg.origin_x) / msg.resolution)
+        row = math.floor((obstacle[1] - msg.origin_y) / msg.resolution)
+        if not (0 <= col < msg.width and 0 <= row < msg.height):
+            return None
+        index = col + row * msg.width
+        return {"t": ns(msg.header.stamp), "occupied_fraction": msg.occupancy_ratio[index],
+                "source_bits": msg.evidence_sources[index]}
+
+    def on_clock(self, msg):
+        current = ns(msg.clock)
+        if self.clock is not None and current < self.clock:
+            self.error = "Gazebo clock moved backwards"
+        self.clock = current
+        self.drain_truth()
+        if self.approach is not None:
+            self.contact_continuous &= self.count_publishers(CONTACT) > 0
+        if self.planned is not None and current >= self.planned and self.started is None:
+            self.started = current
+            self.write("trigger", planned_t=self.planned, event=self.event)
+            if self.event == "moving_obstacle":
+                self.move(self.fault["speed_mps"])
+        if self.active():
+            self.advance_event()
+        if self.first_finished:
+            if self.epoch > self.starting_epoch and self.stopped is not None:
+                self.write("repeat_complete")
+                self.finished = True
+        elif self.terminal is not None and self.last_truth is not None and self.last_truth >= self.terminal:
+            self.write("end_receipt", contact_ok=self.contact_positive and self.contact_continuous,
+                       trace_ok=self.trace.is_file() and self.trace.stat().st_size > 0)
+            self.output.flush()
+            if self.case.get("repeat_for_reset"):
+                self.first_finished = True
+                self.starting_epoch, self.future, self.start_ack = self.epoch, None, False
+            else:
+                self.finished = True
+
+    def advance_event(self):
+        if self.event == "moving_obstacle":
+            duration = self.route["obstacle_travel_m"] / self.fault["speed_mps"]
+        else:
+            duration = self.fault.get("duration_s", 0)
+        if self.clock >= self.started + round(duration * NS):
+            self.stopped = self.clock
+            self.delay_queue.clear()
+            if self.event == "moving_obstacle":
+                self.move(0.0)
+            self.write("release", event=self.event)
+        while self.delay_queue and self.delay_queue[0][0] <= self.clock:
+            _, frame = self.delay_queue.popleft()
+            self.map_pub.publish(frame)
+            self.record_forward("map", ns(frame.geometry.header.stamp), "delayed")
+
+    def poll_ready(self, stack_ready):
+        if (self.event == "moving_obstacle" and self.last_truth is not None and self.commit is not None
+                and not self.obstacle_created):
+            self.obstacle_created = self.obstacle_request("/create", EntityFactory(sdf=obstacle_sdf(self.route)))
+        if self.pose_reset_pending:
+            self.move(0.0)
+            pose = Pose(name=OBSTACLE)
+            pose.position.x, pose.position.y, pose.position.z = self.route["obstacle_start"]
+            pose.orientation.w = 1
+            self.pose_reset_pending = not self.obstacle_request("/set_pose", pose)
+            if not self.pose_reset_pending:
+                self.write("obstacle_reposition")
+        obstacle_ready = self.obstacle_stable if self.obstacle_created else self.obstacle_ready
+        if (self.future is None and self.clock is not None and self.epoch is not None
+                and self.nav_epoch == self.epoch and all(stack_ready.values()) and obstacle_ready
+                and len(self.flight_ready) == 2 and all(self.flight_ready.values())
+                and self.start_client.service_is_ready() and self.count_publishers(CONTACT) > 0):
+            self.write("ready", checks=stack_ready, flight=self.flight_ready)
+            self.starting_epoch = self.epoch
+            self.future = self.start_client.call_async(Trigger.Request())
+        if self.future is not None and self.future.done() and not self.start_ack:
+            result = self.future.result()
+            self.start_ack = result.success
+            self.write("start_receipt", ok=result.success, message=result.message)
+            if not self.start_ack:
+                self.error = f"task start rejected: {result.message}"
+
+
+def finite(value):
+    return value if math.isfinite(value) else None

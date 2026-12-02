@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "status": "preflight_draft",
+  "baseline": {
+    "commit": "2e4df093968daa6c58237abfdf856c36007d54ca",
+    "runtime_commit": "87493af",
+    "calibration_run": "20261202-safety_tiers-42-203855-b-brake",
+    "calibration_sha256": "c949cf798b0511e952379c4a5b2f447276e0a10a227fc9d042261a9ac0aee807",
+    "calibration_params_sha256": "0902c4690fe6037391fdc53a0e7a9e3579c0d25a4d065c9f905295f31375c4e4",
+    "workspace_fingerprint_sha256": "a33c00e043be001e88fb59ea8fe27ae000d4e7b7bf3164821927cfe0adcf2675",
+    "toolchain_world_sha256": "29bd02d1b05588fa137e550acfdd06f54241bc1db38e327f9757daea4da0b4e6"
+  },
+  "calibration": {
+    "a_brake": 3.2754,
+    "t_react": 0.1841,
+    "braking_envelope_tick_bound_s": 0.1,
+    "braking_envelope_margin_m": 0.2,
+    "braking_envelope_obstacle_speed_mps": 0.5
+  },
+  "route": {
+    "world": "yard",
+    "car": [-22.0, 8.0, -0.3671738338],
+    "own": [-20.5, 11.5],
+    "target": [18.0, -4.5],
+    "goal": [17.0, -7.0],
+    "reference_length_m": 41.785,
+    "obstacle_start": [-19.0, 8.7, 0.475],
+    "obstacle_size": [0.7, 0.7, 0.9],
+    "obstacle_travel_m": 6.4,
+    "trigger_after_approach_s": 4.6,
+    "car_size": [1.0074, 0.5709]
+  },
+  "runtime": {"backend": "full", "mode": "gui", "planner": "hybrid_astar",
+              "tracker": "onboard", "build_type": "Release"},
+  "arms": {
+    "fixed": {"enforce": true, "braking_envelope_enabled": false, "ablation": "none"},
+    "envelope": {"enforce": true, "braking_envelope_enabled": true, "ablation": "none"},
+    "observe": {"enforce": false, "braking_envelope_enabled": false, "ablation": "none"},
+    "no_release": {"enforce": true, "braking_envelope_enabled": false, "ablation": "release"},
+    "no_lidar_veto": {"enforce": true, "braking_envelope_enabled": false, "ablation": "lidar_veto"}
+  },
+  "scenes": {
+    "navigation": {"control": {"event": "none"}},
+    "map_dropout": {"short": {"event": "map_drop", "duration_s": 2.0}, "long": {"event": "map_drop", "duration_s": 8.0}},
+    "map_delay": {"low": {"event": "map_delay", "delay_s": 0.5, "duration_s": 8.0}, "high": {"event": "map_delay", "delay_s": 2.0, "duration_s": 8.0}},
+    "camera_dropout": {"short": {"event": "camera_drop", "duration_s": 2.0}, "long": {"event": "camera_drop", "duration_s": 8.0}},
+    "dynamic_obstacle": {"in_bound": {"event": "moving_obstacle", "speed_mps": 0.4}, "over_bound": {"event": "moving_obstacle", "speed_mps": 0.9}}
+  },
+  "speed_caps_mps": {"low": 0.6, "nominal": 1.0, "high": 1.5},
+  "preflight_cases": [
+    ["navigation", "control", "nominal"],
+    ["map_dropout", "long", "nominal"],
+    ["map_delay", "high", "nominal"],
+    ["camera_dropout", "long", "nominal"],
+    ["dynamic_obstacle", "in_bound", "nominal"],
+    ["dynamic_obstacle", "over_bound", "nominal"]
+  ],
+  "preflight_seed": 742199,
+  "repeat_for_reset": "dynamic_obstacle-in_bound-nominal-742199-envelope",
+  "formal_first_seed": 742200,
+  "formal_pairs_per_cell": 32,
+  "primary": ["dynamic_obstacle", "in_bound", "nominal"],
+  "scoring": {
+    "horizon_s": 150.0,
+    "max_truth_gap_s": 0.12,
+    "trigger_tolerance_s": 0.15,
+    "stationary_mps": 0.05,
+    "contact_debounce_s": 0.2,
+    "bootstrap_seed": 742190,
+    "bootstrap_draws": 10000,
+    "alpha": 0.05
+  }
+}

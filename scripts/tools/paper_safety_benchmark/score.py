@@ -1,0 +1,349 @@
+"""Score recorded Gazebo evidence and write paired benchmark results."""
+
+import argparse
+import csv
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+from scipy.stats import beta, rankdata
+
+from cases import MAIN_ARMS, NS, cases, config
+from geometry import minimum_static_gap, rectangle_gap, static_geometry
+
+
+def obstacle_contact(pair):
+    car = ["agc_car" in side and "base_collision" in side for side in pair]
+    return (sum(car) == 1 and all(pair)
+            and not any("ground_plane" in side or "agc_car" in side
+                        for side, is_car in zip(pair, car) if not is_car))
+
+
+def separated_events(times, interval):
+    return sum(index == 0 or t - times[index - 1] > interval for index, t in enumerate(times))
+
+
+def episode(case, rows, scoring):
+    """An epoch supplies one terminal outcome and independently sampled truth."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["kind"], []).append(row)
+    first_terminal = grouped["terminal"][0]
+    scoring_epoch = first_terminal.get("epoch")
+    grouped = {kind: [row for row in group if row.get("epoch") == scoring_epoch]
+               for kind, group in grouped.items()}
+    approach = next(iter(grouped.get("approach", ())), None)
+    first_ack = next((row for row in grouped.get("start_receipt", ()) if row["ok"]), None)
+    start, end = (approach or first_ack)["t"], first_terminal["t"]
+    terminal = grouped["terminal"][0]["state"]
+    reason = grouped["terminal"][0]["reason"]
+    if end <= start or terminal in {"INFRA_FAILURE", "ABORTED"}:
+        raise ValueError(f"invalid terminal window: {terminal}/{reason}")
+    truth = [row for row in grouped["truth"] if start <= row["t"] <= end]
+    stamps = np.array([start, *(row["t"] for row in truth), end])
+    if len(truth) < 2 or np.any(np.diff(stamps) < 0):
+        raise ValueError("truth samples missing or out of order")
+    if np.diff(stamps).max() > scoring["max_truth_gap_s"] * NS:
+        raise ValueError("ground truth coverage gap")
+    if not grouped["end_receipt"][0]["contact_ok"]:
+        raise ValueError("contact source was unavailable")
+    if case["fault"]["event"] != "none" and approach is not None:
+        trigger = grouped["trigger"][0]
+        if abs(trigger["t"] - trigger["planned_t"]) > scoring["trigger_tolerance_s"] * NS:
+            raise ValueError("trigger exceeded the simulation-time tolerance")
+
+    contact_times = sorted(row["t"] for row in grouped.get("contact", ())
+                           if start <= row["t"] <= end and any(map(obstacle_contact, row["pairs"])))
+    poses = np.array([row["car"] for row in truth])
+    dt = np.diff(stamps[1:-1]) / NS
+    if np.any(dt <= 0):
+        raise ValueError("truth sample times are not strictly increasing")
+    ds = np.linalg.norm(np.diff(poses[:, :2], axis=0), axis=1)
+    yaw_step = np.abs((np.diff(poses[:, 2]) + math.pi) % (2 * math.pi) - math.pi)
+    distance = float(ds.sum())
+    moving = ds > scoring["stationary_mps"] * dt
+    success = terminal == "TRACKING_SUCCESS"
+    route = case["route"]
+    dynamic = case["fault"]["event"] == "moving_obstacle"
+    unseen = [row for row in truth if dynamic and row.get("obstacle") is None]
+    if unseen:
+        raise ValueError("missing dynamic obstacle pose inside the scoring window")
+    gap = [rectangle_gap(row["car"], route["car_size"], row["obstacle"], route["obstacle_size"][:2])
+           for row in truth if row.get("obstacle") is not None]
+    relative_intrusion = (max(0.0, float((-np.diff(gap) / dt).max())) if gap else None)
+    obstacle_speed = None
+    if gap:
+        positions = np.array([row["obstacle"][:2] for row in truth])
+        obstacle_speed = float((np.linalg.norm(np.diff(positions, axis=0), axis=1) / dt).max())
+    statuses = [row for row in grouped.get("safety", ()) if start <= row["t"] <= end]
+    if not statuses or any(row["enforce"] != case["treatment"]["enforce"] for row in statuses):
+        raise ValueError("effective safety enforcement is unverified")
+    if not grouped["end_receipt"][0]["trace_ok"]:
+        raise ValueError("safety trace was unavailable")
+    interventions = sum(row["intervened"] and (index == 0 or not statuses[index - 1]["intervened"])
+                        for index, row in enumerate(statuses))
+    observed = grouped.get("lidar_hit", ())
+    first_hit = next((item for item in observed if start <= item["t"] <= end), None)
+    first_lidar_clearance = (float(np.interp(first_hit["t"], stamps[1:-1], gap))
+                             if first_hit is not None and gap else None)
+    static_gap = minimum_static_gap(poses, route["car_size"], static_geometry(route["world"]))
+    dynamic_gap = min(gap, default=None)
+    all_gaps = [value for value in (static_gap, dynamic_gap) if value is not None]
+    source_receipt = fault_receipt(case, grouped)
+    return {"terminal": terminal, "reason": reason, "success": success,
+            "exposed": bool(grouped.get("trigger")), "collision": bool(contact_times),
+            "contact_events": separated_events(contact_times, scoring["contact_debounce_s"] * NS),
+            "minimum_clearance_m": min(all_gaps, default=None),
+            "minimum_dynamic_clearance_m": dynamic_gap, "minimum_static_clearance_m": static_gap,
+            "obstacle_speed_max_mps": obstacle_speed,
+            "relative_closing_max_mps": relative_intrusion, "first_lidar_clearance_m": first_lidar_clearance,
+            "moving_lidar_seen": bool(grouped.get("lidar_moving_hit") or (first_hit and first_hit.get("moving"))),
+            "lidar_veto_ticks": sum(row.get("reason") == "lidar_braking_sweep" for row in statuses),
+            "envelope_stop_ticks": sum(row.get("reason") == "braking_envelope_stop" for row in statuses),
+            **source_receipt,
+            "duration_s": (end - start) / NS, "treatment_s": (end - start) / NS if success else None,
+            "restricted_time_s": min(scoring["horizon_s"], (end - start) / NS)
+            if success else scoring["horizon_s"],
+            "mean_cruise_speed_mps": distance / dt[moving].sum() if moving.any() else 0.0,
+            "path_length_m": distance, "smoothness_rad_per_m": float(yaw_step.sum() / distance)
+            if distance else None,
+            "detour_ratio": distance / route["reference_length_m"] if success else None,
+            "interventions": interventions}
+
+
+def fault_receipt(case, grouped):
+    event = case["fault"]["event"]
+    if event not in {"map_drop", "map_delay", "camera_drop"} or not grouped.get("trigger"):
+        return {}
+    trigger = grouped["trigger"][0]["t"]
+    release = next((row["t"] for row in grouped.get("release", ())), None)
+    pool = [row for row in grouped.get("input", ()) if row["t"] is not None and row["t"] >= trigger
+            and row["source"] == ("depth" if event == "camera_drop" else "map")]
+    delayed = [row["age_s"] for row in pool if row["disposition"] == "delayed" and row["age_s"] is not None]
+    recovered = next((row for row in pool if release is not None and row["t"] >= release
+                      and row["disposition"] == "forwarded"), None)
+    nav = [row for row in grouped.get("navigation", ())
+           if row["receipt_t"] is not None and row["receipt_t"] >= trigger]
+    lidar_only = next((row["receipt_t"] for row in nav if row["mode"] == 2), None)
+    full_recovered = next((row["receipt_t"] for row in nav if row["mode"] == 3
+                           and release is not None and row["receipt_t"] >= release), None)
+    return {"fault_drop_count": sum(row["disposition"] == "dropped" for row in pool),
+            "fault_delay_count": len(delayed), "mean_delayed_frame_age_s": float(np.mean(delayed))
+            if delayed else None,
+            "source_recovery_s": (recovered["t"] - release) / NS if recovered else None,
+            "lidar_only_after_trigger_s": (lidar_only - trigger) / NS if lidar_only is not None else None,
+            "full_mode_after_release_s": (full_recovered - release) / NS if full_recovered is not None else None}
+
+
+def trace_check(path, case, protocol):
+    with path.open() as source:
+        settings = json.loads(source.readline())
+    expected = dict(protocol["calibration"])
+    treatment = case["treatment"]
+    for name in ("enforce", "braking_envelope_enabled"):
+        expected[name] = treatment[name]
+    for ablation, flag in (("release", "simulation_skip_map_release"), ("lidar_veto", "simulation_skip_lidar_veto")):
+        expected[flag] = treatment["ablation"] == ablation
+    differences = {key: [settings.get(key), value] for key, value in expected.items()
+                   if settings.get(key) != value}
+    if settings.get("kind") != "safety_trace_config" or differences:
+        raise ValueError("effective trace configuration differs: " + str(differences))
+
+
+def signed_rank(differences):
+    """Two-sided exact conditional permutation p, including tied midranks."""
+    x = np.asarray(differences)
+    x = x[x != 0]
+    ranks = np.rint(2 * rankdata(np.abs(x))).astype(int)
+    total, observed = int(ranks.sum()), int(ranks[x > 0].sum())
+    counts = [1] + [0] * total
+    for rank in ranks:
+        for value in range(total, rank - 1, -1):
+            counts[value] += counts[value - rank]
+    extreme = sum(c for i, c in enumerate(counts) if abs(2 * i - total) >= abs(2 * observed - total))
+    return {"n_nonzero": len(x), "w": min(observed, total - observed) / 2, "p": extreme / 2 ** len(x)}
+
+
+def bootstrap(values, scoring, statistic):
+    x = np.asarray(values)
+    rng = np.random.default_rng(scoring["bootstrap_seed"])
+    samples = rng.choice(x, size=(scoring["bootstrap_draws"], len(x)))
+    alpha = scoring["alpha"]
+    return np.quantile(statistic(samples, axis=1), [alpha / 2, 1 - alpha / 2]).tolist()
+
+
+def risk_difference(a, b, alpha):
+    gain = sum(not before and after for before, after in zip(a, b))
+    loss = sum(before and not after for before, after in zip(a, b))
+    n = len(a)
+
+    def exact(count):
+        low = float(beta.ppf(alpha / 4, count, n - count + 1)) if count else 0.0
+        high = float(beta.ppf(1 - alpha / 4, count + 1, n - count)) if count < n else 1.0
+        return low, high
+
+    a_lo, a_hi = exact(gain)
+    b_lo, b_hi = exact(loss)
+    return {"n": n, "gains": gain, "losses": loss, "difference": (gain - loss) / n,
+            "ci": [a_lo - b_hi, a_hi - b_lo]}
+
+
+def frontier(points):
+    return [point for point in points if not any(
+        other["time"] <= point["time"] and other["clearance"] >= point["clearance"]
+        and (other["time"] < point["time"] or other["clearance"] > point["clearance"])
+        for other in points)]
+
+
+def write_csv(path, rows):
+    fields = list(dict.fromkeys(key for row in rows for key in row))
+    with path.open("x") as output:
+        writer = csv.DictWriter(output, fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def compare(pairs, scoring):
+    results = {}
+    for label in ("success", "collision"):
+        results[label] = risk_difference(*(list(row[label] for row in arm)
+                                          for arm in zip(*pairs)), scoring["alpha"])
+    for label in ("minimum_clearance_m", "minimum_dynamic_clearance_m", "restricted_time_s"):
+        delta = [round(b[label] - a[label], 6) for a, b in pairs
+                 if a[label] is not None and b[label] is not None]
+        if delta:
+            results[label] = {"n": len(delta), "median_difference": float(np.median(delta)),
+                              "ci": bootstrap(delta, scoring, np.median), **signed_rank(delta)}
+    return results
+
+
+def plot(points, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    groups = sorted({(point["scene"], point["level"]) for point in points})
+    columns = min(3, max(1, len(groups)))
+    rows = max(1, math.ceil(len(groups) / columns))
+    fig, axes = plt.subplots(rows, columns, squeeze=False,
+                             figsize=(5.6 * columns, 4.2 * rows), layout="constrained")
+    for (scene, level), axis in zip(groups, axes.flat):
+        for arm in MAIN_ARMS:
+            group = [point for point in points if (point["scene"], point["level"], point["arm"])
+                     == (scene, level, arm)]
+            if not group:
+                continue
+            color = {"fixed": "tab:blue", "envelope": "tab:orange"}[arm]
+            best = sorted(frontier(group), key=lambda item: item["time"])
+            axis.plot([p["time"] for p in best], [p["clearance"] for p in best], color=color, label=arm)
+            for p in group:
+                axis.hlines(p["clearance"], *p["time_ci"], colors=color, alpha=.5)
+                axis.vlines(p["time"], *p["clearance_ci"], colors=color, alpha=.5)
+                axis.scatter(p["time"], p["clearance"], color=color)
+                axis.annotate(f'{p["speed"]} (n={p["n"]})', (p["time"], p["clearance"]),
+                              xytext=(6, 6 if arm == "fixed" else -12), textcoords="offset points")
+        axis.set(title=f"{scene} / {level}", xlabel="Mean restricted completion time (s)",
+                 ylabel="Mean minimum signed clearance (m)")
+        axis.legend()
+    if not groups:
+        axes[0, 0].text(.5, .5, "No complete pair with measured clearance", ha="center")
+    for axis in list(axes.flat)[len(groups):]:
+        axis.set_axis_off()
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+
+
+def analyze(protocol, digest, phase, runs, out):
+    scoring = protocol["scoring"]
+    scores, pair_rows, matched = [], [], {}
+    slots = {}
+    for path in sorted(runs.glob("*/config/case.json")):
+        case = json.loads(path.read_text())
+        if case["protocol_sha256"] == digest:
+            slots.setdefault(case["id"], []).append((path.parents[1], case))
+
+    by_pair = {}
+    for case in cases(protocol, digest, phase):
+        row = {key: case[key] for key in ("id", "pair", "scene", "level", "speed", "seed", "arm", "order")}
+        attempts = slots.get(case["id"], [])
+        row["attempts"] = ",".join(path.name for path, _ in attempts)
+        valid = []
+        for path, executed in attempts:
+            try:
+                if executed != case:
+                    raise ValueError("case snapshot differs from the protocol")
+                if case["runtime"] is not None:
+                    trace_check(path / "metrics" / "safety_trace.jsonl", case, protocol)
+                with (path / "metrics" / "events.jsonl").open() as source:
+                    events = map(json.loads, source)
+                    score = episode(case, events, scoring)
+                summary_path = path / "metrics/summary.json"
+                if summary_path.exists():
+                    summary = json.loads(summary_path.read_text())
+                    score.update({key: summary.get(key) for key in ("shield_infeasible_rate", "reset_failure_rate")})
+                valid.append((path.name, score))
+            except (ValueError, OSError, KeyError, IndexError, TypeError) as error:
+                row.setdefault("invalid_attempts", []).append(f"{path.name}: {error}")
+        if len(valid) == 1:
+            row.update(valid[0][1], status="scored", run_id=valid[0][0])
+        else:
+            row["status"] = "ambiguous" if valid else "invalid" if attempts else "missing"
+        scores.append(row)
+        by_pair.setdefault(case["pair"], {})[case["arm"]] = row
+
+    points = []
+    for pair, arms in by_pair.items():
+        a, b = (arms[arm] for arm in MAIN_ARMS)
+        cell = tuple(a[key] for key in ("scene", "level", "speed"))
+        row = dict(pair=pair, scene=cell[0], level=cell[1], speed=cell[2], seed=a["seed"],
+                   fixed_status=a["status"], envelope_status=b["status"])
+        if a["status"] == b["status"] == "scored":
+            matched.setdefault(cell, []).append((a, b))
+            for key in ("collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m",
+                        "restricted_time_s", "mean_cruise_speed_mps", "smoothness_rad_per_m",
+                        "detour_ratio", "interventions"):
+                if a[key] is not None and b[key] is not None:
+                    row[f"delta_{key}"] = b[key] - a[key]
+        pair_rows.append(row)
+
+    comparisons = {}
+    for cell, pairs in matched.items():
+        comparisons["/".join(cell)] = compare(pairs, scoring)
+        for label, arm in zip(MAIN_ARMS, zip(*pairs)):
+            eligible = [entry for entry in arm if entry["minimum_clearance_m"] is not None]
+            if not eligible:
+                continue
+            clear = [entry["minimum_clearance_m"] for entry in eligible]
+            times = [entry["restricted_time_s"] for entry in eligible]
+            points.append(dict(scene=cell[0], level=cell[1], speed=cell[2], arm=label, n=len(eligible),
+                               clearance=float(np.mean(clear)), time=float(np.mean(times)),
+                               clearance_ci=bootstrap(clear, scoring, np.mean),
+                               time_ci=bootstrap(times, scoring, np.mean)))
+    out.mkdir(parents=True, exist_ok=False)
+    write_csv(out / "episodes.csv", scores)
+    write_csv(out / "pairs.csv", pair_rows)
+    report = {"phase": phase, "protocol_sha256": digest, "complete_pairs": sum(map(len, matched.values())),
+              "expected_pairs": len(pair_rows), "expected_episodes": len(scores),
+              "scored_episodes": sum(row["status"] == "scored" for row in scores),
+              "primary": "/".join(protocol["primary"]), "comparisons": comparisons,
+              "pareto_points": points}
+    (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    plot(points, out / "pareto.png")
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--protocol", type=Path, required=True)
+    parser.add_argument("--phase", choices=("preflight", "formal"), required=True)
+    parser.add_argument("--runs", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    results = analyze(*config(args.protocol), args.phase, args.runs, args.out)
+    print(f'{results["complete_pairs"]}/{results["expected_pairs"]} complete pairs')
+    return 0 if results["scored_episodes"] == results["expected_episodes"] else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

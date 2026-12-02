@@ -60,6 +60,8 @@ void visitReplayParameters(PolicyParams & p, SourceParams & s, Visit visit)
   visit("braking_envelope_tick_bound_s", s.braking_envelope.period_s);
   visit("braking_envelope_margin_m", s.braking_envelope.margin_m);
   visit("braking_envelope_obstacle_speed_mps", s.braking_envelope.obstacle_speed_mps);
+  visit("simulation_skip_map_release", s.simulation_skip_map_release);
+  visit("simulation_skip_lidar_veto", s.simulation_skip_lidar_veto);
 }
 
 class SafetyTraceWriter

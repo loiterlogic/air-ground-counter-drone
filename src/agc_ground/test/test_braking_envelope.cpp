@@ -169,6 +169,39 @@ TEST_F(EnvelopeSafety, LegacyArmRetainsFixedDegradedCaps)
   EXPECT_DOUBLE_EQ(step().out_v, cfg.lidar_stale_cap_mps);
 }
 
+TEST_F(EnvelopeSafety, SimulationAblationsKeepInputAndPermitChecks)
+{
+  cfg.braking_envelope.enabled = false;
+  cfg.simulation_skip_map_release = true;
+  in.has_command = false;
+  EXPECT_EQ(step().state, SafetyState::kNoCommand);
+  in.has_command = true;
+  in.has_map = false;
+  EXPECT_EQ(step().state, SafetyState::kMapMissing);
+  in.has_map = true;
+  in.map_valid_flag = false;
+  EXPECT_EQ(step().state, SafetyState::kMapInvalid);
+  in.map_valid_flag = true;
+  auto params = policy.params();
+  params.permit_require = true;
+  policy.setParams(params);
+  EXPECT_EQ(step().state, SafetyState::kNoPermit);
+}
+
+TEST_F(EnvelopeSafety, SimulationAblationsSkipOnlyTheirSelectedGeometry)
+{
+  cfg.braking_envelope.enabled = false;
+  inputAt(1.0, 6.0);
+  frames.back().points = {{0.7, 0.1}};
+  cfg.simulation_skip_map_release = true;
+  EXPECT_EQ(step().reason, "lidar_braking_sweep");
+  cfg.simulation_skip_map_release = false;
+  cfg.simulation_skip_lidar_veto = true;
+  EXPECT_EQ(step().state, SafetyState::kPass);
+  std::fill(grid.begin(), grid.end(), 100);
+  EXPECT_FALSE(isDrivingState(step().state));
+}
+
 TEST_F(EnvelopeSafety, RecordedEnvelopeInputsReplayExactly)
 {
   const auto path = std::filesystem::path(testing::TempDir()) / "agc-braking-envelope-trace.jsonl";
