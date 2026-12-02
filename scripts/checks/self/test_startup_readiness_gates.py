@@ -143,7 +143,16 @@ def test_world_server_gets_sdf_and_gui_waits_for_spawn(gz_args, monkeypatch):
     ).execute(ctx)
 
     def command(group):
-        include = next(x for x in group.get_sub_entities()
+        group_entities = group.get_sub_entities()
+        scoped = launch.LaunchContext()
+        for entity in group_entities:
+            if isinstance(entity, actions.SetLaunchConfiguration):
+                entity.execute(scoped)
+        # ros_gz_sim uses a shell with a combined Ruby command as its first arg.
+        process = actions.ExecuteProcess(cmd=['ruby /opt/ros/bin/gz sim', '-s'], shell=True)
+        process.prepare(scoped)
+        assert process.process_description.final_cmd == ['exec', 'ruby /opt/ros/bin/gz sim', '-s']
+        include = next(x for x in group_entities
                        if isinstance(x, actions.IncludeLaunchDescription))
         args = dict(include.launch_arguments)
         assert args['on_exit_shutdown'] == 'false'

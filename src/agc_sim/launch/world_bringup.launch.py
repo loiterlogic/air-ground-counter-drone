@@ -69,6 +69,7 @@ from launch.actions import (
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
+    SetLaunchConfiguration,
 )
 from launch.conditions import LaunchConfigurationEquals
 from launch.event_handlers import OnProcessExit, OnShutdown
@@ -321,12 +322,17 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share, make_spawn_gate):
         actions.extend(SetEnvironmentVariable(k, v) for k, v in sorted(render_env.items()))
 
         def gazebo(args):
-            return GroupAction([IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(ros_gz_sim_launch),
-                launch_arguments={
-                    'gz_args': shlex.join(args), 'on_exit_shutdown': 'false',
-                }.items(),
-            )])
+            # Replace ros_gz_sim's shell so launch signals Gazebo itself after pausing physics.
+            return GroupAction([
+                SetLaunchConfiguration('launch-prefix', 'exec'),
+                SetLaunchConfiguration('launch-prefix-filter', r'^gz sim$'),
+                IncludeLaunchDescription(
+                    PythonLaunchDescriptionSource(ros_gz_sim_launch),
+                    launch_arguments={
+                        'gz_args': shlex.join(args), 'on_exit_shutdown': 'false',
+                    }.items(),
+                ),
+            ])
 
         # The upstream on-exit action emits another Shutdown even while SIGINT is
         # already tearing down launch_ros. Keep required-process semantics once.

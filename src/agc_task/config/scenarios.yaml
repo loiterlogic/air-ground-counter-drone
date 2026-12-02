@@ -27,7 +27,7 @@ scenes:
     world_map: yard
     params:
       scenario_reset: {car_x: 14.0, car_y: 4.0, car_yaw: 3.141592653589793,
-                       target_x: 24.0, target_y: 14.0}
+                       target_x: 24.0, target_y: 13.0, clearance_min_target_obstacle_m: 1.5}
       task_manager: {goal_follow_target: false, goal_x: 14.0, goal_y: -30.0, t_max_s: 90.0}
 
   sparse_scene:

@@ -3,6 +3,8 @@
 """
 
 import os
+from math import hypot
+from pathlib import Path
 
 import pytest
 import yaml
@@ -43,6 +45,19 @@ def test_no_scene_disables_milestone_terminal_without_reason():
     ]
     assert affected == [], (
         '以下场景被关闭了里程碑终态（当前不应存在，会改变既有行为）：%s' % affected)
+
+
+def test_safety_tiers_target_takeoff_stays_clear_of_yard_obstacles():
+    scenarios, _ = _load()
+    scene = scenarios['safety_tiers']
+    reset = scene['params']['scenario_reset']
+    maps = Path(CONFIG_DIR).parents[1] / 'agc_sim' / 'config' / 'maps'
+    map_path = maps / f"{scene['world_map']}.yaml"
+    obstacles = yaml.safe_load(map_path.read_text())['obstacles']
+    clearance = min(
+        hypot(reset['target_x'] - ob['x'], reset['target_y'] - ob['y']) for ob in obstacles)
+    assert clearance >= 1.5
+    assert reset['clearance_min_target_obstacle_m'] >= 1.5
 
 
 def test_spawn_layout_reaches_tracking_range():
