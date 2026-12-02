@@ -68,6 +68,7 @@ public:
     expected_map_frame_ = declare_parameter<std::string>(
       "expected_map_frame", "agc_world");
     rate_hz_ = declare_parameter<double>("rate_hz", 20.0);
+    const double hz = (std::isfinite(rate_hz_) && rate_hz_ > 1.0) ? rate_hz_ : 20.0;
     budget_ms_ = declare_parameter<double>("budget_ms", 20.0);
     // 步进式"整拍预算"：实际测量耗时会写进诊断；超过 budget_ms 记 BUDGET_EXCEEDED。
     // 这样"超预算"是一条**显式状态**，不是静默变慢。
@@ -152,6 +153,15 @@ public:
       "lidar_ray_clear_blind_min_m", dual_config_.lidar_ray_clear_blind_min_m);
     dual_config_.lidar_ray_clear_margin_m = declare_parameter<double>(
       "lidar_ray_clear_margin_m", dual_config_.lidar_ray_clear_margin_m);
+    auto & envelope = dual_config_.braking_envelope;
+    envelope.enabled = declare_parameter<bool>("braking_envelope_enabled", envelope.enabled);
+    envelope.period_s = declare_parameter<double>("braking_envelope_tick_bound_s", 1.0 / hz);
+    envelope.margin_m = declare_parameter<double>("braking_envelope_margin_m", envelope.margin_m);
+    envelope.obstacle_speed_mps = declare_parameter<double>(
+      "braking_envelope_obstacle_speed_mps", envelope.obstacle_speed_mps);
+    if (envelope.enabled && (!envelope.valid() || envelope.period_s < 1.0 / hz)) {
+      throw std::invalid_argument("invalid braking envelope settings or tick bound below period");
+    }
     if (!(lidar_max_points_ > 0 && dual_config_.lidar_max_age_s > 0.0 &&
       dual_config_.lidar_max_age_s <= dual_config_.lidar_memory_s && dual_config_.lidar_memory_s <= 2.0 &&
       lidar_params_.h_min_m > 0.0 &&
@@ -258,7 +268,6 @@ public:
       [this](agc_msgs::msg::AgcTaskState::SharedPtr m) {onState(*m);},
       qos_monitor_.subOptions(state_topic));
 
-    const double hz = (std::isfinite(rate_hz_) && rate_hz_ > 1.0) ? rate_hz_ : 20.0;
     const auto period = std::chrono::duration<double>(1.0 / hz);
     timer_ = create_timer(
       std::chrono::duration_cast<std::chrono::nanoseconds>(period),
@@ -548,7 +557,11 @@ private:
     const double s_yaw = std::sin(body_yaw);
     const bool do_ray_clear = dual_config_.lidar_ray_clear_enabled && !lidar_frames_.empty();
     if (do_ray_clear) {lidar_ray_clear_ws_.reset();}
-    LidarFrame frame{stamp, {}};
+    LidarFrame frame;
+    frame.stamp = stamp;
+    frame.sensor_origin = {sensor_x, sensor_y};
+    const bool measure_visibility = dual_config_.braking_envelope.enabled;
+    agc_ground::LidarVisibility visibility;
     frame.points.swap(lidar_recycled_points_);
     bool have_return = false;
     for (uint32_t row = 0; row < msg.height; ++row) {
@@ -565,15 +578,17 @@ private:
         const auto world = world_from_lidar * local;
         const bool blocks = agc_ground::lidarPointBlocks(
           body.x(), body.y(), world.z(), lidar_params_);
+        const double dx = world.x() - sensor_x;
+        const double dy = world.y() - sensor_y;
         if (do_ray_clear) {
-          const double dx = world.x() - sensor_x;
-          const double dy = world.y() - sensor_y;
           const double rx = c_yaw * dx + s_yaw * dy;
           const double ry = -s_yaw * dx + c_yaw * dy;
           lidar_ray_clear_ws_.observeReturn(rx, ry, world.z(), blocks, lidar_params_);
         }
-        if (!blocks) {continue;}
-        frame.points.push_back({world.x(), world.y()});
+        if (measure_visibility) {
+          visibility.observe(dx, dy, world.z(), blocks, lidar_params_);
+        }
+        if (blocks) {frame.points.push_back({world.x(), world.y()});}
       }
     }
     if (!have_return) {
@@ -586,6 +601,7 @@ private:
         lidar_frames_, sensor_x, sensor_y, body_yaw,
         lidar_ray_clear_ws_, dual_config_.lidar_ray_clear_blind_min_m);
     }
+    if (measure_visibility) {frame.visible_radius_m = visibility.radius();}
     last_lidar_stamp_ = stamp;
     last_lidar_rx_s_ = now().seconds();
     have_lidar_rx_ = true;
@@ -639,6 +655,7 @@ private:
       in.body.valid = odom_valid_;
       in.body.finite = odom_finite_;
       in.body.stamp_s = odom_stamp_s_;
+      in.body.speed_mps = std::hypot(odom_.twist.twist.linear.x, odom_.twist.twist.linear.y);
     }
 
     in.has_map = have_map_;

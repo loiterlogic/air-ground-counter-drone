@@ -62,7 +62,7 @@ def _env():
     return env
 
 
-def run_probe(node_proc, *, fault_only=False):
+def run_probe(node_proc, *, fault_only=False, braking_envelope=False):
     """在**子进程**里起 rclpy 侧发布/订阅，避免与节点共用同一 executor。"""
     import rclpy
     from rclpy.duration import Duration
@@ -162,7 +162,7 @@ def run_probe(node_proc, *, fault_only=False):
             rclpy.spin_once(n, timeout_sec=0.01)
         return status[-1] if status else {}
 
-    def case(label, blocks, v, w, task=3, secs=1.4, unknown_all=False):
+    def case(label, blocks, v, w, task=3, secs=1.4, unknown_all=False, wait_after=True):
         status.clear()
         t0 = time.monotonic()
         while time.monotonic() - t0 < secs:
@@ -171,7 +171,7 @@ def run_probe(node_proc, *, fault_only=False):
             publish_state(task)
             publish_cmd(v, w)
             rclpy.spin_once(n, timeout_sec=0.02)
-        return last()
+        return last() if wait_after else (status[-1] if status else {})
 
     if fault_only:
         try:
@@ -241,11 +241,13 @@ def run_probe(node_proc, *, fault_only=False):
 
     d = case('b', [], 1.0, 0.0)
     res['b_clear_passes'] = d
+    if braking_envelope:
+        res['braking_envelope_cap'] = case('envelope', [(0.0, 1.0)], 1.0, 0.4, wait_after=False)
     d = case('c', [(3.0, 0.0)], 1.0, 0.0)
     res['c_slow'] = d
-    d = case('d', [(1.5, 0.0)], 1.0, 0.0)
+    d = case('d', [(2.0 if braking_envelope else 1.5, 0.0)], 1.0, 0.0)
     res['d_near'] = d
-    d = case('e', [(0.6, 0.0)], 1.0, 0.0)
+    d = case('e', [(1.5 if braking_envelope else 0.6, 0.0)], 1.0, 0.0)
     res['e_close'] = d
     d = case('h', [], 1.0, 0.0, unknown_all=True)
     res['h_all_unknown'] = d
@@ -274,8 +276,11 @@ def main():
 
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--json', type=str, default=None)
-    ap.add_argument('--timestamp-faults', action='store_true',
-                    help='在独立 ROS 图注入超龄和未来时间戳，强制先观测非零基线')
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument('--timestamp-faults', action='store_true',
+                       help='在独立 ROS 图注入超龄和未来时间戳，强制先观测非零基线')
+    modes.add_argument('--braking-envelope', action='store_true',
+                       help='启用物理制动包络与动态碰撞档，注入净空限速用例')
     args = ap.parse_args()
 
     env = _env()
@@ -286,6 +291,8 @@ def main():
     binary = Path(get_package_prefix('agc_ground')) / 'lib/agc_ground/ground_safety_filter'
     # Timestamp-only cases exercise signed-age policy, independently of wall liveness trips.
     params = ['-p', 'step_mode:=lockstep_sync'] if args.timestamp_faults else []
+    if args.braking_envelope:
+        params += ['-p', 'braking_envelope_enabled:=true', '-p', 'dynamic_stop_distance:=true']
     node = subprocess.Popen(
         [str(binary), '--ros-args', '-p', 'use_sim_time:=false', *params],
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -294,7 +301,8 @@ def main():
         if node.poll() is not None:
             print('FAIL：安全层节点启动即退出（exit=%s）' % node.returncode)
             return 2
-        res = run_probe(node, fault_only=args.timestamp_faults)
+        res = run_probe(node, fault_only=args.timestamp_faults,
+                        braking_envelope=args.braking_envelope)
     finally:
         node.terminate()
         try:
@@ -335,9 +343,23 @@ def main():
         % (a.get('msgs'), a.get('nonzero')))
 
     b = res.get('b_clear_passes', {})
+    clear_speed = 1.0 if args.braking_envelope else 0.8
     checks['b_clear_passes'] = (
-        b.get('state') == 'PASS' and abs((b.get('v_out') or 0.0) - 0.8) < 1e-6,
+        b.get('state') == 'PASS' and abs((b.get('v_out') or 0.0) - clear_speed) < 1e-6,
         'state=%s v_out=%s' % (b.get('state'), b.get('v_out')))
+    if args.braking_envelope:
+        cap = res.get('braking_envelope_cap', {})
+        limited_v = cap.get('v_out', 0.0)
+        limited_w = cap.get('w_out', 0.0)
+        checks['braking_envelope_cap'] = (
+            cap.get('state') == 'PASS' and 0.0 < limited_v < 1.0
+            and abs(limited_w - 0.4 * limited_v) < 1e-6
+            and cap.get('reason', '').startswith('braking_envelope_speed_cap'),
+            'state=%s v_out=%s w_out=%s reason=%s'
+            % (cap.get('state'), limited_v, limited_w, cap.get('reason')))
+        collision_reason = res.get('d_near', {}).get('reason', '')
+        checks['dynamic_stop_collision'] = (
+            'stop_eff=' in collision_reason, 'reason=%s' % collision_reason)
 
     c = res.get('c_slow', {})
     vout = c.get('v_out')
@@ -358,9 +380,13 @@ def main():
     # 指定的 `STOP_EMERGENCY` 证据形式（整链"逐渐逼近"里它**不该**自然触发）。
     for key in ('d_near', 'e_close'):
         d = res.get(key, {})
+        state = d.get('state')
+        stop_states = ('STOP_EMERGENCY', 'STOP_COLLISION')
+        if args.braking_envelope:
+            stop_states = ('STOP_COLLISION',) if key == 'd_near' else ('STOP_EMERGENCY',)
         checks[key] = (
-            str(d.get('state', '')).startswith('STOP_') and d.get('v_out') == 0,
-            'state=%s v_out=%s' % (d.get('state'), d.get('v_out')))
+            state in stop_states and d.get('v_out') == 0,
+            'state=%s v_out=%s' % (state, d.get('v_out')))
 
     # 显式登记"这一档的证据形式"：整链不触发是**设计意图**，不是缺口。
     d = res.get('d_near', {})

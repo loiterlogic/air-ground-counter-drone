@@ -56,6 +56,10 @@ void visitReplayParameters(PolicyParams & p, SourceParams & s, Visit visit)
   visit("lidar_ray_clear_enabled", s.lidar_ray_clear_enabled);
   visit("lidar_ray_clear_blind_min_m", s.lidar_ray_clear_blind_min_m);
   visit("lidar_ray_clear_margin_m", s.lidar_ray_clear_margin_m);
+  visit("braking_envelope_enabled", s.braking_envelope.enabled);
+  visit("braking_envelope_tick_bound_s", s.braking_envelope.period_s);
+  visit("braking_envelope_margin_m", s.braking_envelope.margin_m);
+  visit("braking_envelope_obstacle_speed_mps", s.braking_envelope.obstacle_speed_mps);
 }
 
 class SafetyTraceWriter
@@ -103,7 +107,10 @@ public:
       const auto & b = in.body;
       out_ << "{\"stamp_s\":" << b.stamp_s << ",\"x\":" << finiteValue(b.x)
            << ",\"y\":" << finiteValue(b.y) << ",\"yaw\":" << finiteValue(b.yaw)
-           << ",\"valid\":" << b.valid << ",\"finite\":" << b.finite << "}";
+           << ",\"speed_mps\":";
+      if (std::isfinite(b.speed_mps)) {out_ << b.speed_mps;}
+      else {out_ << "null";}
+      out_ << ",\"valid\":" << b.valid << ",\"finite\":" << b.finite << "}";
     } else {out_ << "null";}
     out_ << ",\"permit\":";
     if (in.has_permit) {
@@ -123,6 +130,9 @@ public:
       if (!first_frame) {out_ << ',';}
       first_frame = false;
       out_ << "{\"stamp_s\":" << frame.stamp << ",\"radius_m\":" << frame.voxel_radius_m
+           << ",\"sensor_x\":" << frame.sensor_origin.x
+           << ",\"sensor_y\":" << frame.sensor_origin.y
+           << ",\"visible_radius_m\":" << frame.visible_radius_m
            << ",\"points\":[";
       bool first_point = true;
       for (const auto & [x, y] : frame.points) {
@@ -136,7 +146,9 @@ public:
          << ",\"expect\":\"" << toString(decision.state) << "\",\"expect_v\":" << decision.out_v
          << ",\"expect_w\":" << decision.out_w << ",\"expect_enforced\":" << decision.enforced
          << ",\"expect_lidar_stale\":" << result.lidar_stale
-         << ",\"expect_cam_degraded\":" << result.cam_degraded << "}\n";
+         << ",\"expect_cam_degraded\":" << result.cam_degraded
+         << ",\"effective_radius_m\":" << result.effective_radius_m
+         << ",\"envelope_speed_mps\":" << result.envelope_speed_mps << "}\n";
     reset_ = false;
     ++samples_;
     return static_cast<bool>(out_);

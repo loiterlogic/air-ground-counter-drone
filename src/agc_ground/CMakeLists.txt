@@ -124,6 +124,8 @@ if(BUILD_TESTING)
   # 纯逻辑、不启 ROS：判定类若必须起 ROS 才能测，说明它没抽干净。
   ament_add_gtest(test_safety_policy test/test_safety_policy.cpp)
   target_include_directories(test_safety_policy PRIVATE include)
+  ament_add_gtest(test_braking_envelope test/test_braking_envelope.cpp)
+  target_include_directories(test_braking_envelope PRIVATE include test)
   ament_add_gtest(test_ground_costmap test/test_ground_costmap.cpp)
   target_include_directories(test_ground_costmap PRIVATE include)
   ament_add_pytest_test(test_ground_costmap_frame test/test_ground_costmap_frame.py TIMEOUT 45)

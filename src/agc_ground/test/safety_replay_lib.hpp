@@ -304,6 +304,7 @@ inline ReplayReport runTraceFile(
       in.body.valid = boolean(body, "valid", true);
       in.body.finite = boolean(body, "finite", true);
       in.body.stamp_s = ageToStamp("body_age_s", num(body, "stamp_s", in.now_s));
+      in.body.speed_mps = num(body, "speed_mps", in.body.speed_mps);
     }
 
     const int map_id = static_cast<int>(num(s, "map_id", -1));
@@ -378,6 +379,8 @@ inline ReplayReport runTraceFile(
           LidarWorldFrame lf;
           lf.stamp = num(frame, "stamp_s", -1.0);
           lf.voxel_radius_m = num(frame, "radius_m", 0.0);
+          lf.sensor_origin = {num(frame, "sensor_x", 0.0), num(frame, "sensor_y", 0.0)};
+          lf.visible_radius_m = num(frame, "visible_radius_m", 0.0);
           std::string points;
           if (findKey(frame, "points", &points)) {lf.points = parsePoint2Array(points);}
           rememberLidarFrame(lidar_frames, std::move(lf), 0.0, dedup_workspace);

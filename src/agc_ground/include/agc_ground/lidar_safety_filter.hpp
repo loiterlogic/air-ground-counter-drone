@@ -44,6 +44,23 @@ struct LidarWorldFrame
   // Optional conservative radius (m) when points were voxel-deduplicated on ingest.
   // Zero for exact raw point clouds (e.g. offline golden replay).
   double voxel_radius_m{0.0};
+  // Visibility from the acquisition origin, measured before obstacle-only filtering.
+  Point2 sensor_origin{};
+  double visible_radius_m{0.0};
+};
+
+struct BrakingEnvelopeConfig
+{
+  bool enabled{false};
+  double period_s{0.05};
+  double margin_m{0.20};
+  double obstacle_speed_mps{0.0};
+
+  bool valid() const
+  {
+    return std::isfinite(period_s) && period_s > 0.0 && margin_m > 0.0 &&
+           BrakingEnvelope{0.0, 1.0, margin_m, obstacle_speed_mps}.valid();
+  }
 };
 
 struct DualSourceSafetyConfig
@@ -59,6 +76,7 @@ struct DualSourceSafetyConfig
   bool lidar_ray_clear_enabled{true};
   double lidar_ray_clear_blind_min_m{1.8};
   double lidar_ray_clear_margin_m{0.15};
+  BrakingEnvelopeConfig braking_envelope;
 };
 
 struct DualSourceSafetyInputs
@@ -75,6 +93,8 @@ struct DualSourceSafetyResult
   MapSourceMode effective_mode{MapSourceMode::kInvalid};
   bool lidar_stale{true};
   bool cam_degraded{false};
+  double effective_radius_m{-1.0};
+  double envelope_speed_mps{-1.0};
 };
 
 struct LidarSafetyParams
@@ -99,6 +119,74 @@ inline bool lidarPointBlocks(double x, double y, double z, const LidarSafetyPara
   const double lo = std::min(p.h_min_m, p.h_top_m);
   const double hi = std::max(p.h_min_m, p.h_top_m) + std::max(0.0, p.h_margin_m);
   return z >= lo && z <= hi;
+}
+
+// Bound the all-direction visibility needed by a disk over-approximation of the stop sweep.
+// Low returns establish reach, the nearest obstacle bounds it, and unobserved sectors are unknown.
+class LidarVisibility
+{
+public:
+  void observe(double x, double y, double z, bool blocks, const LidarSafetyParams & p)
+  {
+    const double range = std::hypot(x, y);
+    if (!(range > 0.0) || !std::isfinite(range) || !std::isfinite(z)) {return;}
+    constexpr double pi = 3.14159265358979323846;
+    const auto sector = static_cast<size_t>((std::atan2(y, x) + pi) * kSectors / (2.0 * pi)) %
+      kSectors;
+    if (blocks) {
+      auto & near = nearest_hit_[sector];
+      near = near > 0.0 ? std::min(near, range) : range;
+    } else if (z >= -0.25 && z < p.h_min_m) {
+      reach_[sector] = std::max(reach_[sector], range);
+    }
+  }
+
+  double radius() const
+  {
+    double result = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < kSectors; ++i) {
+      const double hit = nearest_hit_[i];
+      const double reach = reach_[i];
+      // An obstacle return also establishes the visibility of its incident ray.
+      double sector_radius = hit;
+      if (reach > 0.0) {sector_radius = hit > 0.0 ? std::min(reach, hit) : reach;}
+      result = std::min(result, sector_radius);
+    }
+    return result;
+  }
+
+private:
+  static constexpr size_t kSectors = 72;
+  std::array<double, kSectors> nearest_hit_{};
+  std::array<double, kSectors> reach_{};
+};
+
+inline double verifiedMapRadius(const MapView & map, const BodyState & body, const SafetyParams & p)
+{
+  const double r = map.resolution;
+  const double x = body.x - map.origin_x;
+  const double y = body.y - map.origin_y;
+  const double width = map.width * r, height = map.height * r;
+  if (!map.data || !(std::isfinite(r) && r > 0.0) ||
+    !(x >= 0.0 && x < width && y >= 0.0 && y < height)) {return 0.0;}
+
+  double radius = std::min({p.d_safety, x, y, width - x, height - y});
+  const int x0 = static_cast<int>(std::max(0.0, std::floor((x - radius) / r)));
+  const int y0 = static_cast<int>(std::max(0.0, std::floor((y - radius) / r)));
+  const int x1 = static_cast<int>(std::min(map.width - 1.0, std::floor((x + radius) / r)));
+  const int y1 = static_cast<int>(std::min(map.height - 1.0, std::floor((y + radius) / r)));
+  if (static_cast<int64_t>(x1 - x0 + 1) * (y1 - y0 + 1) > p.sweep_cell_limit) {return 0.0;}
+  for (int gy = y0; gy <= y1; ++gy) {
+    const double dy = std::max({gy * r - y, y - (gy + 1) * r, 0.0});
+    const auto row = static_cast<size_t>(gy) * static_cast<size_t>(map.width);
+    for (int gx = x0; gx <= x1; ++gx) {
+      const auto risk = classifyCellRisk(map.data[row + static_cast<size_t>(gx)]);
+      if (risk != CellRisk::kBlocked && risk != CellRisk::kUnknown) {continue;}
+      const double dx = std::max({gx * r - x, x - (gx + 1) * r, 0.0});
+      radius = std::min(radius, std::hypot(dx, dy));
+    }
+  }
+  return radius;
 }
 
 // Match the map sweep's pose family; inflate by the maximum inter-sample motion.
@@ -507,6 +595,54 @@ inline bool lidarFramesSweepBlocked(
   return false;
 }
 
+inline void evaluateBrakingEnvelope(
+  const SafetyInputs & in, const SafetyParams & p, const DualSourceSafetyConfig & cfg,
+  const MapSourceStatusRecord & source, const std::deque<LidarWorldFrame> & frames,
+  double lidar_stamp_s, DualSourceSafetyResult & result)
+{
+  const double map_age = in.now_s - in.map.stamp_s;
+  const double body_age = std::max(0.0, in.now_s - in.body.stamp_s);
+  const double pose_uncertainty = p.v_cap * body_age;
+  double evidence_age = map_age;
+  double trust = 1.0;
+  const auto accountForSource = [&](double age, double max_age) {
+      const double source_age = map_age + age;
+      evidence_age = std::max(evidence_age, source_age);
+      trust = std::min(trust, std::clamp(
+        1.0 - source_age / (max_age + cfg.map_publish_window_s), 0.0, 1.0));
+    };
+  if (result.effective_mode != MapSourceMode::kLidarOnly) {
+    accountForSource(source.cam_age_s, source.cam_max_age_s);
+  }
+  if (result.effective_mode != MapSourceMode::kCamOnly) {
+    accountForSource(source.lidar_age_s, source.lidar_max_age_s);
+  }
+
+  const double footprint_radius = std::hypot(p.footprint_half_length, p.footprint_half_width);
+  double clearance = verifiedMapRadius(in.map, in.body, p) - footprint_radius - pose_uncertainty;
+  if (result.lidar_stale) {
+    clearance *= trust;
+  } else {
+    if (frames.empty() || frames.back().stamp != lidar_stamp_s) {
+      clearance = 0.0;
+    } else {
+      const auto & frame = frames.back();
+      const double offset = std::hypot(
+        in.body.x - frame.sensor_origin.x, in.body.y - frame.sensor_origin.y);
+      clearance = std::isfinite(offset) && std::isfinite(frame.visible_radius_m) ?
+        std::min(clearance, frame.visible_radius_m - offset - footprint_radius - pose_uncertainty) :
+        0.0;
+    }
+    evidence_age = std::max(evidence_age, in.now_s - lidar_stamp_s);
+  }
+  result.effective_radius_m = std::max(0.0, clearance);
+  const auto & settings = cfg.braking_envelope;
+  const BrakingEnvelope envelope{
+    p.t_react + settings.period_s + std::max(evidence_age, body_age), p.a_brake,
+    settings.margin_m, settings.obstacle_speed_mps};
+  result.envelope_speed_mps = std::min(p.v_cap, envelope.speedLimit(result.effective_radius_m));
+}
+
 inline DualSourceSafetyResult applyDualSourceSafety(
   const SafetyPolicy & policy,
   const SafetyInputs & in,
@@ -523,7 +659,7 @@ inline DualSourceSafetyResult applyDualSourceSafety(
   const double age = in.now_s - ds_in.last_lidar_stamp_s;
   res.lidar_stale = ds_in.last_lidar_stamp_s < 0.0 ||
     !(age >= 0.0 && age <= cfg.lidar_max_age_s) ||
-    ds_in.lidar_rx_age_s > cfg.lidar_max_age_s;
+    !(ds_in.lidar_rx_age_s >= 0.0 && ds_in.lidar_rx_age_s <= cfg.lidar_max_age_s);
 
   while (!lidar_frames.empty() && (in.now_s < lidar_frames.front().stamp ||
     in.now_s - lidar_frames.front().stamp > cfg.lidar_memory_s))
@@ -588,12 +724,27 @@ inline DualSourceSafetyResult applyDualSourceSafety(
   }
 
   double cap = p.v_cap;
-  if (res.cam_degraded) {cap = cfg.camera_stale_cap_mps;}
-  if (res.lidar_stale || res.effective_mode == MapSourceMode::kCamOnly) {
-    cap = std::min(cap, cfg.lidar_stale_cap_mps);
+  const bool envelope_enabled = cfg.braking_envelope.enabled;
+  if (envelope_enabled) {
+    if (!cfg.braking_envelope.valid()) {
+      stop("braking_envelope_config");
+      return res;
+    }
+    evaluateBrakingEnvelope(in, p, cfg, *source, lidar_frames, ds_in.last_lidar_stamp_s, res);
+    cap = res.envelope_speed_mps;
+    if (!(std::abs(in.body.speed_mps) <= cap) || cap == 0.0) {
+      stop("braking_envelope_stop");
+      return res;
+    }
+  } else {
+    if (res.cam_degraded) {cap = cfg.camera_stale_cap_mps;}
+    if (res.lidar_stale || res.effective_mode == MapSourceMode::kCamOnly) {
+      cap = std::min(cap, cfg.lidar_stale_cap_mps);
+    }
   }
   if (cap < std::abs(decision.out_v)) {
-    decision.reason = res.cam_degraded ? "camera_degraded_speed_cap" : "lidar_degraded_speed_cap";
+    decision.reason = envelope_enabled ? "braking_envelope_speed_cap" :
+      (res.cam_degraded ? "camera_degraded_speed_cap" : "lidar_degraded_speed_cap");
     if (p.enforce) {
       decision.out_w *= cap / std::abs(decision.out_v);
       decision.out_v = std::copysign(cap, decision.out_v);

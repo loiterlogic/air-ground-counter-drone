@@ -80,6 +80,11 @@ ground_safety_filter:
     lidar_memory_s: 2.0
     v_max_lidar_degraded: 0.8
     v_max_cam_degraded: 1.0
+    # 论文实验臂。启用后用制动包络替代两项固定降级速度。
+    braking_envelope_enabled: false
+    braking_envelope_tick_bound_s: 0.10
+    braking_envelope_margin_m: 0.20
+    braking_envelope_obstacle_speed_mps: 0.0  # 仅静态障碍；动态场景须填写接近速度上界
     lidar_sweep_margin_m: 0.10
     # 射线穿透清除（ADR-0065）：消除动态障碍离开后的 2.0 s 激光幽灵尾迹，盲环内绝不清除。
     lidar_ray_clear_enabled: true

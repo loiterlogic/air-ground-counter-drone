@@ -307,6 +307,7 @@ struct BodyState
   bool valid{false};      // /agc/ground/odom_valid
   bool finite{true};
   double stamp_s{0.0};
+  double speed_mps{std::numeric_limits<double>::quiet_NaN()};
 };
 
 // 原始速度意图（车体系，差速车只消费 linear.x / angular.z）。
@@ -447,6 +448,44 @@ inline double collisionStopDistance(
   const double floor = emergency + stop_margin;
   return floor > emergency ? std::min(collision, floor + braking_distance) : collision;
 }
+struct BrakingEnvelope
+{
+  double reaction_s;
+  double decel_mps2;
+  double margin_m;
+  double obstacle_speed_mps;
+
+  bool valid() const
+  {
+    return std::isfinite(reaction_s) && reaction_s >= 0.0 &&
+           std::isfinite(decel_mps2) && decel_mps2 > 0.0 &&
+           std::isfinite(margin_m) && margin_m >= 0.0 &&
+           std::isfinite(obstacle_speed_mps) && obstacle_speed_mps >= 0.0;
+  }
+
+  double distance(double speed) const
+  {
+    const double v = std::abs(speed);
+    return v * reaction_s + v * v / (2.0 * decel_mps2);
+  }
+
+  double requiredClearance(double speed) const
+  {
+    return distance(speed) + margin_m +
+           obstacle_speed_mps * (reaction_s + std::abs(speed) / decel_mps2);
+  }
+
+  double speedLimit(double clearance_m) const
+  {
+    if (!valid() || !std::isfinite(clearance_m)) {return 0.0;}
+    const double room = clearance_m - requiredClearance(0.0);
+    if (room <= 0.0) {return 0.0;}
+    // Positive root in rationalized form to retain precision near the stop boundary.
+    const double b = decel_mps2 * reaction_s + obstacle_speed_mps;
+    return (2.0 * room) / (reaction_s + obstacle_speed_mps / decel_mps2 +
+           std::hypot(b, std::sqrt(2.0 * decel_mps2 * room)) / decel_mps2);
+  }
+};
 
 class SafetyPolicy
 {
@@ -484,8 +523,7 @@ public:
   // 制动距离：s = |v|·t_react + v²/(2a)。这是"能不能停住"的物理量纲来源。
   double brakingDistance(double v) const
   {
-    const double av = std::fabs(v);
-    return av * params_.t_react + av * av / (2.0 * params_.a_brake);
+    return BrakingEnvelope{params_.t_react, params_.a_brake, 0.0, 0.0}.distance(v);
   }
 
   // 速度自适应碰撞停障边界：关闭 dynamic_stop_distance 时退化为静态 d_collision。
