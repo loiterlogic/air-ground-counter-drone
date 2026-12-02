@@ -1,6 +1,7 @@
 """Check the actual Gazebo preflight and freeze the formal protocol on success."""
 
 import argparse
+from bisect import bisect_left
 import csv
 from hashlib import sha256
 import json
@@ -68,40 +69,56 @@ def mechanism(case, row, events, calibration, scoring):
             problems.append("measured obstacle speed did not meet the bounded case")
         if case["level"] == "over_bound" and maximum <= bound:
             problems.append("measured obstacle speed did not exceed the registered bound")
-        if not row.get("first_lidar_clearance_m"):
+        if not row.get("first_lidar_clearance_m") or row.get("moving_lidar_seen") != "True":
             problems.append("missing actual lidar hit aligned with obstacle truth")
-        if case["arm"] != "envelope" or case["level"] != "in_bound":
+        if case["arm"] not in ("fixed", "envelope") or case["level"] != "in_bound":
             return problems
         if row["collision"] != "False" or float(row.get("minimum_dynamic_clearance_m") or 0) <= 0:
-            problems.append("bounded physical arm did not establish positive obstacle clearance")
+            problems.append("bounded arm did not establish positive obstacle clearance")
         if not moving_brake_witness(case, events, calibration, scoring):
-            problems.append("missing measured brake-to-rest after a physical safety veto")
+            problems.append("missing measured brake-to-rest with stale overhead evidence")
     return problems
 
 
 def moving_brake_witness(case, events, calibration, scoring):
     stationary = scoring["stationary_mps"]
-    moves = [row for row in events if row["kind"] in {"lidar_hit", "lidar_moving_hit"} and row.get("moving")]
+    moves = [row for row in events if row["kind"] in {"lidar_hit", "lidar_moving_hit"} and row.get("moving")
+             and row.get("air_held") and row.get("air_prior") is not None
+             and (row["air_prior"]["source_bits"] & 1 == 0 or row["air_prior"]["occupied_fraction"] == 0)]
     if not moves:
         return False
-    hit = moves[0]
-    prior = hit.get("air_prior")
-    if prior is None or (prior["source_bits"] & 1 and prior["occupied_fraction"] > 0):
-        return False
-    truth = [row for row in events if row["kind"] == "truth" and row.get("epoch") == hit.get("epoch")]
+    epoch = moves[0]["epoch"]
+    observations = sorted(row["t"] for row in moves if row["epoch"] == epoch)
+    truth = [row for row in events if row["kind"] == "truth" and row.get("epoch") == epoch]
     speed = [(b["t"], NS * math.dist(a["car"][:2], b["car"][:2]) / (b["t"] - a["t"]))
              for a, b in zip(truth, truth[1:]) if b["t"] > a["t"]]
+    stamps = [t for t, _ in speed]
+    reasons = {"lidar_braking_sweep"}
+    if case["treatment"]["braking_envelope_enabled"]:
+        reasons.add("braking_envelope_stop")
     for row in events:
-        if (row["kind"] != "safety" or row.get("epoch") != hit.get("epoch") or row["t"] < hit["t"]
-                or row["reason"] not in {"lidar_braking_sweep", "braking_envelope_stop"}
+        if (row["kind"] != "safety" or row.get("epoch") != epoch
+                or row["reason"].split(" ", 1)[0] not in reasons
                 or not row["intervened"] or abs(row["executed"][0]) > .01):
             continue
-        previous = [v for t, v in speed if row["t"] - .1 * NS <= t < row["t"]]
+        now = row["t"]
+        first_hit = bisect_left(observations, now - 150_000_000)
+        if first_hit == len(observations) or observations[first_hit] > now:
+            continue
+        at = bisect_left(stamps, now)
+        previous = [v for _, v in speed[bisect_left(stamps, now - 100_000_000):at]]
         if not previous or max(previous) <= 2 * stationary:
             continue
         limit = calibration["t_react"] + max(previous) / calibration["a_brake"] + scoring["trigger_tolerance_s"]
-        if any(v <= stationary for t, v in speed if row["t"] < t <= row["t"] + limit * NS):
-            return True
+        latest_stop = bisect_left(stamps, now + limit * NS)
+        below_since = None
+        for i, (t, v) in enumerate(speed[at:bisect_left(stamps, now + (limit + .1) * NS)], at):
+            if v > stationary:
+                below_since = None
+            elif below_since is None and i < latest_stop:
+                below_since = t
+            elif below_since is not None and t - below_since >= 100_000_000:
+                return True
     return False
 
 

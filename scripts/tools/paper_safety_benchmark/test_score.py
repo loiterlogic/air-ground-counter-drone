@@ -7,6 +7,7 @@ import pytest
 
 from cases import NS, PROTOCOL, cases, config
 from score import analyze, episode, frontier, rectangle_gap, risk_difference, signed_rank
+from verify import moving_brake_witness
 
 
 def dynamic_case():
@@ -87,3 +88,19 @@ def test_formal_matrix_cannot_start_with_draft():
     protocol, digest = config(PROTOCOL)
     with pytest.raises(ValueError, match="frozen"):
         next(cases(protocol, digest, "formal"))
+
+
+def test_lidar_veto_requires_moving_hit_without_overhead_occupancy_and_sustained_rest():
+    protocol, _ = config(PROTOCOL)
+    case, scoring = dynamic_case()
+    hit = {"kind": "lidar_moving_hit", "epoch": 2, "t": 80_000_000,
+           "moving": True, "air_held": True, "air_prior": {"source_bits": 1, "occupied_fraction": 0.0}}
+    stop = {"kind": "safety", "epoch": 2, "t": 100_000_000, "reason": "lidar_braking_sweep",
+            "intervened": True, "executed": [0., 0.]}
+    truth = [{"kind": "truth", "epoch": 2, "t": i * 20_000_000,
+              "car": [min(i, 9) * .02, 0., 0.]} for i in range(22)]
+    calibration = protocol["calibration"]
+    assert moving_brake_witness(case, [hit, stop, *truth], calibration, scoring)
+    assert not moving_brake_witness(case, [hit, stop, *truth[:12]], calibration, scoring)
+    hit["air_prior"]["occupied_fraction"] = 1.0
+    assert not moving_brake_witness(case, [hit, stop, *truth], calibration, scoring)

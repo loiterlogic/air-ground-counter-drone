@@ -36,6 +36,8 @@ def fingerprint(runtime):
         binary = Path(get_package_prefix(package)) / "lib" / package / executable
         if binary.is_file():
             files[f"{package}/{executable}"] = sha256(binary.read_bytes()).hexdigest()
+    air_library = Path(get_package_prefix("agc_air")) / "lib/libagc_air_components.so"
+    files["agc_air/libagc_air_components.so"] = sha256(air_library.read_bytes()).hexdigest()
     cache = (ROOT / "build/agc_ground/CMakeCache.txt").read_text()
     build_line = f'CMAKE_BUILD_TYPE:STRING={runtime["build_type"]}'
     if build_line not in cache.splitlines():

@@ -6,9 +6,9 @@ import math
 from queue import SimpleQueue
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from rclpy.time import Time
 from agc_msgs.msg import (
     AgcTaskState, GroundNavigationMap, GroundSafetyStatus, MapEvidenceSnapshot, PerceptionCellMeta,
     SceneResetCommit,
@@ -19,14 +19,14 @@ from gz.msgs10.pose_pb2 import Pose
 from gz.msgs10.pose_v_pb2 import Pose_V
 from gz.msgs10.twist_pb2 import Twist
 from gz.transport13 import Node as GzNode
+from nav_msgs.msg import Odometry
 from px4_msgs.msg import VehicleStatus
 from ros_gz_interfaces.msg import Contacts
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Image, PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points_numpy
+from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformException, TransformListener
-from tf2_sensor_msgs.tf2_sensor_msgs import transform_points
 
 from cases import NS, TERMINAL
 
@@ -86,10 +86,10 @@ class Recorder(Node):
         self.obstacle_stable = False
         self.obstacle_rest_since = None
         self.pose_reset_pending = False
-        self.hit = self.moving_hit = False
-        self.camera_meta = None
-        self.tf = Buffer()
-        self.tf_listener = TransformListener(self.tf, self)
+        self.hit = False
+        self.camera_meta = deque(maxlen=4)
+        self.pre_event_map = None
+        self.air_sample = self.air_controller = self.air_hover_epoch = None
         self.gz = GzNode()
         self.gz.subscribe(Pose_V, WORLD + "/dynamic_pose/info", self.on_gz_pose)
         self.obstacle_cmd = self.gz.advertise("/model/" + OBSTACLE + "/cmd_vel", Twist)
@@ -112,6 +112,9 @@ class Recorder(Node):
             (GroundSafetyStatus, "/agc/ground/safety_status", self.on_safety, latched),
             (MapEvidenceSnapshot, MAP_SOURCE, self.on_map, latched),
             (PerceptionCellMeta, "/agc/map/cell_meta", self.on_camera_meta, latched),
+            (Odometry, "/agc/air/odom", self.on_air_odom, qos),
+            (String, "/agc/air/active_controller", self.on_air_controller, latched),
+            (Int32, "/agc/air/hover_ready_epoch", self.on_air_hover, latched),
             (Image, DEPTH_SOURCE, self.on_depth, qos),
             (PointCloud2, "/agc/car_lidar/points", self.on_lidar, qos),
             (Contacts, CONTACT, self.on_contact, 20),
@@ -126,16 +129,20 @@ class Recorder(Node):
         poses = {p.name: p for p in msg.pose if p.name in ("agc_car", OBSTACLE)}
         if "agc_car" in poses:
             stamp = msg.header.stamp
-            self.pose_queue.put((stamp.sec * NS + stamp.nsec, xy_yaw(poses["agc_car"]),
-                                 xy_yaw(poses[OBSTACLE]) if OBSTACLE in poses else None))
+            car = poses["agc_car"]
+            p, q = car.position, car.orientation
+            self.pose_queue.put((stamp.sec * NS + stamp.nsec, xy_yaw(car),
+                                 xy_yaw(poses[OBSTACLE]) if OBSTACLE in poses else None,
+                                 (p.x, p.y, p.z), (q.x, q.y, q.z, q.w)))
 
     def drain_truth(self):
         while not self.pose_queue.empty():
-            t, car, obstacle = self.pose_queue.get_nowait()
+            sample = self.pose_queue.get_nowait()
+            t, car, obstacle, _, _ = sample
             if self.last_truth is not None and t <= self.last_truth:
                 continue
             self.last_truth = t
-            self.recent_poses.append((t, car, obstacle))
+            self.recent_poses.append(sample)
             if self.started is None and self.obstacle_created and obstacle is not None and t > (self.commit or 0):
                 close = math.dist(obstacle[:2], self.route["obstacle_start"][:2]) < 0.03
                 if not close:
@@ -154,7 +161,10 @@ class Recorder(Node):
 
     def move(self, speed):
         command = Twist()
-        command.linear.y = -speed
+        dx, dy = self.route.get("obstacle_direction", (0.0, -1.0))
+        magnitude = math.hypot(dx, dy)
+        command.linear.x = speed * dx / magnitude
+        command.linear.y = speed * dy / magnitude
         if not self.obstacle_cmd.publish(command):
             self.error = "Gazebo obstacle velocity publish failed"
 
@@ -166,8 +176,9 @@ class Recorder(Node):
         needs_reposition = self.started is not None
         self.approach = self.planned = self.started = self.stopped = self.terminal = None
         self.delay_queue.clear()
-        self.hit = self.moving_hit = False
-        self.camera_meta = None
+        self.hit = False
+        self.camera_meta.clear()
+        self.pre_event_map = None
         if self.obstacle_created:
             self.obstacle_rest_since = None
             self.obstacle_stable = False
@@ -177,6 +188,20 @@ class Recorder(Node):
         self.flight_ready[prefix] = (msg.arming_state == VehicleStatus.ARMING_STATE_ARMED
                                      and msg.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
                                      and not msg.failsafe)
+
+    def on_air_controller(self, msg):
+        self.air_controller = msg.data
+
+    def on_air_hover(self, msg):
+        self.air_hover_epoch = msg.data
+
+    def on_air_odom(self, msg):
+        stamp = ns(msg.header.stamp)
+        if self.air_sample is None or stamp - self.air_sample >= 200_000_000:
+            self.air_sample = stamp
+            self.write("air_readiness", stamp, z_m=finite(msg.pose.pose.position.z),
+                       controller=self.air_controller, hover_epoch=self.air_hover_epoch,
+                       flight=self.flight_ready)
 
     def on_state(self, msg):
         t = ns(msg.header.stamp)
@@ -217,16 +242,22 @@ class Recorder(Node):
     def active(self):
         return self.started is not None and self.stopped is None
 
+    def holding_air_prior(self):
+        return (self.event == "moving_obstacle" and self.active()
+                and self.clock - self.started < self.fault.get("air_hold_s", 0) * NS)
+
     def on_map(self, msg):
         stamp = ns(msg.geometry.header.stamp)
         if self.epoch is not None and msg.epoch_id != self.epoch:
             return
         if self.active() and self.event == "map_drop":
             self.record_forward("map", stamp, "dropped")
-        elif self.active() and self.event == "map_delay":
-            self.delay_queue.append((self.clock + round(self.fault["delay_s"] * NS), msg))
+        elif self.active() and (self.event == "map_delay" or self.holding_air_prior()):
+            latency = self.fault.get("delay_s", self.fault.get("map_latency_s", 0))
+            self.delay_queue.append((self.clock + round(latency * NS), msg))
             self.record_forward("map", stamp, "queued")
         else:
+            self.delay_queue.clear()
             self.map_pub.publish(msg)
             self.record_forward("map", stamp, "forwarded")
 
@@ -234,31 +265,30 @@ class Recorder(Node):
         stamp = ns(msg.header.stamp)
         if self.commit is not None and stamp < self.commit:
             return
-        drop = self.active() and self.event == "camera_drop"
+        drop = (self.active() and self.event == "camera_drop") or self.holding_air_prior()
         if not drop:
             self.depth_pub.publish(msg)
         self.record_forward("depth", stamp, "dropped" if drop else "forwarded")
 
     def on_lidar(self, msg):
-        if self.event != "moving_obstacle" or self.approach is None or self.moving_hit:
+        if self.event != "moving_obstacle" or self.approach is None or self.stopped is not None:
             return
         stamp = ns(msg.header.stamp)
         matching = [item for item in self.recent_poses if item[2] is not None]
         if not matching:
             return
-        truth_t, _, obstacle = min(matching, key=lambda row: abs(row[0] - stamp))
-        if abs(truth_t - stamp) > 40_000_000:
+        truth_t, _, obstacle, car_xyz, car_quat = min(matching, key=lambda row: abs(row[0] - stamp))
+        if (abs(truth_t - stamp) > 40_000_000
+                or msg.header.frame_id != "agc_car/car/lidar_link/lidar3d"):
             return
-        moving = self.started is not None and math.dist(obstacle[:2], self.route["obstacle_start"][:2]) > .6
+        moving = self.started is not None and math.dist(obstacle[:2], self.route["obstacle_start"][:2]) > .04
         if self.hit and not moving:
-            return
-        try:
-            transform = self.tf.lookup_transform("agc_world", msg.header.frame_id, Time.from_msg(msg.header.stamp))
-        except TransformException:
             return
         points = read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=True)
         points = points[np.isfinite(points).all(axis=1)]
-        x, y, z = transform_points(points, transform.transform).T
+        # The frame is aligned with car/base_link and mounted at the calibrated 0.57 m.
+        points[:, 2] += 0.57
+        x, y, z = (Rotation.from_quat(car_quat).apply(points) + car_xyz).T
         hx, hy, hz = (d / 2 for d in self.route["obstacle_size"])
         oz = self.route["obstacle_start"][2]
         cs, sn = math.cos(obstacle[2]), math.sin(obstacle[2])
@@ -269,17 +299,18 @@ class Recorder(Node):
             return
         kind = "lidar_moving_hit" if self.hit else "lidar_hit"
         self.hit = True
-        self.moving_hit = moving
         self.write(kind, stamp, truth_t=truth_t, points=int(np.count_nonzero(hits)),
-                   moving=moving, air_prior=self.camera_prior(obstacle))
+                   moving=moving, air_prior=self.camera_prior(obstacle, stamp, self.pre_event_map),
+                   air_held=self.holding_air_prior())
 
     def on_camera_meta(self, msg):
         if (msg.header.frame_id == "agc_world"
                 and msg.width * msg.height == len(msg.evidence_sources) == len(msg.occupancy_ratio)):
-            self.camera_meta = msg
+            self.camera_meta.append(msg)
 
-    def camera_prior(self, obstacle):
-        msg = self.camera_meta
+    def camera_prior(self, obstacle, stamp, frozen_map=None):
+        msg = frozen_map if frozen_map is not None else next(
+            (frame for frame in reversed(self.camera_meta) if ns(frame.header.stamp) <= stamp), None)
         if msg is None or msg.resolution <= 0:
             return None
         col = math.floor((obstacle[0] - msg.origin_x) / msg.resolution)
@@ -302,6 +333,8 @@ class Recorder(Node):
             self.started = current
             self.write("trigger", planned_t=self.planned, event=self.event)
             if self.event == "moving_obstacle":
+                self.pre_event_map = next(
+                    (frame for frame in reversed(self.camera_meta) if ns(frame.header.stamp) <= current), None)
                 self.move(self.fault["speed_mps"])
         if self.active():
             self.advance_event()

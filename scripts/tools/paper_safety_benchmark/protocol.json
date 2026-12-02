@@ -24,13 +24,14 @@
     "target": [18.0, -4.5],
     "goal": [17.0, -7.0],
     "reference_length_m": 41.785,
-    "obstacle_start": [-19.0, 8.7, 0.475],
+    "obstacle_start": [-21.44, 5.41, 0.475],
+    "obstacle_direction": [0.674, 0.738],
     "obstacle_size": [0.7, 0.7, 0.9],
-    "obstacle_travel_m": 6.4,
+    "obstacle_travel_m": 3.2,
     "trigger_after_approach_s": 4.6,
     "car_size": [1.0074, 0.5709]
   },
-  "runtime": {"backend": "full", "mode": "gui", "planner": "hybrid_astar",
+  "runtime": {"backend": "full", "mode": "headless", "planner": "hybrid_astar",
               "tracker": "onboard", "build_type": "Release"},
   "arms": {
     "fixed": {"enforce": true, "braking_envelope_enabled": false, "ablation": "none"},
@@ -44,7 +45,10 @@
     "map_dropout": {"short": {"event": "map_drop", "duration_s": 2.0}, "long": {"event": "map_drop", "duration_s": 8.0}},
     "map_delay": {"low": {"event": "map_delay", "delay_s": 0.5, "duration_s": 8.0}, "high": {"event": "map_delay", "delay_s": 2.0, "duration_s": 8.0}},
     "camera_dropout": {"short": {"event": "camera_drop", "duration_s": 2.0}, "long": {"event": "camera_drop", "duration_s": 8.0}},
-    "dynamic_obstacle": {"in_bound": {"event": "moving_obstacle", "speed_mps": 0.4}, "over_bound": {"event": "moving_obstacle", "speed_mps": 0.9}}
+    "dynamic_obstacle": {
+      "in_bound": {"event": "moving_obstacle", "speed_mps": 0.4, "air_hold_s": 3.0, "map_latency_s": 0.35},
+      "over_bound": {"event": "moving_obstacle", "speed_mps": 0.9, "air_hold_s": 3.0, "map_latency_s": 0.35}
+    }
   },
   "speed_caps_mps": {"low": 0.6, "nominal": 1.0, "high": 1.5},
   "preflight_cases": [
