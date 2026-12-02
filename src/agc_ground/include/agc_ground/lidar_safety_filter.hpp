@@ -431,7 +431,8 @@ struct LidarSweepWorkspace
   {
     double c;
     double s;
-    double travel;
+    double travel_x;
+    double travel_y;
   };
 
   struct CellBox
@@ -475,7 +476,7 @@ inline bool lidarFramesSweepBlocked(
   double body_x, double body_y, double body_yaw,
   double v, double w, double distance, double stop_time,
   double half_length, double half_width, double margin, int steps,
-  double cell_size_m, LidarSweepWorkspace & ws)
+  double cell_size_m, LidarSweepWorkspace & ws, Point2 direction = {1.0, 0.0})
 {
   if (lidar_frames.empty()) {return false;}
   const double angle = w * stop_time;
@@ -536,8 +537,9 @@ inline bool lidarFramesSweepBlocked(
   ws.poses.resize(static_cast<size_t>(n + 1));
   for (int i = 0; i <= n; ++i) {
     const double f = static_cast<double>(i) / n;
+    const double offset = travel * f;
     ws.poses[static_cast<size_t>(i)] = {
-      std::cos(angle * f), std::sin(angle * f), travel * f};
+      std::cos(angle * f), std::sin(angle * f), offset * direction.x, offset * direction.y};
   }
 
   auto cellHitsPose = [&](const LidarSweepWorkspace::CellBox & box,
@@ -548,8 +550,8 @@ inline bool lidarFramesSweepBlocked(
       const double cy = 0.5 * (box.min_y + box.max_y);
       const double ex = 0.5 * (box.max_x - box.min_x);
       const double ey = 0.5 * (box.max_y - box.min_y);
-      const double proj_x = pose.c * cx + pose.s * cy - pose.travel;
-      const double proj_y = -pose.s * cx + pose.c * cy;
+      const double proj_x = pose.c * cx + pose.s * cy - pose.travel_x;
+      const double proj_y = -pose.s * cx + pose.c * cy - pose.travel_y;
       const double abs_c = std::abs(pose.c);
       const double abs_s = std::abs(pose.s);
       return std::abs(proj_x) <= hx + abs_c * ex + abs_s * ey &&
@@ -572,9 +574,9 @@ inline bool lidarFramesSweepBlocked(
   const double hx_max = half_length + band + max_frame_pad;
   const double hy_max = half_width + band + max_frame_pad;
   for (const auto & pose : ws.poses) {
-    // Center of swept OBB in ego body frame: R(-theta_i) * (travel_i, 0) = (c * travel, s * travel).
-    const double ox = pose.c * pose.travel;
-    const double oy = pose.s * pose.travel;
+    // Rotate the travel vector into the initial ego frame.
+    const double ox = pose.c * pose.travel_x - pose.s * pose.travel_y;
+    const double oy = pose.s * pose.travel_x + pose.c * pose.travel_y;
     const double abs_c = std::abs(pose.c);
     const double abs_s = std::abs(pose.s);
     const double aabb_hx = abs_c * hx_max + abs_s * hy_max + 1e-9;
@@ -710,14 +712,15 @@ inline DualSourceSafetyResult applyDualSourceSafety(
     return res;
   }
 
-  const double v = std::clamp(in.command.v, -p.v_cap, p.v_cap);
-  const double w = std::clamp(in.command.w, -p.w_cap, p.w_cap);
-  const double distance = policy.brakingDistance(v) + std::abs(v) * cfg.lidar_max_age_s;
-  const double stop_time = p.t_react + std::abs(v) / p.a_brake + cfg.lidar_max_age_s;
+  const auto motion = brakingSweepMotion(in, p.v_cap, p.w_cap);
+  const double speed = motion.speed_mps;
+  const double distance = policy.brakingDistance(speed) + speed * cfg.lidar_max_age_s;
+  const double stop_time = p.t_react + speed / p.a_brake + cfg.lidar_max_age_s;
   if (lidarFramesSweepBlocked(
-      lidar_frames, in.body.x, in.body.y, in.body.yaw, v, w, distance, stop_time,
+      lidar_frames, in.body.x, in.body.y, in.body.yaw, speed, motion.yaw_rate_radps,
+      distance, stop_time,
       p.footprint_half_length, p.footprint_half_width, cfg.lidar_sweep_margin_m,
-      p.sweep_pose_samples, cfg.lidar_voxel_size_m, ws))
+      p.sweep_pose_samples, cfg.lidar_voxel_size_m, ws, motion.direction))
   {
     stop("lidar_braking_sweep");
     return res;

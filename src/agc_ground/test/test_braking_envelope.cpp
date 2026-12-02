@@ -184,11 +184,24 @@ TEST_F(EnvelopeSafety, RecordedEnvelopeInputsReplayExactly)
     const auto stopped = step();
     EXPECT_EQ(stopped.reason, "braking_envelope_stop");
     EXPECT_TRUE(writer.write(in, ds, source, frames, stopped, outcome, 20.0));
+
+    inputAt(40.2, 4.0);
+    in.command.v = in.command.w = 0.0;
+    in.body.vx_mps = 0.0;
+    in.body.vy_mps = -1.0;
+    in.body.wz_radps = 0.0;
+    in.body.speed_mps = 1.0;
+    frames.back().points.push_back({0.0, -0.90});
+    const auto coast = step();
+    EXPECT_EQ(coast.reason, "lidar_braking_sweep");
+    EXPECT_DOUBLE_EQ(coast.out_v, 0.0);
+    EXPECT_DOUBLE_EQ(coast.out_w, 0.0);
+    EXPECT_TRUE(writer.write(in, ds, source, frames, coast, outcome, 20.0));
   }
   const auto report = replay::runTraceFile(path.string());
   std::filesystem::remove(path);
   EXPECT_TRUE(report.passed()) << report.error;
-  EXPECT_EQ(report.matched, 2);
+  EXPECT_EQ(report.matched, 3);
 }
 
 }  // namespace

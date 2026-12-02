@@ -487,7 +487,9 @@ private:
     odom_finite_ = agc_ground::validGroundOrientation(m.pose.pose.orientation) &&
       m.header.frame_id == expected_map_frame_ && m.child_frame_id == "car/base_link" &&
       std::isfinite(m.pose.pose.position.x) &&
-      std::isfinite(m.pose.pose.position.y) && std::isfinite(m.pose.pose.position.z);
+      std::isfinite(m.pose.pose.position.y) && std::isfinite(m.pose.pose.position.z) &&
+      std::isfinite(std::hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)) &&
+      std::isfinite(m.twist.twist.angular.z);
     const auto & pos = m.pose.pose.position;
     const auto t = now().seconds();
     if (odom_finite_ && odom_stamp_s_ <= t + policy_.params().clock_skew_tolerance_s &&
@@ -655,7 +657,10 @@ private:
       in.body.valid = odom_valid_;
       in.body.finite = odom_finite_;
       in.body.stamp_s = odom_stamp_s_;
-      in.body.speed_mps = std::hypot(odom_.twist.twist.linear.x, odom_.twist.twist.linear.y);
+      in.body.vx_mps = odom_.twist.twist.linear.x;
+      in.body.vy_mps = odom_.twist.twist.linear.y;
+      in.body.wz_radps = odom_.twist.twist.angular.z;
+      in.body.speed_mps = std::hypot(in.body.vx_mps, in.body.vy_mps);
     }
 
     in.has_map = have_map_;

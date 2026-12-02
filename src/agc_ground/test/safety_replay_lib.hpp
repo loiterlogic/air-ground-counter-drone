@@ -305,6 +305,9 @@ inline ReplayReport runTraceFile(
       in.body.finite = boolean(body, "finite", true);
       in.body.stamp_s = ageToStamp("body_age_s", num(body, "stamp_s", in.now_s));
       in.body.speed_mps = num(body, "speed_mps", in.body.speed_mps);
+      in.body.vx_mps = num(body, "vx_mps", in.body.vx_mps);
+      in.body.vy_mps = num(body, "vy_mps", in.body.vy_mps);
+      in.body.wz_radps = num(body, "wz_radps", in.body.wz_radps);
     }
 
     const int map_id = static_cast<int>(num(s, "map_id", -1));

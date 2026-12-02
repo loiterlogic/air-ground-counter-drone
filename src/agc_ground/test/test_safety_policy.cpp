@@ -890,6 +890,87 @@ TEST(SafetyPolicy, SlowRatioUsesCorridorNotIsotropic)
   }
 }
 
+TEST(SafetyPolicy, StationarySideCostOnlySlows)
+{
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  Fixture f;
+  f.setCell(0.75, 0.75, 5);
+
+  const auto d = pol.step(f.inputs(0.0, 0.0));
+  EXPECT_EQ(d.state, SafetyState::kSlow) << d.reason;
+  EXPECT_LT(d.diag.d_min_m, f.p.d_emergency);
+  EXPECT_DOUBLE_EQ(d.out_v, 0.0);
+  EXPECT_DOUBLE_EQ(d.out_w, 0.0);
+}
+
+TEST(SafetyPolicy, StationaryStopTierUsesBlockingClearanceDespiteCloserCost)
+{
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  Fixture f;
+  f.setCell(0.75, 0.75, 5);
+  f.block(2.0, 0.0);
+
+  const auto d = pol.step(f.inputs(0.0, 0.0));
+  EXPECT_EQ(d.state, SafetyState::kStopCollision) << d.reason;
+  EXPECT_LT(d.diag.d_min_m, f.p.d_emergency);
+}
+
+TEST(SafetyPolicy, CoastingBesideCostBandUsesOdometryAndKeepsZeroOutput)
+{
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  Fixture f;
+  f.setCell(0.75, 0.75, 5);
+  f.body.vx_mps = 0.25;
+  f.body.vy_mps = 0.0;
+  f.body.wz_radps = 0.0;
+
+  ASSERT_EQ(pol.step(f.inputs(0.78, 0.0)).state, SafetyState::kSlow);
+  const auto d = pol.step(f.inputs(0.0, 0.0));
+  EXPECT_EQ(d.state, SafetyState::kSlow) << d.reason;
+  EXPECT_EQ(d.reason, "cost band");
+  EXPECT_DOUBLE_EQ(d.diag.s_brake_m, pol.brakingDistance(0.25));
+  EXPECT_DOUBLE_EQ(d.out_v, 0.0);
+  EXPECT_DOUBLE_EQ(d.out_w, 0.0);
+}
+
+TEST(SafetyPolicy, ZeroCommandUsesSignedReverseSweep)
+{
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  Fixture f;
+  f.body.vx_mps = -1.5;
+  f.body.vy_mps = 0.0;
+  f.body.wz_radps = 0.0;
+  f.block(1.25, 0.25);
+  EXPECT_EQ(pol.step(f.inputs(0.0, 0.0)).state, SafetyState::kPass);
+
+  f.block(-1.25, 0.25);
+  const auto d = pol.step(f.inputs(0.0, 0.0));
+  EXPECT_EQ(d.state, SafetyState::kStopCollision) << d.reason;
+  EXPECT_GT(d.diag.swept_blocked, 0);
+  EXPECT_DOUBLE_EQ(d.out_v, 0.0);
+}
+
+TEST(SafetyPolicy, ZeroCommandSweepsMeasuredLateralDrift)
+{
+  SafetyPolicy pol;
+  pol.setParams(SafetyParams{});
+  Fixture f;
+  f.body.vx_mps = 0.0;
+  f.body.vy_mps = 1.0;
+  f.body.wz_radps = 0.0;
+  f.block(0.25, 0.75);
+
+  const auto d = pol.step(f.inputs(0.0, 0.0));
+  EXPECT_EQ(d.state, SafetyState::kStopCollision) << d.reason;
+  EXPECT_GT(d.diag.swept_blocked, 0);
+  EXPECT_DOUBLE_EQ(d.out_v, 0.0);
+  EXPECT_DOUBLE_EQ(d.out_w, 0.0);
+}
+
 // 诊断 JSON 必须带方向化字段（下游 run_logger / 验收脚本要读）。
 TEST(SafetyPolicy, DiagnosticsJsonCarriesCorridorFields)
 {

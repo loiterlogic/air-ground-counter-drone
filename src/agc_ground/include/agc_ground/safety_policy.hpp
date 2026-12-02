@@ -308,6 +308,10 @@ struct BodyState
   bool finite{true};
   double stamp_s{0.0};
   double speed_mps{std::numeric_limits<double>::quiet_NaN()};
+  // Odometry twist in car/base_link. Older traces may have only speed magnitude.
+  double vx_mps{std::numeric_limits<double>::quiet_NaN()};
+  double vy_mps{std::numeric_limits<double>::quiet_NaN()};
+  double wz_radps{std::numeric_limits<double>::quiet_NaN()};
 };
 
 // 原始速度意图（车体系，差速车只消费 linear.x / angular.z）。
@@ -351,7 +355,7 @@ struct SafetyDiagnostics
   double permit_age_s{-1.0};
   uint64_t minor_negative_skew_count{0};
   double s_brake_m{0.0};
-  double d_min_m{-1.0};          // 车体外缘到最近阻挡/未知格（**各向同性**；诊断用，不定档）
+  double d_min_m{-1.0};          // 车体外缘到最近非自由格（含代价带；诊断与减速）
   int d_min_cell_x{-1};
   int d_min_cell_y{-1};
   // 方向化净空：沿当前运动方向、车体宽度带内的纵向间隙（**定档用**，ADR-0045）。
@@ -404,6 +408,33 @@ struct Point2
   double x{0.0};
   double y{0.0};
 };
+
+struct SweepMotion
+{
+  double speed_mps{0.0};
+  double yaw_rate_radps{0.0};
+  Point2 direction{1.0, 0.0};
+
+  bool translating() const {return speed_mps > 1e-6;}
+  bool stationary() const {return !translating() && std::abs(yaw_rate_radps) <= 1e-6;}
+};
+
+inline SweepMotion brakingSweepMotion(
+  const SafetyInputs & in, double command_speed_cap = std::numeric_limits<double>::infinity(),
+  double command_yaw_cap = std::numeric_limits<double>::infinity())
+{
+  const SweepMotion command{
+    std::abs(in.command.v), in.command.w, {in.command.v < 0.0 ? -1.0 : 1.0, 0.0}};
+  if (!command.stationary()) {
+    return {std::min(command.speed_mps, command_speed_cap),
+      std::clamp(command.yaw_rate_radps, -command_yaw_cap, command_yaw_cap), command.direction};
+  }
+  const auto & body = in.body;
+  const double speed = std::hypot(body.vx_mps, body.vy_mps);
+  if (!std::isfinite(speed) || !std::isfinite(body.wz_radps)) {return command;}
+  if (speed <= 1e-6) {return {0.0, body.wz_radps};}
+  return {speed, body.wz_radps, {body.vx_mps / speed, body.vy_mps / speed}};
+}
 
 struct FootprintPose
 {
@@ -671,8 +702,9 @@ public:
     }
 
     // ⑦ / ⑧ 可停性闸 + 定档。
+    const auto motion = brakingSweepMotion(in);
     SweepResult sw;
-    const std::string sweep_err = evaluateSweep(in, &sw);
+    const std::string sweep_err = evaluateSweep(in, motion, &sw);
     if (!sweep_err.empty()) {
       out.state = SafetyState::kBudgetExceeded;
       out.reason = sweep_err;
@@ -681,8 +713,8 @@ public:
     }
     mergeSweepDiag(out, sw);
 
-    const SafetyState geom = tierFromGeometry(sw, in.command.v, in.command.w, &out.reason);
-    out.state = applyHysteresis(geom, sw, &out.reason);
+    const SafetyState geom = tierFromGeometry(sw, motion, &out.reason);
+    out.state = applyHysteresis(geom, sw, motion, &out.reason);
     return finish(out, in);
   }
 
@@ -732,15 +764,12 @@ private:
     double d_min_m{-1.0};
     int d_min_cell_x{-1};
     int d_min_cell_y{-1};
+    double d_stop_iso_m{std::numeric_limits<double>::infinity()};
     // 方向化净空：只量「沿当前运动方向、车体宽度带内」的纵向间隙（<0 = 无）。
     // 定档用这个，不用各向同性的 `d_min_m`（ADR-0045）。
     double d_corridor_m{-1.0};
     int d_corridor_cell_x{-1};
     int d_corridor_cell_y{-1};
-    // 本拍输入命令（`evaluateSweep` 写入）。恢复迟滞用它判"有没有运动方向"。
-    // 用独立字段而不是 `diag.v_raw`：后者属于 `SafetyDecision`，在 `SweepResult` 里恒 0。
-    double cmd_v{0.0};
-    double cmd_w{0.0};
     bool swept_blocked{false};
     bool swept_unknown{false};
     bool swept_cost{false};
@@ -790,30 +819,26 @@ private:
   }
 
   // 给定一拍输入，做制动扫掠并统计；返回非空串表示"无法在预算内证明安全"。
-  std::string evaluateSweep(const SafetyInputs & in, SweepResult * out)
+  std::string evaluateSweep(const SafetyInputs & in, const SweepMotion & motion, SweepResult * out)
   {
     const SafetyParams & p = params_;
-    const double v = in.command.v;
-    const double w = in.command.w;
-    out->cmd_v = v;
-    out->cmd_w = w;
-    const double s_brake = brakingDistance(v);
+    const double s_brake = brakingDistance(motion.speed_mps);
     out->diag.s_brake_m = s_brake;
 
     // 制动轨迹位姿：先按反应时间匀速，再按匀减速到停。位移总长 = s_brake。
     // 朝向按 ω 变化（保守取"一直在以 ω 转向"，不假设 ω 会减小）。
     const int n = std::max(1, p.sweep_pose_samples);
-    const double t_stop = (p.t_react + std::fabs(v) / p.a_brake);
+    const double t_stop = p.t_react + motion.speed_mps / p.a_brake;
     std::vector<FootprintPose> poses;
     poses.reserve(static_cast<size_t>(n) + 1);
-    const double dir = (v >= 0.0) ? 1.0 : -1.0;
     for (int k = 0; k <= n; ++k) {
       const double frac = static_cast<double>(k) / static_cast<double>(n);
       const double travelled = s_brake * frac;
-      const double psi = in.body.yaw + w * t_stop * frac;
+      const double psi = in.body.yaw + motion.yaw_rate_radps * t_stop * frac;
       const double cosine = std::cos(psi), sine = std::sin(psi);
-      poses.push_back({{in.body.x + dir * travelled * cosine,
-          in.body.y + dir * travelled * sine}, cosine, sine});
+      const double dx = cosine * motion.direction.x - sine * motion.direction.y;
+      const double dy = sine * motion.direction.x + cosine * motion.direction.y;
+      poses.push_back({{in.body.x + travelled * dx, in.body.y + travelled * dy}, cosine, sine});
     }
     out->poses = static_cast<int>(poses.size());
 
@@ -876,8 +901,15 @@ private:
     double d_corridor = -1.0;
     int cor_x = -1, cor_y = -1;
     const auto & current_pose = poses.front();
-    const bool moving = std::fabs(v) > 1e-6;
-    const double corridor_half_width = p.footprint_half_width + extra;
+    const double direction_x = current_pose.cosine * motion.direction.x -
+      current_pose.sine * motion.direction.y;
+    const double direction_y = current_pose.sine * motion.direction.x +
+      current_pose.cosine * motion.direction.y;
+    const double local_x = std::abs(motion.direction.x), local_y = std::abs(motion.direction.y);
+    const double corridor_half_width =
+      local_y * p.footprint_half_length + local_x * p.footprint_half_width + extra;
+    const double corridor_half_length =
+      local_x * p.footprint_half_length + local_y * p.footprint_half_width;
     // 净空只按**当前**位姿量（不含制动轨迹）——"我看到它多远"与"我能不能停住"是两件事，
     // 混成一个量会让 STOP/SLOW 的归因分不清（前者是距离档，后者是可停性）。
     const double extra_half_diag = std::hypot(m.resolution * 0.5, m.resolution * 0.5);
@@ -911,6 +943,7 @@ private:
           dmin_x = ix;
           dmin_y = iy;
         }
+        if (risk != CellRisk::kCost) {out->d_stop_iso_m = std::min(out->d_stop_iso_m, d0);}
         if (inside_sweep) {
           if (risk == CellRisk::kBlocked) {++blocked;}
           else if (risk == CellRisk::kUnknown) {++unknown;}
@@ -920,13 +953,13 @@ private:
         }
 
         // 方向化净空仅使用当前运动方向、车体宽度带内的阻挡与未知格（ADR-0045）。
-        if (!moving || risk == CellRisk::kCost) {continue;}
+        if (!motion.translating() || risk == CellRisk::kCost) {continue;}
         const double dx = pc.x - current_pose.center.x;
         const double dy = pc.y - current_pose.center.y;
-        const double longitudinal = dx * current_pose.cosine + dy * current_pose.sine;
-        const double lateral = -dx * current_pose.sine + dy * current_pose.cosine;
-        if (std::fabs(lateral) > corridor_half_width || longitudinal * dir <= 0.0) {continue;}
-        const double gap = std::fabs(longitudinal) - p.footprint_half_length - extra_half_diag;
+        const double longitudinal = dx * direction_x + dy * direction_y;
+        const double lateral = -dx * direction_y + dy * direction_x;
+        if (std::fabs(lateral) > corridor_half_width || longitudinal <= 0.0) {continue;}
+        const double gap = longitudinal - corridor_half_length - extra_half_diag;
         const double clearance = std::max(0.0, gap);
         if (d_corridor < 0.0 || clearance < d_corridor) {
           d_corridor = clearance;
@@ -964,35 +997,16 @@ private:
     return "";
   }
 
-  // 由几何量定档（不含迟滞）。
-  //
-  // **定档用方向化净空 `d_corridor`，不用各向同性的 `d_min_m`**（ADR-0045，用户 裁定）。
-  // `d_collision = 2.0 m` 的**数值与安全保证不变**，变的只是它**度量什么**：
-  // 从"车周围 2 m 内有任何障碍就停"改为"沿当前运动方向、车体宽度带内，进入障碍前够不够停"。
-  // 侧方障碍不再单独触发停车 —— 它只在当前转向/旋转会扫到它时才生效，而那条路径由
-  // `swept_blocked` 覆盖（制动扫掠含 ω 引起的偏航变化与纯旋转）。
+  // 几何定档。平移时用走廊净空（ADR-0045），转向时由扫掠检测车身会碰到的侧方障碍。
   SafetyState tierFromGeometry(
-    const SweepResult & sw, double v, double w, std::string * reason) const
+    const SweepResult & sw, const SweepMotion & motion, std::string * reason) const
   {
     const SafetyParams & p = params_;
-    // 各向同性净空仅用于**诊断**与"完全没看到东西"的判定；不参与定档。
     const double d_iso = sw.d_min_m;
-    // 定档量：运动方向上的纵向间隙。
-    // `d_corridor_m < 0` = 车体宽度带内**没有任何阻挡** ⇒ 前方净空为**无穷**，
-    // 距离档（emergency / collision / slow）一律不成立。这一点必须显式表达：
-    // 若退化去用各向同性的 `d_iso`，侧方 1.2 m 外的柱子照样会把车判成停车档，
-    // 本次变更就等于没做（穿缝用例报 `corridor d=0.866 < emergency`，
-    // 而 0.866 正是侧方障碍的各向同性距离）。
-    const bool corridor_known = (sw.d_corridor_m >= 0.0);
-    const bool stationary = std::fabs(v) <= 1e-6 && std::fabs(w) <= 1e-6;
-    // 定档量：
-    // * 有运动方向且走廊带内有阻挡 → 用走廊净空；
-    // * 有运动方向且走廊带内**无**阻挡 → 前方净空无穷，距离档不成立（本次变更的核心）；
-    // * **静止**（v≈0 且 w≈0）→ 没有运动方向，退化为各向同性净空（保守，且保持既有判定表）。
-    const double d = stationary ?
-      ((d_iso < 0.0) ? std::numeric_limits<double>::infinity() : d_iso) :
-      (corridor_known ? sw.d_corridor_m : std::numeric_limits<double>::infinity());
-    const bool pure_rotation = std::fabs(v) <= 1e-6 && std::fabs(w) > 1e-6;
+    // 走廊内无阻挡时净空为无穷。静止时取阻挡/未知格的各向同性净空，代价格只参与限速。
+    const double d = motion.stationary() ? sw.d_stop_iso_m :
+      (sw.d_corridor_m >= 0.0 ? sw.d_corridor_m : std::numeric_limits<double>::infinity());
+    const bool pure_rotation = !motion.translating() && !motion.stationary();
 
     // 未知占比超限：能停住的证据不足 ⇒ 不得放行。
     if (sw.unknown_ratio > p.unknown_ratio_limit) {
@@ -1036,7 +1050,7 @@ private:
       *reason = "corridor d=" + fmt(d) + " < emergency (d_iso=" + fmt(d_iso) + ")";
       return SafetyState::kStopEmergency;
     }
-    const double d_stop = effectiveStopDistance(v);
+    const double d_stop = effectiveStopDistance(motion.speed_mps);
     if (d < d_stop) {
       if (p.dynamic_stop_distance) {
         *reason = "corridor d=" + fmt(d) + " < stop_eff=" + fmt(d_stop) +
@@ -1054,15 +1068,13 @@ private:
       *reason = "cost band";
       return SafetyState::kSlow;
     }
-    (void)v;
-    (void)w;
     *reason = "clear";
     return SafetyState::kPass;
   }
 
   // 恢复迟滞：从降级态回到 PASS 必须**连续** N 拍满足更高的门槛。
   SafetyState applyHysteresis(
-    SafetyState geom, const SweepResult & sw, std::string * reason)
+    SafetyState geom, const SweepResult & sw, const SweepMotion & motion, std::string * reason)
   {
     const SafetyParams & p = params_;
     if (isDegradedState(prev_state_) && geom == SafetyState::kPass) {
@@ -1072,20 +1084,9 @@ private:
       // （踩过：新出生位朝 +x 时走廊带内无阻挡 ⇒ -1，而旧代码把它当成"没有走廊数据"
       // 退化去用 `d_min_m = 4.00`，永远达不到 `d_recover_pass = 4.5` ⇒ 状态锁在 STOP_COLLISION）：
       // * 有运动方向时：**走廊带内无阻挡** = 前方净空**无穷** ⇒ 直接满足恢复门槛；
-      // * 静止时（v≈0 ∧ w≈0）：走廊无定义，退化为各向同性 `d_min_m`。
-      // **不要用 `sw.diag.v_raw` 判静止**：那是 `SafetyDecision::diag` 的字段，
-      // `SweepResult::diag` 里**从未被赋值**（恒 0）⇒ `stationary` 恒为 true ⇒
-      // 恢复永远退化用各向同性（变异测试抓不住、真实图上锁死）。
-      // 静止判据取 `sw.cmd_v` / `sw.cmd_w`（`evaluateSweep` 写入的输入命令）。
-      const bool stationary = std::fabs(sw.cmd_v) <= 1e-6 && std::fabs(sw.cmd_w) <= 1e-6;
-      double d = 0.0;
-      if (sw.d_corridor_m >= 0.0) {
-        d = sw.d_corridor_m;
-      } else if (!stationary) {
-        d = std::numeric_limits<double>::infinity();   // 走廊内无阻挡 = 无穷净空
-      } else {
-        d = (sw.d_min_m < 0.0) ? std::numeric_limits<double>::infinity() : sw.d_min_m;
-      }
+      // * 静止时取阻挡格和未知格的各向同性净空。
+      const double d = motion.stationary() ? sw.d_stop_iso_m :
+        (sw.d_corridor_m >= 0.0 ? sw.d_corridor_m : std::numeric_limits<double>::infinity());
       const bool clean = !sw.swept_blocked && !sw.swept_unknown &&
         sw.unknown_ratio <= p.unknown_ratio_limit;
       if (clean && d >= p.d_recover_pass) {

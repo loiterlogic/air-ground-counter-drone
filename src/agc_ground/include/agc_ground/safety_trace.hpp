@@ -108,8 +108,13 @@ public:
       out_ << "{\"stamp_s\":" << b.stamp_s << ",\"x\":" << finiteValue(b.x)
            << ",\"y\":" << finiteValue(b.y) << ",\"yaw\":" << finiteValue(b.yaw)
            << ",\"speed_mps\":";
-      if (std::isfinite(b.speed_mps)) {out_ << b.speed_mps;}
-      else {out_ << "null";}
+      writeFiniteOrNull(b.speed_mps);
+      out_ << ",\"vx_mps\":";
+      writeFiniteOrNull(b.vx_mps);
+      out_ << ",\"vy_mps\":";
+      writeFiniteOrNull(b.vy_mps);
+      out_ << ",\"wz_radps\":";
+      writeFiniteOrNull(b.wz_radps);
       out_ << ",\"valid\":" << b.valid << ",\"finite\":" << b.finite << "}";
     } else {out_ << "null";}
     out_ << ",\"permit\":";
@@ -156,6 +161,12 @@ public:
 
 private:
   static double finiteValue(double value) {return std::isfinite(value) ? value : 0.0;}
+
+  void writeFiniteOrNull(double value)
+  {
+    if (std::isfinite(value)) {out_ << value;}
+    else {out_ << "null";}
+  }
 
   template<typename Values>
   void writeArray(const Values & values)
