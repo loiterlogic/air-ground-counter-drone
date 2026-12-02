@@ -1,6 +1,7 @@
 // takeoff_controller —— 己方 PX4 输出口，串行执行起飞、悬停和跟踪原语。
 // 见 ADR-0005、ADR-0038。
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -126,7 +127,7 @@ protected:
         reset_epoch_ = msg->data;
         if (!permit_pub_->is_activated()) {return;}
         if (tracking() || (advanced && state_ == State::kHover)) {
-          reclaimHover();
+          reclaimHover(true);
         } else if (advanced) {
           // Do not rebase a climb or jump from streaming to an in-air hover.
           if (state_ == State::kStream) {resetStream();}
@@ -238,7 +239,9 @@ private:
   bool hoverReady() const
   {
     return state_ == State::kHover && !capture_hover_ && backend_->odomValid() &&
-           backend_->status().canControl();
+           backend_->status().canControl() &&
+           (!reset_hover_floor_ ||
+           backend_->odom().pose.pose.position.z >= *reset_hover_floor_ - hover_tolerance_m_);
   }
 
   void publishHoverReady()
@@ -328,10 +331,12 @@ private:
     mode_retry_ = {};
   }
 
-  void reclaimHover()
+  void reclaimHover(bool after_reset = false)
   {
     state_ = State::kHover;
     capture_hover_ = true;
+    reset_hover_floor_.reset();
+    if (after_reset) {reset_hover_floor_ = launch_point_.z() + takeoff_altitude_m_;}
     if (backend_->odomValid() && backend_->status().canControl()) {captureHoverPose();}
     publishActive("takeoff_controller");
     advanceEpoch();
@@ -339,9 +344,10 @@ private:
 
   void captureHoverPose()
   {
-    // Reclaim at the measured pose; do not re-anchor the ground or repeat the climb.
+    // Keep the current XY and heading. A scenario reset can restore height in flight.
     const auto & pose = backend_->odom().pose.pose;
     hover_point_ = vector(pose.position);
+    if (reset_hover_floor_) {hover_point_.z() = std::max(hover_point_.z(), *reset_hover_floor_);}
     const auto & q = pose.orientation;
     hover_yaw_ = yawFromQuaternion(Quaternion(q.w, q.x, q.y, q.z));
     capture_hover_ = false;
@@ -382,6 +388,7 @@ private:
       hover_point_ = launch_point_ + Vector3(0.0, 0.0, takeoff_altitude_m_);
       hover_yaw_ = 0.0;
       capture_hover_ = false;
+      reset_hover_floor_.reset();
       state_ = State::kStream;
     }
     if (state_ == State::kStream) {
@@ -462,6 +469,7 @@ private:
   Vector3 hover_point_{Vector3::Zero()};
   double hover_yaw_{0.0};
   bool capture_hover_{false};
+  std::optional<double> reset_hover_floor_;
   std::uint64_t counter_{0};
   CommandRetry arm_retry_, mode_retry_;
 };

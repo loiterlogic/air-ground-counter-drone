@@ -139,7 +139,8 @@ def test_px4_preflight_retry_and_status_loss(ros):
     assert len(setpoints) == count
 
 
-def test_kinematic_reset_reclaims_current_hover_and_invalidates_permit(ros):
+@pytest.mark.parametrize('tracking_z', [3.0, 1.4])
+def test_kinematic_reset_reclaims_hover_and_invalidates_permit(ros, tracking_z):
     node, wait, launch = ros
     now = lambda: node.get_clock().now().to_msg()
     odom, permits, active, hover_epochs = [], [], [], []
@@ -167,20 +168,22 @@ def test_kinematic_reset_reclaims_current_hover_and_invalidates_permit(ros):
                                instance_id='test_runner')
     msg.header.frame_id = 'agc_world'
     msg.position.x = 3.0
-    msg.position.z = 3.0
+    msg.position.z = tracking_z
 
     def send_command():
         msg.header.stamp = now()
         command.publish(msg)
 
-    wait(lambda: odom[-1].pose.pose.position.x > 1.0, drive=send_command)
+    wait(lambda: odom[-1].pose.pose.position.x > 1.0
+         and abs(odom[-1].pose.pose.position.z - tracking_z) < 0.05, drive=send_command)
     epoch.publish(Int32(data=8))
     wait(lambda: permits[-1].epoch_id > tracking_epoch and not permits[-1].allowed,
          drive=send_command)
     assert permits[-1].mode == AirControlPermit.HOLD
     wait(lambda: hover_epochs[-1].data == 8)
     wait(lambda: active and active[-1].data == 'takeoff_controller')
-    wait(lambda: abs(odom[-1].twist.twist.linear.x) < 0.02)
+    wait(lambda: abs(odom[-1].twist.twist.linear.x) < 0.02
+         and abs(odom[-1].twist.twist.linear.z) < 0.02)
     held = odom[-1].pose.pose.position
     assert held.x > 1.0
     assert 2.3 < held.z < 3.01
