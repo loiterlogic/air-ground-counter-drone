@@ -12,7 +12,8 @@
 
 ## 三件事必须分开报（否则失败时会误判成"安全层坏了"）
 
-1. **场景几何是否成立** —— 先跑 `check_safety_scene_geometry.py`（纯静态、秒级）。
+1. **场景几何是否成立** —— 启动仿真前用 `--geometry-preflight` 运行
+   `check_scene_geometry.py`。运行时通过 `--geometry-receipt` 读取本轮结果。
    几何不成立时本脚本**直接拒绝**（infra），因为那时"全程 PASS"是**正确行为**，
    不是安全层的缺陷。
 2. **地图里到底有没有那根障碍** —— 逐拍的 `d_min_m` 与地图占据格数。
@@ -24,7 +25,7 @@
 - `--scene` 只接受**已登记且几何已核查**的场景（默认 `safety_tiers`）；
 - 须在整链运行中执行（独占仿真）：
   `ros2 launch agc_task main.launch.py backend:=full scene:=safety_tiers …`
-- 本脚本**自带**几何闸门；闸门不过直接返回 2，不消耗一次仿真。
+- 正常取证须提供同一场景、同一 run 的几何预检结果。
 
 退出码：0 = 三档顺序成立；1 = 断言不成立（含 TIMEOUT，**超时也算失败**）；2 = 基础设施 / 几何前提不满足。
 """
@@ -141,6 +142,32 @@ def _geometry_ok():
     return p.returncode == 0, ((p.stdout or '') + (p.stderr or ''))[-1500:]
 
 
+def _write_geometry_receipt(path, run_id, scene):
+    ok, log = _geometry_ok()
+    with open(path, 'x', encoding='utf-8') as f:
+        json.dump({
+            'run_id': run_id,
+            'scene': scene,
+            'scene_geometry_gate': 'pass' if ok else 'fail',
+            'geometry_log_tail': log,
+        }, f, ensure_ascii=False, indent=2)
+    print('%s（场景几何预检）：%s' % ('PASS' if ok else 'INFRA', path))
+    return 0 if ok else 2
+
+
+def _read_geometry_receipt(path, run_id, scene):
+    try:
+        with open(path, encoding='utf-8') as f:
+            receipt = json.load(f)
+    except (OSError, ValueError) as exc:
+        return False, '无法读取几何预检结果：%s' % exc
+    if not isinstance(receipt, dict) or (receipt.get('run_id'), receipt.get('scene')) != (
+        run_id, scene
+    ):
+        return False, '几何预检结果与本轮 run_id 或场景不匹配'
+    return receipt.get('scene_geometry_gate') == 'pass', receipt.get('geometry_log_tail', '')
+
+
 def _tier_sequence(tiers_seen, t0):
     """档位序列：同一档连续重复只记第一次（回退保留 —— 回退本身是证据）。"""
     seq = []
@@ -170,8 +197,13 @@ def main():
     ap.add_argument('--warmup', type=float, default=3.0)
     ap.add_argument('--run-id', default=None)
     ap.add_argument('--experiments-root', default=os.path.join(ROOT, 'experiments'))
-    ap.add_argument('--skip-geometry-gate', action='store_true',
-                    help='跳过几何闸门（**仅**排障用；跳过时产物会如实标注）')
+    geometry = ap.add_mutually_exclusive_group(required=True)
+    geometry.add_argument('--geometry-preflight', metavar='JSON',
+                          help='只执行静态几何闸门并写入结果，供启动仿真前调用')
+    geometry.add_argument('--geometry-receipt', metavar='JSON',
+                          help='读取本轮启动仿真前的几何预检结果')
+    geometry.add_argument('--skip-geometry-gate', action='store_true',
+                          help='跳过几何闸门（**仅**排障用；跳过时产物会如实标注）')
     args = ap.parse_args()
 
     res = {
@@ -180,8 +212,12 @@ def main():
         'scene_geometry_gate': 'skipped' if args.skip_geometry_gate else 'pending',
         'tier_order_required': list(TIER_ORDER),
     }
+    if args.geometry_preflight:
+        return _write_geometry_receipt(args.geometry_preflight, res['run_id'], args.scene)
+
     if not args.skip_geometry_gate:
-        ok, log = _geometry_ok()
+        ok, log = _read_geometry_receipt(args.geometry_receipt, res['run_id'], args.scene)
+        res['geometry_receipt'] = args.geometry_receipt
         res['scene_geometry_gate'] = 'pass' if ok else 'fail'
         if not ok:
             res['pass'] = False
