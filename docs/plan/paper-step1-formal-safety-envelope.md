@@ -1,6 +1,6 @@
 # 论文第一步：基线收口与物理制动包络安全层形式化落地
 
-> 状态：方案 B 已实施，离线与活节点验收通过。整链启动中止，仿真暂缓。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
+> 状态：方案 B 已实施，离线与活节点验收通过。固定经验臂三档整链复验失败，物理包络臂启动失败，仿真已停止。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
 
 <a id="goal"></a>
 ## 目标
@@ -28,7 +28,7 @@
 ## 出口判据
 
 全部满足方可结档进入第二步（动态突发障碍场景与预注册评测基准搭建）：
-- [ ] **整链复验**：方案 B 快照 `d752cc2` 已保留 B1/B2/B3 修复，论文分支为 `codex/paper-step1-safety-envelope`。GUI 启动阶段已确认暂停先于子进程停机，感知容器正常退出，孤儿 Gazebo server 经清理退出。三档脚本、epoch 2 复位、任务中止停机和实际激光覆盖下的包络标定待复验。
+- [ ] **整链复验**：方案 B 快照 `d752cc2` 已保留 B1/B2/B3 修复，论文分支为 `codex/paper-step1-safety-envelope`。固定经验臂在 `SLOW` 后直接进 `STOP_EMERGENCY`，三档判据失败。epoch 2 目标机悬停和飞控状态连续，停机先确认 Gazebo 暂停，感知容器正常退出。物理包络臂在 PX4 就绪门退出，实际激光覆盖和制动标定缺证。原始产物和首次运动复核见本地试验目录 `experiments/braking-envelope-validation`。
 - [x] **理论文档归位**：ADR-0045 的物理制动包络章节记录了安全集合、有效净空、解析闭式解及条件性刹停证明。合成证据覆盖 $[0, 1.5]\text{ m/s}$。
 - [x] **纯核与消融可用**：`braking_envelope_enabled` 选择固定经验限速或物理包络。默认模式通过既有黄金回放，两个模式均通过活节点核查。
 - [x] **离线验收全绿**：`agc_ground`、`agc_perception`、`agc_task`、`agc_sim` 的 CTest 通过。工程离线冒烟、ADR 索引与包边界检查通过。
