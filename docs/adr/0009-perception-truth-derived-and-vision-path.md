@@ -32,7 +32,7 @@ accepted（2026-11-02）
 | 链路可信度 | `confidence` | **配置声明值**，非精度的派生量 |
 | 速度 | α-β 滤波器 | 由**带噪位置**估计 |
 
-**唯一与通道模型的差别**：真值链路**不做几何门控**（无量程 / 无 FOV / 无遮挡）——目标指示不分远近。
+目标采样策略通过 `target_gate` 在启动时选择，默认真值直通。两种策略共用本节通道模型。
 
 #### 置信度与精度必须解耦
 
@@ -74,6 +74,15 @@ accepted（2026-11-02）
 
 <a id="perception-path"></a>
 <a id="b"></a>
+<a id="a3"></a>
+### (a3) 目标采样策略
+
+- `target_gate:=off` 直通真值样本，适用于既有场景与无己方机的运行。`target_gate:=on` 启用带己方机的 full 模拟中的解析前视相机。两种模式的发布者均为 `gt_adapter`，产物 `perception_path` 仍为 `truth`。
+- 几何门控在随机丢包和加噪前执行。它按源时间匹配同一复位纪元内最新的有效己方里程计，使用完整机体姿态及外参，依次判断位姿新鲜度、斜距、矩形视锥和静态遮挡。最大量程由水平焦距、目标宽度和最小像素宽度导出。遮挡盒与仿真场景共用地图几何源，每个部件按世界中心和姿态派生。
+- 每个 reset epoch 可在有限的仿真时间窗内使用外部指示。首条几何可见航迹实际发布时完成交接，本 epoch 内从此只接受几何可见样本。超窗的指示样本失效。丢失恢复沿用 `track` 的偏航搜索。
+- `/agc/perception/target_gate_diag` 与 `summary.json` 的 `target_gate` 块记录采样模式、噪声 seed、纪元、交接时间及门控和发布计数。交接后可见比例按几何可见的源样本计，交接后发布数从下一条实际航迹起计。
+- **整链验收**。`custom / yard / irregular / full`、场景 seed 253、nominal 下，`gate253-headless-truth-recheck` 和 `gate253-gui-geometry-visual` 均为 `TRACKING_SUCCESS` 且 runner 通过。直通随机丢包 119/1217（9.78%）。几何模式在仿真 30.5 s 完成交接，交接后发布 266 条，可见比例 99.25%，拒绝 6 条视锥外样本。GUI 3D 录屏覆盖活动期直至窗口退出，[定性验收](0020-package-boundaries-and-runtime-topology.md#hc-3) 完成。独立 Gazebo 位姿记录显示目标机快速掉高发生于任务终态和 PX4 退出之后。
+
 ### (b) 不做视觉目标定位
 
 项目不做**目标**识别 / 追踪，目标位置**始终由真值给出**，因此不存在「从像素反推目标位置」的感知路径。障碍感知是另一条链（[ADR-0035](0035-perception-map-representation-and-unknown-policy.md#top)），不在本节范围。

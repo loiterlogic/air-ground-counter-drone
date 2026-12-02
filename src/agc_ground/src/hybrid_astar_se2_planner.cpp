@@ -100,9 +100,8 @@ public:
     } else if (budget_mode != "wall_time") {
       throw std::invalid_argument("budget_mode must be wall_time or expansions");
     }
-    // wall_time 模式下的端到端硬预算；两种模式均保留 plan_budget_s 作为名义锚点提前量。
+    // wall_time 模式下的端到端硬预算。
     plan_budget_s_ = declare_parameter<double>("plan_budget_s", 3.6);
-    plan_budget_search_s_ = declare_parameter<double>("plan_budget_search_s", 3.0);
     plan_budget_optimization_s_ = declare_parameter<double>("plan_budget_optimization_s", 0.35);
     plan_budget_commit_s_ = declare_parameter<double>("plan_budget_commit_s", 0.25);
     // 起步证据等待的**独立**上限（ADR-0057 (a)、ADR-0063 决策 6）：等配套自车遮挡证据
@@ -141,10 +140,9 @@ public:
     replan_anchor_max_heading_error_rad_ = declare_parameter<double>(
       "replan_anchor_max_heading_error_rad", 1.2);
     replan_anchor_bridge_step_m_ = declare_parameter<double>("replan_anchor_bridge_step_m", 0.1);
-    // 第二轮候选口径：`L = v·(τ + budget) + v²/(2a) + margin`（见 `anchorAheadFor`）。
-    // 固定 ahead 只在自适应关闭时使用；自适应开启时 `replan_anchor_ahead_m` 不生效。
     replan_anchor_adaptive_ = declare_parameter<bool>("replan_anchor_adaptive", true);
-    replan_anchor_tau_s_ = declare_parameter<double>("replan_anchor_tau_s", 0.2341);
+    replan_anchor_commit_window_s_ = declare_parameter<double>(
+      "replan_anchor_commit_window_s", 0.50);
     replan_anchor_margin_m_ = declare_parameter<double>("replan_anchor_margin_m", 0.20);
     replan_anchor_min_m_ = declare_parameter<double>("replan_anchor_min_m", 1.0);
     replan_anchor_max_m_ = declare_parameter<double>("replan_anchor_max_m", 8.0);
@@ -331,6 +329,9 @@ public:
 #endif
     if (!std::isfinite(start_evidence_wait_s_) || start_evidence_wait_s_ < 0.0) {
       throw std::invalid_argument("start_evidence_wait_s must be finite and >= 0");
+    }
+    if (!std::isfinite(replan_anchor_commit_window_s_) || replan_anchor_commit_window_s_ <= 0.0) {
+      throw std::invalid_argument("replan_anchor_commit_window_s must be finite and positive");
     }
     if (!wallBudget()) {
       if (!get_parameter("use_sim_time").as_bool()) {
@@ -528,12 +529,12 @@ private:
     cfg.max_path_age_s = max_path_age_s_;
     cfg.signature_free_delta_cells = signature_free_delta_cells_;
     cfg.signature_blocked_delta_cells = signature_blocked_delta_cells_;
-    cfg.plan_budget_s = plan_budget_s_;
     cfg.plan_budget_optimization_s = plan_budget_optimization_s_;
     cfg.plan_budget_commit_s = plan_budget_commit_s_;
     cfg.map_growth_free_delta_cells = map_growth_free_delta_cells_;
     cfg.map_growth_search_budget_s = map_growth_search_budget_s_;
     cfg.replan_anchor_adaptive = replan_anchor_adaptive_;
+    cfg.replan_anchor_commit_window_s = replan_anchor_commit_window_s_;
     cfg.replan_anchor_ahead_m = replan_anchor_ahead_m_;
     cfg.replan_anchor_react_s = replan_anchor_react_s_;
     cfg.replan_anchor_brake_accel = replan_anchor_brake_accel_;
@@ -641,6 +642,12 @@ private:
     AnchorAttempt a;
     if (!replan_anchor_enabled_) {
       anchor_mode_ = "off";
+      return a;
+    }
+    // 脱困/倒车后请求的恢复重规划必须从当前真实位姿无锚点重算（ADR-0054 / ADR-0065）。
+    if (replan_reason_ == "recovery_requested") {
+      anchor_mode_ = "skipped";
+      anchor_reject_ = "recovery_requested";
       return a;
     }
     if (!have_plan_ || committed_path_.size() < 2 ||
@@ -1084,10 +1091,24 @@ private:
           std::chrono::steady_clock::now() - t_begin).count();
       };
     const auto remaining = [&]() {return plan_budget_s_ - elapsed();};
+    const auto policy_cfg = replanPolicyConfig();
+    const auto anchor_commit_rejection = [&](const rclcpp::Time & stamp) -> const char * {
+        if (planner::anchorCommitExpired((stamp - tick_stamp).seconds(), elapsed(), wallBudget(),
+          policy_cfg))
+        {
+          return "commit_window_expired";
+        }
+        if (checked_self_occlusion &&
+          !GroundMapSnapshotView::fresh(*ground_snapshot_tick_, body, stamp.nanoseconds()))
+        {
+          return "anchor_snapshot_stale";
+        }
+        return nullptr;
+      };
     if (wallBudget()) {
       const auto budget = planner::allocatePlanBudget(
         remaining(), params_.search_time_budget_s, params_.optimization_time_budget_s,
-        map_growth_delta_tick_, replanPolicyConfig());
+        map_growth_delta_tick_, policy_cfg);
       snap.params.search_time_budget_s = budget.search_budget_s;
       snap.params.optimization_time_budget_s = budget.optimization_budget_s;
     } else if (map_growth_delta_tick_ >= map_growth_free_delta_cells_) {
@@ -1102,7 +1123,20 @@ private:
       // 无法如实给出，取 0（保守）。整条拼接路径的可行性由下面的复核按真实车速判定。
       anchor_snap.start_speed = 0.0;
       anchor_snap.replan_reason = replan_reason_ + "+anchor";
-      result = planner_->plan(anchor_snap);
+      bool have_anchor_budget = true;
+      if (wallBudget()) {
+        auto & search = anchor_snap.params.search_time_budget_s;
+        auto & optimization = anchor_snap.params.optimization_time_budget_s;
+        const double work = std::min(remaining(), replan_anchor_commit_window_s_ - elapsed()) -
+          plan_budget_commit_s_;
+        have_anchor_budget = work > 0.0 && search > 0.0;
+        if (have_anchor_budget) {
+          const double scale = std::min(1.0, work / (search + optimization));
+          search *= scale;
+          optimization *= scale;
+        }
+      }
+      if (have_anchor_budget) {result = planner_->plan(anchor_snap);}
       if (result.success) {
         const planner::PathAssembly asm_res = planner::assemblePath(
           committed_path_, committed_arcs_, anchor.s_car, anchor.s_anchor, result.poses,
@@ -1115,7 +1149,9 @@ private:
           // 拼接路径必须走**与规划器相同**的发布前复核（footprint / 走廊 / 曲率 /
           // 时间参数化按真实车速），而不是在节点里另写一套更松的检查。
           auto val = planner::HybridAstarSe2Planner::validatePath(snap, asm_res.poses);
-          if (val.ok) {
+          if (const char * reject = anchor_commit_rejection(now())) {
+            anchor_reject_ = reject;
+          } else if (val.ok) {
             result.poses = asm_res.poses;
             applyPathValidation(result, std::move(val));
             result.detail += "; anchored bridge";
@@ -1125,7 +1161,8 @@ private:
           }
         }
       } else {
-        anchor_reject_ = std::string("suffix_") + planner::toString(result.failure);
+        anchor_reject_ = have_anchor_budget ?
+          std::string("suffix_") + planner::toString(result.failure) : "commit_window_expired";
       }
       if (anchor_mode_ != "accepted") {
         anchor_mode_ = "rejected";
@@ -1156,13 +1193,14 @@ private:
         result.outcome = planner::PlanOutcome::kFailure;
         result.detail = "anchor rejected and fallback expansion limit exhausted";
       }
-    } else if (anchor_plan_failed && result.failure != planner::PlanFailure::kSearchTimeout) {
+    } else if (anchor_plan_failed) {
       // 回退**共用**同一个 deadline（不连跑两个完整搜索），并给提交复核留出余量。
       const double left = remaining() - plan_budget_commit_s_;
       if (left > 0.05) {
         planner::PlannerSnapshot fb = snap;
-        fb.params.search_time_budget_s = left;
+        fb.params.search_time_budget_s = std::min(left, snap.params.search_time_budget_s);
         fb.params.optimization_time_budget_s = 0.0;
+        fb.params.optimization_enabled = false;
         fb.replan_reason = replan_reason_ + "+fallback";
         result = planner_->plan(fb);
       } else {
@@ -1182,6 +1220,16 @@ private:
     }
 
     const rclcpp::Time commit_stamp = now();
+    if (result.success && anchor_mode_ == "accepted") {
+      if (const char * reject = anchor_commit_rejection(commit_stamp)) {
+        anchor_mode_ = "rejected";
+        anchor_reject_ = reject;
+        anchor_suspend_ = true;
+        result.success = false;
+        result.failure = planner::PlanFailure::kValidationFailed;
+        result.detail = reject;
+      }
+    }
     if (!resumed_start && odom_valid_ &&
       snap.grid.frame == world_frame_ &&
       (result.failure == planner::PlanFailure::kStartNotFree ||
@@ -1439,7 +1487,6 @@ private:
   int signature_blocked_delta_cells_{0};
   // 端到端硬预算（单调墙钟）；`search/optimization/commit` 是它的分配。
   double plan_budget_s_{3.6};
-  double plan_budget_search_s_{3.0};
   double plan_budget_optimization_s_{0.35};
   double plan_budget_commit_s_{0.25};
   // 起步证据等待的独立上限；与失败快/慢节拍（ADR-0057 (a)(b)）。
@@ -1469,7 +1516,7 @@ private:
   double replan_anchor_max_heading_error_rad_{1.2};
   double replan_anchor_bridge_step_m_{0.1};
   bool replan_anchor_adaptive_{true};
-  double replan_anchor_tau_s_{0.2341};
+  double replan_anchor_commit_window_s_{0.50};
   double replan_anchor_margin_m_{0.20};
   double replan_anchor_min_m_{1.0};
   double replan_anchor_max_m_{8.0};

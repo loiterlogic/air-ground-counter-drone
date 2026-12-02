@@ -16,7 +16,7 @@ SRC = Path(__file__).resolve().parents[2] / 'src'
 FIND_ALIAS = {
     'Eigen3': 'eigen', 'OpenCV': 'libopencv-dev', 'gz-sim8': 'gz_sim_vendor',
     'gz-plugin2': 'gz_plugin_vendor', 'gz-transport13': 'gz_transport_vendor',
-    'gz-msgs10': 'gz_msgs_vendor',
+    'gz-msgs10': 'gz_msgs_vendor', 'nlohmann_json': 'nlohmann-json-dev',
 }
 PY_DEPS = {
     'yaml': 'python3-yaml', 'launch': 'launch', 'launch_ros': 'launch_ros',

@@ -326,11 +326,20 @@ def test_bridge_and_odom_fault_domains(overrides, expected, tmp_path):
         assert names(components(loaders[0])) == odom | perception
         return
 
-    def bridge_config(container):
-        (bridge,) = components(container)
-        assert evaluate_parameters(world_ctx, bridge.extra_arguments) == (
-            {'use_intra_process_comms': True},)
-        return Path(evaluate_parameters(world_ctx, bridge.parameters)[0]['config_file'])
+    def bridge_configs(container):
+        configs = []
+        for bridge in components(container):
+            is_clock = perform_substitutions(world_ctx, bridge.node_name) == 'ros_gz_clock_bridge'
+            assert evaluate_parameters(world_ctx, bridge.extra_arguments) == (
+                {'use_intra_process_comms': not is_clock},)
+            path = Path(evaluate_parameters(world_ctx, bridge.parameters)[0]['config_file'])
+            topics = {row['ros_topic_name'] for row in yaml.safe_load(path.read_text())}
+            assert topics == {'/clock'} if is_clock else '/clock' not in topics
+            configs.append(path)
+        return configs
+
+    def rows(paths):
+        return [row for path in paths for row in yaml.safe_load(path.read_text())]
 
     full = yaml.safe_load((ROOT / 'src/agc_sim/config/bridge.yaml').read_text())
     containers = [a for a in bridges if type(a).__name__ == 'ComposableNodeContainer']
@@ -338,14 +347,15 @@ def test_bridge_and_odom_fault_domains(overrides, expected, tmp_path):
                  names(a._LoadComposableNodes__composable_node_descriptions) for a in loaders}
     if expected == 'shared':
         assert len(containers) == 1
-        assert yaml.safe_load(bridge_config(containers[0]).read_text()) == full
+        assert sorted(rows(bridge_configs(containers[0])), key=lambda row: row['ros_topic_name']) == sorted(
+            full, key=lambda row: row['ros_topic_name'])
         assert by_target == {'agc_perception_container': odom | perception}
         return
 
     control, sensors = containers
-    control_cfg, sensor_cfg = map(bridge_config, (control, sensors))
-    low = yaml.safe_load(control_cfg.read_text())
-    high = yaml.safe_load(sensor_cfg.read_text())
+    control_cfgs, sensor_cfgs = map(bridge_configs, (control, sensors))
+    low = rows(control_cfgs)
+    high = rows(sensor_cfgs)
     assert {row['ros_topic_name'] for row in low} == {
         '/clock', '/agc/sim/ground_odom_raw', '/model/agc_car/cmd_vel', '/agc/ground/contact',
     }
@@ -360,7 +370,7 @@ def test_bridge_and_odom_fault_domains(overrides, expected, tmp_path):
     handler = bridges[0]._RegisterEventHandler__event_handler
     for action in handler.handle(Shutdown(reason='test-cleanup'), world_ctx) or []:
         action.execute(world_ctx)
-    assert not control_cfg.exists() and not sensor_cfg.exists()
+    assert all(not path.exists() for path in control_cfgs + sensor_cfgs)
 
 
 @pytest.mark.parametrize(('backend', 'extra'), [

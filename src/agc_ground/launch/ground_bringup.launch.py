@@ -175,7 +175,29 @@ def _nodes(context, *args, **kwargs):
             ))
 
         if tracker_pkg:
-            t_params = ([tracker_extra] if tracker_extra else []) + [{'use_sim_time': use_sim_time}]
+            if tracker_pkg == 'agc_ground' and tracker_exe == 'local_controller_node':
+                t_params = list(common)
+                if tracker_extra:
+                    t_params.append(tracker_extra)
+                t_params.append(lidar_params)
+                safety_params = yaml.safe_load(Path(params_file).read_text())[
+                    'ground_safety_filter']['ros__parameters']
+                t_params.append({key: safety_params[key] for key in (
+                    'd_emergency', 'd_collision', 'd_stop_margin', 'dynamic_stop_distance',
+                    'a_brake', 't_react',
+                )})
+                t_params.append({
+                    'footprint_half_length': model['body_length'] / 2,
+                    'footprint_half_width': model['body_width'] / 2,
+                    'recovery.safety_enforce': safety_enforce,
+                    'step_mode': ParameterValue(
+                        LaunchConfiguration('step_mode'), value_type=str),
+                    'tracker_algorithm': tracker_algorithm or 'local_dwa_se2',
+                })
+            else:
+                t_params = ([tracker_extra] if tracker_extra else []) + [
+                    {'use_sim_time': use_sim_time},
+                ]
             actions.append(Node(
                 package=tracker_pkg, executable=tracker_exe,
                 name=tracker_exe, parameters=t_params, output='screen',

@@ -178,6 +178,9 @@ def _resolve(context):
     info = load_scene(task_share, sim_share, scene, seed, world_map=world_map)
     ground = entities == 'all'
     own = backend == 'full' and entities != 'target'
+    target_gate = LaunchConfiguration('target_gate', default='off').perform(context)
+    if target_gate == 'on' and not (own and target_source == 'gt_adapter'):
+        raise ValueError('target_gate:=on requires backend:=full, own-air odometry and gt_adapter')
     # PX4's target-only allocation still expects a valid own-model fallback, but it never spawns it.
     px4_sim_model = fidelity['px4_sim_model'] or NADIR_SIM_MODEL
     car_lidar = fidelity['car_enable_lidar']
@@ -299,7 +302,7 @@ def _resolve(context):
         'gui_render_backend': gui_render_backend,
         'backend': backend, 'command_source': command_source,
         'fidelity': fidelity, 'sim_rtf': sim_rtf, 'start_paused': start_paused,
-        'target_source': target_source, 'research_arm': research_arm,
+        'target_source': target_source, 'target_gate': target_gate, 'research_arm': research_arm,
         'spawn_randomize': spawn_randomize,
         'entities': entities, 'ground': ground, 'own': own,
         'ground_algo_args': ground_algos['launch_args'],
@@ -719,6 +722,7 @@ def _compose_full(ctx, agc_root):
                 'target_source': ctx['target_source'],
                 # 障碍先验 / 地图几何由**配置文件派生**（不再读 agc_perception 包内副本）
                 'obstacles_file': info['obstacles_file'],
+                'target_gate': ctx['target_gate'],
                 'map_file': info['derived_map_file'],
                 'target_occlusion_floor_m': str(target_floor),
                 'target_container': perception_container,
@@ -1000,6 +1004,9 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='',
         description='观测来源覆盖（空=用 backend 能力表值，恒为 gt_adapter；air_fusion 已退役）'))
+    ld.add_action(DeclareLaunchArgument(
+        'target_gate', default_value='off', choices=['off', 'on'],
+        description='目标采样策略：off=真值直通，on=解析几何门控（full 且有己方机）'))
     ld.add_action(DeclareLaunchArgument(
         'research_arm', default_value='',
         description='P1 研究臂：coop=共享地面里程计；noncoop=独立跟随；空=常规运行'))

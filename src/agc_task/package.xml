@@ -21,6 +21,7 @@
   <depend>agc_msgs</depend>
   <depend>agc_control</depend>
   <depend>ros_gz_interfaces</depend>
+  <build_depend>nlohmann-json-dev</build_depend>
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

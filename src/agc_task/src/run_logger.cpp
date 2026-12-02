@@ -62,6 +62,7 @@ using agc_task::jsonString;
 
 
 #include "agc_task/run_logger.hpp"
+#include <nlohmann/json.hpp>
 
 namespace
 {
@@ -424,6 +425,23 @@ std::optional<Opportunity::Ns> opportunityStamp(const std_msgs::msg::Header & he
         scenario_epoch_ = m.data;
         if (have_episode_ && m.data > episode_id_) {episode_boundary_violated_ = true;}
       }, qos_monitor_.subOptions(scenario_epoch_topic));
+    const auto * target_gate_topic = "/agc/perception/target_gate_diag";
+    target_gate_sub_ = create_subscription<std_msgs::msg::String>(
+      target_gate_topic, agc_control::stateLatchedQoS(),
+      [this](const std_msgs::msg::String & msg) {
+        const auto payload = nlohmann::json::parse(msg.data, nullptr, false);
+        if (!payload.is_object() || !payload.contains("schema_version") ||
+          !payload["schema_version"].is_number_integer() || payload["schema_version"] != 1 ||
+          !payload.contains("epoch_id") || !payload["epoch_id"].is_number_integer() ||
+          !payload.contains("enabled") || !payload["enabled"].is_boolean())
+        {
+          return;
+        }
+        const auto epoch = payload["epoch_id"].get<int64_t>();
+        if (epoch < target_gate_epoch_ || epoch > std::numeric_limits<int32_t>::max()) {return;}
+        target_gate_epoch_ = static_cast<int32_t>(epoch);
+        target_gate_json_ = payload.dump();
+      }, qos_monitor_.subOptions(target_gate_topic));
     // （实验产物规范）：episode 身份贯穿日志 / config / summary（非命令者，诊断类）。
     episode_sub_ = create_subscription<std_msgs::msg::Int32>(
       episode_topic, agc_control::stateLatchedQoS(),

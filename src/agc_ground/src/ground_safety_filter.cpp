@@ -104,6 +104,17 @@ public:
     p.t_react = declare_parameter<double>("t_react", p.t_react);
     p.cell_epsilon = declare_parameter<double>("cell_epsilon", p.cell_epsilon);
     p.slow_min_ratio = declare_parameter<double>("slow_min_ratio", p.slow_min_ratio);
+    p.enforce_lateral_escape_floor = declare_parameter<bool>(
+      "enforce_lateral_escape_floor", p.enforce_lateral_escape_floor);
+    p.dynamic_stop_distance = declare_parameter<bool>(
+      "dynamic_stop_distance", p.dynamic_stop_distance);
+    p.d_stop_margin = declare_parameter<double>("d_stop_margin", p.d_stop_margin);
+    p.lateral_reach_required_m = declare_parameter<double>(
+      "lateral_reach_required_m", p.lateral_reach_required_m);
+    p.lateral_window_s = declare_parameter<double>(
+      "lateral_window_s", p.lateral_window_s);
+    p.lateral_eff_ratio = declare_parameter<double>(
+      "lateral_eff_ratio", p.lateral_eff_ratio);
     p.unknown_ratio_limit = declare_parameter<double>(
       "unknown_ratio_limit", p.unknown_ratio_limit);
     p.sweep_cell_limit = declare_parameter<int>("sweep_cell_limit", p.sweep_cell_limit);
@@ -135,6 +146,12 @@ public:
     dual_config_.camera_stale_cap_mps = declare_parameter<double>("v_max_cam_degraded", 1.0);
     dual_config_.lidar_sweep_margin_m = declare_parameter<double>("lidar_sweep_margin_m", 0.10);
     dual_config_.lidar_voxel_size_m = declare_parameter<double>("lidar_voxel_size_m", 0.05);
+    dual_config_.lidar_ray_clear_enabled = declare_parameter<bool>(
+      "lidar_ray_clear_enabled", dual_config_.lidar_ray_clear_enabled);
+    dual_config_.lidar_ray_clear_blind_min_m = declare_parameter<double>(
+      "lidar_ray_clear_blind_min_m", dual_config_.lidar_ray_clear_blind_min_m);
+    dual_config_.lidar_ray_clear_margin_m = declare_parameter<double>(
+      "lidar_ray_clear_margin_m", dual_config_.lidar_ray_clear_margin_m);
     if (!(lidar_max_points_ > 0 && dual_config_.lidar_max_age_s > 0.0 &&
       dual_config_.lidar_max_age_s <= dual_config_.lidar_memory_s && dual_config_.lidar_memory_s <= 2.0 &&
       lidar_params_.h_min_m > 0.0 &&
@@ -143,7 +160,11 @@ public:
       dual_config_.lidar_stale_cap_mps <= p.v_cap && dual_config_.camera_stale_cap_mps > 0.0 && dual_config_.camera_stale_cap_mps <= p.v_cap &&
       dual_config_.lidar_sweep_margin_m >= 0.0 && dual_config_.lidar_sweep_margin_m <= p.cell_epsilon &&
       std::isfinite(dual_config_.lidar_voxel_size_m) && dual_config_.lidar_voxel_size_m >= 0.0 &&
-      dual_config_.lidar_voxel_size_m <= 0.25))
+      dual_config_.lidar_voxel_size_m <= 0.25 &&
+      std::isfinite(dual_config_.lidar_ray_clear_blind_min_m) &&
+      dual_config_.lidar_ray_clear_blind_min_m >= 0.0 &&
+      std::isfinite(dual_config_.lidar_ray_clear_margin_m) &&
+      dual_config_.lidar_ray_clear_margin_m >= 0.0))
     {throw std::invalid_argument("invalid lidar safety parameter");}
     policy_.setParams(p);
     // **启动期拒绝非法参数**：静默夹到合法区间会让"配置意图"与"实际行为"脱节。
@@ -505,10 +526,12 @@ private:
     const double age = now().seconds() - stamp;
     if (stamp <= last_lidar_stamp_ || !(age >= 0.0 && age <= dual_config_.lidar_max_age_s)) {return;}
     tf2::Transform world_from_lidar, body_from_lidar;
+    double body_yaw = 0.0;
     try {
-      const auto body = tf_buffer_->lookupTransform(expected_map_frame_, lidar_body_frame_, time);
-      const double z = body.transform.translation.z;
+      const auto body_tf = tf_buffer_->lookupTransform(expected_map_frame_, lidar_body_frame_, time);
+      const double z = body_tf.transform.translation.z;
       if (!(z >= 0.0 && z <= 0.25)) {return;}
+      body_yaw = agc_ground::groundYaw(body_tf.transform.rotation);
       tf2::fromMsg(
         tf_buffer_->lookupTransform(expected_map_frame_, msg.header.frame_id, time).transform,
         world_from_lidar);
@@ -518,6 +541,13 @@ private:
     } catch (const tf2::TransformException &) {
       return;
     }
+    const auto sensor_origin = world_from_lidar.getOrigin();
+    const double sensor_x = sensor_origin.x();
+    const double sensor_y = sensor_origin.y();
+    const double c_yaw = std::cos(body_yaw);
+    const double s_yaw = std::sin(body_yaw);
+    const bool do_ray_clear = dual_config_.lidar_ray_clear_enabled && !lidar_frames_.empty();
+    if (do_ray_clear) {lidar_ray_clear_ws_.reset();}
     LidarFrame frame{stamp, {}};
     frame.points.swap(lidar_recycled_points_);
     bool have_return = false;
@@ -533,13 +563,28 @@ private:
         const tf2::Vector3 local(xyz[0], xyz[1], xyz[2]);
         const auto body = body_from_lidar * local;
         const auto world = world_from_lidar * local;
-        if (!agc_ground::lidarPointBlocks(body.x(), body.y(), world.z(), lidar_params_)) {continue;}
+        const bool blocks = agc_ground::lidarPointBlocks(
+          body.x(), body.y(), world.z(), lidar_params_);
+        if (do_ray_clear) {
+          const double dx = world.x() - sensor_x;
+          const double dy = world.y() - sensor_y;
+          const double rx = c_yaw * dx + s_yaw * dy;
+          const double ry = -s_yaw * dx + c_yaw * dy;
+          lidar_ray_clear_ws_.observeReturn(rx, ry, world.z(), blocks, lidar_params_);
+        }
+        if (!blocks) {continue;}
         frame.points.push_back({world.x(), world.y()});
       }
     }
     if (!have_return) {
       frame.points.swap(lidar_recycled_points_);
       return;
+    }
+    if (do_ray_clear) {
+      lidar_ray_clear_ws_.finalize(dual_config_.lidar_ray_clear_margin_m);
+      agc_ground::clearPenetratedLidarMemory(
+        lidar_frames_, sensor_x, sensor_y, body_yaw,
+        lidar_ray_clear_ws_, dual_config_.lidar_ray_clear_blind_min_m);
     }
     last_lidar_stamp_ = stamp;
     last_lidar_rx_s_ = now().seconds();
@@ -747,6 +792,7 @@ private:
   std::unique_ptr<agc_ground::SafetyTraceWriter> trace_;
   agc_ground::LidarVoxelDedupWorkspace lidar_dedup_ws_;
   agc_ground::LidarSweepWorkspace lidar_sweep_ws_;
+  agc_ground::LidarRayClearEnvelope lidar_ray_clear_ws_;
   int lidar_max_points_{5760};
   bool lidar_stale_{true}, cam_degraded_{false}, goal_valid_{false};
   double goal_update_s_{-1.0};

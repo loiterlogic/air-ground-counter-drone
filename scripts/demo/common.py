@@ -631,7 +631,10 @@ def reap_process_group(pgid, sigint_s=REAP_SIGINT_S, sigkill_s=REAP_SIGKILL_S,
         res['members_after'] = []
         return res
 
-    res['sigint_sent'] = signal_members(signal.SIGINT)
+    # Let ros2 launch pause Gazebo before it signals the flight controllers.
+    # A dead or absent launch leader still needs the ordinary owned-member cleanup.
+    res['sigint_sent'] = (scope_launch_sigint(scope_unit, pgid, expected) or
+                          signal_members(signal.SIGINT))
     if not res['sigint_sent'] and members():
         return dict(res, confirmed=False, members_after=res['members_before'],
                     error='live PGID has no verified owned members')

@@ -6,9 +6,12 @@
 #include <gz/transport/Node.hh>
 
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
@@ -35,6 +38,10 @@ public:
     entities_ = declare_parameter<std::vector<std::string>>(
       "entities", std::vector<std::string>{"agc_car", "target_uav"});
     rate_hz_ = declare_parameter<double>("rate_hz", 30.0);
+    pose_cache_ = std::make_shared<PoseCache>();
+    pose_cache_->clock = get_clock();
+    pose_cache_->world_frame = world_frame_;
+    pose_cache_->entities.insert(entities_.begin(), entities_.end());
 
     for (const auto & e : entities_) {
       const auto topic = out_prefix_ + e;
@@ -42,8 +49,13 @@ public:
         topic, agc_control::controlCmdQoS(), qos_monitor_.pubOptions(topic));
     }
 
-    subscribed_ = gz_node_.Subscribe(
-      gz_topic_, &GtBypass::onPoseV, this);
+    // Gazebo may already be delivering a copied callback when Unsubscribe returns.
+    // Keep an in-flight sample independent of the ROS node and its publishers.
+    std::function<void(const gz::msgs::Pose_V &)> receive =
+      [weak_cache = std::weak_ptr<PoseCache>(pose_cache_)](const gz::msgs::Pose_V & msg) {
+        if (const auto cache = weak_cache.lock()) {onPoseV(msg, *cache);}
+      };
+    subscribed_ = gz_node_.Subscribe(gz_topic_, receive);
     if (!subscribed_) {
       RCLCPP_ERROR(
         get_logger(), "gz 真值订阅失败：%s（gz-transport）", gz_topic_.c_str());
@@ -59,17 +71,30 @@ public:
       std::bind(&GtBypass::tick, this));
   }
 
-private:
-  void onPoseV(const gz::msgs::Pose_V & msg)
+  ~GtBypass() override
   {
-    const rclcpp::Time stamp = gzStampToRos(msg.header());
-    std::lock_guard<std::mutex> lock(mtx_);
+    if (subscribed_) {gz_node_.Unsubscribe(gz_topic_);}
+  }
+
+private:
+  struct PoseCache
+  {
+    rclcpp::Clock::SharedPtr clock;
+    std::string world_frame;
+    std::unordered_set<std::string> entities;
+    std::mutex mutex;
+    std::unordered_map<std::string, geometry_msgs::msg::PoseStamped> latest;
+  };
+
+  static void onPoseV(const gz::msgs::Pose_V & msg, PoseCache & cache)
+  {
+    const rclcpp::Time stamp = gzStampToRos(msg.header(), *cache.clock);
+    std::lock_guard<std::mutex> lock(cache.mutex);
     for (const auto & p : msg.pose()) {
-      auto it = pubs_.find(p.name());
-      if (it == pubs_.end()) {continue;}  // 只缓存被订阅的实体
+      if (cache.entities.count(p.name()) == 0) {continue;}
       geometry_msgs::msg::PoseStamped ps;
       ps.header.stamp = stamp;
-      ps.header.frame_id = world_frame_;
+      ps.header.frame_id = cache.world_frame;
       ps.pose.position.x = p.position().x();
       ps.pose.position.y = p.position().y();
       ps.pose.position.z = p.position().z();
@@ -77,22 +102,22 @@ private:
       ps.pose.orientation.y = p.orientation().y();
       ps.pose.orientation.z = p.orientation().z();
       ps.pose.orientation.w = p.orientation().w();
-      latest_[p.name()] = ps;
+      cache.latest[p.name()] = ps;
     }
   }
 
-  rclcpp::Time gzStampToRos(const gz::msgs::Header & h) const
+  static rclcpp::Time gzStampToRos(const gz::msgs::Header & h, const rclcpp::Clock & clock)
   {
     const int64_t sec = h.stamp().sec();
     const uint32_t nsec = h.stamp().nsec();
-    if (sec == 0 && nsec == 0) {return now();}
-    return rclcpp::Time(sec, nsec, get_clock()->get_clock_type());
+    if (sec == 0 && nsec == 0) {return clock.now();}
+    return rclcpp::Time(sec, nsec, clock.get_clock_type());
   }
 
   void tick()
   {
-    std::lock_guard<std::mutex> lock(mtx_);
-    for (auto & kv : latest_) {
+    std::lock_guard<std::mutex> lock(pose_cache_->mutex);
+    for (const auto & kv : pose_cache_->latest) {
       auto pub_it = pubs_.find(kv.first);
       if (pub_it != pubs_.end()) {
         pub_it->second->publish(std::make_unique<geometry_msgs::msg::PoseStamped>(kv.second));
@@ -108,8 +133,7 @@ private:
   gz::transport::Node gz_node_;
   std::unordered_map<std::string, rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr>
   pubs_;
-  std::unordered_map<std::string, geometry_msgs::msg::PoseStamped> latest_;
-  std::mutex mtx_;
+  std::shared_ptr<PoseCache> pose_cache_;
   rclcpp::TimerBase::SharedPtr timer_;
   agc_control::QosEventMonitor qos_monitor_;
 };

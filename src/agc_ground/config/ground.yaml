@@ -81,10 +81,17 @@ ground_safety_filter:
     v_max_lidar_degraded: 0.8
     v_max_cam_degraded: 1.0
     lidar_sweep_margin_m: 0.10
+    # 射线穿透清除（ADR-0065）：消除动态障碍离开后的 2.0 s 激光幽灵尾迹，盲环内绝不清除。
+    lidar_ray_clear_enabled: true
+    lidar_ray_clear_blind_min_m: 1.8
+    lidar_ray_clear_margin_m: 0.15
     # ——三档距离（ADR-0010 实测回填：紧急 1.0 < 碰撞 2.0 < 安全 4.0 m）——
     d_emergency: 1.0
     d_collision: 2.0
     d_safety: 4.0
+    # 制动距离加在紧急净空之外，碰撞档上限仍为 d_collision（ADR-0065）。
+    dynamic_stop_distance: true
+    d_stop_margin: 0.4
     # ——恢复迟滞（门槛严格高于进入门槛）——
     d_recover_slow: 2.0
     d_recover_pass: 4.5
@@ -117,13 +124,10 @@ ground_safety_filter:
     # 会让净空判据系统性乐观（不安全方向）。
     cell_epsilon: 0.3536
     # ——判据阈值——
-    # **逃逸能力下限**（不是手感值）。改造前取 0.2，实测证明那是错的：
-    #   ratio=0.20 → 2 s 横移 0.0002 / 0.030 / 0.048 m（车基本不动）
-    #   ratio=1.00 → 0.956 / 1.153 / 0.769 m
-    # 即裁到 20% 等于取消横向逃逸能力。下限由 `slowRatioFloor()` 从
-    # `lateral_reach_required_m / lateral_window_s / lateral_eff_ratio` 反解，
-    # 启动期若低于下限会**拒绝启动**。
-    slow_min_ratio: 1.0
+    # 解耦旧规则策略横向逃逸锁定（ADR-0065）：启闭由 enforce_lateral_escape_floor 控制；
+    # 配合局部避障层将 slow_min_ratio 降至 0.30（保持线/角同比例缩放，恢复减速缓冲带）。
+    enforce_lateral_escape_floor: false
+    slow_min_ratio: 0.30
     # ——逃逸能力标定参数（用于反解 slow_min_ratio 下限）——
     # `lateral_reach_required_m` **必须与 `agc_rl/config/rl.yaml` 的 `control.max_offset`
     # 同值**：两处不同就是"策略以为能做 A、安全层按 B 校验"的两套能力口径。
@@ -191,9 +195,8 @@ hybrid_astar_se2_planner:
     # 实时模式保留端到端墙钟预算，超时不发布；锁步 launch 改用确定性的扩展/迭代上限。
     # expansions 是启动参数，只支持内建规划器，且需要 use_sim_time=true。
     budget_mode: wall_time
-    # plan_budget_s 在两种模式下均用于锚点提前量；只在 wall_time 模式下约束计算耗时。
+    # 普通规划的墙钟上限。困难栅格的离线搜索曾需约 2.6 s。
     plan_budget_s: 3.6
-    plan_budget_search_s: 3.0
     plan_budget_optimization_s: 0.35
     plan_budget_commit_s: 0.25
     # 仿真钟上的独立证据等待上限（ADR-0057 (a) / ADR-0063 决策 6）：等配套自车遮挡
@@ -247,12 +250,10 @@ hybrid_astar_se2_planner:
     replan_anchor_max_heading_error_rad: 1.2
     # 桥段复核采样间距（与 footprint 探针同一口径）。
     replan_anchor_bridge_step_m: 0.1
-    # 提前量口径：等待期间**不得越过未提交锚点**
-    # `L = v·(τ + plan_budget) + v²/(2a) + margin`，再夹到 [min, max]。
-    # 1.5 m/s 时约 7.45 m（固定 2 m 不够）；若只验证得到 3 m 前缀，
-    # 等待期间必须先限到 0.60 m/s 左右（约需 2.83 m）。`adaptive=false` 才用固定 ahead。
+    # 六个 episode 的 29 次锚点接受，端到端最长 0.269 s。
+    # `L = v·(反应时间 + 锚点时窗) + v²/(2a) + margin`，1.5 m/s 时约 2.43 m。
+    replan_anchor_commit_window_s: 0.50
     replan_anchor_adaptive: true
-    replan_anchor_tau_s: 0.2341
     replan_anchor_margin_m: 0.20
     replan_anchor_min_m: 1.0
     replan_anchor_max_m: 8.0
@@ -406,3 +407,92 @@ ground_costmap:
     risk_cost_scaling: 3.0
     inflation_robot_radius_m: 0.6
     inflation_radius_m: 1.0
+
+# 20 Hz C++ 确定性局部避障控制器（local_dwa_se2，ADR-0065）。
+# 仅在 ground_algorithms.yaml 选中 trajectory_tracker=local_dwa_se2 时互斥替换 ground_policy_rl，
+# 唯一输出口仍为 /agc/ground/cmd_vel_raw（不绕过 ground_safety_filter）。
+local_controller_node:
+  ros__parameters:
+    tracker_algorithm: "local_dwa_se2"
+    cmd_raw_topic: "/agc/ground/cmd_vel_raw"
+    path_topic: "/agc/ground/path"
+    map_topic: "/agc/map"
+    odom_state_topic: "/agc/ground/odom_state"
+    state_topic: "/agc/task/state"
+    safety_status_topic: "/agc/ground/safety_status"
+    replan_request_topic: "/agc/ground/replan_request"
+    recovery_status_topic: "/agc/ground/recovery_status"
+    world_frame: "agc_world"
+    cmd_frame: "car/base_link"
+    rate_hz: 20.0
+    recovery_status_rate_hz: 5.0
+    odom_timeout_s: 0.5
+    map_timeout_s: 2.0
+    path_max_age_s: 9.0
+    state_timeout_s: 3.0
+    lidar_max_age_s: 0.35
+    lidar_voxel_size_m: 0.05
+    permit_states: [3, 4]
+    # 动力学与碰撞几何与 ground_safety_filter / car.yaml 同源
+    v_max: 1.5
+    v_min: 0.0
+    w_max: 2.0
+    a_acc_max: 1.8
+    a_dec_max: 3.0
+    w_acc_max: 3.0
+    window_dt_s: 0.35
+    eta_omega: 0.65
+    horizon_s: 1.5
+    sim_dt_s: 0.10
+    v_samples: 7
+    w_samples: 11
+    min_rotate_rad: 0.45
+    footprint_half_length: 0.5037
+    footprint_half_width: 0.28545
+    cell_epsilon: 0.3536
+    lidar_margin_m: 0.12
+    d_emergency_guard_m: 1.05
+    a_brake: 3.2754
+    t_react: 0.1841
+    a_comfort: 1.0
+    d_margin_m: 0.35
+    v_min_ref: 0.15
+    ttc_min_s: 1.2
+    clearance_influence_m: 2.0
+    lookahead_min_m: 1.2
+    lookahead_max_m: 3.2
+    lookahead_time_s: 1.2
+    goal_tolerance_m: 0.45
+    goal_slowdown_dist_m: 1.8
+    w_path: 2.2
+    w_heading: 0.65
+    w_clearance: 1.2
+    w_corridor: 2.4
+    w_vel: 1.2
+    w_smooth: 0.30
+    w_cost: 0.8
+    w_reverse: 3.0
+    # 受控短距倒车脱困（ADR-0054 / ADR-0065）
+    reverse_enabled: true
+    reverse_v_min: -0.40
+    reverse_v_max: -0.15
+    reverse_w_max: 0.60
+    reverse_max_distance_m: 0.80
+    reverse_target_distance_m: 0.55
+    reverse_timeout_s: 3.0
+    reverse_cooldown_s: 2.0
+    reverse_trigger_clearance_m: 1.10
+    reverse_release_gain_m: 0.35
+    # 卡死判据与 progress_monitor.hpp / rl.yaml 同源
+    recovery.window_s: 4.0
+    recovery.progress_translation_m: 0.10
+    recovery.progress_rotation_rad: 0.15
+    recovery.cmd_v_eps: 0.05
+    recovery.cmd_w_eps: 0.10
+    recovery.yaw_flip_rad: 0.05
+    recovery.replan_wait_s: 2.0
+    recovery.verify_s: 2.0
+    recovery.cooldown_s: 1.0
+    recovery.max_attempts: 2
+    recovery.total_budget_s: 20.0
+    recovery.safety_enforce: true

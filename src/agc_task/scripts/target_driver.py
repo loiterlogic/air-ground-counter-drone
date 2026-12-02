@@ -10,7 +10,7 @@
 
 话题：`/<ns>/fmu/{in,out}/*`（ns 由 launch 单一设置，默认 `px4_1`）。
 NED 约定：PX4 本地系为 NED（z 向下），故高度目标用 `-cruise_alt_m`（相对 **episode 原点**，
-见 ADR-0014：`origins_` 取 epoch 后首帧 odom；它**不是**世界 ENU 高度）。
+见 ADR-0014：`origins_` 取启动复位后、首次武装前的 odom；它**不是**世界 ENU 高度）。
 
 H0（2026-11-02）高度语义：`cruise_alt_m` 是**唯一**巡航高度输入，语义 = 相对 episode 原点的
 上升量（m，向上为正）。`alt_m` 仅为**弃用别名**；两者同时显式且不等 → 拒绝启动。
@@ -23,7 +23,7 @@ H0（2026-11-02）高度语义：`cruise_alt_m` 是**唯一**巡航高度输入�
     ARM，已解锁且非 OFFBOARD(`14`) 则请求 `SET_NAV_STATE=OFFBOARD`（按 `arm_retry_s` 重试）。
  **预热时间不进入轨迹参数 t**。
  * **episode epoch**：订阅 `<epoch_topic>`（`std_msgs/Int32`，depth1 + RELIABLE + TRANSIENT_LOCAL）。
- **epoch 值变化 = 新 episode**：重锚 `origins_`（下条 odom）、清 `t0_`、清链路中断态、解终止、置 `episode_armed_`。
+ **epoch 前进 = 新 episode**：保留起飞原点，清 `t0_`、链路中断和终止状态，重新打开相位门控。
   * **起点协议**：预热 → 进入起始位姿（`_target(0)`）→ 确认稳定（`dist(pos, start) <= start_tol_m`
  且 `speed <= start_vel_eps_mps` 持续 `start_dwell_s`）→ 记 `t0_`（episode t=0）。
  **未进入 episode（`t0_ is None`）setpoint 恒定 = 起始位姿（悬停保持，不推进）**。
@@ -325,11 +325,13 @@ class IntruderDriver(Node):
         return int(self.get_clock().now().nanoseconds / 1000)
 
     def _on_odom(self, m: VehicleOdometry):
+        pos = tuple(m.position)
+        if not all(math.isfinite(value) for value in pos):
+            return
         self.have_odom_ = True
-        self.pos_ = (m.position[0], m.position[1], m.position[2])
+        self.pos_ = pos
         self.speed_ = math.sqrt(m.velocity[0] ** 2 + m.velocity[1] ** 2 + m.velocity[2] ** 2)
-        if self.origins_ is None:
-            # 新 episode 后**重新锚定**：原点是进入 episode 时的当前位姿（boot 点或复位后的 spawn 位）
+        if self.origins_ is None and self.last_epoch_ is not None:
             self.origins_ = self.pos_
             self.get_logger().info(f'odom origin (NED) = {self.origins_}')
 
@@ -338,11 +340,10 @@ class IntruderDriver(Node):
         self.armed_ = (m.arming_state == 2)  # ARMING_STATE_ARMED
 
     def _on_epoch(self, m: Int32):
-        """新 episode：epoch 值变化即重开回合（起点 / 时间 / 链路中断态复位）。"""
+        """新 episode 重启轨迹相位，飞行中的目标仍使用首次起飞基准。"""
         val = int(m.data)
-        if self.last_epoch_ is None or val != self.last_epoch_:
+        if val > 0 and (self.last_epoch_ is None or val > self.last_epoch_):
             self.last_epoch_ = val
-            self.origins_ = None      # 下一条 odom 重新锚定
             self.t0_ = None
             self.episode_armed_ = True
             self.stable_since_ = None
@@ -353,7 +354,7 @@ class IntruderDriver(Node):
             self.gate_open_ = False
             self.gate_t0_us_ = None
             self.gate_warned_ = False
-            self.get_logger().info(f'episode armed (epoch={val})')
+            self.get_logger().info(f'episode phase reset (epoch={val})')
 
     def _on_own_odom(self, m):
         """己方机世界 ENU z（`nav_msgs/Odometry`）：起步闸门用它判「已到巡航高度」。"""
@@ -517,12 +518,11 @@ class IntruderDriver(Node):
         """起步闸门：三机是否都就绪（ADR-0014）。
 
   关闭闸门（`start_gate_on_task_state=false`）时恒真，行为与旧版逐值一致。
-  开启时要求任务层已进入 `GROUND_APPROACH` 或更靠后的状态——该状态只会在
+  开启时要求任务层处于 `GROUND_APPROACH`——该状态只会在
   `task_manager` 完成 `waitAirHover`（己方机已爬升到悬停高度）与 `release_control`
   （控制权已交给 trajectory_tracker）之后出现，因此等价于「三机就绪」。
 
-  超时（`start_gate_timeout_s`）后**放行并大声告警**：目标机原地悬停到超时同样是失败，
-  与其静默停摆，不如让它开始飞并在日志里留下明确的"闸门超时"证据。
+  超时后记录等待原因。轨迹开始始终需要当前任务已进入 `GROUND_APPROACH`。
         """
         if getattr(self, 'validation_entities_', ''):
             if not self.armed_ or self.nav_state_ != OFFBOARD_NAV_STATE:
@@ -538,10 +538,12 @@ class IntruderDriver(Node):
             return True
         if self.gate_t0_us_ is None:
             self.gate_t0_us_ = ts
+            self.get_logger().info(
+                f'起步闸门等待中：需 task_state={_TASK_GROUND_APPROACH} 且双方到巡航高度')
         waited = (ts - self.gate_t0_us_) * 1e-6
 
         # 判据 A：任务层已进入 GROUND_APPROACH（start 事务完成）。
-        task_ok = self.task_state_ is not None and self.task_state_ >= _TASK_GROUND_APPROACH
+        task_ok = self.task_state_ == _TASK_GROUND_APPROACH
         # 判据 B：双方都在各自巡航高度（`gate_own_alt_m_=0` 时不检查己方机）。
         own_ok = (self.gate_own_alt_m_ <= 0.0) or self.own_alt_ok_
         # 判据 C：目标机自身已爬到巡航高度（NED z 相对原点的上升量）。
@@ -565,16 +567,9 @@ class IntruderDriver(Node):
             if not self.gate_warned_:
                 self.gate_warned_ = True
                 self.get_logger().error(
-                    f'起步闸门超时 {waited:.1f}s 仍未收到 task_state>={_TASK_GROUND_APPROACH}'
-                    f'（当前 {self.task_state_}）→ 目标机进入 {self.motion_} 模式')
-            return True
-        if not self.gate_warned_:
-            self.gate_warned_ = True
-            self.get_logger().info(
-                f'起步闸门等待中：task_state={self.task_state_} '
-                f'own_z={self.own_z_ if self.own_z_ is not None else float("nan"):.2f} '
-                f'（需 task>={_TASK_GROUND_APPROACH} 且双方到巡航高度；'
-                f'超时 {self.gate_timeout_s_}s）')
+                    f'起步闸门等待 {waited:.1f}s：task_state={self.task_state_} '
+                    f'own_alt_ok={own_ok} target_alt_ok={self_alt_ok}')
+            return task_ok
         return False
 
     def _maybe_start(self, ts):
@@ -598,6 +593,8 @@ class IntruderDriver(Node):
             self.stable_since_ = None
 
     def _tick(self):
+        if self.last_epoch_ is None:
+            return  # 场景尚未完成首次位姿写入，等待提交后才发送 PX4 命令。
         # H0-回归：odom（或 episode 重锚后尚无 odom）未就绪时**不得静默 return**。
         # 病灶：`px4_1` 的 uXRCE session 比 `target_driver` 启动晚约 3 s，
         # driver 先收到 latched epoch → `origins_=None`，随后在上百拍内收不到 odom，

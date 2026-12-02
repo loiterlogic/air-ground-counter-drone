@@ -90,6 +90,6 @@ accepted（2026-11-13）
 
 ## 参考
 
-- 契约：[ADR-0020](0020-package-boundaries-and-runtime-topology.md#hard-constraints)｜安全阈值：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)｜双源感知：[ADR-0064](0064-dual-source-ground-obstacle-perception.md#top)
+- 契约：[ADR-0020](0020-package-boundaries-and-runtime-topology.md#hard-constraints)｜安全阈值：[ADR-0010](0010-safety-thresholds-and-failsafe.md#top)｜双源感知：[ADR-0064](0064-dual-source-ground-obstacle-perception.md#top)｜局部避障与 `SLOW`/动态停障解耦：[ADR-0065](0065-ground-local-controller-and-safety-decoupling.md#top)
 - 操作规范：[地面安全层判定与标定](../../src/agc_ground/README.md#top)、[包边界](../conventions/包边界.md#testable)
 - 并入：《地面横向逃逸能力裁定》

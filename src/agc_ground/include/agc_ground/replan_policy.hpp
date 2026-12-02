@@ -27,13 +27,13 @@ struct ReplanPolicyConfig
   int signature_free_delta_cells{200};
   int signature_blocked_delta_cells{0};
 
-  double plan_budget_s{3.6};
   double plan_budget_optimization_s{0.35};
   double plan_budget_commit_s{0.25};
   int map_growth_free_delta_cells{200};
   double map_growth_search_budget_s{1.0};
 
   bool replan_anchor_adaptive{true};
+  double replan_anchor_commit_window_s{0.50};
   double replan_anchor_ahead_m{2.0};
   double replan_anchor_react_s{0.2341};
   double replan_anchor_brake_accel{1.0};
@@ -147,9 +147,17 @@ inline double adaptiveAnchorAhead(double car_speed, const ReplanPolicyConfig & c
   if (!cfg.replan_anchor_adaptive) {return cfg.replan_anchor_ahead_m;}
   const double v = std::max(0.0, car_speed);
   const double a = std::max(cfg.replan_anchor_brake_accel, 1e-3);
-  const double l = v * (cfg.replan_anchor_react_s + cfg.plan_budget_s) +
+  const double l = v * (cfg.replan_anchor_react_s + cfg.replan_anchor_commit_window_s) +
     v * v / (2.0 * a) + cfg.replan_anchor_margin_m;
   return std::clamp(l, cfg.replan_anchor_min_m, cfg.replan_anchor_max_m);
+}
+
+inline bool anchorCommitExpired(
+  double ros_elapsed_s, double wall_elapsed_s, bool wall_budget, const ReplanPolicyConfig & cfg)
+{
+  const double window = cfg.replan_anchor_commit_window_s;
+  return ros_elapsed_s < 0.0 || ros_elapsed_s >= window ||
+         (wall_budget && wall_elapsed_s >= window);
 }
 
 // 锚点失败后的迟滞：只在几何前提变化时才解除挂起。
@@ -158,7 +166,8 @@ inline bool shouldReleaseAnchorSuspend(const std::string & replan_reason)
   return replan_reason == "first_goal" ||
          replan_reason == "goal_moved" ||
          replan_reason == "map_blocked_changed" ||
-         replan_reason == "path_age";
+         replan_reason == "path_age" ||
+         replan_reason == "recovery_requested";
 }
 
 struct BudgetAllocation

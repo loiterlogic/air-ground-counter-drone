@@ -155,7 +155,15 @@ struct SafetyParams
   // 那是把"躲开"变成"停死"——安全层的职责是停在障碍前，不是让车失去机动性。
   //
   // 下限由 `slowRatioFloor` 反解，并在启动期校验（低于下限即拒绝启动）。
+  // 当上游已配备主动局部避障控制器（如 `local_dwa_se2`）时，可通过
+  // `enforce_lateral_escape_floor = false` 解除旧规则策略的横向逃逸锁定。
   double slow_min_ratio{1.0};
+  bool enforce_lateral_escape_floor{true};
+
+  // 动态可停性主导的碰撞档边界（ADR-0065）：
+  // 制动距离加在紧急净空之外，上限是静态 d_collision。无有效余量时使用静态边界。
+  bool dynamic_stop_distance{false};
+  double d_stop_margin{0.4};
 
   // —— 逃逸能力标定参数（用于反解 slow_min_ratio 的物理下限）——
   // `lateral_reach_required_m` = `rl.yaml` 的 `control.max_offset`（ADR-0045 裁定 0.65 m）。
@@ -246,10 +254,13 @@ inline std::string validateParams(const SafetyParams & p)
   if (!(p.slow_min_ratio > 0.0) || p.slow_min_ratio > 1.0) {
     return "slow_min_ratio must be in (0, 1]";
   }
+  if (!(finite(p.d_stop_margin) && p.d_stop_margin >= 0.0)) {
+    return "d_stop_margin must be finite and >= 0";
+  }
   // **逃逸能力校验**：裁到 `slow_min_ratio` 后仍必须做得出要求的横向位移。
   // 这一条防的正是"为了早点减速而把车裁成不会动"——它不会体现在任何停车判据里，
-  // 只会在真正需要躲开的时刻暴露。
-  {
+  // 只会在真正需要躲开的时刻暴露。启用主动局部避障控制器时可显式关闭该锁定。
+  if (p.enforce_lateral_escape_floor) {
     const double floor_r = computeSlowRatioFloor(p);
     // 用 1e-9 容差：floor 由二分求得，p.slow_min_ratio 是配置值，二者应能相等。
     if (p.slow_min_ratio + 1e-9 < floor_r) {
@@ -430,6 +441,13 @@ inline double distanceToFootprint(
 // 判定器
 // ---------------------------------------------------------------------------------
 
+inline double collisionStopDistance(
+  double emergency, double collision, double stop_margin, double braking_distance)
+{
+  const double floor = emergency + stop_margin;
+  return floor > emergency ? std::min(collision, floor + braking_distance) : collision;
+}
+
 class SafetyPolicy
 {
 public:
@@ -468,6 +486,14 @@ public:
   {
     const double av = std::fabs(v);
     return av * params_.t_react + av * av / (2.0 * params_.a_brake);
+  }
+
+  // 速度自适应碰撞停障边界：关闭 dynamic_stop_distance 时退化为静态 d_collision。
+  double effectiveStopDistance(double v) const
+  {
+    const SafetyParams & p = params_;
+    return collisionStopDistance(p.d_emergency, p.d_collision,
+      p.dynamic_stop_distance ? p.d_stop_margin : 0.0, brakingDistance(v));
   }
 
   // 一拍判定。纯函数式：除 `prev_state_` / `recover_count_` 的迟滞记忆外不保留其它状态。
@@ -972,8 +998,14 @@ private:
       *reason = "corridor d=" + fmt(d) + " < emergency (d_iso=" + fmt(d_iso) + ")";
       return SafetyState::kStopEmergency;
     }
-    if (d < p.d_collision) {
-      *reason = "corridor d=" + fmt(d) + " < collision (d_iso=" + fmt(d_iso) + ")";
+    const double d_stop = effectiveStopDistance(v);
+    if (d < d_stop) {
+      if (p.dynamic_stop_distance) {
+        *reason = "corridor d=" + fmt(d) + " < stop_eff=" + fmt(d_stop) +
+          " (d_iso=" + fmt(d_iso) + ")";
+      } else {
+        *reason = "corridor d=" + fmt(d) + " < collision (d_iso=" + fmt(d_iso) + ")";
+      }
       return SafetyState::kStopCollision;
     }
     if (d < p.d_safety) {
@@ -1087,10 +1119,11 @@ private:
       // 车在开阔直道上无故减速（ADR-0045）。走廊带内无阻挡（<0）时视为满速。
       const double dcorr = d.diag.d_corridor_m;
       const double dmin = (dcorr >= 0.0) ? dcorr : d.diag.d_min_m;
+      const double d_low = effectiveStopDistance(v);
       double ratio = p.slow_min_ratio;
       if (dmin >= 0.0) {
-        const double span = std::max(1e-6, p.d_safety - p.d_collision);
-        ratio = (dmin - p.d_collision) / span;
+        const double span = std::max(1e-6, p.d_safety - d_low);
+        ratio = (dmin - d_low) / span;
         ratio = std::min(1.0, std::max(p.slow_min_ratio, ratio));
       } else {
         ratio = 1.0;   // 走廊内无阻挡：不因侧方障碍降速

@@ -1,14 +1,18 @@
 // gt_adapter —— 真值目标适配器：位置带噪、速度走 α-β、置信度与精度解耦。
-// 目标指示由真值给出、不做几何门控；见 ADR-0009。
+// 目标采样策略可选真值直通或解析几何门控；见 ADR-0009。
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <memory>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -20,7 +24,11 @@
 #include "agc_control/qos_profiles.hpp"
 #include "agc_control/sim_clock_guard.hpp"
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <std_msgs/msg/int32.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <tf2/LinearMath/Matrix3x3.hpp>
+#include <yaml-cpp/yaml.h>
 
 #include <agc_msgs/msg/target_track.hpp>
 #include <agc_msgs/msg/target_track_array.hpp>
@@ -29,6 +37,7 @@
 #include "agc_perception/confidence.hpp"
 #include "agc_perception/math_utils.hpp"
 #include "agc_perception/episode_noise.hpp"
+#include "agc_perception/target_visibility.hpp"
 #include <tf2_ros/static_transform_broadcaster.hpp>
 
 namespace
@@ -52,7 +61,37 @@ struct Pending
   double x{0.0}, y{0.0}, z{0.0};
   double yaw{0.0};        ///< 偏航（仅用于角速度差分；不参与位置滤波）
   std::array<double, 4> quat{{0.0, 0.0, 0.0, 1.0}};
+  agc_perception::TargetSample sample{agc_perception::TargetSample::Truth};
 };
+
+bool finitePoint(const agc_perception::VisibilityPoint & point)
+{
+  return std::all_of(point.begin(), point.end(), [](double x) {return std::isfinite(x);});
+}
+
+std::vector<agc_perception::VisibilityBox> loadVisibilityBoxes(const std::string & path)
+{
+  using agc_perception::VisibilityBox;
+  using agc_perception::VisibilityPoint;
+  if (path.empty()) {throw std::invalid_argument("target geometry requires obstacles_file");}
+  const auto boxes = YAML::LoadFile(path)["visibility_boxes"];
+  if (!boxes.IsSequence()) {
+    throw std::invalid_argument("target geometry requires derived visibility_boxes in " + path);
+  }
+  std::vector<VisibilityBox> result;
+  for (const auto & entry : boxes) {
+    VisibilityBox box{entry["center"].as<VisibilityPoint>(),
+      entry["half_size"].as<VisibilityPoint>(), entry["yaw"].as<double>()};
+    if (!finitePoint(box.center) || !std::isfinite(box.yaw) ||
+      !finitePoint(box.half_size) ||
+      !std::all_of(box.half_size.begin(), box.half_size.end(), [](double x) {return x > 0.0;}))
+    {
+      throw std::invalid_argument("invalid target visibility box in " + path);
+    }
+    result.push_back(box);
+  }
+  return result;
+}
 }  // namespace
 
 namespace agc_perception
@@ -131,6 +170,7 @@ public:
     }
 
     publishFrontCamera();
+    configureTargetObservation();
     gt_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
       gt_topic_, agc_control::controlCmdQoS(),
       std::bind(&GtAdapter::onGt, this, std::placeholders::_1),
@@ -145,12 +185,12 @@ public:
       [this](std_msgs::msg::Int32::ConstSharedPtr msg) {
         if (msg->data < 0 || msg->data <= epoch_id_) {return;}
         epoch_id_ = msg->data;
-        resetEpisode();
+        resetEpisode(true);
       }, qos_monitor_.subOptions(epoch_topic));
     clock_guard_.attach(get_clock(), get_logger());
     clock_guard_.trackTimer(timer_);
     clock_guard_.onJump([this](const agc_control::ClockJumpEvent & event) {
-      if (event.needsReset()) {resetEpisode();}
+      if (event.needsReset()) {resetEpisode(false);}
     });
 
     RCLCPP_INFO(
@@ -171,7 +211,7 @@ public:
   }
 
 private:
-  void resetEpisode()
+  void resetEpisode(bool new_epoch)
   {
     const auto stamp = now();
     input_floor_ns_ = stamp.nanoseconds();
@@ -182,6 +222,14 @@ private:
     has_filter_t_ = has_prev_t_ = has_pose_ = burst_state_ = false;
     pending_.clear();
     history_.clear();
+    own_poses_.clear();
+    if (new_epoch) {
+      observation_.reset(stamp.seconds());
+      gate_counts_ = {};
+    } else {
+      observation_.invalidateClock();
+    }
+    publishGateDiagnostic(stamp.seconds());
     last_diag_s_ = stamp.seconds();
     if (seed_base_) {reseedTargetNoise(rng_, *seed_base_, epoch_id_);}
     if (has_pub_) {
@@ -203,6 +251,9 @@ private:
       throw std::invalid_argument("invalid virtual front camera extrinsics");
     }
     const double half_pitch = pitch_deg * std::acos(-1.0) / 360.0;
+    camera_offset_ = tf2::Vector3(offset[0], offset[1], offset[2]);
+    camera_rotation_.setValue(0.0, std::sin(half_pitch), 0.0, std::cos(half_pitch));
+    have_camera_extrinsics_ = true;
     geometry_msgs::msg::TransformStamped transform;
     transform.header.frame_id = "drone/base_link";
     transform.child_frame_id = "drone/front_camera";
@@ -218,6 +269,136 @@ private:
     front_camera_tf_->sendTransform(transform);
   }
 
+  void configureTargetObservation()
+  {
+    const bool enabled = declare_parameter<bool>("gate_enabled", false);
+    const auto obstacles_file = declare_parameter<std::string>("obstacles_file", "");
+    if (enabled) {
+      const double hfov = declare_parameter<double>("cam_hfov_deg", 100.0);
+      const double vfov = declare_parameter<double>("cam_vfov_deg", 60.0);
+      const double width = declare_parameter<double>("cam_width_px", 640.0);
+      const double pixels = declare_parameter<double>("min_target_px", 4.0);
+      const double span = declare_parameter<double>("target_span_m", 0.32);
+      const double cue_duration = declare_parameter<double>("gate_cue_duration_s", 30.0);
+      const bool cue_enabled = declare_parameter<bool>("gate_acquire_cue", true);
+      own_pose_max_age_s_ = declare_parameter<double>("own_pose_max_age_s", 0.2);
+      if (!have_camera_extrinsics_ || !(hfov > 0.0 && hfov < 180.0 &&
+        vfov > 0.0 && vfov < 180.0 && std::isfinite(width) && width > 0.0 &&
+        std::isfinite(pixels) && pixels > 0.0 &&
+        std::isfinite(own_pose_max_age_s_) && own_pose_max_age_s_ > 0.0))
+      {
+        throw std::invalid_argument("invalid virtual front camera configuration");
+      }
+      const double to_half_radians = std::acos(-1.0) / 360.0;
+      const double tan_h = std::tan(hfov * to_half_radians);
+      const TargetVisibilityConfig config{
+        declare_parameter<double>("r_min_m", 0.5), width * span / (2.0 * tan_h * pixels),
+        tan_h, std::tan(vfov * to_half_radians), span,
+        declare_parameter<double>("min_visible_fraction", 0.4),
+        cue_enabled ? cue_duration : 0.0};
+      observation_ = TargetObservationPolicy(config, loadVisibilityBoxes(obstacles_file));
+      const auto * odom_topic = "/agc/air/odom";
+      own_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+        odom_topic, agc_control::sensorStreamQoS(),
+        [this](const nav_msgs::msg::Odometry & msg) {onOwnOdometry(msg);},
+        qos_monitor_.subOptions(odom_topic));
+      RCLCPP_INFO(get_logger(), "gt_adapter：目标几何门控开启，r_max=%.2f m", config.max_range);
+    }
+    if (has_pub_) {
+      const auto * topic = "/agc/perception/target_gate_diag";
+      auto options = qos_monitor_.pubOptions(topic);
+      options.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
+      gate_diag_pub_ = create_publisher<std_msgs::msg::String>(
+        topic, agc_control::stateLatchedQoS(), options);
+      publishGateDiagnostic(now().seconds());
+    }
+  }
+
+  void onOwnOdometry(const nav_msgs::msg::Odometry & msg)
+  {
+    const auto & wire = msg.header.stamp;
+    if (msg.header.frame_id != world_frame_ || msg.child_frame_id != "drone/base_link" ||
+      wire.sec < 0 || wire.nanosec >= 1'000'000'000u)
+    {
+      return;
+    }
+    const auto stamp = rclcpp::Time(wire).nanoseconds();
+    if (stamp <= 0 || stamp <= input_floor_ns_ ||
+      (!own_poses_.empty() && stamp <= own_poses_.back().stamp_ns))
+    {
+      return;
+    }
+    const auto & position = msg.pose.pose.position;
+    const auto & q = msg.pose.pose.orientation;
+    tf2::Quaternion rotation(q.x, q.y, q.z, q.w);
+    const double norm_squared = rotation.length2();
+    if (!finitePoint({position.x, position.y, position.z}) ||
+      !std::isfinite(norm_squared) || norm_squared < 1e-12)
+    {
+      return;
+    }
+    rotation.normalize();
+    const auto origin = tf2::Vector3(position.x, position.y, position.z) +
+      tf2::quatRotate(rotation, camera_offset_);
+    const tf2::Matrix3x3 basis(rotation * camera_rotation_);
+    TargetCameraPose camera{{origin.x(), origin.y(), origin.z()}, {}};
+    for (int axis = 0; axis < 3; ++axis) {
+      const auto direction = basis.getColumn(axis);
+      camera.axes[axis] = {direction.x(), direction.y(), direction.z()};
+    }
+    own_poses_.push_back({stamp, camera});
+    constexpr std::size_t max_poses = 128;
+    if (own_poses_.size() > max_poses) {own_poses_.pop_front();}
+  }
+
+  std::optional<TargetCameraPose> cameraAt(int64_t source_ns) const
+  {
+    for (auto it = own_poses_.rbegin(); it != own_poses_.rend(); ++it) {
+      if (it->stamp_ns > source_ns) {continue;}
+      if (source_ns - it->stamp_ns <= own_pose_max_age_s_ * 1e9) {return it->camera;}
+      break;
+    }
+    return std::nullopt;
+  }
+
+  void publishGateDiagnostic(double now_s)
+  {
+    if (!gate_diag_pub_) {return;}
+    const bool geometry = observation_.geometryEnabled();
+    const auto first = observation_.firstAcquireTime();
+    const auto & counts = gate_counts_;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << std::boolalpha
+        << "{\"schema_version\":1,\"epoch_id\":" << epoch_id_
+        << ",\"mode\":\"" << (geometry ? "geometry" : "truth") << "\""
+        << ",\"enabled\":" << geometry << ",\"noise_seed\":\""
+        << (seed_base_ ? std::to_string(*seed_base_) : "unseeded") << "\""
+        << ",\"cue_active\":" << observation_.cueActive(now_s)
+        << ",\"first_acquire_sim_t\":";
+    if (first) {out << *first;} else {out << "null";}
+    out << ",\"n_src\":" << counts.source << ",\"n_pass\":" << counts.pass
+        << ",\"n_cue\":" << counts.cue << ",\"n_channel_drop\":" << counts.channel_drop
+        << ",\"n_published\":" << counts.published
+        << ",\"n_cue_published\":" << counts.cue_published
+        << ",\"n_published_post_acquire\":" << counts.post_acquire_published;
+    for (std::size_t i = 0; i < target_gate_reasons.size(); ++i) {
+      out << ",\"n_gated_" << target_gate_reasons[i] << "\":" << counts.gated[i];
+    }
+    out << ",\"visible_ratio_post_acquire\":";
+    if (counts.post_acquire_source > 0) {
+      out << static_cast<double>(counts.post_acquire_pass) / counts.post_acquire_source;
+    } else {
+      out << "null";
+    }
+    out << ",\"r_max_m\":";
+    if (geometry) {out << observation_.maxRange();} else {out << "null";}
+    out << '}';
+    std_msgs::msg::String msg;
+    msg.data = out.str();
+    gate_diag_pub_->publish(msg);
+  }
+
   // ---------------------------------------------------------------- 入站（加噪 + 丢包）
 
   void onGt(const geometry_msgs::msg::PoseStamped & msg)
@@ -227,6 +408,12 @@ private:
     const rclcpp::Time stamp(wire);
     if (stamp.nanoseconds() <= input_floor_ns_ ||
       (input_floor_ns_ >= 0 && stamp.nanoseconds() > now().nanoseconds())) {return;}
+    const auto & p = msg.pose.position;
+    if (observation_.geometryEnabled() &&
+      (msg.header.frame_id != world_frame_ || !finitePoint({p.x, p.y, p.z})))
+    {
+      return;
+    }
     const double t = stamp.seconds();
     if (has_prev_t_ && t < last_t_) {return;}
     const double dt = has_prev_t_ ? (t - last_t_) : 0.0;
@@ -234,16 +421,31 @@ private:
     has_prev_t_ = true;
     ++received_;
 
+    const auto sample = observation_.assess(t, {p.x, p.y, p.z}, cameraAt(stamp.nanoseconds()));
+    ++gate_counts_.source;
+    if (observation_.firstAcquireTime()) {
+      ++gate_counts_.post_acquire_source;
+      if (sample == TargetSample::Visible) {++gate_counts_.post_acquire_pass;}
+    }
+    if (!TargetObservationPolicy::admitted(sample)) {
+      ++gate_counts_.gated[static_cast<std::size_t>(sample) -
+        static_cast<std::size_t>(TargetSample::NoOwnPose)];
+      return;
+    }
+    if (sample == TargetSample::Cue) {++gate_counts_.cue;} else {++gate_counts_.pass;}
+
     // ① 丢包：独立同分布 + 两态成簇（实现沿用已退役的 air_perception）
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     const bool indep_hit = (drop_prob_ > 0.0) && (uni(rng_) < std::min(1.0, drop_prob_));
     if (indep_hit || burstThisTick(dt)) {
       ++diag_dropped_;
+      ++gate_counts_.channel_drop;
       return;
     }
 
     // ② 位置噪声（源采样时刻加噪；真值只用于评估，不进入输出）
     Pending s;
+    s.sample = sample;
     s.t_src = t;
     s.release_t = t + std::max(0.0, latency_s_);
     s.x = msg.pose.position.x;
@@ -408,8 +610,15 @@ private:
     bool released = false;
     Pending newest;
     while (!pending_.empty() && pending_.front().release_t <= now_s) {
-      newest = pending_.front();
+      const auto next = pending_.front();
       pending_.pop_front();
+      // A cue cannot displace a visible sample that can be handed off on this tick.
+      if (!observation_.canRelease(next.sample, now_s) ||
+        (released && newest.sample == TargetSample::Visible && next.sample == TargetSample::Cue))
+      {
+        continue;
+      }
+      newest = next;
       feedFilter(newest);
       history_.push_back(newest);
       if (history_.size() > 500) {history_.pop_front();}
@@ -428,7 +637,16 @@ private:
       // 绝不重发上次位置冒充新观测（出口判据：不确定性可观测）。
       ++empty_pubs_;
     }
-    if (has_pub_) {pub_->publish(std::move(arr));}
+    if (has_pub_) {
+      pub_->publish(std::move(arr));
+      if (released) {
+        ++gate_counts_.published;
+        if (newest.sample == TargetSample::Cue) {++gate_counts_.cue_published;}
+        if (observation_.firstAcquireTime()) {++gate_counts_.post_acquire_published;}
+        observation_.published(newest.sample, now_s);
+      }
+    }
+    publishGateDiagnostic(now_s);
 
     // 诊断（不确定性必须**可观测**，不得静默计数）：
     // 每 5 s 汇总一次：入站数 / 丢包 / 队列溢出 / 已发布 / 空发布 / 延迟队列深度。
@@ -476,6 +694,23 @@ private:
   double diag_period_s_{5.0}, last_diag_s_{0.0};
 
   std::mt19937 rng_;
+  TargetObservationPolicy observation_;
+  struct GateCounts
+  {
+    uint64_t source{}, pass{}, cue{}, channel_drop{}, published{}, cue_published{};
+    uint64_t post_acquire_source{}, post_acquire_pass{}, post_acquire_published{};
+    std::array<uint64_t, target_gate_reasons.size()> gated{};
+  } gate_counts_;
+  struct StampedCamera
+  {
+    int64_t stamp_ns;
+    TargetCameraPose camera;
+  };
+  std::deque<StampedCamera> own_poses_;
+  double own_pose_max_age_s_{0.2};
+  bool have_camera_extrinsics_{false};
+  tf2::Vector3 camera_offset_;
+  tf2::Quaternion camera_rotation_;
   std::unique_ptr<tf2_ros::StaticTransformBroadcaster> front_camera_tf_;
   std::deque<Pending> pending_;
   std::deque<Pending> history_;
@@ -483,6 +718,8 @@ private:
   rclcpp::Publisher<agc_msgs::msg::TargetTrackArray>::SharedPtr pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr gt_sub_;
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr reset_epoch_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr own_odom_sub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr gate_diag_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
   agc_control::QosEventMonitor qos_monitor_;
   agc_control::SimClockGuard clock_guard_;

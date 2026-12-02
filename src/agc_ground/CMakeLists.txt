@@ -82,6 +82,14 @@ target_include_directories(hybrid_astar_se2_planner PRIVATE include)
 ament_target_dependencies(hybrid_astar_se2_planner
   rclcpp geometry_msgs nav_msgs std_msgs agc_msgs agc_control)
 
+# 20 Hz C++ 确定性局部避障控制器宿主节点（ADR-0065）——只写 /agc/ground/cmd_vel_raw，
+# 不链接 nav2_*；核心算法在 include/agc_ground/local_dwa_se2.hpp（零 ROS 纯核）。
+add_executable(local_controller_node src/local_controller_node.cpp)
+target_include_directories(local_controller_node PRIVATE include)
+ament_target_dependencies(local_controller_node
+  rclcpp geometry_msgs nav_msgs std_msgs sensor_msgs agc_msgs agc_control
+  tf2_ros tf2_geometry_msgs)
+
 install(TARGETS
   ground_costmap
   ground_drive_relay
@@ -89,6 +97,7 @@ install(TARGETS
   ground_safety_filter
   scan_self_filter
   hybrid_astar_se2_planner
+  local_controller_node
   DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY config launch
@@ -146,6 +155,14 @@ if(BUILD_TESTING)
   # 纯逻辑，不启 ROS；两实验臂使用同一门槛与分类字面。
   ament_add_gtest(test_progress_monitor test/test_progress_monitor.cpp)
   target_include_directories(test_progress_monitor PRIVATE include)
+  # 20 Hz C++ 确定性局部避障控制器与受控倒车/恢复纯核（零 ROS，ADR-0065）。
+  ament_add_gtest(test_local_dwa_se2 test/test_local_dwa_se2.cpp)
+  target_include_directories(test_local_dwa_se2 PRIVATE include)
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES AND
+    CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND
+    NOT CMAKE_CXX_FLAGS MATCHES "(^|[ \t])-O")
+    target_compile_options(test_local_dwa_se2 PRIVATE -O2)
+  endif()
   # 离线回放器（不是测试，是可执行工具）：读一份栅格 + 起终点，跑**生产规划器**，
   # 输出路径与诊断。供真实地图（dense_map / yard）的离线取证用。
   add_executable(planner_replay test/planner_replay.cpp)

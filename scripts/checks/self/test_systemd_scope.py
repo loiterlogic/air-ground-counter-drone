@@ -192,6 +192,26 @@ def test_episode_group_reaps_detached_members_only_with_exact_ownership(monkeypa
     assert sent == [(101, signal.SIGINT), (101, signal.SIGKILL)]
 
 
+def test_group_shutdown_gives_launch_time_to_pause_gazebo(monkeypatch):
+    owner = {'OWNER': 'ours'}
+    members = [(901, 'launch'), (902, 'flight controller')]
+    monkeypatch.setattr(common, 'pgid_members', lambda _: list(members))
+    monkeypatch.setattr(common, 'pgid_alive', lambda _: False)
+
+    def send_to_launch(unit, pgid, expected):
+        assert (unit, pgid, expected) == (None, 900, owner)
+        members.clear()
+        return True
+
+    def signal_member(*args):
+        pytest.fail(f'flight controller received an early group signal: {args}')
+
+    monkeypatch.setattr(common, 'scope_launch_sigint', send_to_launch)
+    monkeypatch.setattr(common, 'signal_owned_pid', signal_member)
+    result = common.reap_process_group(900, sigint_s=0, sigkill_s=0, expected=owner)
+    assert result['confirmed'] and result['sigint_sent'] and not result['sigkill_sent']
+
+
 def test_worker_outer_reaps_after_inner_exit(monkeypatch, identity):
     calls = []
     command = ['systemd-run', 'unshare']

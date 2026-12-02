@@ -730,7 +730,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
                 safety_enforce=True, blackbox_mode='off', blackbox_window_s=None,
                 blackbox_include_grids=False, task_replay_trace=False, safety_replay_trace=False,
                 episode_run_id=None, fidelity_preset=None, fidelity_overrides=None,
-                fidelity_expected=None):
+                fidelity_expected=None, target_gate=None):
     if target_motion:
         declared = registry[scene]
         registry = dict(registry)
@@ -787,6 +787,7 @@ def run_episode(scene, seed, registry, mode, wall_watchdog_s, out_dir, carriers,
             *launch_values(world_map=world_map, target_motion=target_motion, planner=planner,
                            trajectory_tracker=trajectory_tracker, air_follower=air_follower,
                            air_controller=air_controller, target_source=target_source,
+                           target_gate=target_gate,
                            research_arm=research_arm, safety_enforce='false' if not safety_enforce else None,
                            goal_follow_target=goal_follow_target, px4_run_root=effective_px4_run_root,
                            sim_rtf=sim_rtf if sim_rtf and str(sim_rtf) != 'auto' else None),
@@ -1279,6 +1280,8 @@ def main():
     ap.add_argument('--px4-sim-model',
                     help='己方 PX4 gz 机型（缺省 gz_x500）')
     ap.add_argument('--target-source', default='', choices=['', 'air_fusion', 'gt_adapter'])
+    ap.add_argument('--target-gate', choices=['off', 'on'],
+                    help='目标采样：off=真值直通（默认），on=解析几何门控')
     ap.add_argument('--research-arm', default='', choices=['', 'coop', 'noncoop'],
                     help='P1 研究臂（要求 full）：coop=共享地面里程计；noncoop=独立跟随')
     # ADR-0022：终态后继续采到**固定观测时长**（自 start 起、仿真钟秒；0=旧行为，终态即拆）
@@ -1446,6 +1449,7 @@ def run_campaign(args, scenes, seeds, registry, carriers):
                             ready_timeout_s=args.ready_timeout_s,
                             command_source=args.command_source, shield='true',
                             backend=args.backend, target_source=args.target_source,
+                            target_gate=args.target_gate,
                             research_arm=args.research_arm,
                             obs_horizon_s=args.obs_horizon_s,
                             start_timeout_s=args.start_timeout_s,

@@ -1121,3 +1121,251 @@ TEST(LidarSweep, RecycleOnlyDiscardedPointStorage)
   EXPECT_TRUE(recycled.empty());
   EXPECT_GE(recycled.capacity(), 64u);
 }
+
+TEST(SafetyPolicyDecoupling, EnforceLateralEscapeFloorToggleAllowsSlowMinRatio030)
+{
+  using namespace agc_ground;
+  SafetyParams p;
+  p.slow_min_ratio = 0.30;
+  p.enforce_lateral_escape_floor = true;
+  EXPECT_FALSE(validateParams(p).empty());
+
+  p.enforce_lateral_escape_floor = false;
+  EXPECT_EQ(validateParams(p), "");
+
+  p.slow_min_ratio = 0.0;
+  EXPECT_FALSE(validateParams(p).empty());
+  p.slow_min_ratio = 1.05;
+  EXPECT_FALSE(validateParams(p).empty());
+  p.slow_min_ratio = 0.30;
+  p.d_stop_margin = -0.1;
+  EXPECT_FALSE(validateParams(p).empty());
+}
+
+TEST(SafetyPolicyDecoupling, DynamicStopDistanceAndSmoothSlowPreservesCurvature)
+{
+  using namespace agc_ground;
+  SafetyParams p;
+  p.d_emergency = 1.0;
+  p.d_collision = 2.0;
+  p.d_safety = 4.0;
+  p.enforce_lateral_escape_floor = false;
+  p.slow_min_ratio = 0.30;
+  p.dynamic_stop_distance = true;
+  p.d_stop_margin = 0.4;
+  p.cell_epsilon = 0.3536;
+  p.permit_require = false;
+  SafetyPolicy pol;
+  pol.setParams(p);
+  ASSERT_EQ(pol.paramsError(), "");
+
+  // The collision tier retains a positive width at rest and during slow maneuvers.
+  EXPECT_GT(pol.effectiveStopDistance(0.0), p.d_emergency);
+  const double d_low_v = pol.effectiveStopDistance(0.3);
+  const double d_hi_v = pol.effectiveStopDistance(1.5);
+  EXPECT_NEAR(d_low_v, p.d_emergency + p.d_stop_margin + pol.brakingDistance(0.3), 1e-6);
+  EXPECT_GT(d_hi_v, d_low_v);
+  EXPECT_LE(d_hi_v, p.d_collision);
+
+  // Build a 40x40 free map (resolution 0.5 m, origin -10, -10).
+  constexpr int kW = 40, kH = 40;
+  std::vector<int8_t> grid(static_cast<size_t>(kW) * kH, 0);
+  // Cell (25, 20) has center (2.75, 0.25) -> longitudinal 2.75, gap = 2.75 - 0.5037 - 0.3536 = 1.8927 m
+  // Cell (24, 20) has center (2.25, 0.25) -> gap = 2.25 - 0.5037 - 0.3536 = 1.3927 m
+  grid[20 * kW + 25] = 100;
+
+  SafetyInputs in;
+  in.now_s = 10.0;
+  in.has_map = true;
+  in.map_valid_flag = true;
+  in.map.data = grid.data();
+  in.map.width = kW;
+  in.map.height = kH;
+  in.map.resolution = 0.5;
+  in.map.origin_x = -10.0;
+  in.map.origin_y = -10.0;
+  in.map.frame_ok = true;
+  in.map.stamp_s = 10.0;
+  in.has_body = true;
+  in.body.x = 0.0;
+  in.body.y = 0.0;
+  in.body.yaw = 0.0;
+  in.body.valid = true;
+  in.body.finite = true;
+  in.body.stamp_s = 10.0;
+  in.has_command = true;
+  in.command.v = 0.30;
+  in.command.w = 0.60;
+  in.command.frame_ok = true;
+  in.command.finite = true;
+  in.command.holonomic_ok = true;
+  in.command.stamp_s = 10.0;
+
+  // A low-speed maneuver with 1.89 m clearance stays in SLOW and preserves curvature.
+  const auto d = pol.step(in);
+  EXPECT_EQ(d.state, SafetyState::kSlow) << d.reason;
+  EXPECT_GT(d.out_v, 0.0);
+  EXPECT_LT(d.out_v, in.command.v);
+  EXPECT_NEAR(d.out_w / d.out_v, in.command.w / in.command.v, 1e-6);
+  const double ratio = d.out_v / in.command.v;
+  EXPECT_GE(ratio, p.slow_min_ratio - 1e-9);
+  EXPECT_LT(ratio, 0.55);
+
+  grid[20 * kW + 25] = 0;
+  grid[20 * kW + 24] = 100;
+  in.now_s = 10.025;
+  in.body.stamp_s = in.command.stamp_s = in.now_s;
+  const auto d_stop = pol.step(in);
+  EXPECT_EQ(d_stop.state, SafetyState::kStopCollision) << d_stop.reason;
+  EXPECT_DOUBLE_EQ(d_stop.out_v, 0.0);
+
+  // Closer obstacle inside d_emergency (center 1.25 -> gap = 0.39 m < 1.0 m).
+  grid[20 * kW + 22] = 100;
+  in.now_s = 10.05;
+  in.body.stamp_s = 10.05;
+  in.command.stamp_s = 10.05;
+  const auto d_em = pol.step(in);
+  EXPECT_EQ(d_em.state, SafetyState::kStopEmergency) << d_em.reason;
+  EXPECT_DOUBLE_EQ(d_em.out_v, 0.0);
+  EXPECT_DOUBLE_EQ(d_em.out_w, 0.0);
+
+  p.d_stop_margin = 0.0;
+  pol.setParams(p);
+  EXPECT_DOUBLE_EQ(pol.effectiveStopDistance(0.0), p.d_collision);
+}
+
+TEST(LidarRayClear, DynamicObstacleClearedWithinOneFrameWhileBlindRingAndOccludedPreserved)
+{
+  using namespace agc_ground;
+  SafetyParams p;
+  p.enforce_lateral_escape_floor = false;
+  p.slow_min_ratio = 0.30;
+  p.dynamic_stop_distance = true;
+  p.permit_require = false;
+  SafetyPolicy policy;
+  policy.setParams(p);
+  ASSERT_EQ(policy.paramsError(), "");
+
+  constexpr int kW = 40, kH = 40;
+  std::vector<int8_t> free_grid(static_cast<size_t>(kW) * kH, 0);
+
+  SafetyInputs in;
+  in.has_map = true;
+  in.map_valid_flag = true;
+  in.map.data = free_grid.data();
+  in.map.width = kW;
+  in.map.height = kH;
+  in.map.resolution = 0.5;
+  in.map.origin_x = -10.0;
+  in.map.origin_y = -10.0;
+  in.map.frame_ok = true;
+  in.map.stamp_s = 10.0;
+  in.has_body = true;
+  in.body = {0.0, 0.0, 0.0, true, true, 10.0};
+  in.has_command = true;
+  in.command = {1.5, 0.0, true, true, true, 10.0};
+
+  DualSourceSafetyConfig cfg;
+  cfg.lidar_memory_s = 2.0;
+  cfg.lidar_max_age_s = 0.3;
+  cfg.lidar_ray_clear_enabled = true;
+  cfg.lidar_ray_clear_blind_min_m = 1.8;
+  cfg.lidar_ray_clear_margin_m = 0.15;
+
+  MapSourceStatusRecord src;
+  src.stamp_ns = 100;
+  src.frame_ok = true;
+  src.cam_valid = true;
+  src.lidar_valid = true;
+  src.cam_age_s = 0.05;
+  src.lidar_age_s = 0.05;
+  src.mode = static_cast<uint8_t>(MapSourceMode::kFull);
+
+  DualSourceSafetyInputs ds_in;
+  ds_in.map_stamp_ns = 100;
+  ds_in.goal_valid = true;
+  ds_in.goal_update_s = 10.0;
+  ds_in.lidar_rx_age_s = 0.05;
+
+  LidarSafetyParams lp;
+  LidarVoxelDedupWorkspace dedup_ws;
+  LidarSweepWorkspace sweep_ws;
+  LidarRayClearEnvelope env;
+  std::deque<LidarWorldFrame> frames;
+
+  // Frame 1 (t=10.0 s): dynamic obstacle directly ahead at x=2.10 m (outside 1.8 m blind ring).
+  // Use a_brake=1.6 m/s^2 so braking sweep reaches >2.15 m at v=1.5 m/s and triggers immediately.
+  p.a_brake = 1.6;
+  policy.setParams(p);
+  ASSERT_EQ(policy.paramsError(), "");
+
+  LidarWorldFrame f1;
+  f1.stamp = 10.0;
+  f1.points.push_back({2.10, 0.0});
+  f1.points.push_back({2.10, 0.05});
+  rememberLidarFrame(frames, std::move(f1), cfg.lidar_voxel_size_m, dedup_ws);
+
+  in.now_s = 10.0;
+  ds_in.last_lidar_stamp_s = 10.0;
+  DualSourceSafetyResult res1;
+  auto dec1 = stepSafety(policy, in, cfg, ds_in, src, frames, sweep_ws, res1);
+  EXPECT_EQ(dec1.state, SafetyState::kStopCollision);
+  EXPECT_EQ(dec1.reason, "lidar_braking_sweep");
+
+  // Frame 2 (t=10.1 s, dt=0.1 s <= 0.2 s): dynamic obstacle left; LiDAR sees far ground at x=8.0 m.
+  env.reset();
+  for (int deg = -5; deg <= 5; ++deg) {
+    const double rad = deg * 3.14159265358979323846 / 180.0;
+    env.observeReturn(8.0 * std::cos(rad), 8.0 * std::sin(rad), 0.02, false, lp);
+  }
+  env.finalize(cfg.lidar_ray_clear_margin_m);
+  const size_t cleared = clearPenetratedLidarMemory(
+    frames, 0.0, 0.0, 0.0, env, cfg.lidar_ray_clear_blind_min_m);
+  EXPECT_GE(cleared, 2u);
+
+  LidarWorldFrame f2;
+  f2.stamp = 10.1;
+  rememberLidarFrame(frames, std::move(f2), cfg.lidar_voxel_size_m, dedup_ws);
+
+  in.now_s = 10.1;
+  in.body.stamp_s = 10.1;
+  in.command.stamp_s = 10.1;
+  ds_in.last_lidar_stamp_s = 10.1;
+  // Advance past hysteresis (3 ticks) or inspect raw lidar_braking_sweep release immediately.
+  DualSourceSafetyResult res2;
+  auto dec2 = stepSafety(policy, in, cfg, ds_in, src, frames, sweep_ws, res2);
+  EXPECT_NE(dec2.reason, "lidar_braking_sweep");
+  EXPECT_FALSE(lidarFramesSweepBlocked(
+    frames, 0.0, 0.0, 0.0, 1.5, 0.0,
+    policy.brakingDistance(1.5) + 1.5 * cfg.lidar_max_age_s,
+    p.t_react + 1.5 / p.a_brake + cfg.lidar_max_age_s,
+    p.footprint_half_length, p.footprint_half_width, cfg.lidar_sweep_margin_m,
+    p.sweep_pose_samples, cfg.lidar_voxel_size_m, sweep_ws));
+
+  // Blind-ring static thin pole at r=1.20 m <= 1.8 m MUST NOT be cleared even by far ground rays,
+  // AND occluded point at r=4.0 m behind a closer obstacle at r=2.5 m MUST NOT be cleared,
+  // AND high overhead ray (z=1.5 m > h_top) MUST NOT clear obstacle at r=3.0 m.
+  frames.clear();
+  LidarWorldFrame f_static;
+  f_static.stamp = 11.0;
+  f_static.points = {
+    {1.20, 0.0},    // inside 1.8 m blind ring -> MUST survive
+    {4.00, 0.0},    // behind obstacle at 2.5 m in bin 0 -> MUST survive
+    {0.0, 3.00},    // at +90 deg, only overhead ray at z=1.5 m -> MUST survive
+  };
+  rememberLidarFrame(frames, std::move(f_static), 0.0, dedup_ws);
+
+  env.reset();
+  // Bin 0: low obstacle hit at 2.5 m + high ring hitting wall at 10.0 m (must clamp r_clear to 2.35 m).
+  env.observeReturn(2.5, 0.0, 0.30, true, lp);
+  env.observeReturn(10.0, 0.0, 0.55, true, lp);
+  // Bin 90: overhead ceiling ray at z=1.5 m (> h_top) at 10.0 m -> ignored!
+  env.observeReturn(0.0, 10.0, 1.50, false, lp);
+  env.finalize(cfg.lidar_ray_clear_margin_m);
+
+  const size_t cleared_protected = clearPenetratedLidarMemory(
+    frames, 0.0, 0.0, 0.0, env, cfg.lidar_ray_clear_blind_min_m);
+  EXPECT_EQ(cleared_protected, 0u);
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_EQ(frames.front().points.size(), 3u);
+}

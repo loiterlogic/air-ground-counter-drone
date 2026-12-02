@@ -25,10 +25,9 @@
 `scripts/checks/self/test_retirement_ledger.py`；处置依据见
 [路线分支治理](../conventions/路线分支治理.md#retire) 5.2 台账。
 
-**结果（当前唯一行为）**：`/agc/targets` 的唯一发布者是 `gt_adapter`（**无几何门控，
-不分远近**）；`/agc/obstacles` 由 `nadir_projection` 发布（正下视语义分割 → 地面 OBB），
+`/agc/targets` 的唯一发布者是 `gt_adapter`（默认真值直通，可显式开启几何门控）；
+`/agc/obstacles` 由 `nadir_projection` 发布，
 `map_adapter` 以感知观测为 `/agc/map` 的唯一障碍来源，`obstacles_source` 只折入内容身份 hash。
-下游不得据任何"传感器量程 / FOV / 丢包"配置宣称本仓当前存在感知质量差异。
 
 `/agc/map` 链（map_adapter → /agc/map → costmap）**不在本次清退范围**：它是 `baseline`
 命令源（规范 已批准分支）的组成部分，状态为「待建」，见治理规范 台账。
@@ -48,7 +47,7 @@ from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import EqualsSubstitution, LaunchConfiguration, PythonExpression
 from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes
 from launch_ros.descriptions import ComposableNode
 from launch_ros.parameter_descriptions import ParameterValue
@@ -183,6 +182,7 @@ def generate_launch_description():
 
     declared = [
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('target_gate', default_value='off', choices=['off', 'on']),
         DeclareLaunchArgument('clock_skew_tolerance_s',
                               default_value=DEFAULT_ODOM_CLOCK_SKEW_TOLERANCE_S),
         DeclareLaunchArgument('target_occlusion_floor_m', default_value='0.0'),
@@ -251,7 +251,12 @@ def generate_launch_description():
         package='agc_perception',
         plugin='agc_perception::GtAdapter',
         name='gt_adapter',
-        parameters=common + [{'target_source': target_source}, extrinsics['drone_front']],
+        parameters=common + [extrinsics['drone_front'], {
+            'target_source': target_source,
+            'obstacles_file': obstacles_file,
+            'gate_enabled': ParameterValue(
+                EqualsSubstitution(LaunchConfiguration('target_gate'), 'on'), value_type=bool),
+        }],
         extra_arguments=intra,
     )
     map_adapter_comp = ComposableNode(

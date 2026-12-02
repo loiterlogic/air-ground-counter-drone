@@ -185,6 +185,30 @@ def test_world_spawn_gate_waits_for_real_signals():
         'allow_renaming 必须为 False：否则同名实体被悄悄改名，"创建成功"与"看到的实体"分叉')
 
 
+@pytest.mark.parametrize('paused', [True, False])
+def test_shutdown_reports_pause_only_after_world_stats_confirm(monkeypatch, capsys, paused):
+    pytest.importorskip('launch')
+    module = _load_module(ROOT / 'src/agc_sim/agc_sim/launch_gates.py', 'shutdown_gate_test')
+    completed = [
+        subprocess.CompletedProcess([], 0, 'data: true\n'),
+        subprocess.CompletedProcess([], 0, f'paused: {str(paused).lower()}\n'),
+    ]
+    commands = []
+
+    def run(argv, *, env, **kwargs):
+        assert env['GZ_PARTITION'] == 'this-run-only'
+        commands.append(argv)
+        return completed.pop(0)
+
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    assert module.pause_world_on_shutdown(None, SimpleNamespace(
+        environment={'GZ_PARTITION': 'this-run-only'})) == []
+    assert '/world/agc_world/control' in commands[0] and 'pause: true' in commands[0]
+    assert '/world/agc_world/stats' in commands[1]
+    outcome = 'confirmed' if paused else 'unconfirmed'
+    assert f'shutdown physics pause: {outcome}' in capsys.readouterr().out
+
+
 def test_world_spawn_gate_fails_loudly():
     """创建失败必须**非零退出**，不得静默半启动。"""
     src = _read(SPAWN_GATE)

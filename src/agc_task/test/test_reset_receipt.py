@@ -17,7 +17,8 @@ from std_msgs.msg import Bool, Int32
 from std_srvs.srv import Trigger
 
 
-def test_reset_receipt_retransmits_without_writing_poses(tmp_path):
+@pytest.mark.parametrize('target_px4_controlled', [False, True])
+def test_reset_receipt_retransmits_without_writing_poses(tmp_path, target_px4_controlled):
     executable = os.getenv('SCENARIO_RESET_EXECUTABLE')
     if not executable:
         pytest.skip('run through the agc_task CMake test target')
@@ -58,7 +59,9 @@ def test_reset_receipt_retransmits_without_writing_poses(tmp_path):
     with log.open('w') as output:
         proc = subprocess.Popen(
             [executable, '--ros-args', '-p', 'startup_reset_period_ms:=100',
-             '-p', 'stop_exec_max_s:=0.0', '-p', 'readback_max_age_s:=2.0'],
+             '-p', 'stop_exec_max_s:=0.0', '-p', 'readback_max_age_s:=2.0',
+             '-p', f'target_px4_controlled:={str(target_px4_controlled).lower()}',
+             '-p', 'target_hover_tolerance_m:=0.4', '-p', 'spawn_clearance_min_m:=11.7'],
             env=dict(os.environ, ROS_DOMAIN_ID=str(domain)), stdout=output, stderr=subprocess.STDOUT)
 
         def spin_until(condition):
@@ -75,6 +78,11 @@ def test_reset_receipt_retransmits_without_writing_poses(tmp_path):
         try:
             spin_until(lambda: ready == [True] and epochs == [1] and client.service_is_ready()
                        and legacy.service_is_ready())
+            subsequent_writes = ['agc_car'] if target_px4_controlled else ['agc_car', 'target_uav']
+            if target_px4_controlled:
+                # Replay the 0.36 m horizontal hover drift seen in the second GUI run.
+                poses['target_uav'].position.x += 0.36
+                poses['target_uav'].position.z = 13.0
             request = ResetScene.Request(request_id='reset-first')
             first = client.call_async(request)
             repeat = client.call_async(request)
@@ -87,7 +95,33 @@ def test_reset_receipt_retransmits_without_writing_poses(tmp_path):
             assert commits[-1].epoch_id == receipt.committed_epoch
             assert commits[-1].committed_at == receipt.committed_at
             assert repeat.result() == receipt
-            assert writes == ['agc_car', 'target_uav'] * 2
+            assert writes == ['agc_car', 'target_uav'] + subsequent_writes
+            if target_px4_controlled:
+                assert poses['target_uav'].position.z == 13.0
+
+                spawn_x = poses['target_uav'].position.x
+                observed = []
+                node.create_subscription(PoseStamped, '/agc/gt/target_uav',
+                                         observed.append, control_cmd_qos())
+                # A hover can be within tolerance but reduce the actual car/target clearance.
+                poses['target_uav'].position.x = spawn_x - 0.72
+                spin_until(lambda: observed and observed[-1].pose.position.x == spawn_x - 0.72)
+                close = legacy.call_async(Trigger.Request())
+                spin_until(close.done)
+                assert not close.result().success
+                assert 'car_target_clearance' in close.result().message
+
+                # A later episode cannot teleport a PX4 target that has flown away.
+                poses['target_uav'].position.x = spawn_x + 2.0
+                spin_until(lambda: observed and observed[-1].pose.position.x == spawn_x + 2.0)
+                rejected = legacy.call_async(Trigger.Request())
+                spin_until(rejected.done)
+                assert not rejected.result().success
+                assert 'target_not_at_spawn' in rejected.result().message
+                assert writes == ['agc_car', 'target_uav'] + subsequent_writes
+                assert epochs == [1, 2]
+                poses['target_uav'].position.x = spawn_x
+                spin_until(lambda: observed[-1].pose.position.x == spawn_x)
 
             # The compatible service performs a fresh reset; older receipts remain associated
             # with their own commit, even after another reset has advanced the epoch.
@@ -97,7 +131,7 @@ def test_reset_receipt_retransmits_without_writing_poses(tmp_path):
             repeat = client.call_async(request)
             spin_until(repeat.done)
             assert repeat.result() == receipt
-            assert writes == ['agc_car', 'target_uav'] * 3
+            assert writes == ['agc_car', 'target_uav'] + subsequent_writes * 2
             assert epochs == [1, 2, 3]
         finally:
             if proc.poll() is None:

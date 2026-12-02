@@ -11,7 +11,7 @@
 | 层 | 名称 | 唯一来源 | 基准 | 谁写 | 谁读 |
 |---|---|---|---|---|---|
 | **L0** | 世界 ENU z | Gazebo world `agc_world`（+z 向上） | m，绝对 | 物理引擎 / 场景复位 | 位姿、TF、`/agc/gt/*`、安全层、日志 |
-| **L1** | 局部 NED | PX4 EKF2 local origin（episode 原点，epoch 后首帧 odom） | m，**向下为正** | PX4 | `px4_adapter`（转 ENU）、`target_driver`（发 setpoint） |
+| **L1** | 局部 NED | PX4 EKF2 local origin。`target_driver` 以首次复位提交后的有效 odom 建立起飞原点 | m，**向下为正** | PX4 | `px4_adapter`（转 ENU）、`target_driver`（发 setpoint） |
 | **L2a** | 目标机巡航高度 | `target_driver.cruise_alt_m`（场景显式声明） | 相对 L1 原点的上升量 | `scenarios.yaml` | `target_driver` |
 | **L2b** | 己方机跟踪高度 | `standoff_follower.height`（运行期由地图派生） | 世界 ENU z（绝对） | 地图 `flight_altitude` | `standoff_follower` → `/agc/air/tracking_ref` |
 | **L2c** | 己方机起飞高度 | `takeoff_controller.takeoff_altitude_m`（运行期由地图派生） | 相对起飞时刻机体高度 | 地图 `flight_altitude` | `takeoff_controller` |

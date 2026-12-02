@@ -203,7 +203,10 @@ private:
   bool finalize_started_{false};
   std::string launch_instance_id_, fidelity_json_;
   std::optional<int32_t> scenario_epoch_;
+  int32_t target_gate_epoch_{-1};
+  std::string target_gate_json_{"null"};
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr episode_sub_, scenario_epoch_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr target_gate_sub_;
   int seed_{0};
   // （ADR-0016）：终态锁存——terminal_state_ = **首个**终态 state_name（空=未观测）；
   // last_state_name_ = 最后观测到的 state_name；terminal_latched_ 标注是否已锁存。

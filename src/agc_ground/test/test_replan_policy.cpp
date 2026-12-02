@@ -173,6 +173,13 @@ TEST(ReplanPolicy, BudgetAllocationAndAnchorHelpers)
   // 锚点提前量随速度夹紧在 [min, max]
   EXPECT_DOUBLE_EQ(agc_ground::planner::adaptiveAnchorAhead(0.0, cfg), cfg.replan_anchor_min_m);
   EXPECT_DOUBLE_EQ(agc_ground::planner::adaptiveAnchorAhead(10.0, cfg), cfg.replan_anchor_max_m);
+  EXPECT_NEAR(agc_ground::planner::adaptiveAnchorAhead(1.5, cfg), 2.42615, 1e-9);
+  EXPECT_FALSE(agc_ground::planner::anchorCommitExpired(0.45, 0.49, true, cfg));
+  EXPECT_TRUE(agc_ground::planner::anchorCommitExpired(0.45, 0.5, true, cfg));
+  EXPECT_FALSE(agc_ground::planner::anchorCommitExpired(0.45, 2.0, false, cfg));
+  EXPECT_TRUE(agc_ground::planner::anchorCommitExpired(0.5, 0.05, true, cfg));
+  EXPECT_TRUE(agc_ground::planner::anchorCommitExpired(0.5, 0.05, false, cfg));
+  EXPECT_TRUE(agc_ground::planner::anchorCommitExpired(-0.01, 0.05, false, cfg));
   const double mid = agc_ground::planner::adaptiveAnchorAhead(1.0, cfg);
   EXPECT_GT(mid, cfg.replan_anchor_min_m);
   EXPECT_LT(mid, cfg.replan_anchor_max_m);
@@ -232,4 +239,9 @@ TEST(ReplanPolicy, ClassifiesRetryableVsTrueFailures)
   EXPECT_TRUE(agc_ground::planner::isRetryablePlanFailure(r, g, car, 0.4, 0.3, 0.1, 7.25, 7.25));
   cells[14 * 20 + 14] = 100;
   EXPECT_FALSE(agc_ground::planner::isRetryablePlanFailure(r, g, car, 0.4, 0.3, 0.1, 7.25, 7.25));
+}
+
+TEST(ReplanPolicy, RecoveryRequestedReleasesAnchorSuspend)
+{
+  EXPECT_TRUE(agc_ground::planner::shouldReleaseAnchorSuspend("recovery_requested"));
 }

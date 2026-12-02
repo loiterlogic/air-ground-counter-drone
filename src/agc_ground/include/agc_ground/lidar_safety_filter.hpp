@@ -56,6 +56,9 @@ struct DualSourceSafetyConfig
   double map_publish_window_s{0.6};
   double goal_max_age_s{3.0};
   double lidar_voxel_size_m{0.05};
+  bool lidar_ray_clear_enabled{true};
+  double lidar_ray_clear_blind_min_m{1.8};
+  double lidar_ray_clear_margin_m{0.15};
 };
 
 struct DualSourceSafetyInputs
@@ -212,6 +215,117 @@ inline void discardOldestLidarFrame(
   frames.pop_front();
 }
 
+// 1D polar-azimuth free-ray depth envelope for clearing stale dynamic-obstacle
+// points in rolling LiDAR memory while strictly preserving blind-ring and occluded points.
+struct LidarRayClearEnvelope
+{
+  static constexpr int kBins = 360;
+  static constexpr double kTwoPi = 6.28318530717958647692;
+  static constexpr double kPi = 3.14159265358979323846;
+
+  std::array<double, kBins> min_obs_r{};
+  std::array<double, kBins> max_free_r{};
+  std::array<double, kBins> r_clear{};
+
+  LidarRayClearEnvelope() {reset();}
+
+  void reset()
+  {
+    min_obs_r.fill(std::numeric_limits<double>::infinity());
+    max_free_r.fill(0.0);
+    r_clear.fill(0.0);
+  }
+
+  static inline int azimuthBin(double rx, double ry)
+  {
+    double theta = std::atan2(ry, rx);
+    if (theta < 0.0) {theta += kTwoPi;}
+    int bin = static_cast<int>(std::floor(theta * (static_cast<double>(kBins) / kTwoPi)));
+    if (bin < 0) {bin = 0;}
+    if (bin >= kBins) {bin = kBins - 1;}
+    return bin;
+  }
+
+  // Record a valid return vector (rx, ry) from the sensor origin in horizontal body-yaw frame.
+  // Only obstacle hits or ground/low-altitude returns (<= h_top + h_margin) establish free rays;
+  // overhead rays above the robot height envelope never clear ground-level memory.
+  void observeReturn(
+    double rx, double ry, double world_z, bool blocks, const LidarSafetyParams & lp)
+  {
+    if (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(world_z)) {return;}
+    const double r = std::hypot(rx, ry);
+    if (!(r > 0.0)) {return;}
+    const int bin = azimuthBin(rx, ry);
+    if (blocks) {
+      if (r < min_obs_r[bin]) {min_obs_r[bin] = r;}
+      if (r > max_free_r[bin]) {max_free_r[bin] = r;}
+      return;
+    }
+    const double hi = std::max(lp.h_min_m, lp.h_top_m) + std::max(0.0, lp.h_margin_m);
+    if (world_z >= -0.25 && world_z <= hi) {
+      if (r > max_free_r[bin]) {max_free_r[bin] = r;}
+    }
+  }
+
+  // Compute per-bin conservative clearing range. When an obstacle hit exists in a bin,
+  // never clear at or behind the nearest obstacle hit even if a higher ring passed over it.
+  void finalize(double clear_margin_m)
+  {
+    const double margin = std::max(0.0, std::isfinite(clear_margin_m) ? clear_margin_m : 0.0);
+    for (int b = 0; b < kBins; ++b) {
+      if (std::isfinite(min_obs_r[b])) {
+        r_clear[b] = std::max(0.0, min_obs_r[b] - margin);
+      } else if (max_free_r[b] > 0.0) {
+        r_clear[b] = std::max(0.0, max_free_r[b] - margin);
+      } else {
+        r_clear[b] = 0.0;
+      }
+    }
+  }
+};
+
+// Remove historical world-frame LiDAR memory points strictly penetrated by the new frame's
+// free-ray envelope. Points inside [0, blind_min_m] are never cleared (protects near-field poles).
+// Returns the number of historical points removed.
+inline size_t clearPenetratedLidarMemory(
+  std::deque<LidarWorldFrame> & frames,
+  double sensor_x, double sensor_y, double sensor_yaw,
+  const LidarRayClearEnvelope & envelope,
+  double blind_min_m)
+{
+  if (frames.empty() || !std::isfinite(sensor_x) || !std::isfinite(sensor_y) ||
+    !std::isfinite(sensor_yaw))
+  {
+    return 0;
+  }
+  const double blind = std::max(0.0, std::isfinite(blind_min_m) ? blind_min_m : 0.0);
+  const double c = std::cos(sensor_yaw);
+  const double s = std::sin(sensor_yaw);
+  size_t removed = 0;
+  for (auto & frame : frames) {
+    const double pad = std::max(0.0, frame.voxel_radius_m);
+    size_t write_idx = 0;
+    for (size_t i = 0; i < frame.points.size(); ++i) {
+      const auto & q = frame.points[i];
+      const double dx = q[0] - sensor_x;
+      const double dy = q[1] - sensor_y;
+      const double rx = c * dx + s * dy;
+      const double ry = -s * dx + c * dy;
+      const double r_q = std::hypot(rx, ry);
+      if (r_q > blind) {
+        const int bin = LidarRayClearEnvelope::azimuthBin(rx, ry);
+        if (r_q + pad < envelope.r_clear[bin]) {
+          ++removed;
+          continue;
+        }
+      }
+      frame.points[write_idx++] = q;
+    }
+    frame.points.resize(write_idx);
+  }
+  return removed;
+}
+
 inline void rememberLidarFrame(
   std::deque<LidarWorldFrame> & frames, LidarWorldFrame frame, double voxel_size_m,
   LidarVoxelDedupWorkspace & workspace, LidarWorldFrame::Points * recycled_points = nullptr)
@@ -288,7 +402,6 @@ inline bool lidarFramesSweepBlocked(
   }
   const double r_max_base = distance + fp_diag + 2.0 * band;
   const double r_max = r_max_base + max_frame_pad;
-  const double r_max_sq = r_max * r_max;
 
   const double c_body = std::cos(body_yaw), s_body = std::sin(body_yaw);
 

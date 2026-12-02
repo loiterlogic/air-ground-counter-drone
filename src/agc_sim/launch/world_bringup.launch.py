@@ -52,6 +52,7 @@ from agc_sim.world_map import (
     part_finish,
 )
 from agc_sim.world_map import geometry_path as geometry_file_for_map
+from agc_sim.launch_gates import pause_world_on_shutdown
 
 import yaml
 
@@ -73,7 +74,7 @@ from launch.conditions import LaunchConfigurationEquals
 from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import Command, FindExecutable, LaunchConfiguration
+from launch.substitutions import Command, EnvironmentVariable, FindExecutable, LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
 from launch_ros.parameter_descriptions import ParameterValue
@@ -339,6 +340,8 @@ def _make_gz_sim(world_file, ros_gz_sim_launch, sim_share, make_spawn_gate):
             return [EmitEvent(event=Shutdown(
                 reason=f'{event.process_name} exited (returncode={event.returncode})'))]
 
+        if not any(flag in tokens for flag in ('-g', '--gui-only')):
+            actions.append(RegisterEventHandler(OnShutdown(on_shutdown=pause_world_on_shutdown)))
         actions.append(RegisterEventHandler(OnProcessExit(
             target_action=lambda action: (action.process_details or {}).get(
                 'name', '').startswith('gazebo-'),
@@ -539,14 +542,22 @@ def generate_launch_description():
             'use_sim_time': LaunchConfiguration('use_sim_time'),
         }]
 
-    def _bridge_container(container, executable, bridge_name, config_file):
+    def _bridge_container(container, executable, routes):
+        # Gazebo Transport can still hold a subscription callback during shutdown.
+        # Pin its bridge DSO until process exit, past the component manager's unload.
+        bridge_library = os.path.join(get_package_prefix('ros_gz_bridge'), 'lib',
+                                      'libros_gz_bridge.so')
         return ComposableNodeContainer(
             name=container, namespace='', package='rclcpp_components', executable=executable,
-            composable_node_descriptions=[ComposableNode(
-                package='ros_gz_bridge', plugin='ros_gz_bridge::RosGzBridge', name=bridge_name,
-                parameters=_bridge_parameters(config_file),
-                extra_arguments=[{'use_intra_process_comms': True}],
-            )],
+            additional_env={'LD_PRELOAD': [bridge_library, ' ',
+                                           EnvironmentVariable('LD_PRELOAD', default_value='')]},
+            composable_node_descriptions=[
+                ComposableNode(
+                    package='ros_gz_bridge', plugin='ros_gz_bridge::RosGzBridge', name=name,
+                    parameters=_bridge_parameters(config_file),
+                    extra_arguments=[{'use_intra_process_comms': intra_process}],
+                ) for name, config_file, intra_process in routes
+            ],
             output='screen',
         )
 
@@ -556,34 +567,45 @@ def generate_launch_description():
         if not control and not perception:
             return [Node(package='ros_gz_bridge', executable='parameter_bridge', name='ros_gz_bridge',
                          parameters=_bridge_parameters(bridge_cfg), output='screen')]
-        if not control:
-            return [_bridge_container(perception, 'component_container_mt', 'ros_gz_bridge', bridge_cfg)]
-        if not perception or control == perception:
+        if control and (not perception or control == perception):
             raise RuntimeError('control_container requires a distinct perception_container_name')
 
-        # 同一份 YAML 定义映射、方向和 QoS；拆分只改变桥所在的进程，不改数据通路。
-        control_topics = {'/clock', '/agc/sim/ground_odom_raw', '/model/agc_car/cmd_vel',
+        # Gazebo keeps publishing /clock while paused. DDS delivery avoids waking an
+        # intra-process guard condition from its receive thread during ROS shutdown.
+        control_topics = {'/agc/sim/ground_odom_raw', '/model/agc_car/cmd_vel',
                           '/agc/ground/contact'}
         entries = _load_yaml(bridge_cfg)
-        low = [entry for entry in entries if entry['ros_topic_name'] in control_topics]
-        high = [entry for entry in entries if entry['ros_topic_name'] not in control_topics]
-        if len(low) != len(control_topics) or {e['ros_topic_name'] for e in low} != control_topics:
+        clock = [entry for entry in entries if entry['ros_topic_name'] == '/clock']
+        remaining = [entry for entry in entries if entry['ros_topic_name'] != '/clock']
+        low = [entry for entry in remaining if entry['ros_topic_name'] in control_topics]
+        if len(clock) != 1 or (control and (len(low) != len(control_topics) or
+                                           {e['ros_topic_name'] for e in low} != control_topics)):
             raise RuntimeError('bridge.yaml must define each control topic exactly once')
+        high = [entry for entry in remaining if entry['ros_topic_name'] not in control_topics]
         staging = tempfile.TemporaryDirectory(prefix='agc-bridges-')
         try:
-            low_cfg = os.path.join(staging.name, 'control.yaml')
-            high_cfg = os.path.join(staging.name, 'perception.yaml')
-            for path, rows in ((low_cfg, low), (high_cfg, high)):
+            def write_config(name, rows):
+                path = os.path.join(staging.name, name + '.yaml')
                 with open(path, 'w', encoding='utf-8') as stream:
                     yaml.safe_dump(rows, stream)
-            return [
+                return path
+
+            clock_bridge = ('ros_gz_clock_bridge', write_config('clock', clock), False)
+            sensor_bridge = ('ros_gz_bridge', write_config(
+                'perception', high if control else remaining), True)
+            actions = [
                 RegisterEventHandler(OnShutdown(on_shutdown=[
                     OpaqueFunction(function=lambda _context: staging.cleanup()),
-                ])),
-                _bridge_container(control, 'component_container', 'ros_gz_control_bridge', low_cfg),
-                # 深度、点云仍和各自消费者同进程；激光 scan 也随感知域失效。
-                _bridge_container(perception, 'component_container_mt', 'ros_gz_bridge', high_cfg),
+                ]))
             ]
+            if control:
+                control_bridge = ('ros_gz_control_bridge', write_config('control', low), True)
+                actions.append(_bridge_container(control, 'component_container',
+                                                 [clock_bridge, control_bridge]))
+            # Depth and point clouds keep their existing high-bandwidth intra-process delivery.
+            actions.append(_bridge_container(perception, 'component_container_mt',
+                                             [sensor_bridge] if control else [clock_bridge, sensor_bridge]))
+            return actions
         except BaseException:
             staging.cleanup()
             raise

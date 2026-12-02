@@ -82,6 +82,7 @@ accepted（2026-11-02）
 - **采样与批处理的隔离边界**：宿主进程先建立拥有独立标识的用户 cgroup scope，再进入 worker 网络与挂载命名空间。`taskset` 只绑定 CPU，不提供内存护栏，不能替代准入。Gymnasium 用 `spawn` 和同一 ROS/Gazebo 运行图；`rl_external` 独占地面原始命令源，仍经过强制执行的安全滤波器，不是验收配置。批量任务逐回合冷启动，续跑只回收能确认退出的任务；不共享 PX4 启动状态，不用重试掩盖失败。`--reuse-launch > 1` 在启动前拒绝：现有场景复位不重置完整的物理、飞行估计与地面控制状态，不具备可证明的跨回合隔离。
 
 - **桥接故障隔离**：默认共享桥保持不变。`full` 可用 `split_control_bridge:=true` 做非验收对照：`agc_control_bridge_container` 承载时钟、原始 odom、执行意图、接触遥测，以及控制 odom 适配器及其真值源 `gt_bypass`；深度、点云和扫描桥仍留在感知容器，避免把高带宽数据移到进程间。这样可以分别观察感知中断和仿真时钟停滞；不改变地图失效时的安全判定和地面执行口。旧选项 `isolate_gz_bridge:=true` 仍可把完整话题桥移出感知容器，两档互斥。单对 [full headless 故障对照](../../experiments/bridge-fault-domains/README.md#top) 中，拆分后感知容器退出仍有推进的 ROS 时钟和有效 odom，安全层先归零、后报告地图超龄；不能把第一次归零归因于 `MAP_STALE`。实验档不承诺性能等价、容量或进程自动恢复。
+- 容器中的 `/clock` 由同一容器内的专用桥组件经 DDS 发布。Gazebo 暂停时仍会发送时钟，原生接收线程在 ROS 关闭时可触发进程内发布的 GuardCondition 退出竞态。深度、点云和扫描保留进程内传递。
 
 ## 不做什么
 

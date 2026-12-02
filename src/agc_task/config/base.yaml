@@ -92,7 +92,7 @@ target_driver:
     drift_period_s: 30.0
     # irregular 的相位种子：只平移 7 个分量的相位，不改幅频（安全上界与 seed 无关，ADR-0031）。
     irregular_seed: 0
-    # 起步闸门（ADR-0014）：等三机就绪（task_state>=GROUND_APPROACH）再按轨迹飞。
+    # 起步闸门（ADR-0014）：等待 GROUND_APPROACH 和三机就绪再按轨迹飞。
     # 关掉即恢复旧行为（自身起始位姿稳定即飞）——大包络轨迹下会让己方机/车起步即落后。
     start_gate_on_task_state: true
     task_state_topic: "/agc/task/state"

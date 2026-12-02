@@ -33,6 +33,9 @@ void visitReplayParameters(PolicyParams & p, SourceParams & s, Visit visit)
   visit("t_react", p.t_react);
   visit("cell_epsilon", p.cell_epsilon);
   visit("slow_min_ratio", p.slow_min_ratio);
+  visit("enforce_lateral_escape_floor", p.enforce_lateral_escape_floor);
+  visit("dynamic_stop_distance", p.dynamic_stop_distance);
+  visit("d_stop_margin", p.d_stop_margin);
   visit("lateral_reach_required_m", p.lateral_reach_required_m);
   visit("lateral_window_s", p.lateral_window_s);
   visit("lateral_eff_ratio", p.lateral_eff_ratio);
@@ -50,6 +53,9 @@ void visitReplayParameters(PolicyParams & p, SourceParams & s, Visit visit)
   visit("map_publish_window_s", s.map_publish_window_s);
   visit("goal_max_age_s", s.goal_max_age_s);
   visit("lidar_voxel_size_m", s.lidar_voxel_size_m);
+  visit("lidar_ray_clear_enabled", s.lidar_ray_clear_enabled);
+  visit("lidar_ray_clear_blind_min_m", s.lidar_ray_clear_blind_min_m);
+  visit("lidar_ray_clear_margin_m", s.lidar_ray_clear_margin_m);
 }
 
 class SafetyTraceWriter

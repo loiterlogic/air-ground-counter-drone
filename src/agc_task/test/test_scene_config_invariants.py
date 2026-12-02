@@ -321,6 +321,22 @@ def test_blank_presets_use_empty_field_and_keep_obstacles_on_yard_override(scene
     assert yard['derived_obstacles_ids']
 
 
+def test_target_visibility_boxes_use_world_centers_and_part_heights():
+    mod = _composition_module('visibility_boxes')
+    task_share, sim_share = os.path.dirname(CONFIG_DIR), os.path.dirname(SIM_CONFIG_DIR)
+    info = mod.load_scene(task_share, sim_share, 'custom', 0, world_map='yard')
+    with open(info['obstacles_file']) as source:
+        derived = yaml.safe_load(source)
+    boxes = derived['visibility_boxes']
+    assert max(box['center'][2] + box['half_size'][2] for box in boxes) == pytest.approx(10.55)
+    # hall_north_part0 is centered at the model origin in XY and has a world z of 3.75.
+    assert boxes[0] == {'center': [-26.0, 30.0, 3.75], 'half_size': [7.25, 4.75, 3.75],
+                        'yaw': 0.05}
+    # The offset of hall_north_part4 is local to the parent at yaw=0.05 rad.
+    assert boxes[2]['center'] == pytest.approx([-26.2399000125, 34.79400125, 2.1])
+    assert boxes[2]['yaw'] == pytest.approx(0.05)
+
+
 def test_survey_motion_override_discards_preset_envelope():
     mod = _composition_module('survey_override')
     info = mod.load_scene(os.path.dirname(CONFIG_DIR), os.path.dirname(SIM_CONFIG_DIR),

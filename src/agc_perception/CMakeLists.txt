@@ -64,6 +64,10 @@ target_link_libraries(agc_perception_components
   ${OpenCV_LIBS}
   ${gz-transport13_LIBRARIES}
   ${gz-msgs10_LIBRARIES})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # A copied Gazebo Transport subscriber may finish after component unload.
+  target_link_options(agc_perception_components PRIVATE "LINKER:-z,nodelete")
+endif()
 
 rclcpp_components_register_node(agc_perception_components
   PLUGIN "agc_perception::GtBypass"
@@ -105,8 +109,11 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_self_projection_diagnostics test/test_self_projection_diagnostics.py)
   ament_add_pytest_test(test_ground_snapshot_refresh test/test_ground_snapshot_refresh.py)
   ament_add_pytest_test(test_ground_odom_state test/test_ground_odom_state.py TIMEOUT 20)
+  ament_add_pytest_test(test_target_observation test/test_target_observation.py TIMEOUT 30)
   ament_add_gtest(test_alpha_beta test/test_alpha_beta.cpp)
   target_include_directories(test_alpha_beta PRIVATE include)
+  ament_add_gtest(test_target_visibility test/test_target_visibility.cpp)
+  target_include_directories(test_target_visibility PRIVATE include)
 
   # 正下视投影纯几何（L2：不启 ROS / 不启仿真）
   ament_add_gtest(test_log_odds_grid test/test_log_odds_grid.cpp)

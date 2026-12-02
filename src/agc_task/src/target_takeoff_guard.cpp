@@ -1,5 +1,5 @@
 // target_takeoff_guard.cpp —— 目标机"是否真的起飞"的启动期守卫。
-// ⚠ 当前 `gt_adapter` 是 `/agc/targets` 唯一发布者且无几何门控，上述"看不见"机制。
+// 起飞守卫直接检查目标高度，与 gt_adapter 的观测策略独立。
 
 #include <chrono>
 #include <memory>

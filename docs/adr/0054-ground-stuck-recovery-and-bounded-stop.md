@@ -90,4 +90,4 @@ accepted（2026-11-18）
 
 ## 参考
 
-- 路径契约与失效停车：[ADR-0013](0013-ground-planning-path-contract.md#top)；安全层自持裁剪：[ADR-0045](0045-ground-safety-layer-self-owned.md#top)；任务终态与预算：[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0016](0016-episode-window-and-sample-validity.md#time-budgets)；规划器触发与失败分类：[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)。
+- 路径契约与失效停车：[ADR-0013](0013-ground-planning-path-contract.md#top)；安全层自持裁剪：[ADR-0045](0045-ground-safety-layer-self-owned.md#top)；任务终态与预算：[ADR-0014](0014-task-fsm-and-scenario-transaction.md#top)、[ADR-0016](0016-episode-window-and-sample-validity.md#time-budgets)；规划器触发与失败分类：[ADR-0048](0048-ground-hybrid-astar-se2-planner.md#top)；受控短距倒车扩展：[ADR-0065](0065-ground-local-controller-and-safety-decoupling.md#top)。

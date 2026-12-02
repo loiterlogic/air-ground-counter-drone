@@ -22,3 +22,12 @@ trajectory_trackers:
     command_sources: [rl]
     status: active
     retirement_rule: "默认主跟踪器；被新主跟踪器取代并完成整链验收后清退"
+  local_dwa_se2:
+    label: "确定性局部避障 (SE(2) DWA)"
+    mode: standalone_node
+    algorithm_id: local_dwa_se2
+    package: agc_ground
+    executable: local_controller_node
+    command_sources: [rl]
+    status: active
+    retirement_rule: "20 Hz C++ 确定性局部避障控制器（ADR-0065）；完成整链验证替换或被更优局部控制器取代后清退"

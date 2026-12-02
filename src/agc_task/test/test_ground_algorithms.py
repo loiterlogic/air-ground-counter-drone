@@ -127,6 +127,13 @@ def test_registry_loads_via_composition_facade():
     assert resolved['launch_args']['planner_node_pkg'] == ''
     assert resolved['launch_args']['tracker_node_pkg'] == ''
 
+    dwa = comp.resolve_ground_algorithms('rl', trajectory_tracker='local_dwa_se2')
+    assert dwa['trajectory_tracker'] == 'local_dwa_se2'
+    assert dwa['tracker_algorithm'] == 'local_dwa_se2'
+    assert dwa['tracker_mode'] == 'standalone_node'
+    assert dwa['launch_args']['tracker_node_pkg'] == 'agc_ground'
+    assert dwa['launch_args']['tracker_node_exe'] == 'local_controller_node'
+
 
 def test_registry_rejects_unknown_and_mismatched_command_source():
     comp = composition

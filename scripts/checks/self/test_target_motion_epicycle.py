@@ -136,6 +136,46 @@ def _driver(motion, **over):
     return obj
 
 
+def test_hovering_target_keeps_takeoff_datum_on_episode_reset():
+    driver = _driver('static')
+    driver.origins_ = None
+    driver.last_epoch_ = None
+
+    # The driver must not use a cached pre-reset sample as the takeoff datum.
+    driver._on_odom(types.SimpleNamespace(position=(1.0, 2.0, 5.0), velocity=(0.0,) * 3))
+    assert driver.origins_ is None
+    driver._on_epoch(types.SimpleNamespace(data=1))
+    driver._on_odom(types.SimpleNamespace(position=(0.0, 0.0, 0.0037), velocity=(0.0,) * 3))
+    start = driver._start_pose()
+
+    # Replay the second start from the recorded safety_tiers hover.
+    driver.t0_ = 42.0
+    driver._on_epoch(types.SimpleNamespace(data=2))
+    driver._on_odom(types.SimpleNamespace(position=(-0.0572, 0.0060, -12.0537),
+                                          velocity=(0.0,) * 3))
+    assert driver.t0_ is None
+    assert driver._start_pose() == start
+    assert start[2] == pytest.approx(-11.9963)
+
+    driver.t0_ = 60.0
+    driver._on_epoch(types.SimpleNamespace(data=1))
+    assert driver.last_epoch_ == 2 and driver.t0_ == 60.0
+
+
+@pytest.mark.parametrize('state', [0, 4, 5, 6, 7, 8])
+def test_target_stays_at_spawn_while_no_new_task_is_active(monkeypatch, state):
+    driver = _driver('static')
+    monkeypatch.setattr(_DRIVER_MOD, 'AgcTaskState', object)
+    driver.gate_on_task_state_ = True
+    driver.gate_open_ = False
+    driver.gate_t0_us_ = 0
+    driver.gate_warned_ = False
+    driver.gate_timeout_s_ = 120.0
+    driver.gate_own_alt_m_ = 0.0
+    driver.task_state_ = state
+    assert not driver._gate_ready(121_000_000)
+
+
 # ------------------------------------------------------------------------------
 # ① 越界安全 + ② 起点连续 + ③ 起点保持是常量
 # ------------------------------------------------------------------------------

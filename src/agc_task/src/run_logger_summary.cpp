@@ -160,6 +160,9 @@ void RunLogger::finalize()
         << (launch_instance_id_.empty() ? "null" : jsonString(launch_instance_id_)) << ",\n"
         << "  \"fidelity\": " << fidelity_json_ << ",\n"
         << "  \"episode_id\": " << (have_episode_ ? std::to_string(episode_id_) : std::string("null")) << ",\n"
+        << "  \"target_gate\": " << (
+      target_gate_epoch_ == (have_episode_ ? episode_id_ : scenario_epoch_.value_or(-1)) ?
+      target_gate_json_ : "null") << ",\n"
         << "  \"git_commit\": \"" << git_commit_ << "\",\n"
         << "  \"seed\": " << seed_ << ",\n"
         << "  \"scenario\": \"" << scenario_ << "\",\n"

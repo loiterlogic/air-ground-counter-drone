@@ -12,6 +12,7 @@
 """
 
 from dataclasses import dataclass
+import math
 import os
 import re
 import tempfile
@@ -264,6 +265,24 @@ def apply_target_motion_override(info, carriers, motion, backend):
     return info
 
 
+def _visibility_boxes(obstacle):
+    """World-centered boxes for the same primitives used by the simulator."""
+    composite = maps.is_composite(obstacle)
+    yaw = float(obstacle.get('yaw', 0.0))
+    cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+    for part in maps.obstacle_parts(obstacle):
+        if composite:
+            x, y = float(part['x']), float(part['y'])
+            center = [float(obstacle['x']) + cos_yaw * x - sin_yaw * y,
+                      float(obstacle['y']) + sin_yaw * x + cos_yaw * y, float(part['z'])]
+            part_yaw = yaw + float(part['yaw'])
+        else:
+            center = [float(part[axis]) for axis in ('x', 'y', 'z')]
+            part_yaw = yaw
+        yield {'center': center, 'yaw': part_yaw,
+               'half_size': [size / 2.0 for size in maps.obstacle_bbox_size(part)]}
+
+
 def write_derived_obstacles(geometry, scene, seed, token=None, sim_share=None):
     """由几何源文件派生**感知障碍先验文件**（`obstacles.yaml` 形态），返回 (路径, id 列表)。
 
@@ -271,14 +290,17 @@ def write_derived_obstacles(geometry, scene, seed, token=None, sim_share=None):
  （`obstacle_bbox_size`；感知障碍模型是 OBB，无圆柱分支，降级为保守外扩）。
     """
     token = token or new_run_token()
+    source = geometry.get('obstacles') or []
     obstacles = [{
         'id': ob['id'], 'x': float(ob['x']), 'y': float(ob['y']), 'z': float(ob['z']),
         'yaw': float(ob.get('yaw', 0.0)), 'size': obstacle_bbox_size(ob, sim_share),
         'shape': obstacle_shape(ob, sim_share),
-    } for ob in (geometry.get('obstacles') or [])]
+    } for ob in source]
+    visibility_boxes = [box for ob in source for box in _visibility_boxes(ob)]
     path = os.path.join(tempfile.gettempdir(), 'w6_derived_obstacles_%s_%d_%s.yaml' % (scene, seed, token))
     with open(path, 'w') as f:
-        yaml.safe_dump({'obstacles': obstacles}, f, allow_unicode=True, sort_keys=True)
+        yaml.safe_dump({'obstacles': obstacles, 'visibility_boxes': visibility_boxes},
+                       f, allow_unicode=True, sort_keys=True)
     return path, [o['id'] for o in obstacles]
 
 
@@ -396,6 +418,9 @@ def compose_params(base, sc, backend, seed, own_uav=(0.0, 0.0), geometry=None,
     else:
         # 整链起真实空中链路：相位复位门禁强制。
         merged['task_manager']['air_present'] = True
+        merged['scenario_reset']['target_px4_controlled'] = True
+        merged['scenario_reset']['target_hover_tolerance_m'] = float(
+            merged.get('target_driver', {}).get('start_tol_m', 0.4))
         # 己方机在出生净空校验中视为在场（显式运行模式），并透传其 spawn 位（world ENU）。
         merged['scenario_reset']['own_uav_present'] = True
         merged['scenario_reset']['own_uav_x'] = own_uav[0]

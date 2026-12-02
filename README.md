@@ -27,7 +27,7 @@
 |---|---|---|
 | 空中平台（PX4 四旋翼） | 常开跟踪目标、保持安全间距、自身避障 | `agc_air` |
 | 地面平台（差速 UGV） | 自主规划接近、**自研**安全层（[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top)）、RL 主控链路 | `agc_ground` |
-| 感知 | 真值派生（目标源：`gt_adapter`，**无几何门控、不分远近**） | `agc_perception` |
+| 感知 | 真值派生（目标源 `gt_adapter`，默认直通，可开启解析几何门控） | `agc_perception` |
 | 任务 | 确定性状态机、终态裁决、指标落盘 | `agc_task` |
 
 **默认配置**为 `yard` 上的静止目标与三实体协同。`TRACKING_SUCCESS` 表示抵近并持续跟踪（阶段 A）。
@@ -185,7 +185,7 @@ PX4 SITL + uXRCE-DDS Agent /agc/ground/cmd_vel（唯一执行口）
 
 1. **纯仿真、无实机验证**：全部结论来自 Gazebo + PX4 SITL 仿真；接口为实机预留但未验证，仿真时序裕度不保证外推至实机（[ADR-0001](docs/adr/0001-project-positioning-and-execution-scope.md#top)）。
 2. **无物理载荷判定**：仓库不含发射、弹道或命中判定；`CAPTURE_CONFIRMED` 仅为链路中断经真实 `nav_state` 持续确认的遗留枚举名（[ADR-0015](docs/adr/0015-link-loss-authorization-and-confirmation.md#top)）。
-3. **目标感知为真值派生（视觉定位已退役）**：`/agc/targets` 唯一发布者为 `gt_adapter`（无几何门控、不分远近），`perception_path=vision` 与 `air_fusion` 已退役删除；结论仅对下游决策与控制成立，不对目标识别算法成立（[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#top)）。`summary.json` 保留历史占位键仅防产物 schema 漂移。
+3. **目标感知为真值派生**。 `gt_adapter` 发布 `/agc/targets`，默认直通真值采样。带己方机的 full 运行可用 `target_gate:=on` 开启解析前视几何门控。两种模式都共用噪声、丢包、延迟和航迹估计，结果适用于仿真中的下游决策与控制。[ADR-0009](docs/adr/0009-perception-truth-derived-and-vision-path.md#a3)
 4. **观测指向与单目下视相机边界**：主场景 `custom` 配置下机头指向采用 `track`（消费 `/agc/targets` 感知航迹，非 oracle），默认机型 `gz_agc_x500_nadir` 仅提供正下视障碍观测（详见 [ADR-0010](docs/adr/0010-safety-thresholds-and-failsafe.md#top)、[ADR-0035](docs/adr/0035-perception-map-representation-and-unknown-policy.md#top)）；跨相机机型跟踪动力学影响未量化。
 5. **感知地图两层分工与平台互补**。`/agc/map/evidence`（0.25 m）表征证据概率，`/agc/map`（0.5 m）表征规划风险代价（Nav2 消费者须设 `trinary_costmap: false`）。`yard` 跟踪高度 14 m 时，相机正下视在平地的几何视场内切半径约 29.5 m，下视实例候选面积按 0.24 m 等效边长设门槛（默认 768×768 下约 10 像素，不等于检测召回）。车体 3D 激光为灯杆等细杆提供近场观测，实际检测能力待标定。[ADR-0064](docs/adr/0064-dual-source-ground-obstacle-perception.md#top)
 6. **地面安全层自研边界**。`ground_safety_filter` 以地图作为放行依据，直连激光可追加否决。单源可用时限速，无可用地图或无有效目标时停车。安全层在感知覆盖内执行制动，横向绕障由规划器负责。[ADR-0045](docs/adr/0045-ground-safety-layer-self-owned.md#top) · [地面安全层说明](src/agc_ground/README.md#top)

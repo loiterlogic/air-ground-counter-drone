@@ -2,6 +2,7 @@
 // 统一执行口（ADR-0020 的 #execution-port）：本节点**禁止**发布任何 cmd_vel；「停止执行」以门控 + 车静止证据实现。
 // 见 ADR-0020、ADR-0014、ADR-0038。
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -83,6 +84,7 @@ public:
     // （ADR-0014）：受控事务参数（config 单一注入，节点不得覆写）
     car_entity_name_ = declare_parameter<std::string>("car_entity_name", "agc_car");
     target_entity_name_ = declare_parameter<std::string>("target_entity_name", "target_uav");
+    target_px4_controlled_ = declare_parameter<bool>("target_px4_controlled", false);
     car_gt_topic_ = declare_parameter<std::string>("car_gt_topic", "/agc/gt/agc_car");
     target_gt_topic_ = declare_parameter<std::string>("target_gt_topic", "/agc/gt/target_uav");
     reset_epoch_topic_ =
@@ -90,6 +92,10 @@ public:
     startup_ready_topic_ =
       declare_parameter<std::string>("startup_ready_topic", "/agc/scenario/ready");
     readback_tolerance_m_ = declare_parameter<double>("readback_tolerance_m", 0.25);
+    target_hover_tolerance_m_ = declare_parameter<double>("target_hover_tolerance_m", 0.4);
+    if (!std::isfinite(target_hover_tolerance_m_) || target_hover_tolerance_m_ <= 0.0) {
+      throw std::invalid_argument("target_hover_tolerance_m must be finite and positive");
+    }
     readback_timeout_s_ = declare_parameter<double>("readback_timeout_s", 1.0);
     readback_max_age_s_ = declare_parameter<double>("readback_max_age_s", 0.5);
     stop_exec_max_s_ = declare_parameter<double>("stop_exec_max_s", 0.5);
@@ -191,12 +197,13 @@ private:
   // active（AIR_SEARCH / TARGET_ACQUIRED / GROUND_APPROACH）一律拒（reason not_resettable）。
   bool isResettable() const
   {
-    return state_ == agc_msgs::msg::AgcTaskState::IDLE ||
-           state_ == agc_msgs::msg::AgcTaskState::TRACKING_SUCCESS ||
-           state_ == agc_msgs::msg::AgcTaskState::CAPTURE_CONFIRMED ||
-           state_ == agc_msgs::msg::AgcTaskState::MISSION_FAILED ||
-           state_ == agc_msgs::msg::AgcTaskState::ABORTED ||
-           state_ == agc_msgs::msg::AgcTaskState::INFRA_FAILURE;
+    const auto state = state_.load();
+    return state == agc_msgs::msg::AgcTaskState::IDLE ||
+           state == agc_msgs::msg::AgcTaskState::TRACKING_SUCCESS ||
+           state == agc_msgs::msg::AgcTaskState::CAPTURE_CONFIRMED ||
+           state == agc_msgs::msg::AgcTaskState::MISSION_FAILED ||
+           state == agc_msgs::msg::AgcTaskState::ABORTED ||
+           state == agc_msgs::msg::AgcTaskState::INFRA_FAILURE;
   }
 
   static double yawFromQuat(const geometry_msgs::msg::Quaternion & q)
@@ -344,7 +351,8 @@ private:
   }
 
   // 车的写后读回要求连续两帧位姿证实已静止，目标只需读回预期 XY。
-  bool awaitReadback(bool is_car, double x, double y, const rclcpp::Time & write_time)
+  bool awaitReadback(
+    bool is_car, double x, double y, const rclcpp::Time & write_time, double tolerance_m)
   {
     const auto deadline = std::chrono::steady_clock::now() +
       std::chrono::duration<double>(readback_timeout_s_);
@@ -357,7 +365,7 @@ private:
         const bool have = is_car ? have_car_gt_ : have_target_gt_;
         const rclcpp::Time rx = is_car ? car_gt_rx_ : target_gt_rx_;
         if (have && rx > previous_rx &&
-          std::hypot(p.pose.position.x - x, p.pose.position.y - y) <= readback_tolerance_m_)
+          std::hypot(p.pose.position.x - x, p.pose.position.y - y) <= tolerance_m)
         {
           if (!is_car) {return true;}
           const auto & pos = p.pose.position;
@@ -402,7 +410,7 @@ private:
     // (1) 门控：全部非 active 态可复位；active 拒（含启动初始复位——不 bypass）。
     if (!isResettable()) {
       last_reason_ = "not_resettable";
-      RCLCPP_WARN(get_logger(), "reset denied: not_resettable (state=%u)", state_);
+      RCLCPP_WARN(get_logger(), "reset denied: not_resettable (state=%u)", state_.load());
       return false;
     }
 
@@ -436,6 +444,24 @@ private:
       pre_tgt = target_gt_;
     }
 
+    // The first commit precedes target arming. Once PX4 owns the model, moving it
+    // behind the estimator would invalidate its flight state and local datum.
+    const bool verify_target = target_px4_controlled_ && reset_epoch_ > 0;
+    const auto validate_hover = [&](const auto & position) {
+        const double error = std::hypot(position.x - tx, position.y - ty);
+        if (!std::isfinite(position.z) || !(error <= target_hover_tolerance_m_)) {
+          reason = "target_not_at_spawn";
+          return false;
+        }
+        return validateCandidate(cx, cy, position.x, position.y, reason);
+      };
+    if (verify_target && !validate_hover(pre_tgt.pose.position)) {
+      last_reason_ = reason;
+      RCLCPP_WARN(get_logger(), "reset rejected: %s (target hover at %.3f, %.3f)",
+        reason.c_str(), pre_tgt.pose.position.x, pre_tgt.pose.position.y);
+      return false;
+    }
+
     // (5) 受控事务：写车 → 读回 → 写目标 → 读回；任一步失败 → 回滚。
     bool wrote_car = false, wrote_tgt = false;
     std::string fail_reason;
@@ -447,22 +473,30 @@ private:
     } else {
       wrote_car = true;
       const rclcpp::Time t_car = now();
-      if (!awaitReadback(true, cx, cy, t_car)) {
+      if (!awaitReadback(true, cx, cy, t_car, readback_tolerance_m_)) {
         fail_reason = "readback_mismatch_car";
         ok = false;
       }
     }
 
     if (ok) {
-      if (!setPose(target_entity_name_, tx, ty, target_z_, target_yaw_)) {
+      if (!verify_target && !setPose(target_entity_name_, tx, ty, target_z_, target_yaw_)) {
         fail_reason = "target_set_pose_failed";
         ok = false;
       } else {
-        wrote_tgt = true;
+        wrote_tgt = !verify_target;
         const rclcpp::Time t_tgt = now();
-        if (!awaitReadback(false, tx, ty, t_tgt)) {
+        if (!awaitReadback(false, tx, ty, t_tgt,
+          verify_target ? target_hover_tolerance_m_ : readback_tolerance_m_))
+        {
           fail_reason = "readback_mismatch_target";
           ok = false;
+        } else if (verify_target) {
+          std::lock_guard<std::mutex> lk(gt_mtx_);
+          if (!validate_hover(target_gt_.pose.position)) {
+            fail_reason = reason;
+            ok = false;
+          }
         }
       }
     }
@@ -621,17 +655,19 @@ private:
   std::vector<double> obstacle_x_, obstacle_y_;
   std::string last_reason_;
   bool spawn_randomize_{false};
+  bool target_px4_controlled_{false};
   int spawn_seed_{0}, spawn_internal_retry_{8};
   // （ADR-0014）：受控事务
   std::string car_entity_name_, target_entity_name_, car_gt_topic_, target_gt_topic_;
   std::string reset_epoch_topic_, startup_ready_topic_;
   double readback_tolerance_m_{0.25}, readback_timeout_s_{1.0}, readback_max_age_s_{0.5};
+  double target_hover_tolerance_m_{0.4};
   double stop_exec_max_s_{0.5}, quiescence_eps_{0.05};
   int reset_epoch_{0};
   rclcpp::Time reset_committed_at_{0, 0, RCL_ROS_TIME};
   std::unordered_map<std::string, ResetScene::Response> reset_receipts_;
   bool env_needs_rebuild_{false};
-  uint8_t state_{agc_msgs::msg::AgcTaskState::IDLE};
+  std::atomic<uint8_t> state_{agc_msgs::msg::AgcTaskState::IDLE};
   // （ADR-0038）：启动初始复位的重试状态
   int startup_reset_max_attempts_{60}, startup_reset_period_ms_{1000};
   double startup_reset_timeout_s_{120.0};

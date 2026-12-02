@@ -35,6 +35,7 @@ find_package(agc_control REQUIRED)
 find_package(ros_gz_interfaces REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(nlohmann_json REQUIRED)
 
 add_executable(task_manager src/task_manager.cpp)
 ament_target_dependencies(task_manager
@@ -51,6 +52,7 @@ ament_target_dependencies(run_logger
   rclcpp geometry_msgs nav_msgs sensor_msgs trajectory_msgs std_msgs agc_msgs agc_control
   ros_gz_interfaces)
 target_include_directories(run_logger PRIVATE include)
+target_link_libraries(run_logger nlohmann_json::nlohmann_json)
 
 # 链路中断作用包络（行为级距离门，ADR-0015）；不发布命令、不做裁决。
 add_executable(link_loss_gate src/link_loss_gate.cpp)
@@ -92,6 +94,8 @@ if(BUILD_TESTING)
     ENV "TASK_MANAGER_EXECUTABLE=$<TARGET_FILE:task_manager>")
   ament_add_pytest_test(run_mission_action "test/test_run_mission_action.py" TIMEOUT 45
     ENV "TASK_MANAGER_EXECUTABLE=$<TARGET_FILE:task_manager>")
+  ament_add_pytest_test(run_logger_episode_isolation "test/test_run_logger_episode_isolation.py"
+    TIMEOUT 45 ENV "RUN_LOGGER_EXECUTABLE=$<TARGET_FILE:run_logger>")
   find_package(ament_cmake_gtest REQUIRED)
   # P0 / T2：summary.json epoch 秒精度回归（17 位有效数字，防退化为科学计数法）
   ament_add_gtest(test_epoch_seconds test/test_epoch_seconds.cpp)

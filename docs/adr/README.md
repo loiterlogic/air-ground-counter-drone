@@ -15,7 +15,7 @@
 
 ## 统计
 
-- 合计 **35** 篇：`accepted` 34 篇、`deferred` 0 篇、其它 1 篇
+- 合计 **36** 篇：`accepted` 34 篇、`deferred` 0 篇、其它 2 篇
 
 ## 索引表
 
@@ -56,6 +56,7 @@
 | [0062](./0062-workbench-run-configuration.md) | 工作台：前端目录与运行配置 | accepted（2026-11-21，用户裁定） | 前端源码与网页开发规范在 `workbench_ui/`，服务只经固定 URL 提供静态资源。日常运行由地图、目标运动、实体组合和算法组成。功… |
 | [0063](./0063-ground-start-self-occlusion.md) | 地面起步区分自车遮挡与环境未知 | accepted（2026-11-22，用户裁定） | 用曝光时刻的车体位姿与几何包络排除自车点。地面规划和安全层仅对当前车体、其 `0.3536 m` 量化误差带内已占据的细格使用这项证据；带内已… |
 | [0064](./0064-dual-source-ground-obstacle-perception.md) | 地面障碍双源感知与单一放行 | accepted（2026-11-29，双源地面障碍感知正式验收全矩阵通过，见 [dual-source-ground-acceptance](../../experiments/dual-source-ground-acceptance/README.md#top)） | 下视深度和车体激光仍是默认地图证据源，分别建图；融合的规划地图是唯一放行来源，直连激光只否决，源失效时限速或停车。双源基线通过全矩阵验收与 M… |
+| [0065](./0065-ground-local-controller-and-safety-decoupling.md) | 地面确定性局部避障控制器、安全层减速带解耦与激光射线穿透清除 | proposed（2026-12-01） | 地面侧新增零 ROS 依赖的 20 Hz C++ 确定性局部控制器 `local_dwa_se2`（经 `standalone_node` 与… |
 
 ## 相关
 

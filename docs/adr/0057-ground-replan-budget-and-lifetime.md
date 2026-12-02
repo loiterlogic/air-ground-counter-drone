@@ -21,24 +21,24 @@ accepted（2026-11-19）
 
 ### (a) 预算管计算：实时截止时间与锁步工作量
 
-实时模式下，`plan_budget_s` 是唯一墙钟端到端上限，覆盖快照、地图预处理、搜索、优化、锚点回退与提交复核。锁步使用搜索扩展数与优化迭代数，不以 CPU 调度耗时截断；地图铺开期间使用更小的扩展数。`plan_budget_s` 仍用于名义锚点提前量，提交需通过仿真时间和最新输入复核。起步证据等候按仿真时间计，不占计算预算。
+实时模式下，`plan_budget_s` 是整次规划的墙钟上限，覆盖快照、地图预处理、搜索、优化、锚点回退与提交复核。锁步使用搜索扩展数与优化迭代数，地图铺开期间使用更小的扩展数。锚点另有独立的提交时窗。起步证据等候按仿真时间计，不占计算预算。
 
 以下是实时墙钟预算的分配：
 
 | 量 | 首轮值 | 口径 |
 |---|---:|---|
 | `plan_budget_s` | 3.6 s | 端到端硬预算；超时整次失败 |
-| `plan_budget_search_s` | 3.0 s | 搜索分配（同时夹到 `search_time_budget_s`） |
+| `search_time_budget_s` | 3.0 s | 搜索上限。困难地图离线回放的有效部分路径曾耗时约 2.6 s |
 | `plan_budget_optimization_s` | 0.35 s | 优化分配 |
 | `plan_budget_commit_s` | 0.25 s | 调度与交接余量；锚点回退不得吃掉它 |
 
-- 锚点回退只拿 `remaining() − plan_budget_commit_s`，**不**另起一个完整搜索。
+- 锚点回退受 `remaining() − plan_budget_commit_s` 和普通搜索分配共同约束。
 - 任一阶段超时 → 结果置 `kSearchTimeout`，**不发布**、不刷新旧路径戳、不发布半成品。
 - 快于实时的仿真按实测 `Δsim/Δwall` 换算预算；暂停或复位后的结果必须重新校验。
 
 **例外一：起步证据等待有独立窗口，且有自己的失败码。** 等待配套自车遮挡快照（[ADR-0063](0063-ground-start-self-occlusion.md#top) 决策 6）不是计算，是等输入：它受 `start_evidence_wait_s = 0.6 s` 约束，**不**吃整段 `plan_budget_s`；窗满仍不可用 → `kStartEvidenceMissing`（`start_evidence_missing`），**不**记 `kSearchTimeout`。两者混用会让「等证据多久」与「搜索跑多久」在指标上不可区分，且把可恢复的输入缺口记成搜索失败。该失败**不**计入 `consecutive_failures_`（其语义是「反复失败到需要恢复」，[ADR-0054](0054-ground-stuck-recovery-and-bounded-stop.md#top)），但仍计入 `failed_attempts`。
 
-**例外二：地图快速铺开时压缩搜索分配。** 搜索耗时 1–2 s 而地图 2 Hz 换代，搜索期间地图会换 2–4 代；搜索时通过的路径到提交复核已被新帧判 `footprint collision`，那次搜索整段作废（实测 `sparse_map` 首跑：`expanded=27785 / 1768 ms` 后 `validation_failed`）。当已知自由格单帧增量 ≥ `map_growth_free_delta_cells = 200`（与 (h) 双判据同阈值）时，搜索分配压到 `map_growth_search_budget_s = 1.0 s`：先用短预算产出一条**能立刻提交**的路径，下一拍再刷新。地图稳定后自动恢复 `plan_budget_search_s`。
+**例外二：地图快速铺开时压缩搜索分配。** 搜索耗时 1–2 s 而地图 2 Hz 换代，搜索时通过的路径到提交复核可能已被新帧判 `footprint collision`。当已知自由格单帧增量 ≥ `map_growth_free_delta_cells = 200` 时，搜索上限降为 `map_growth_search_budget_s = 1.0 s`。地图稳定后恢复 `search_time_budget_s`。
 
 ### (b) 寿命管执行：提交时刻打戳 + 逐拍限速
 
@@ -58,7 +58,7 @@ accepted（2026-11-19）
 
 - **锚点 = 旧已提交路径的投影点 + 提前量**。缓存最近一次成功发布的完整路径与累计弧长表（`path_revision` 记世代）；投影到**线段**而非最近离散点，有上一进度时只在 `[s_prev − replan_track_back_m, s_prev + replan_track_fwd_m]`（1.0 / 6.0 m）内搜索，横向误差与切线航向共同排除折返与平行支路（上限 **0.60 m** / 1.2 rad）。横向阈值是「车还算不算在这条线上」的判据，不是跟踪精度指标：1.3–1.5 m/s 下跟踪律的稳态横向误差本身就有 0.1–0.3 m，取 0.35 m 会把正常跟线判成投影不可信，于是每次重规划都退回当前位姿重算——那正是轨迹跳变的来源。
 - **原地旋转是屏障**：`Δs = 0 且 |Δyaw| ≥ 1e-3` 的点串，锚点不得跨过尚未执行的旋转段（`rotation_barrier`）。
-- **提前量按预算选**：`L = clamp(v·(τ + plan_budget_s) + v²/(2a) + margin, 1.0, 8.0)`，`v` 取**规划期间执行的速度上界**（本拍车速），不是起算瞬间的车速；用 (b) 的保守执行能力 `1.5 m/s` 要约 `7.45 m`，固定 `2 m` 会让车在等待期间越过尚未提交的锚点，故 `replan_anchor_max_m = 8.0`。只验证得到 `3 m` 前缀时，等待期间先限到 `0.60 m/s`（约需 `2.83 m`）。`replan_anchor_adaptive: true` 为默认，置 `false` 才用固定 `replan_anchor_ahead_m`。
+- **提前量按提交时窗选**：`L = clamp(v·(τ + replan_anchor_commit_window_s) + v²/(2a) + margin, 1.0, 8.0)`，`v` 取本拍车速。最近六个 episode 的 29 次锚点提交墙钟耗时 P95 169 ms、最大 269 ms，默认时窗取 0.50 s，车速 1.5 m/s 时前瞻约 2.43 m。实时模式在整次预算内给锚定后缀分配短预算，提交核验墙钟和 ROS 时间。锁步沿用确定性配额，提交只核验仿真时间。锚定路径需要等待更新的自车遮挡证据或超过时窗时，使用当前位姿走原回退。`replan_anchor_adaptive: false` 时使用固定 `replan_anchor_ahead_m`。
 - **拒绝条件**：投影不可信、锚点后旧路径剩余 < `replan_anchor_min_remaining_m`(3.0 m)、旋转屏障、桥段命中阻挡或未知、路径超 `max_path_age_s`、跨 episode、上一次拼接失败后未重新提交。
 - **输出是一条完整路径**：桥段 = 旧路径 `[s_proj, s_anchor]` 按 `replan_anchor_bridge_step_m`(0.1 m) 重采样并保留原地旋转点；后缀 = 以锚点位姿（航向 = 旧路径切线）为 `start` 的完整规划。拼接处去重并统一「每点航向 = 到下一段方向」，接缝切线夹角 > `seam_heading_tol_rad`(0.15 rad) 即拒绝；锚点与后缀首点不一致 → 拒绝，不用直线补洞。任何拼接失败都**不发布半成品**，退回当前位姿重算且共用同一预算；拼接后路径走与规划器相同的发布前复核（footprint → 走廊 → 曲率 → 时间参数化，起速取真实车速）。
 - **生命周期**：锚点只在「已提交路径存在、未 suspend、`age ≤ max_path_age_s`」时尝试；尝试失败即对本世代 `anchor_suspend`，进入 `GROUND_APPROACH` 的新 episode 清空前缀。`replan_anchor_enabled` 默认 `true`，置 `false` 退回逐次当前位姿重算；全部数值在节点本地段，与 `ground.yaml` 键一一对应。
