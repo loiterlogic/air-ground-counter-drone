@@ -1,6 +1,6 @@
 # 论文第一步：基线收口与物理制动包络安全层形式化落地
 
-> 状态：方案 B 已实施，离线与活节点验收通过，整链复验暂缓。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
+> 状态：方案 B 已实施，离线与活节点验收通过。整链启动中止，仿真暂缓。对应 `docs/long-mainline/论文主线.md` 阶段一首步（2026.12）。严守 [契约红线](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints)，本计划结档且结论归位至 ADR 与单测后即删。
 
 <a id="goal"></a>
 ## 目标
@@ -28,7 +28,7 @@
 ## 出口判据
 
 全部满足方可结档进入第二步（动态突发障碍场景与预注册评测基准搭建）：
-- [ ] **整链复验**：方案 B 快照 `d752cc2` 已保留 B1/B2/B3 修复，论文分支为 `codex/paper-step1-safety-envelope`。无 Gazebo 活节点核查已通过。恢复仿真后运行 `python3 scripts/checks/check_safety_tiers_escape.py`，并复核复位、停机和实际激光覆盖下的标定边界。
+- [ ] **整链复验**：方案 B 快照 `d752cc2` 已保留 B1/B2/B3 修复，论文分支为 `codex/paper-step1-safety-envelope`。GUI 启动阶段已确认暂停先于子进程停机，感知容器正常退出，孤儿 Gazebo server 经清理退出。三档脚本、epoch 2 复位、任务中止停机和实际激光覆盖下的包络标定待复验。
 - [x] **理论文档归位**：ADR-0045 的物理制动包络章节记录了安全集合、有效净空、解析闭式解及条件性刹停证明。合成证据覆盖 $[0, 1.5]\text{ m/s}$。
 - [x] **纯核与消融可用**：`braking_envelope_enabled` 选择固定经验限速或物理包络。默认模式通过既有黄金回放，两个模式均通过活节点核查。
 - [x] **离线验收全绿**：`agc_ground`、`agc_perception`、`agc_task`、`agc_sim` 的 CTest 通过。工程离线冒烟、ADR 索引与包边界检查通过。
@@ -38,5 +38,6 @@
 
 - **基线与预检**：用户选定方案 B。相机断流任务已停止在主指标预检，正式配对未开始。本轮在隔离工作树收口代码并复测。
 - **复现环境**：地面与感知包按 `Release` 编译。离线冒烟使用现有 PX4/XRCE 工具链和本地静态检查配置，`.clang-tidy` 与 `cmake/colcon_mixins/sanitizers.mixin` 的内容可从 `402fb22^` 取回。
-- **仿真资源**：`check_safety_tiers_escape.py` 需独占 Gazebo。按本轮范围暂缓。
+- **取证准备**：启动进程与探针原先使用不同的 DDS 配置。就绪检查、取证探针和三档脚本已可共用启动器导出的配置快照。本地跨进程通信核查和物理臂独立参数路径核查通过。运行入口保存在工作树的 `experiments/braking-envelope-validation/README.md`。
+- **仿真资源**：`check_safety_tiers_escape.py` 需独占 Gazebo。按用户安排暂缓。
 - **下游衔接**：本步结档并删文件后，第二步立项构建「动态突发障碍反例场景 + 通信断流/降级统一预注册评测套件（含帕累托前沿与 Wilcoxon/CI 统计流水线）」。

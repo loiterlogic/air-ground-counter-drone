@@ -84,7 +84,7 @@ accepted（2026-11-13）
 
 $$
 D(s)=\underbrace{s\tau + \frac{s^2}{2a}}_{d_{\mathrm{brake}}(s)}
- m + u(\tau + s/a).
++ m + u(\tau + s/a).
 $$
 
 设 $q=R_{\mathrm{eff}}-m-u\tau$，$b=a\tau+u$。$q\leq0$ 时发零速；否则解析上界为 $v_{\mathrm{env}}=2a q/(\sqrt{b^2+2a q}+b)$。放行要求当前速度上界满足 $D(s)\leq R_{\mathrm{eff}}$，将地图动作同比缩小至 $|v|\leq v_{\mathrm{env}}$。例如 $\tau=0.55$ s、$a=3.2754$ m/s²、$m=0.20$ m、$u=0.50$ m/s 时，$D(0)=0.475$ m，$D(1.5)\approx1.872$ m。两者之间每个正净空余量都给出 $0$ 到 $1.5$ m/s 之间的严格速度上界。
