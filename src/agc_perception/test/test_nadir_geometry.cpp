@@ -91,6 +91,29 @@ TEST(NadirSelfOcclusion, EndViewUsesRecentLongitudinalRegistrationForPartialSupp
   EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, end_view, -0.20));
 }
 
+TEST(NadirSelfOcclusion, PartialRoofMustVerifyThePreviousOffsetInTheCurrentFrame)
+{
+  const agc_perception::CarVisualBox bounds{{-0.48, -0.34, -0.14}, {0.48, 0.34, 0.25}};
+  const Vec3 prior{0.20, 0.23, 0.0};
+  const Vec3 observer{-1.0, 3.0, 4.0};
+  std::vector<Vec3> support;
+  for (int x = 0; x < 8; ++x) {
+    for (int y = 0; y < 18; ++y) {
+      support.push_back({prior.x - 0.10 + 0.04 * x, prior.y - 0.25 + 0.03 * y, 0.24});
+    }
+  }
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, observer));
+  const auto fit = agc_perception::estimateCarVisualOffset(support, bounds, observer, 0.0, prior);
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  EXPECT_DOUBLE_EQ(fit->offset.x, prior.x);
+  EXPECT_DOUBLE_EQ(fit->offset.y, prior.y);
+
+  for (auto & point : support) {point.y += 0.5;}
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, observer, 0.0, prior));
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset({}, bounds, observer, 0.0, prior));
+}
+
 namespace
 {
 

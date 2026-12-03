@@ -34,7 +34,7 @@ struct CarVisualRegistration
 
 inline std::optional<CarVisualRegistration> estimateCarVisualOffset(
   const std::vector<Vec3> & points, const CarVisualBox & bounds, const Vec3 & observer,
-  double longitudinal_prior = 0.0)
+  double longitudinal_prior = 0.0, const std::optional<Vec3> & previous_offset = std::nullopt)
 {
   // Seek one connected, car-sized return near the odometry prior (ADR-0064).
   constexpr double resolution = kCarRegistrationResolutionM;
@@ -75,6 +75,8 @@ inline std::optional<CarVisualRegistration> estimateCarVisualOffset(
     };
   std::optional<Vec3> match;
   std::optional<Vec3> end_match;
+  bool prior_supported = false;
+  bool prior_ambiguous = false;
   bool end_ambiguous = false;
   for (int i = 1; i < count; ++i) {
     const double x = (centroids.at<double>(i, 0) + 0.5 - side / 2) * resolution;
@@ -100,6 +102,19 @@ inline std::optional<CarVisualRegistration> estimateCarVisualOffset(
       continue;
     }
 
+    // A partial component may not locate both silhouette edges. Its current roof returns
+    // can still verify a previous alignment if they span the body and fit its shifted outline.
+    if (previous_offset && observed_length >= 2.0 * resolution && observed_width >= 0.55 * width &&
+      area >= 0.35 * observed_length * observed_width &&
+      xlo >= bounds.min.x + previous_offset->x - resolution &&
+      xhi <= bounds.max.x + previous_offset->x + resolution &&
+      ylo >= bounds.min.y + previous_offset->y - resolution &&
+      yhi <= bounds.max.y + previous_offset->y + resolution)
+    {
+      prior_ambiguous = prior_ambiguous || prior_supported;
+      prior_supported = true;
+    }
+
     // A low view from one end can see both sides while the far end is occluded.
     // Keep the longitudinal prior and use the width only when it agrees with the body.
     if (end_view && observed_length >= 2.0 * resolution &&
@@ -117,6 +132,9 @@ inline std::optional<CarVisualRegistration> estimateCarVisualOffset(
   }
   if (match) {return CarVisualRegistration{*match, true};}
   if (!end_ambiguous && end_match) {return CarVisualRegistration{*end_match, false};}
+  if (previous_offset && !end_ambiguous && prior_supported && !prior_ambiguous) {
+    return CarVisualRegistration{*previous_offset, false};
+  }
   return std::nullopt;
 }
 

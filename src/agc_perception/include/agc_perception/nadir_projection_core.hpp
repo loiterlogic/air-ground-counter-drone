@@ -560,8 +560,10 @@ inline NadirFrameResult processNadirDepthFrame(
       const double longitudinal_prior = hold_state.last_full_offset_world &&
         stamp - hold_state.last_full_registration_s <= kCarRegistrationHoldS
         ? r_to_car.mul(*hold_state.last_full_offset_world).x : 0.0;
+      const auto previous_offset = hold_state.last_car_offset_world
+        ? std::optional<Vec3>{r_to_car.mul(*hold_state.last_car_offset_world)} : std::nullopt;
       car_registration = estimateCarVisualOffset(
-        scratch.car_support, cfg.car_visual_bounds, car_camera, longitudinal_prior);
+        scratch.car_support, cfg.car_visual_bounds, car_camera, longitudinal_prior, previous_offset);
     }
   }
 
