@@ -325,7 +325,31 @@ class GroundPolicyRL(Node):
         if self._fsm is None:
             self._publish_recovery_status(None, None)
 
+        trace_path = os.environ.get('AGC_GROUND_TRACKING_TRACE_PATH')
+        self._tracking_trace = open(trace_path, 'x', buffering=1) if trace_path else None
+        if self._tracking_trace is not None:
+            self.create_subscription(
+                String, '/agc/ground/planner_status', self._trace_planner_status, latched_qos)
+            self._trace_tracking(
+                'config', tracker=self.tracker.name, policy=self.policy.name,
+                max_path_age_s=self.path_max_age_s, life_react_s=self.path_life_react_s,
+                life_brake_accel=self.path_life_brake_accel, life_margin_m=self.path_life_margin_m)
         self.timer = self.create_timer(1.0 / max(self.rate_hz, 1e-3), self._tick)
+
+    def _trace_tracking(self, kind, *, stamp_ns=None, **evidence):
+        if self._tracking_trace is not None:
+            if stamp_ns is None:
+                stamp_ns = self.get_clock().now().nanoseconds
+            self._tracking_trace.write(json.dumps(
+                {'kind': kind, 'stamp_ns': stamp_ns, **evidence}) + '\n')
+
+    def _trace_planner_status(self, msg):
+        self._trace_tracking('planner_status', status=msg.data)
+
+    def destroy_node(self):
+        if self._tracking_trace is not None:
+            self._tracking_trace.close()
+        return super().destroy_node()
 
     def _clock_now_s(self):
         """统一节点 ROS 时钟（秒）；检测到时钟回退时自动清理陈旧到达时刻与路径缓存。"""
@@ -433,6 +457,14 @@ class GroundPolicyRL(Node):
             self._path_reject_reason = gate.reason
             self.tracker.reset('path_rejected')
         self._log_gate(gate.reason)
+        if self._tracking_trace is not None:
+            stamp = msg.header.stamp
+            self._trace_tracking(
+                'path', path_id='%d.%09d' % (stamp.sec, stamp.nanosec),
+                accepted=gate.ok, reason=gate.reason, goal_rev=self._goal_rev,
+                robot_pose=(self.x, self.y, self.yaw),
+                points=[(p.pose.position.x, p.pose.position.y, _yaw_from_quat(p.pose.orientation))
+                        for p in msg.poses])
 
     def _path_age_s(self, msg):
         """源 stamp 与**本节点 ROS 时钟当前值**之差（秒）。
@@ -468,13 +500,19 @@ class GroundPolicyRL(Node):
                 self.get_logger().info('G2 路径质量门通过')
             self._last_gate_log = shown
 
-    def _publish(self, v, w):
+    def _publish(self, v, w, **evidence):
         cmd = TwistStamped()
         cmd.header.stamp = self.get_clock().now().to_msg()
         cmd.header.frame_id = self.base_frame
         cmd.twist.linear.x = float(v)
         cmd.twist.angular.z = float(w)
         self.pub.publish(cmd)
+        if self._tracking_trace is not None:
+            stamp = cmd.header.stamp
+            self._trace_tracking(
+                'command', stamp_ns=stamp.sec * 10**9 + stamp.nanosec,
+                path_id=self._path_id(), robot_pose=(self.x, self.y, self.yaw),
+                body_twist=(self.odom_v, self.odom_w), output=(v, w), **evidence)
 
     def _fresh(self, t_arrival, limit_s):
         """到达时刻（ROS 仿真时钟域）是否在寿命内；`None` 或负年龄恒为 False。"""
@@ -489,9 +527,9 @@ class GroundPolicyRL(Node):
         return (self.state == AgcTaskState.GROUND_APPROACH
                 and self._fresh(self._t_state, self.timeouts['task_auth']))
 
-    def _stop(self):
+    def _stop(self, reason):
         self.last_action = 0
-        self._publish(0.0, 0.0)
+        self._publish(0.0, 0.0, stop_reason=reason)
 
     def _path_ready(self):
         """校验路径质量门与领航点绑定；通过返回 path_age_s，否则返回 None。"""
@@ -640,19 +678,19 @@ class GroundPolicyRL(Node):
         # 卡死状态的优先级按 ADR-0054 固定：输入失效 → 安全/目标/路径事实 → 恢复动作。
         if not self._authorized():
             self._fsm_step(authorized=False, trusted=False)
-            self._stop()
+            self._stop('task_unauthorized')
             return
         if not self._fresh(self._t_odom, self.timeouts['odom']):
             self._fsm_step(trusted=False)
-            self._stop()
+            self._stop('odom_stale')
             return
         if not self._fresh(self._t_goal, self.timeouts['goal']):
             self._fsm_step(trusted=False)
-            self._stop()
+            self._stop('goal_stale')
             return
         if not (self.scan_valid and self._fresh(self._t_scan, self.timeouts['scan'])):
             self._fsm_step(trusted=False)
-            self._stop()
+            self._stop('scan_invalid_or_stale')
             return
 
         dist = math.hypot(self.goal_x - self.x, self.goal_y - self.y)
@@ -663,7 +701,7 @@ class GroundPolicyRL(Node):
             if path_age_s is None:
                 # 路径不是必要输入之外的失效：按"输入不完整"处理，不发恢复动作。
                 self._fsm_step(trusted=False)
-                self._stop()
+                self._stop(self._path_reject_reason or 'path_unavailable')
                 return
 
         obs = interface.build_observation(
@@ -710,7 +748,7 @@ class GroundPolicyRL(Node):
             dec = self._fsm_step(at_goal=at_goal, path_end=path_end, trusted=True,
                                  heading_err=heading_err)
             self._apply_recovery(dec, 0.0, 0.0)
-            self._stop()
+            self._stop('at_goal' if at_goal else 'path_end')
             return
 
         self.last_action = action
@@ -728,8 +766,18 @@ class GroundPolicyRL(Node):
                 action, heading_err, forward_clearance_m, self.control)
 
         dec = self._fsm_step(trusted=True, cmd_v=v, cmd_w=w, heading_err=heading_err)
+        guarded = (v, w)
         v, w = self._apply_recovery(dec, v, w)
-        self._publish(v, w)
+        if self._tracking_trace is None:
+            self._publish(v, w)
+            return
+        self._publish(
+            v, w, path_age_s=path_age_s, guarded=guarded, fault=self._last_tracker_fault,
+            action=action, forward_clearance_m=forward_clearance_m, heading_err=heading_err,
+            tracker_valid=tracker_out is not None and tracker_out.valid,
+            tracker_output=None if tracker_out is None else (tracker_out.v, tracker_out.w),
+            tracker=None if tracker_out is None else tracker_out.diagnostics,
+            recovery_action=None if dec is None else dec.action)
 
 
 def main(args=None):

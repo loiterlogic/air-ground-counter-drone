@@ -358,7 +358,9 @@ def reference(path, robot_xy, params, progress_s=None):
     i = min(range(len(points)), key=lambda k: abs(cum[k] - s_ref))
     # 剖面按**弧长插值**取值：点距 5 m 的粗采样路径上取最近顶点会把前视点错算成起点
     # （前视 1 m 落回 index 0 ⇒ `v_ref` 恒 0 ⇒ 车不动）。
-    v_ref = _interp_scalar(cum, profile, s_ref)
+    profile_v = _interp_scalar(cum, profile, s_ref)
+    v_ref = profile_v
+    v_rot_stop = None
     # 终点速度压到 0：剩余弧长不足制动距离时，剖面已由后向传播处理；
     # 这里再按 `remaining` 显式收口，避免末端靠惯性冲过路径终点。
     if rotate_in_place:
@@ -375,12 +377,9 @@ def reference(path, robot_xy, params, progress_s=None):
         v_ref = min(v_ref, v_rot_stop)
 
     remaining = total - s_proj
-    if remaining > 1e-9:
-        a_brake = max(float(params.get('a_brake', 0.0) or 0.0), 1e-6)
-        v_end = math.sqrt(2.0 * a_brake * remaining)
-        v_ref = min(v_ref, v_end)
-    else:
-        v_ref = 0.0
+    a_brake = max(float(params.get('a_brake', 0.0) or 0.0), 1e-6)
+    v_end = math.sqrt(2.0 * a_brake * remaining) if remaining > 1e-9 else 0.0
+    v_ref = min(v_ref, v_end)
 
     return {
         'point': ref_xy,
@@ -389,6 +388,10 @@ def reference(path, robot_xy, params, progress_s=None):
         'tangent_yaw': tangent,
         'kappa': kappa[i],
         'v_ref': v_ref,
+        'profile_v': profile_v,
+        'rotation_stop_v': v_rot_stop,
+        'endpoint_stop_v': v_end,
+        'remaining_m': remaining,
         'w_ref': kappa[i] * v_ref,
         'e_x': e_x,
         'e_y': e_y,

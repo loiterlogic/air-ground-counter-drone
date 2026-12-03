@@ -871,9 +871,12 @@ TEST(PlannerOptimization, OptimizedUnknownFrontierKeepsBestApproachOutcome)
   search.failure = PlanFailure::kNone;
   search.outcome = PlanOutcome::kSearchPath;
   search.goal_was_unknown = true;
+  // 浅弯在前沿截断后仍有可优化余量，覆盖优化成功时的 outcome。
+  constexpr double kFrequency = 0.6;
   for (int i = 0; i <= 32; ++i) {
     const double x = i * 0.2;
-    search.poses.push_back({x, 0.45 * std::sin(0.7 * x), std::atan(0.45 * 0.7 * std::cos(0.7 * x))});
+    search.poses.push_back({x, 0.45 * std::sin(kFrequency * x),
+      std::atan(0.45 * kFrequency * std::cos(kFrequency * x))});
   }
   const auto result = HybridAstarSe2Planner::finishSearch(
     snap, search, field, std::chrono::steady_clock::now(), 2.0);
@@ -1245,6 +1248,26 @@ TEST(PlannerSeam, ResamplingPreservesRotationSegments)
     if (std::hypot(out[i + 1].x - out[i].x, out[i + 1].y - out[i].y) < 1e-3) {++rot;}
   }
   EXPECT_GE(rot, 5) << "旋转段的采样点被抽稀了（rot=" << rot << "）";
+}
+
+TEST(PlannerSeam, ResamplingPreservesTheHeadingsOnBothSidesOfATurn)
+{
+  const std::vector<Pose2D> input{
+    {0.0, 0.0, -1.55},
+    {0.0, -1.0, -1.55},
+    {0.0, -1.0, -1.2},
+    {0.0, -1.0, -0.9},
+    {1.0, -2.0, -0.8}
+  };
+  const auto output = resampleByArcLength(input, 0.25);
+  std::vector<double> original_turn;
+  for (const auto & pose : output) {
+    if (std::hypot(pose.x, pose.y + 1.0) < 1e-9) {
+      original_turn.push_back(pose.yaw);
+    }
+  }
+  EXPECT_EQ(original_turn, (std::vector<double>{-1.55, -1.2, -0.9}));
+  EXPECT_NEAR(output.back().yaw, -M_PI / 4.0, 1e-9);
 }
 
 TEST(PlannerDubins, PathIsTangentContinuousAndEndsAtGoal)

@@ -84,6 +84,10 @@ class SamsonTracker(ITrajectoryTracker):
             'e_y': round(float(track['e_y']), 4),
             'e_theta': round(float(track['e_theta']), 4),
             'rotating': bool(track.get('rotating', False)),
+            'reference': track,
+            'parameters': merged,
+            'lateral_bias': inp.lateral_bias,
+            'settled': inp.settled,
         }
         return TrackerOutput(
             v=float(v), w=float(w), progress_s=next_s,

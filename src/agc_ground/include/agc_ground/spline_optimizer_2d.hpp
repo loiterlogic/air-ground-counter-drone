@@ -43,31 +43,27 @@ inline std::vector<Pose2D> resampleByArcLength(
 {
   if (in.size() < 2) {return in;}
   const double step = std::max(spacing_m, 1e-3);
-  // 判定「旋转点」的位移阈值：远小于格宽，只用来区分"位置不变"与"有位移"。
   constexpr double kRotEps = 1e-3;
-
   std::vector<Pose2D> out;
   out.reserve(in.size());
+  out.push_back(in.front());
 
-  // 分段：连续的有位移点构成一个平移段；位移≈0 的点是旋转点。
   size_t i = 0;
   while (i + 1 < in.size()) {
     const double ds = std::hypot(in[i + 1].x - in[i].x, in[i + 1].y - in[i].y);
     if (ds < kRotEps) {
-      // 旋转点：**原样保留**（含航向），不参与弧长重采样。
-      if (out.empty() || std::hypot(
-          out.back().x - in[i].x, out.back().y - in[i].y) > 1e-9 ||
-        std::fabs(out.back().yaw - in[i].yaw) > 1e-9)
+      const Pose2D & next = in[i + 1];
+      if (std::hypot(out.back().x - next.x, out.back().y - next.y) > 1e-9 ||
+        std::fabs(normalizeAngle(out.back().yaw - next.yaw)) > 1e-9)
       {
-        out.push_back(in[i]);
+        out.push_back(next);
       }
       ++i;
       continue;
     }
-    // 平移段：从 i 开始收集连续有位移的点
+
     size_t j = i;
-    std::vector<double> cum;
-    cum.push_back(0.0);
+    std::vector<double> cum{0.0};
     while (j + 1 < in.size()) {
       const double seg = std::hypot(in[j + 1].x - in[j].x, in[j + 1].y - in[j].y);
       if (seg < kRotEps) {break;}
@@ -75,55 +71,28 @@ inline std::vector<Pose2D> resampleByArcLength(
       ++j;
     }
     const double total = cum.back();
-    if (total > 1e-9) {
-      const int n = std::max(1, static_cast<int>(std::ceil(total / step)));
-      size_t seg_idx = 0;
-      const size_t first = out.empty() ? i : i;   // 平移段总是从 in[i] 起
-      for (int k = 0; k <= n; ++k) {
-        const double s = total * static_cast<double>(k) / static_cast<double>(n);
-        while (seg_idx + 2 < cum.size() && cum[seg_idx + 1] < s) {++seg_idx;}
-        const double span = cum[seg_idx + 1] - cum[seg_idx];
-        const double t = (span > 1e-12) ? (s - cum[seg_idx]) / span : 0.0;
-        Pose2D q;
-        q.x = in[first + seg_idx].x + t * (in[first + seg_idx + 1].x - in[first + seg_idx].x);
-        q.y = in[first + seg_idx].y + t * (in[first + seg_idx + 1].y - in[first + seg_idx].y);
-        // 与上一个输出点重合则跳过（避免重复点）
-        if (!out.empty() && std::hypot(out.back().x - q.x, out.back().y - q.y) < 1e-9) {
-          continue;
-        }
-        out.push_back(q);
-      }
-    } else {
-      if (out.empty() || std::hypot(
-          out.back().x - in[i].x, out.back().y - in[i].y) > 1e-9)
-      {
-        out.push_back(in[i]);
-      }
+    const int n = std::max(1, static_cast<int>(std::ceil(total / step)));
+    // 前一段若是原地旋转，已输出的航向是旋转终态。
+    const size_t first_tangent = i == 0 ? 0 : out.size();
+    size_t seg_idx = 0;
+    for (int k = 1; k < n; ++k) {
+      const double s = total * static_cast<double>(k) / static_cast<double>(n);
+      while (seg_idx + 2 < cum.size() && cum[seg_idx + 1] < s) {++seg_idx;}
+      const double t = (s - cum[seg_idx]) / (cum[seg_idx + 1] - cum[seg_idx]);
+      const Pose2D & from = in[i + seg_idx];
+      const Pose2D & to = in[i + seg_idx + 1];
+      out.push_back({from.x + t * (to.x - from.x), from.y + t * (to.y - from.y), 0.0});
     }
-    i = j + 1;
-  }
-  // 末点
-  if (out.empty() || std::hypot(
-      out.back().x - in.back().x, out.back().y - in.back().y) > 1e-9 ||
-    std::fabs(out.back().yaw - in.back().yaw) > 1e-9)
-  {
-    out.push_back(in.back());
-  }
-
-  // 航向 = 切线（**但旋转点保留原航向**，不覆盖）
-  for (size_t k = 0; k + 1 < out.size(); ++k) {
-    const double ds = std::hypot(out[k + 1].x - out[k].x, out[k + 1].y - out[k].y);
-    if (ds < kRotEps) {continue;}   // 旋转点：航向是它的语义，不改成切线
-    out[k].yaw = std::atan2(out[k + 1].y - out[k].y, out[k + 1].x - out[k].x);
-  }
-  if (out.size() >= 2) {
-    const size_t last = out.size() - 1;
-    const double ds = std::hypot(
-      out[last].x - out[last - 1].x, out[last].y - out[last - 1].y);
-    if (ds >= kRotEps) {
-      out[last].yaw = std::atan2(
-        out[last].y - out[last - 1].y, out[last].x - out[last - 1].x);
+    // 端点只输出一次。若后接旋转，直接保留输入端点的旋转初始航向。
+    out.push_back(in[j]);
+    for (size_t k = first_tangent; k + 1 < out.size(); ++k) {
+      out[k].yaw = std::atan2(out[k + 1].y - out[k].y, out[k + 1].x - out[k].x);
     }
+    if (j + 1 == in.size()) {
+      const Pose2D & previous = out[out.size() - 2];
+      out.back().yaw = std::atan2(out.back().y - previous.y, out.back().x - previous.x);
+    }
+    i = j;
   }
   return out;
 }

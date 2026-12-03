@@ -274,6 +274,31 @@ TEST(PathContinuity, AssembleBridgeAndSuffix)
   EXPECT_EQ(empty.reject, "bridge_too_short");
 }
 
+TEST(PathContinuity, Case9AnchoredBridgeDoesNotInventTurns)
+{
+  // 预检第 9 项诊断路径 41.652000000 取回的桥段起点、接缝和后缀坐标。
+  const Pose2D start = P(13.95781025408992, -3.5016640037766456, -1.5704347959653735);
+  const Pose2D seam = P(13.958328703732723, -4.935703863980939, -1.5704347959653735);
+  const Pose2D suffix_start = P(seam.x, seam.y, -1.605869541917941);
+  const std::vector<Pose2D> prefix{start, seam};
+  const std::vector<Pose2D> suffix{
+    suffix_start,
+    P(13.806882462034466, -9.251935966767865, -1.603402976240705),
+    P(13.6841853391965, -13.013550184791447, -1.603402976240705)
+  };
+  const auto arcs = buildArcLengthTable(prefix);
+  const auto result = assemblePath(
+    prefix, arcs, 0.0, arcs.length, resampleByArcLength(suffix, 2.0), 0.1, 0.15);
+  ASSERT_TRUE(result.ok) << result.reject;
+  EXPECT_NEAR(result.seam_heading_jump_rad, 0.0354347, 1e-6);
+  for (size_t i = 1; i < result.poses.size(); ++i) {
+    const auto & previous = result.poses[i - 1];
+    const auto & current = result.poses[i];
+    EXPECT_GT(std::hypot(current.x - previous.x, current.y - previous.y), 1e-3)
+      << "duplicate pose at index " << i << ": " << previous.yaw << " -> " << current.yaw;
+  }
+}
+
 // 7. 桥段复核区分「阻挡 / 未知」：两者都拒绝，但归因不同（A1：复核必须可解释）。
 TEST(PathContinuity, BridgeSweepClassification)
 {
