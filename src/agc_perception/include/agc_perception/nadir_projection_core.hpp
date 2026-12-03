@@ -337,7 +337,6 @@ struct NadirProjectionConfig
   double min_obstacle_side_m{0.24};
   double fragment_merge_gap_m{1.5};
   double fragment_merge_dz_m{1.0};
-  double odom_pair_tolerance_s{0.15};
   // Footprint compaction: <= 0 disables compaction (raw legacy behavior).
   double footprint_cell_size_m{0.25};
   int max_ground_points_per_cell{2};
@@ -393,6 +392,8 @@ struct NadirCarHoldState
   double last_depth_stamp_s{-1.0};
   double last_car_registration_s{-1.0};
   std::optional<Vec3> last_car_offset_world;
+  double last_full_registration_s{-1.0};
+  std::optional<Vec3> last_full_offset_world;
 };
 
 struct NadirFrameResult
@@ -449,7 +450,7 @@ inline NadirFrameResult processNadirDepthFrame(
   if (raw.empty() || raw.type() != CV_32FC1 || !(k.fx > 0.0) || !(k.fy > 0.0)) {return out;}
 
   const double stamp = static_cast<double>(stamp_sec) + 1e-9 * static_cast<double>(stamp_nanosec);
-  if (stamp < hold_state.last_depth_stamp_s) {hold_state.last_car_offset_world.reset();}
+  if (stamp < hold_state.last_depth_stamp_s) {hold_state = {};}
   hold_state.last_depth_stamp_s = stamp;
 
   const Mat3 r_body = quatToMat3(pose.body_q);
@@ -517,6 +518,7 @@ inline NadirFrameResult processNadirDepthFrame(
 
   // Stage 2: Estimate car visual offset within the projected 2D pixel ROI of the car sphere.
   PixelRoi car_roi;
+  std::optional<CarVisualRegistration> car_registration;
   if (have_car) {
     const double car_dist_est = std::hypot(
       car.body_pos.x - registration.world_camera.x,
@@ -555,19 +557,28 @@ inline NadirFrameResult processNadirDepthFrame(
           }
         }
       }
-      out.car_offset = estimateCarVisualOffset(scratch.car_support, cfg.car_visual_bounds, car_camera);
+      const double longitudinal_prior = hold_state.last_full_offset_world &&
+        stamp - hold_state.last_full_registration_s <= kCarRegistrationHoldS
+        ? r_to_car.mul(*hold_state.last_full_offset_world).x : 0.0;
+      car_registration = estimateCarVisualOffset(
+        scratch.car_support, cfg.car_visual_bounds, car_camera, longitudinal_prior);
     }
   }
 
   Vec3 world_offset{};
-  if (out.car_offset) {
+  if (car_registration) {
+    out.car_offset = car_registration->offset;
     world_offset = r_car_body.mul(*out.car_offset);
     world_offset.z = 0.0;
     hold_state.last_car_offset_world = world_offset;
     hold_state.last_car_registration_s = stamp;
+    if (car_registration->full) {
+      hold_state.last_full_offset_world = world_offset;
+      hold_state.last_full_registration_s = stamp;
+    }
   } else if (have_car && hold_state.last_car_offset_world &&
     stamp >= hold_state.last_car_registration_s &&
-    stamp - hold_state.last_car_registration_s <= cfg.odom_pair_tolerance_s)
+    stamp - hold_state.last_car_registration_s <= kCarRegistrationHoldS)
   {
     world_offset = *hold_state.last_car_offset_world;
     out.registration_held = true;

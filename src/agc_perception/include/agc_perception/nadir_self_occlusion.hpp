@@ -23,9 +23,18 @@ struct CarVisualBox
 inline constexpr double kCarRegistrationLimitM = 1.0;
 inline constexpr double kCarRegistrationResolutionM = 0.05;
 inline constexpr double kCarDepthSigma = 3.0;
+// The 6 Hz depth stream may miss up to three fits before the correction expires.
+inline constexpr double kCarRegistrationHoldS = 0.55;
 
-inline std::optional<Vec3> estimateCarVisualOffset(
-  const std::vector<Vec3> & points, const CarVisualBox & bounds, const Vec3 & observer)
+struct CarVisualRegistration
+{
+  Vec3 offset;
+  bool full;
+};
+
+inline std::optional<CarVisualRegistration> estimateCarVisualOffset(
+  const std::vector<Vec3> & points, const CarVisualBox & bounds, const Vec3 & observer,
+  double longitudinal_prior = 0.0)
 {
   // Seek one connected, car-sized return near the odometry prior (ADR-0064).
   constexpr double resolution = kCarRegistrationResolutionM;
@@ -96,16 +105,19 @@ inline std::optional<Vec3> estimateCarVisualOffset(
     if (end_view && observed_length >= 2.0 * resolution &&
       area >= 0.35 * observed_length * width &&
       observed_width >= 0.8 * width && observed_width <= width + 2.0 * resolution &&
-      xlo >= bounds.min.x - resolution && xhi <= bounds.max.x + resolution &&
-      std::copysign(1.0, forward) * offset.x >= -resolution &&
-      std::abs(offset.y) <= 0.5 * width + resolution)
+      xlo >= bounds.min.x + longitudinal_prior - resolution &&
+      xhi <= bounds.max.x + longitudinal_prior + resolution &&
+      std::copysign(1.0, forward) * (offset.x - longitudinal_prior) >= -resolution &&
+      std::abs(offset.y) <= 0.5 * width + resolution &&
+      std::hypot(longitudinal_prior, offset.y) <= kCarRegistrationLimitM)
     {
       end_ambiguous = end_ambiguous || end_match.has_value();
-      end_match = Vec3{0.0, offset.y, 0.0};
+      end_match = Vec3{longitudinal_prior, offset.y, 0.0};
     }
   }
-  if (match) {return match;}
-  return end_ambiguous ? std::nullopt : end_match;
+  if (match) {return CarVisualRegistration{*match, true};}
+  if (!end_ambiguous && end_match) {return CarVisualRegistration{*end_match, false};}
+  return std::nullopt;
 }
 
 inline std::optional<Vec3> matchCarVisualReturn(

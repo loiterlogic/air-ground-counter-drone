@@ -66,6 +66,36 @@ TEST(NadirProjectionCore, SameDepthOrdinalProducesIdenticalNoiseDespiteExposureJ
   EXPECT_NE(noise, sample(1, 125'000'002u, 2));
 }
 
+TEST(NadirProjectionCore, HoldsRegistrationAcrossDepthFramesAndExpires)
+{
+  using namespace agc_perception;
+  const cv::Mat raw(96, 96, CV_32FC1, cv::Scalar(4.0f));
+  const CamIntrinsics intrinsics{50.0, 50.0, 47.5, 47.5};
+  const CamPose camera{{0.0, 0.0, 4.0}, {0.0, 0.0, 0.0, 1.0}};
+  const CamPose car{{0.0, 0.0, 0.15}, {0.0, 0.0, 0.0, 1.0}};
+  NadirProjectionConfig cfg;
+  cfg.depth_noise_base_m = cfg.depth_noise_ratio = 0.0;
+  NadirCarHoldState hold;
+  hold.last_depth_stamp_s = hold.last_car_registration_s = hold.last_full_registration_s = 10.0;
+  hold.last_car_offset_world = hold.last_full_offset_world = Vec3{-0.20, 0.07, 0.0};
+  NadirProjectionScratch scratch;
+  const auto sample = [&](int seconds, uint32_t nanoseconds, bool have_car) {
+      return processNadirDepthFrame(raw, seconds, nanoseconds, nanoseconds, intrinsics, camera,
+        have_car, car, std::nullopt, 0.35, cfg, hold, scratch);
+    };
+
+  const auto next = sample(10, 168'000'000, true);
+  ASSERT_TRUE(next.ok);
+  EXPECT_TRUE(next.registration_held);
+  EXPECT_NEAR(next.observer.x, 0.20, 1e-6);
+  EXPECT_FALSE(sample(10, 332'000'000, false).registration_held);
+  EXPECT_TRUE(sample(10, 500'000'000, true).registration_held);
+  EXPECT_FALSE(sample(10, 552'000'000, true).registration_held);
+  EXPECT_FALSE(sample(9, 900'000'000, true).registration_held);
+  EXPECT_FALSE(hold.last_car_offset_world);
+  EXPECT_FALSE(hold.last_full_offset_world);
+}
+
 TEST(EpisodeNoise, TargetStreamRestartsForTheSameEpoch)
 {
   std::mt19937 running, cold, different;

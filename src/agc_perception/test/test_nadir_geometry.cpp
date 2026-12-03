@@ -61,12 +61,34 @@ TEST(NadirSelfOcclusion, EndViewRegistersOnlyTheObservedWidth)
   const Vec3 end_view{4.0, 0.0, 2.2};
   const auto offset = agc_perception::estimateCarVisualOffset(support, bounds, end_view);
   ASSERT_TRUE(offset);
-  EXPECT_DOUBLE_EQ(offset->x, 0.0);
-  EXPECT_NEAR(offset->y, 0.30, 0.02);
+  EXPECT_FALSE(offset->full);
+  EXPECT_DOUBLE_EQ(offset->offset.x, 0.0);
+  EXPECT_NEAR(offset->offset.y, 0.30, 0.02);
   EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, {-4.0, 0.0, 2.2}));
   EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, {0.0, 0.0, 4.0}));
   for (auto & point : support) {point.x += 0.48;}
   EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, end_view));
+}
+
+TEST(NadirSelfOcclusion, EndViewUsesRecentLongitudinalRegistrationForPartialSupport)
+{
+  const agc_perception::CarVisualBox bounds{{-0.48, -0.34, -0.14}, {0.48, 0.34, 0.25}};
+  std::vector<Vec3> support;
+  for (int x = 0; x < 7; ++x) {
+    for (int y = 0; y < 21; ++y) {
+      support.push_back({-0.56 + 0.04 * x, 0.07 + 0.031 * (y - 10), 0.22});
+    }
+  }
+  const Vec3 end_view{-3.3, 0.4, 1.5};
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, end_view));
+  const auto fit = agc_perception::estimateCarVisualOffset(support, bounds, end_view, -0.20);
+  ASSERT_TRUE(fit);
+  EXPECT_FALSE(fit->full);
+  EXPECT_DOUBLE_EQ(fit->offset.x, -0.20);
+  EXPECT_NEAR(fit->offset.y, 0.07, 0.02);
+
+  for (auto & point : support) {point.x -= 0.35;}
+  EXPECT_FALSE(agc_perception::estimateCarVisualOffset(support, bounds, end_view, -0.20));
 }
 
 namespace

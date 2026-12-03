@@ -445,7 +445,6 @@ private:
     core_cfg.min_obstacle_side_m = min_obstacle_side_m_;
     core_cfg.fragment_merge_gap_m = fragment_merge_gap_m_;
     core_cfg.fragment_merge_dz_m = fragment_merge_dz_m_;
-    core_cfg.odom_pair_tolerance_s = odom_tol_s_;
     core_cfg.footprint_cell_size_m = footprint_cell_size_m_;
     core_cfg.max_ground_points_per_cell = max_ground_points_per_cell_;
     core_cfg.obstacle_min_hit_area_m2 = obstacle_min_hit_area_m2_;
