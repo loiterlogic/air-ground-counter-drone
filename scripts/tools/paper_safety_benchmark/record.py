@@ -311,6 +311,30 @@ class Recorder(Node):
         if (msg.header.frame_id == "agc_world"
                 and msg.width * msg.height == len(msg.evidence_sources) == len(msg.occupancy_ratio)):
             self.camera_meta.append(msg)
+            if self.first_finished and self.epoch > self.starting_epoch and self.started is None:
+                self.record_repeat_cells(msg)
+
+    def record_repeat_cells(self, msg):
+        stamp = ns(msg.header.stamp)
+        if stamp <= self.commit or msg.resolution <= 0 or not self.recent_poses:
+            return
+        truth_t, car, *_ = min(self.recent_poses, key=lambda row: abs(row[0] - stamp))
+        if abs(truth_t - stamp) > 40_000_000:
+            return
+        x, y = car[:2]
+        margin = 1.5
+        col0 = max(0, math.floor((x - margin - msg.origin_x) / msg.resolution))
+        col1 = min(msg.width - 1, math.floor((x + margin - msg.origin_x) / msg.resolution))
+        row0 = max(0, math.floor((y - margin - msg.origin_y) / msg.resolution))
+        row1 = min(msg.height - 1, math.floor((y + margin - msg.origin_y) / msg.resolution))
+        occupied = []
+        for row in range(row0, row1 + 1):
+            for col in range(col0, col1 + 1):
+                index = col + row * msg.width
+                if msg.occupancy_ratio[index] > 0:
+                    occupied.append([col, row, msg.occupancy_ratio[index], msg.evidence_sources[index]])
+        self.write("repeat_map_cells", stamp, truth_t=truth_t, car=car,
+                   origin=[msg.origin_x, msg.origin_y], resolution=msg.resolution, occupied=occupied)
 
     def camera_prior(self, obstacle, stamp, frozen_map=None):
         msg = frozen_map if frozen_map is not None else next(
@@ -353,9 +377,12 @@ class Recorder(Node):
         if self.active():
             self.advance_event()
         if self.first_finished:
-            if self.epoch > self.starting_epoch and self.stopped is not None:
-                self.write("repeat_complete")
-                self.finished = True
+            if self.epoch > self.starting_epoch:
+                if self.stopped is not None and (self.terminal is None or self.stopped <= self.terminal):
+                    self.write("repeat_complete")
+                    self.finished = True
+                elif self.terminal is not None and self.last_truth is not None and self.last_truth >= self.terminal:
+                    self.error = f"epoch {self.epoch} terminated before the repeated obstacle event completed"
         elif self.terminal is not None and self.last_truth is not None and self.last_truth >= self.terminal:
             self.write("end_receipt", contact_ok=self.contact_positive and self.contact_continuous,
                        trace_ok=self.trace.is_file() and self.trace.stat().st_size > 0)
