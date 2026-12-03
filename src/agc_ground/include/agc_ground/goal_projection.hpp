@@ -64,6 +64,16 @@ inline GoalProjection projectGoalToPassable(
   // 检查原 goal 时也要用它实际会被采用的航向（不是 0）。
   out.pose.yaw = travelYaw(out.pose);
   if (passable(out.pose)) {return out;}
+  int goal_ix, goal_iy;
+  if (worldToCell(grid, out.pose.x, out.pose.y, &goal_ix, &goal_iy) &&
+    !footprintHits(grid, out.pose, p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin, [](CellBand band) {
+        return band == CellBand::kInscribed || band == CellBand::kLethal;
+      }))
+  {
+    // Keep an unobserved goal for frontier planning and the normal stopping checks.
+    return out;
+  }
   out.pose.yaw = 0.0;
 
   out.projected = true;

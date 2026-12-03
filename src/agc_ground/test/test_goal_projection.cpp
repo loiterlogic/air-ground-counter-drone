@@ -96,6 +96,31 @@ TEST(GoalProjection, PassableGoalIsUnchanged)
   EXPECT_EQ(proj.pose.y, 0.0);
 }
 
+TEST(GoalProjection, UnobservedGoalKeepsItsExplorationDirection)
+{
+  const auto goal = pose(4.25, 0.25);
+  const auto start = pose(0.0, 0.25);
+  for (const double unknown_x : {4.25, 4.75}) {
+    Grid g;
+    g.blockDisk(unknown_x, 0.25, 0.1, -1);
+    const auto proj = projectGoalToPassable(
+      g.view(), goal, start, PlannerParams{}, kMaxOffset, kArrivalTol);
+    EXPECT_TRUE(proj.ok);
+    EXPECT_FALSE(proj.projected);
+    EXPECT_FALSE(proj.at_car);
+    EXPECT_DOUBLE_EQ(proj.pose.x, goal.x);
+    EXPECT_DOUBLE_EQ(proj.pose.y, goal.y);
+  }
+
+  Grid mixed;
+  mixed.blockDisk(4.75, 0.25, 0.1, -1);
+  mixed.blockDisk(4.25, 0.25, 0.1, 100);
+  const auto blocked = projectGoalToPassable(
+    mixed.view(), goal, start, PlannerParams{}, kMaxOffset, kArrivalTol);
+  ASSERT_TRUE(blocked.ok);
+  EXPECT_TRUE(blocked.projected);
+}
+
 // 不可通行的 goal：改选到离原目标最近、且离自车超过到位容差的候选。
 TEST(GoalProjection, BlockedGoalIsProjectedAwayFromTheCar)
 {
