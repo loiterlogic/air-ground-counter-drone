@@ -14,6 +14,7 @@ from agc_msgs.msg import (
     SceneResetCommit,
 )
 from gz.msgs10.boolean_pb2 import Boolean
+from gz.msgs10.entity_pb2 import Entity
 from gz.msgs10.entity_factory_pb2 import EntityFactory
 from gz.msgs10.pose_pb2 import Pose
 from gz.msgs10.pose_v_pb2 import Pose_V
@@ -70,6 +71,8 @@ class Recorder(Node):
         self.route = case["route"]
         self.fault = case["fault"]
         self.event = self.fault["event"]
+        self.spawn_at_trigger = self.event == "moving_obstacle" and self.route.get("spawn_at_trigger", False)
+        self.entry_gate_y = self.route.get("trigger_at_y_m") if self.spawn_at_trigger else None
         self.clock = self.last_truth = self.commit = self.epoch = self.nav_epoch = None
         self.approach = self.planned = self.started = self.stopped = self.terminal = None
         self.future = None
@@ -210,7 +213,8 @@ class Recorder(Node):
             return
         if msg.state_name == "GROUND_APPROACH" and self.approach is None:
             self.approach = t
-            self.planned = t + round(self.route["trigger_after_approach_s"] * NS)
+            if self.entry_gate_y is None:
+                self.planned = t + round(self.route["trigger_after_approach_s"] * NS)
             self.write("approach", t, planned_t=self.planned)
         if msg.state_name in TERMINAL and self.terminal is None:
             self.terminal = t
@@ -329,13 +333,23 @@ class Recorder(Node):
         self.drain_truth()
         if self.approach is not None:
             self.contact_continuous &= self.count_publishers(CONTACT) > 0
+            if self.entry_gate_y is not None and self.planned is None and self.recent_poses:
+                stamp, car, *_ = self.recent_poses[-1]
+                if self.approach <= stamp <= current and car[1] <= self.entry_gate_y:
+                    self.planned = stamp
         if self.planned is not None and current >= self.planned and self.started is None:
             self.started = current
             self.write("trigger", planned_t=self.planned, event=self.event)
             if self.event == "moving_obstacle":
                 self.pre_event_map = next(
                     (frame for frame in reversed(self.camera_meta) if ns(frame.header.stamp) <= current), None)
-                self.move(self.fault["speed_mps"])
+                if self.spawn_at_trigger:
+                    ack = self.obstacle_request("/create", EntityFactory(sdf=obstacle_sdf(self.route)))
+                    self.write("obstacle_entry_request", acknowledged=ack)
+                    # A timed-out request may already be queued in Gazebo. Check poses without sending it again.
+                    self.obstacle_created = True
+                if self.obstacle_created:
+                    self.move(self.fault["speed_mps"])
         if self.active():
             self.advance_event()
         if self.first_finished:
@@ -363,24 +377,47 @@ class Recorder(Node):
             if self.event == "moving_obstacle":
                 self.move(0.0)
             self.write("release", event=self.event)
+        elif self.spawn_at_trigger and self.obstacle_created:
+            pose = next((item[2] for item in reversed(self.recent_poses) if item[0] >= self.started
+                         and item[2] is not None), None)
+            if pose is None and self.clock - self.started > 250_000_000:
+                self.error = "Gazebo obstacle entry was not observed in ground truth"
+            elif pose is None or math.dist(pose[:2], self.route["obstacle_start"][:2]) < 0.01:
+                self.move(self.fault["speed_mps"])
         while self.delay_queue and self.delay_queue[0][0] <= self.clock:
             _, frame = self.delay_queue.popleft()
             self.map_pub.publish(frame)
             self.record_forward("map", ns(frame.geometry.header.stamp), "delayed")
 
     def poll_ready(self, stack_ready):
-        if (self.event == "moving_obstacle" and self.last_truth is not None and self.commit is not None
+        if (self.event == "moving_obstacle" and not self.spawn_at_trigger
+                and self.last_truth is not None and self.commit is not None
                 and not self.obstacle_created):
             self.obstacle_created = self.obstacle_request("/create", EntityFactory(sdf=obstacle_sdf(self.route)))
         if self.pose_reset_pending:
-            self.move(0.0)
-            pose = Pose(name=OBSTACLE)
-            pose.position.x, pose.position.y, pose.position.z = self.route["obstacle_start"]
-            pose.orientation.w = 1
-            self.pose_reset_pending = not self.obstacle_request("/set_pose", pose)
-            if not self.pose_reset_pending:
-                self.write("obstacle_reposition")
+            if self.spawn_at_trigger:
+                ack = self.obstacle_request("/remove", Entity(name=OBSTACLE, type=Entity.MODEL))
+                self.write("obstacle_remove_request", acknowledged=ack)
+                self.obstacle_created = self.pose_reset_pending = False
+            else:
+                self.move(0.0)
+                pose = Pose(name=OBSTACLE)
+                pose.position.x, pose.position.y, pose.position.z = self.route["obstacle_start"]
+                pose.orientation.w = 1
+                self.pose_reset_pending = not self.obstacle_request("/set_pose", pose)
+                if not self.pose_reset_pending:
+                    self.write("obstacle_reposition")
         obstacle_ready = self.obstacle_stable if self.obstacle_created else self.obstacle_ready
+        if self.spawn_at_trigger:
+            # The repeated start triggers the reset; the old obstacle is removed on its commit.
+            requesting_repeat = self.first_finished and self.epoch == self.starting_epoch and self.stopped is not None
+            obstacle_ready = (not self.obstacle_created and bool(self.recent_poses)
+                              and self.recent_poses[-1][0] > (self.commit or 0)
+                              and self.recent_poses[-1][2] is None)
+            if (not self.obstacle_created and self.commit is not None and self.clock is not None
+                    and self.clock - self.commit > 2 * NS and not obstacle_ready):
+                self.error = "Gazebo ground truth did not confirm obstacle absence after reset"
+            obstacle_ready |= requesting_repeat
         if (self.future is None and self.clock is not None and self.epoch is not None
                 and self.nav_epoch == self.epoch and all(stack_ready.values()) and obstacle_ready
                 and len(self.flight_ready) == 2 and all(self.flight_ready.values())

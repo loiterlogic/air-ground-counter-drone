@@ -25,6 +25,7 @@ def timeline(case, rows, scoring):
     release = by_kind.get("release", [])
     problems = []
     tolerance = scoring["trigger_tolerance_s"] * NS
+    late_entry = event == "moving_obstacle" and case["route"].get("spawn_at_trigger", False)
     if event != "none":
         if not trigger or not release:
             problems.append("missing trigger or release")
@@ -33,14 +34,36 @@ def timeline(case, rows, scoring):
                         if event == "moving_obstacle" else case["fault"]["duration_s"])
             if abs(release[0]["t"] - trigger[0]["t"] - duration * NS) > tolerance:
                 problems.append("event duration exceeded the registered tolerance")
+    if late_entry:
+        for start in trigger:
+            epoch = start["epoch"]
+            end = next((row for row in release if row["epoch"] == epoch), None)
+            duration = case["route"]["obstacle_travel_m"] / case["fault"]["speed_mps"] * NS
+            if end is None or abs(end["t"] - start["t"] - duration) > tolerance:
+                problems.append(f"missing or mistimed obstacle release in epoch {epoch}")
+            approach = next((row["t"] for row in by_kind.get("approach", []) if row["epoch"] == epoch), start["t"])
+            truth = [row for row in by_kind.get("truth", []) if row["epoch"] == epoch and row["t"] >= approach]
+            gate_y = case["route"].get("trigger_at_y_m")
+            if gate_y is not None:
+                reached = next((row for row in truth if row["car"][1] <= gate_y), None)
+                if reached is None or not 0 <= start["t"] - reached["t"] <= tolerance:
+                    problems.append(f"trigger did not follow the registered entry gate in epoch {epoch}")
+            before = [row for row in truth if row["t"] < start["t"]]
+            if not before or any(row.get("obstacle") is not None for row in before):
+                problems.append(f"obstacle absence before trigger was not established in epoch {epoch}")
+            first = next((row for row in truth if row.get("obstacle") is not None), None)
+            if (first is None or not 0 <= first["t"] - start["t"] <= tolerance
+                    or math.dist(first["obstacle"][:2], case["route"]["obstacle_start"][:2])
+                    > .03 + case["fault"]["speed_mps"] * scoring["trigger_tolerance_s"]):
+                problems.append(f"missing timely obstacle entry from the configured pose in epoch {epoch}")
     if case.get("repeat_for_reset"):
         if len(trigger) < 2 or trigger[-1]["epoch"] <= trigger[0]["epoch"]:
             problems.append("missing new-epoch repeat")
         elif abs((trigger[0]["t"] - trigger[0]["planned_t"])
                  - (trigger[-1]["t"] - trigger[-1]["planned_t"])) > tolerance:
             problems.append("trigger repeat exceeded the registered tolerance")
-        elif not any(row["epoch"] == trigger[-1]["epoch"] and row["t"] < trigger[-1]["t"]
-                     for row in by_kind.get("obstacle_rest", [])):
+        elif not late_entry and not any(row["epoch"] == trigger[-1]["epoch"] and row["t"] < trigger[-1]["t"]
+                                       for row in by_kind.get("obstacle_rest", [])):
             problems.append("obstacle initial pose was not observed after reset")
         if not by_kind.get("repeat_complete"):
             problems.append("repeat did not complete the event")
@@ -171,6 +194,8 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--freeze-out", type=Path)
     args = parser.parse_args()
+    if args.freeze_out and config(args.protocol)[0].get("engineering_only"):
+        parser.error("engineering protocols cannot be frozen")
     protocol, result = verify(args.protocol, args.runs, args.analysis)
     with args.receipt.open("x") as output:
         json.dump(result, output, indent=2)

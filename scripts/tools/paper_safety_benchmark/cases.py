@@ -31,6 +31,7 @@ def cases(protocol, digest, phase):
                  for level in levels for speed in protocol["speed_caps_mps"]]
     count = protocol["formal_pairs_per_cell"] if phase == "formal" else 1
     for cell_index, (scene, level, speed) in enumerate(cells):
+        route = {**protocol["route"], **protocol.get("scene_routes", {}).get(scene, {})}
         for index in range(count):
             seed = (protocol["formal_first_seed"] + cell_index * count + index
                     if phase == "formal" else protocol["preflight_seed"])
@@ -42,7 +43,7 @@ def cases(protocol, digest, phase):
                 case_id = f"{pair}-{arm}"
                 yield {"id": case_id, "pair": pair, "phase": phase,
                        "protocol_sha256": digest, "scene": scene, "level": level, "speed": speed,
-                       "route": protocol["route"], "runtime": protocol.get("runtime"),
+                       "route": route, "runtime": protocol.get("runtime"),
                        "seed": seed, "arm": arm, "order": order,
                        "treatment": protocol["arms"][arm], "fault": protocol["scenes"][scene][level],
                        "speed_cap_mps": protocol["speed_caps_mps"][speed],

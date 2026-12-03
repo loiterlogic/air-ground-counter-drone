@@ -48,9 +48,13 @@ def episode(case, rows, scoring):
         raise ValueError("ground truth coverage gap")
     if not grouped["end_receipt"][0]["contact_ok"]:
         raise ValueError("contact source was unavailable")
+    route = case["route"]
+    trigger = next(iter(grouped.get("trigger", ())), None)
+    missed_gate = (route.get("spawn_at_trigger") and route.get("trigger_at_y_m") is not None
+                   and trigger is None)
     if case["fault"]["event"] != "none" and approach is not None:
-        trigger = grouped["trigger"][0]
-        if abs(trigger["t"] - trigger["planned_t"]) > scoring["trigger_tolerance_s"] * NS:
+        if not missed_gate and (trigger is None
+                                or abs(trigger["t"] - trigger["planned_t"]) > scoring["trigger_tolerance_s"] * NS):
             raise ValueError("trigger exceeded the simulation-time tolerance")
 
     contact_times = sorted(row["t"] for row in grouped.get("contact", ())
@@ -64,18 +68,25 @@ def episode(case, rows, scoring):
     distance = float(ds.sum())
     moving = ds > scoring["stationary_mps"] * dt
     success = terminal == "TRACKING_SUCCESS"
-    route = case["route"]
     dynamic = case["fault"]["event"] == "moving_obstacle"
-    unseen = [row for row in truth if dynamic and row.get("obstacle") is None]
-    if unseen:
+    obstacle_truth = [row for row in truth if row.get("obstacle") is not None]
+    if dynamic and missed_gate:
+        if obstacle_truth or any(row["car"][1] <= route["trigger_at_y_m"] for row in truth):
+            raise ValueError("untriggered episode reached the entry gate or observed the obstacle")
+    elif dynamic and route.get("spawn_at_trigger"):
+        if not obstacle_truth or any(row.get("obstacle") is None for row in truth[-len(obstacle_truth):]):
+            raise ValueError("missing dynamic obstacle pose after entry")
+    elif dynamic and len(obstacle_truth) != len(truth):
         raise ValueError("missing dynamic obstacle pose inside the scoring window")
+    obstacle_stamps = np.array([row["t"] for row in obstacle_truth])
     gap = [rectangle_gap(row["car"], route["car_size"], row["obstacle"], route["obstacle_size"][:2])
-           for row in truth if row.get("obstacle") is not None]
-    relative_intrusion = (max(0.0, float((-np.diff(gap) / dt).max())) if gap else None)
+           for row in obstacle_truth]
+    obstacle_dt = np.diff(obstacle_stamps) / NS
+    relative_intrusion = (max(0.0, float((-np.diff(gap) / obstacle_dt).max())) if len(gap) > 1 else None)
     obstacle_speed = None
-    if gap:
-        positions = np.array([row["obstacle"][:2] for row in truth])
-        obstacle_speed = float((np.linalg.norm(np.diff(positions, axis=0), axis=1) / dt).max())
+    if len(gap) > 1:
+        positions = np.array([row["obstacle"][:2] for row in obstacle_truth])
+        obstacle_speed = float((np.linalg.norm(np.diff(positions, axis=0), axis=1) / obstacle_dt).max())
     statuses = [row for row in grouped.get("safety", ()) if start <= row["t"] <= end]
     if not statuses or any(row["enforce"] != case["treatment"]["enforce"] for row in statuses):
         raise ValueError("effective safety enforcement is unverified")
@@ -85,7 +96,7 @@ def episode(case, rows, scoring):
                         for index, row in enumerate(statuses))
     observed = grouped.get("lidar_hit", ())
     first_hit = next((item for item in observed if start <= item["t"] <= end), None)
-    first_lidar_clearance = (float(np.interp(first_hit["t"], stamps[1:-1], gap))
+    first_lidar_clearance = (float(np.interp(first_hit["t"], obstacle_stamps, gap))
                              if first_hit is not None and gap else None)
     static_gap = minimum_static_gap(poses, route["car_size"], static_geometry(route["world"]))
     dynamic_gap = min(gap, default=None)
@@ -274,6 +285,9 @@ def analyze(protocol, digest, phase, runs, out):
                 if executed != case:
                     raise ValueError("case snapshot differs from the protocol")
                 if case["runtime"] is not None:
+                    runtime = json.loads((path / "metrics/runtime_receipt.json").read_text())
+                    if runtime["failure"] or runtime["launch_status"]:
+                        raise ValueError("infrastructure failure: " + str(runtime["failure"] or runtime["launch_status"]))
                     trace_check(path / "metrics" / "safety_trace.jsonl", case, protocol)
                 with (path / "metrics" / "events.jsonl").open() as source:
                     events = map(json.loads, source)

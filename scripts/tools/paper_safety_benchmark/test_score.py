@@ -7,7 +7,7 @@ import pytest
 
 from cases import NS, PROTOCOL, cases, config
 from score import analyze, episode, frontier, rectangle_gap, risk_difference, signed_rank
-from verify import moving_brake_witness
+from verify import moving_brake_witness, timeline
 
 
 def dynamic_case():
@@ -44,6 +44,66 @@ def test_timeout_is_scored_failure_and_contacts_are_debounced():
     assert result["smoothness_rad_per_m"] == 0
 
 
+def test_triggered_obstacle_entry_uses_only_observed_motion():
+    case, scoring = dynamic_case()
+    case["route"]["spawn_at_trigger"] = True
+    rows = list(records(case, contact=False))
+    truth = [row for row in rows if row["kind"] == "truth"]
+    truth[0]["obstacle"] = None
+    for index, row in enumerate(truth[1:]):
+        row["obstacle"] = [3 + .04 * index, 0, 0]
+    assert episode(case, rows, scoring)["obstacle_speed_max_mps"] == pytest.approx(.4)
+    truth[2]["obstacle"] = None
+    with pytest.raises(ValueError, match="missing dynamic obstacle pose after entry"):
+        episode(case, rows, scoring)
+
+
+def test_timeout_before_entry_gate_keeps_the_unexposed_failure():
+    case, scoring = dynamic_case()
+    case["route"].update(spawn_at_trigger=True, trigger_at_y_m=-4.7)
+    rows = [row for row in records(case, contact=False) if row["kind"] != "trigger"]
+    for row in rows:
+        if row["kind"] == "truth":
+            row["obstacle"] = None
+    result = episode(case, rows, scoring)
+    assert not result["success"] and not result["exposed"]
+    assert result["minimum_dynamic_clearance_m"] is None
+
+
+def test_triggered_entry_requires_prior_absence_and_timely_appearance():
+    case, scoring = dynamic_case()
+    case["route"]["spawn_at_trigger"] = True
+    case["route"].pop("trigger_at_y_m", None)
+    time = NS // 10
+    travel = round(case["route"]["obstacle_travel_m"] / case["fault"]["speed_mps"] * NS)
+    absent = {"kind": "truth", "t": 0, "obstacle": None, "epoch": 2}
+    first = {"kind": "truth", "t": time, "obstacle": case["route"]["obstacle_start"], "epoch": 2}
+    rows = [{"kind": "approach", "t": 0, "epoch": 2},
+            {"kind": "trigger", "t": time, "epoch": 2},
+            {"kind": "release", "t": time + travel, "epoch": 2}, absent, first]
+    assert not timeline(case, rows, scoring)
+    first["t"] += NS
+    assert "missing timely obstacle entry" in timeline(case, rows, scoring)[0]
+    absent["obstacle"] = first["obstacle"]
+    assert "obstacle absence before trigger" in timeline(case, rows, scoring)[0]
+
+
+def test_entry_gate_is_checked_against_gazebo_truth():
+    case, scoring = dynamic_case()
+    case["route"].update(spawn_at_trigger=True, trigger_at_y_m=-4.7)
+    trigger = NS
+    duration = round(case["route"]["obstacle_travel_m"] / case["fault"]["speed_mps"] * NS)
+    before = {"kind": "truth", "t": trigger - 20_000_000, "car": [14, -4.6, 0], "obstacle": None, "epoch": 2}
+    entered = {"kind": "truth", "t": trigger, "car": [14, -4.7, 0],
+               "obstacle": case["route"]["obstacle_start"], "epoch": 2}
+    rows = [{"kind": "approach", "t": 0, "epoch": 2},
+            {"kind": "trigger", "t": trigger, "epoch": 2},
+            {"kind": "release", "t": trigger + duration, "epoch": 2}, before, entered]
+    assert not timeline(case, rows, scoring)
+    entered["car"][1] = -4.69
+    assert "trigger did not follow the registered entry gate" in timeline(case, rows, scoring)[0]
+
+
 def test_axis_and_diagonal_clearance():
     assert rectangle_gap([0, 0, 0], [2, 2], [3, 0, 0], [2, 2]) == pytest.approx(1)
     assert rectangle_gap([0, 0, 0], [2, 2], [3, 3, 0], [2, 2]) == pytest.approx(math.sqrt(2))
@@ -74,6 +134,8 @@ def test_missing_pair_remains_in_output(tmp_path):
     (source / "metrics").mkdir()
     (source / "config/case.json").write_text(json.dumps(case))
     (source / "metrics/events.jsonl").write_text("\n".join(map(json.dumps, records(case))))
+    runtime = source / "metrics/runtime_receipt.json"
+    runtime.write_text(json.dumps({"failure": None, "launch_status": 0}))
     trace = {"kind": "safety_trace_config", **protocol["calibration"],
              "braking_envelope_enabled": False, "enforce": True,
              "simulation_skip_map_release": False, "simulation_skip_lidar_veto": False}
@@ -82,12 +144,24 @@ def test_missing_pair_remains_in_output(tmp_path):
     assert result["complete_pairs"] == 0 and result["scored_episodes"] == 1
     assert "scored,missing" in (tmp_path / "score/pairs.csv").read_text()
     assert (tmp_path / "score/pareto.png").is_file()
+    runtime.write_text(json.dumps({"failure": "repeat interrupted", "launch_status": 0}))
+    failed = analyze(protocol, digest, "preflight", source.parent, tmp_path / "failed")
+    assert failed["scored_episodes"] == 0
+    assert "infrastructure failure: repeat interrupted" in (tmp_path / "failed/episodes.csv").read_text()
 
 
 def test_formal_matrix_cannot_start_with_draft():
     protocol, digest = config(PROTOCOL)
     with pytest.raises(ValueError, match="frozen"):
         next(cases(protocol, digest, "formal"))
+
+
+def test_scene_route_override_preserves_unrelated_scenes():
+    protocol, digest = config(PROTOCOL)
+    protocol["scene_routes"] = {"dynamic_obstacle": {"spawn_at_trigger": True}}
+    for case in cases(protocol, digest, "preflight"):
+        assert case["route"].get("spawn_at_trigger", False) == (case["scene"] == "dynamic_obstacle")
+        assert case["route"]["car_size"] == protocol["route"]["car_size"]
 
 
 def test_lidar_veto_requires_moving_hit_without_overhead_occupancy_and_sustained_rest():
