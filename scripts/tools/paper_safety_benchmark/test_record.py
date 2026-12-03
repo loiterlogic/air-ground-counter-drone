@@ -1,5 +1,7 @@
-"""Exercise repeat-run terminal handling without starting the simulator."""
+"""Exercise benchmark recorder behavior without starting the simulator."""
 
+from collections import deque
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,6 +11,52 @@ pytest.importorskip("rclpy")
 
 from cases import NS
 from record import Recorder
+
+
+@pytest.mark.parametrize(
+    "event,trigger_ms,queued_ms,source_ms,early_delivery_ms,delay_ms",
+    [
+        # 742617-fixed (B2 order 11), run 20261203-162253-a3ef.
+        ("map_delay", 31300, 32992, 33000, 34996, 2000),
+        ("map_delay", 31300, 33992, 34000, 35992, 2000),
+        ("map_delay", 31300, 35488, 35500, 37492, 2000),
+        ("map_delay", 31300, 36496, 36500, 38496, 2000),
+        # 743000-envelope (B2 order 17), run 20261203-195503-20ff.
+        ("moving_obstacle", 41136, 41496, 41500, 41848, 350),
+        ("moving_obstacle", 41136, 41988, 42000, 42344, 350),
+        ("moving_obstacle", 41136, 42488, 42500, 42844, 350),
+    ],
+)
+def test_relay_waits_for_source_age_from_formal_failure_evidence(
+    event, trigger_ms, queued_ms, source_ms, early_delivery_ms, delay_ms,
+):
+    ms = NS // 1000
+    fault = {"delay_s": delay_ms / 1000, "duration_s": 8.0} if event == "map_delay" else {
+        "map_latency_s": delay_ms / 1000, "speed_mps": 0.9, "air_hold_s": 3.0,
+    }
+    recorder = SimpleNamespace(
+        clock=queued_ms * ms, started=trigger_ms * ms, stopped=None, epoch=2,
+        event=event, fault=fault, route={"obstacle_travel_m": 2.4}, spawn_at_trigger=False,
+        delay_queue=deque(), map_pub=Mock(), write=Mock(),
+    )
+    recorder.active = partial(Recorder.active, recorder)
+    recorder.holding_air_prior = partial(Recorder.holding_air_prior, recorder)
+    recorder.record_forward = partial(Recorder.record_forward, recorder)
+    sec, nanosec = divmod(source_ms * ms, NS)
+    stamp = SimpleNamespace(sec=sec, nanosec=nanosec)
+    frame = SimpleNamespace(epoch_id=2, geometry=SimpleNamespace(header=SimpleNamespace(stamp=stamp)))
+    Recorder.on_map(recorder, frame)
+
+    recorder.clock = early_delivery_ms * ms
+    Recorder.advance_event(recorder)
+    recorder.map_pub.publish.assert_not_called()
+
+    recorder.clock = (source_ms + delay_ms) * ms
+    Recorder.advance_event(recorder)
+    recorder.map_pub.publish.assert_called_once_with(frame)
+    recorder.write.assert_called_with(
+        "input", source="map", stamp_t=source_ms * ms, disposition="delayed", age_s=delay_ms / 1000,
+    )
 
 
 def repeat_recorder(terminal, stopped=None):

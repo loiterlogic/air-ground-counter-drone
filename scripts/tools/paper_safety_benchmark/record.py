@@ -258,7 +258,9 @@ class Recorder(Node):
             self.record_forward("map", stamp, "dropped")
         elif self.active() and (self.event == "map_delay" or self.holding_air_prior()):
             latency = self.fault.get("delay_s", self.fault.get("map_latency_s", 0))
-            self.delay_queue.append((self.clock + round(latency * NS), msg))
+            # The map's source stamp can be ahead of the latest /clock callback.
+            ready_at = max(self.clock, stamp) + round(latency * NS)
+            self.delay_queue.append((ready_at, msg))
             self.record_forward("map", stamp, "queued")
         else:
             self.delay_queue.clear()
