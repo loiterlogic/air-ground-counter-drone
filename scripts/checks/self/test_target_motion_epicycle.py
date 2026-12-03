@@ -125,6 +125,8 @@ def _driver(motion, **over):
     obj = _DRIVER_MOD.IntruderDriver.__new__(_DRIVER_MOD.IntruderDriver)
     obj.motion_ = motion
     obj.origins_ = ORIGIN
+    obj.origin_locked_ = False
+    obj.armed_ = False
     obj.alt_m_ = 12.0
     obj.v_ = over.get('v', V_MPS)
     obj.radius_ = over.get('radius', RADIUS_M)
@@ -146,6 +148,7 @@ def test_hovering_target_keeps_takeoff_datum_on_episode_reset():
     assert driver.origins_ is None
     driver._on_epoch(types.SimpleNamespace(data=1))
     driver._on_odom(types.SimpleNamespace(position=(0.0, 0.0, 0.0037), velocity=(0.0,) * 3))
+    driver._on_status(types.SimpleNamespace(nav_state=_DRIVER_MOD.OFFBOARD_NAV_STATE, arming_state=2))
     start = driver._start_pose()
 
     # Replay the second start from the recorded safety_tiers hover.

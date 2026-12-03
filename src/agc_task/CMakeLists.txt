@@ -86,6 +86,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(ground_algorithms "test/test_ground_algorithms.py")
   ament_add_pytest_test(runtime_health "test/test_runtime_health.py")
   ament_add_pytest_test(px4_runtime "test/test_px4_runtime.py")
+  ament_add_pytest_test(target_driver_origin "test/test_target_driver_origin.py")
   ament_add_pytest_test(start_clock "test/test_start_clock.py" TIMEOUT 30
     ENV "TASK_MANAGER_EXECUTABLE=$<TARGET_FILE:task_manager>")
   ament_add_pytest_test(reset_receipt "test/test_reset_receipt.py" TIMEOUT 30

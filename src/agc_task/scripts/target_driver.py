@@ -212,6 +212,7 @@ class IntruderDriver(Node):
         self.warmup_t0_ = self._now_us()
         # episode 状态
         self.origins_ = None
+        self.origin_locked_ = False
         self.t0_ = None
         self.episode_armed_ = bool(self.validation_entities_)
         self.last_epoch_ = 0 if self.validation_entities_ else None
@@ -331,13 +332,21 @@ class IntruderDriver(Node):
         self.have_odom_ = True
         self.pos_ = pos
         self.speed_ = math.sqrt(m.velocity[0] ** 2 + m.velocity[1] ** 2 + m.velocity[2] ** 2)
-        if self.origins_ is None and self.last_epoch_ is not None:
+        if self.last_epoch_ is not None and not self.origin_locked_:
+            first = self.origins_ is None
             self.origins_ = self.pos_
-            self.get_logger().info(f'odom origin (NED) = {self.origins_}')
+            if first:
+                self.get_logger().info(f'odom origin (NED) = {self.origins_}')
+            if self.armed_:
+                self.origin_locked_ = True
+                self.get_logger().info(f'odom origin locked on arm (NED) = {self.origins_}')
 
     def _on_status(self, m: VehicleStatus):
         self.nav_state_ = m.nav_state
         self.armed_ = (m.arming_state == 2)  # ARMING_STATE_ARMED
+        if self.armed_ and not self.origin_locked_ and self.origins_ is not None:
+            self.origin_locked_ = True
+            self.get_logger().info(f'odom origin locked on arm (NED) = {self.origins_}')
 
     def _on_epoch(self, m: Int32):
         """新 episode 重启轨迹相位，飞行中的目标仍使用首次起飞基准。"""
