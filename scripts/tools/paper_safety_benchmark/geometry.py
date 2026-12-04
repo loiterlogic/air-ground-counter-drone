@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import math
+import os
 from pathlib import Path
 import sys
 
@@ -52,7 +53,11 @@ def static_geometry(world):
         from agc_sim import world_map
     finally:
         sys.path.pop(0)
-    _, path = world_map.geometry_path(sim, world)
+    override = os.environ.get("AGC_BENCHMARK_YARD_YAML")
+    if override and world == "yard":
+        path = Path(override)
+    else:
+        _, path = world_map.geometry_path(sim, world)
     scene = yaml.safe_load(Path(path).read_text())
     pieces = []
     for model in scene["obstacles"]:
