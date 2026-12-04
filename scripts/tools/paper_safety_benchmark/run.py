@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import threading
-from time import monotonic, sleep
+from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -330,13 +330,26 @@ def _dispatch_cases(selected, args, protocol):
     for case in selected:
         work.put(case)
     stop_event = threading.Event()
+    bringup_lock = threading.Lock()
     first_error = []
     lock = threading.Lock()
 
+    def run_gated(cmd, gate_s):
+        with bringup_lock:
+            if stop_event.is_set():
+                return 0
+            proc = subprocess.Popen(cmd)
+            if gate_s > 0:
+                deadline = monotonic() + gate_s
+                while proc.poll() is None and not stop_event.is_set():
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        break
+                    stop_event.wait(min(0.2, remaining))
+        return proc.wait()
+
     def worker_loop(slot):
         wid = args.worker_id + slot
-        if slot > 0 and args.stagger_s > 0:
-            stop_event.wait(slot * args.stagger_s)
         while not stop_event.is_set():
             try:
                 case = work.get_nowait()
@@ -346,7 +359,7 @@ def _dispatch_cases(selected, args, protocol):
                 build_inner(case["id"], wid), wid,
                 shm_size=args.shm_size, frozen_yard=args.frozen_yard, cpuset=cpusets[slot],
             )
-            code = subprocess.call(cmd)
+            code = run_gated(cmd, args.stagger_s)
             if code:
                 with lock:
                     if not first_error:
@@ -374,7 +387,8 @@ def main():
     parser.add_argument("--worker-id", type=int, default=0)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--cores-per-worker", type=int, default=6)
-    parser.add_argument("--stagger-s", type=float, default=20.0)
+    parser.add_argument("--stagger-s", type=float, default=40.0,
+                        help="Minimum startup mutex window (seconds) separating worker cold-starts")
     parser.add_argument("--shm-size", default="512M")
     parser.add_argument("--sim-rtf", type=float, default=None)
     parser.add_argument("--frozen-yard", type=Path, default=None)

@@ -1,7 +1,10 @@
 """Offline tests for multi-worker isolation and sim_rtf launch wiring in run.py."""
 
+from argparse import Namespace
 from pathlib import Path
+from time import monotonic, sleep
 
+import run as bench_run
 from run import worker_extra_launch_args, worker_unshare_command
 
 
@@ -32,3 +35,35 @@ def test_worker_unshare_command_binds_frozen_yard_px4_and_cpuset(tmp_path):
     assert str(px4.resolve()) in script and "remount,ro,bind" in script
     assert str(yard.resolve()) in script
     assert cmd[-1] == "agc-worker-1"
+
+
+def test_dispatch_cases_serializes_worker_cold_start_window(monkeypatch, tmp_path):
+    starts = []
+
+    class FakeProc:
+        def __init__(self, cmd):
+            starts.append(monotonic())
+            self._end = monotonic() + 0.25
+
+        def poll(self):
+            return 0 if monotonic() >= self._end else None
+
+        def wait(self):
+            rem = self._end - monotonic()
+            if rem > 0:
+                sleep(rem)
+            return 0
+
+    monkeypatch.setattr(bench_run, "available_physical_cpus", lambda: tuple(range(16)))
+    monkeypatch.setattr(bench_run, "worker_unshare_command", lambda inner, wid, **kw: [str(wid)])
+    monkeypatch.setattr(bench_run.subprocess, "Popen", FakeProc)
+    args = Namespace(
+        workers=2, worker_id=0, cores_per_worker=6, stagger_s=0.12, shm_size="512M",
+        frozen_yard=None, sim_rtf=1.5, phase="preflight", protocol=tmp_path / "p.json",
+        g0=tmp_path / "g0.log", wall_timeout=200, out_dir=tmp_path,
+    )
+    selected = [{"id": f"case-{i}"} for i in range(4)]
+    assert bench_run._dispatch_cases(selected, args, {"runtime": {"sim_rtf": 1.5}}) == 0
+    assert len(starts) == 4
+    deltas = [b - a for a, b in zip(starts, starts[1:])]
+    assert all(d >= 0.10 for d in deltas), deltas
