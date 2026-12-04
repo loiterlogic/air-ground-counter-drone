@@ -28,6 +28,7 @@ def test_worker_unshare_command_binds_frozen_yard_px4_and_cpuset(tmp_path):
     assert cmd[:3] == ["taskset", "-c", "6-11"]
     script = cmd[cmd.index("-c", 3) + 1]
     assert "size=512M tmpfs /dev/shm" in script
+    assert "tmpfs /tmp" in script and "TMPDIR=/tmp" in script
     assert str(px4.resolve()) in script and "remount,ro,bind" in script
     assert str(yard.resolve()) in script
     assert cmd[-1] == "agc-worker-1"

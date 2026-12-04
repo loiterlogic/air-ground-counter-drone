@@ -176,7 +176,9 @@ def worker_unshare_command(inner_argv, worker_id, *, shm_size="512M",
         dst = shlex.quote(str(YARD_MAP_PATH.resolve()))
         extra_setup = f"mount --bind {src} {dst}\nmount -o remount,ro,bind {dst}"
     cmd = build_unshare_command(
-        inner_argv, worker_id, shm_size=shm_size, private_tmp=False,
+        # PX4 SITL locks /tmp/px4_lock-<instance>; a shared host /tmp would make the
+        # second worker's PX4 exit 255 ("server already running"), so isolate /tmp too.
+        inner_argv, worker_id, shm_size=shm_size, private_tmp=True,
         ro_bind_dirs=ro_binds, extra_setup=extra_setup,
     )
     if cpuset:
