@@ -97,8 +97,8 @@ ground_policy_rl:
       # 命令"要求运动"的门限（低于它视为策略自己要求零速，不计卡死）。
       cmd_v_eps: 0.05
       cmd_w_eps: 0.10
-      # 当前位姿重算请求后等多久算"没恢复"；一次事件最多 max_attempts 次。
-      replan_wait_s: 2.0
+      # 当前位姿重算请求后等多久算"没恢复"（须高于规划器 plan_budget_s=3.6s）；一次事件最多 max_attempts 次。
+      replan_wait_s: 4.0
       max_attempts: 2
       # 一次卡死事件的总预算（仿真秒）；超限锁存 FAILED_STOP，不重置任务预算。
       total_budget_s: 20.0

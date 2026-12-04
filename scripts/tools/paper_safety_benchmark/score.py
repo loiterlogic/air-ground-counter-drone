@@ -112,6 +112,7 @@ def episode(case, rows, scoring):
             "moving_lidar_seen": bool(grouped.get("lidar_moving_hit") or (first_hit and first_hit.get("moving"))),
             "lidar_veto_ticks": sum(row.get("reason") == "lidar_braking_sweep" for row in statuses),
             "envelope_stop_ticks": sum(row.get("reason") == "braking_envelope_stop" for row in statuses),
+            "envelope_speed_cap_ticks": sum(row.get("reason") == "braking_envelope_speed_cap" for row in statuses),
             **source_receipt,
             "duration_s": (end - start) / NS, "treatment_s": (end - start) / NS if success else None,
             "restricted_time_s": min(scoring["horizon_s"], (end - start) / NS)

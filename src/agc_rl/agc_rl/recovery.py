@@ -30,11 +30,17 @@ ACTION_STOP = 'stop'        # 零速
 ACTION_REPLAN = 'replan'    # 零速 + 一次当前位姿重算请求（非命令型请求话题）
 ACTION_ALIGN = 'align'      # 受限原地对准：v=0、w=align_w；安全层可裁剪
 
-# 安全层里「本拍不驱动车体」的档位（与 `safety_policy.hpp` 的 toString 同字面）。
-_SAFETY_NON_DRIVING = frozenset((
+# 安全层里「输入/地图上游断流」导致的零速档位：此时应等待上游恢复，不得计为几何卡死或锁存 FAILED_STOP。
+_SAFETY_INPUT_OUTAGE = frozenset((
     'STARTUP', 'NO_COMMAND', 'NO_PERMIT', 'BODY_INVALID', 'MAP_MISSING',
     'MAP_STALE', 'MAP_INVALID', 'CLOCK_ANOMALY', 'PARAM_INVALID',
-    'BUDGET_EXCEEDED', 'STOP_EMERGENCY', 'STOP_COLLISION'))
+    'BUDGET_EXCEEDED'))
+
+# 安全层里「几何障碍拦停」导致的零速档位：按安全拦停归因，恢复通行（PASS/SLOW）时可释放因安全拦停产生的锁存。
+_SAFETY_OBSTACLE_STOP = frozenset(('STOP_EMERGENCY', 'STOP_COLLISION'))
+
+# 安全层里「本拍不驱动车体」的档位（与 `safety_policy.hpp` 的 toString 同字面）。
+_SAFETY_NON_DRIVING = _SAFETY_INPUT_OUTAGE | _SAFETY_OBSTACLE_STOP
 
 
 class RecoveryParams:
@@ -155,6 +161,7 @@ class RecoveryFsm:
         self._cooldown_until_s = None
         self._latched = False
         self._latched_degraded = False
+        self._latched_safety_stop = False
         self._win_start_s = None
         self._win_xy = None
         self._win_yaw = 0.0
@@ -186,6 +193,7 @@ class RecoveryFsm:
         self._cooldown_until_s = None
         self._latched = False
         self._latched_degraded = False
+        self._latched_safety_stop = False
         self._win_start_s = None
         self._win_xy = None
         self._prev_xy = None
@@ -248,6 +256,12 @@ class RecoveryFsm:
     def _safety_non_driving(self, inp):
         return self._safety_enforce and inp.safety_state in _SAFETY_NON_DRIVING
 
+    def _safety_input_outage(self, inp):
+        return self._safety_enforce and inp.safety_state in _SAFETY_INPUT_OUTAGE
+
+    def _safety_obstacle_stop(self, inp):
+        return self._safety_enforce and inp.safety_state in _SAFETY_OBSTACLE_STOP
+
     def _alignment_allowed(self, inp):
         """执行模式下由 PASS/SLOW 授权对准，观察模式无此门控。"""
         return not self._safety_enforce or inp.safety_state in ('PASS', 'SLOW')
@@ -267,6 +281,9 @@ class RecoveryFsm:
             self._events_failed += 1
         self._latched = True
         self._latched_degraded = bool(inp.degraded_perception)
+        self._latched_safety_stop = bool(
+            self._safety_obstacle_stop(inp) or self._cls == CLS_SAFETY_STOP or cls == CLS_SAFETY_STOP
+        )
         self._state = FAILED_STOP
         self._cls = cls
         self._align_w = 0.0
@@ -277,6 +294,14 @@ class RecoveryFsm:
     def clear_degraded_latch(self):
         """感知恢复 FULL 时释放降级期间触发的 FAILED_STOP 锁存（ADR-0064）。"""
         if self._state == FAILED_STOP and self._latched_degraded:
+            self._reset_event()
+            self._cls = CLS_RECOVERED
+            return True
+        return False
+
+    def clear_safety_stop_latch(self):
+        """安全层从几何障碍拦停恢复 PASS/SLOW 时释放安全拦停锁存（动态障碍让行恢复）。"""
+        if self._state == FAILED_STOP and self._latched_safety_stop:
             self._reset_event()
             self._cls = CLS_RECOVERED
             return True
@@ -351,11 +376,26 @@ class RecoveryFsm:
             return self._decision(inp, ACTION_STOP, reason='input_invalid')
 
         # ③ 其余输入不可信：保状态、不推进（锁存不被瞬时断流清除）。
+        # 尚未进入恢复动作（NORMAL/COOLDOWN/SUSPECTED）时，输入不可信期间车体不被允许驱动，
+        # 必须清零卡死计时窗，避免输入恢复后首拍即把断流等待时长误算作 no_progress。
         if not inp.inputs_trusted:
-            self._cls = CLS_INPUT_INVALID
             if self._state == FAILED_STOP:
+                self._cls = CLS_INPUT_INVALID
                 return self._decision(inp, ACTION_STOP, reason='input_invalid')
+            if self._state in (NORMAL, COOLDOWN, SUSPECTED):
+                self._reset_event()
+            self._cls = CLS_INPUT_INVALID
             return self._decision(inp, ACTION_STOP, reason='input_invalid')
+
+        # ③' 安全层因上游输入/地图断流或超龄保持零速（MAP_STALE/MAP_MISSING 等）：
+        # 规划器此时同样无新鲜地图可重算，不得消耗恢复预算或锁存 FAILED_STOP；
+        # 若此前已因其他故障锁存则保持锁存，否则暂停卡死计时等待上游恢复。
+        if self._safety_input_outage(inp):
+            if self._state == FAILED_STOP:
+                return self._decision(inp, ACTION_STOP, reason='latched')
+            self._reset_event()
+            self._cls = CLS_INPUT_INVALID
+            return self._decision(inp, ACTION_STOP, reason='safety_input_outage')
 
         # ④ 已到真实目标：正常停车，不计卡死。
         if inp.at_goal:

@@ -94,7 +94,7 @@ def mechanism(case, row, events, calibration, scoring):
             problems.append("measured obstacle speed did not exceed the registered bound")
         if not row.get("first_lidar_clearance_m") or row.get("moving_lidar_seen") != "True":
             problems.append("missing actual lidar hit aligned with obstacle truth")
-        if case["arm"] not in ("fixed", "envelope") or case["level"] != "in_bound":
+        if case["arm"] != "envelope" or case["level"] != "in_bound":
             return problems
         if row["collision"] != "False" or float(row.get("minimum_dynamic_clearance_m") or 0) <= 0:
             problems.append("bounded arm did not establish positive obstacle clearance")

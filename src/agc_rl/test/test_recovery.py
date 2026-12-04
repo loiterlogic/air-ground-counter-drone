@@ -322,5 +322,51 @@ def test_full_perception_failed_stop_does_not_clear_on_recovery():
     d = fsm.step(_inp(2.0))
     assert d.state == rc.FAILED_STOP and d.latched
     assert fsm.clear_degraded_latch() is False
+    assert fsm.clear_safety_stop_latch() is False
     d = fsm.step(_inp(2.2))
     assert d.state == rc.FAILED_STOP and d.latched and d.action == rc.ACTION_STOP
+
+
+@pytest.mark.parametrize('outage_state', ['MAP_STALE', 'MAP_MISSING', 'MAP_INVALID'])
+def test_safety_input_outage_does_not_latch_and_resumes_cleanly(outage_state):
+    """上游地图断流/超龄期间（如 8s map_dropout/map_delay）不得消耗恢复预算或锁存 FAILED_STOP。"""
+    fsm = rc.RecoveryFsm(_params(window_s=2.0, replan_wait_s=1.0))
+    d = None
+    for i in range(50):                         # 10 s 持续 MAP_STALE / MAP_MISSING
+        d = fsm.step(_inp(i * 0.2, cmd_v=1.0, safety_state=outage_state, body_speed_mps=0.0))
+        assert d.state == rc.NORMAL and not d.latched
+        assert d.action == rc.ACTION_STOP and d.reason == 'safety_input_outage'
+    assert d.events_total == 0 and d.replan_requests == 0
+    # 上游地图恢复 PASS 后立即恢复正常跟踪。
+    d = fsm.step(_inp(10.2, cmd_v=1.0, safety_state='PASS', body_speed_mps=0.0))
+    assert d.state == rc.NORMAL and not d.latched and d.action == rc.ACTION_TRACK
+
+
+def test_safety_obstacle_stop_latch_clears_when_corridor_clears():
+    """几何障碍拦停（如动态障碍让行）触发的 FAILED_STOP 在安全层恢复 PASS/SLOW 后可单次释放。"""
+    fsm = rc.RecoveryFsm(_params(window_s=1.0, replan_wait_s=0.5))
+    for i in range(6):
+        fsm.step(_inp(i * 0.2, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))
+    fsm.step(_inp(1.4, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))
+    d = fsm.step(_inp(2.0, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))
+    assert d.state == rc.FAILED_STOP and d.latched
+    assert fsm.clear_safety_stop_latch() is True
+    assert fsm.clear_safety_stop_latch() is False
+    d = fsm.step(_inp(2.2, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0))
+    assert d.state == rc.NORMAL and not d.latched and d.action == rc.ACTION_TRACK
+
+
+def test_untrusted_input_gap_does_not_accumulate_stall_window():
+    """路径短时过期（inputs_trusted=False）等待规划重算期间不得累计卡死时间窗。"""
+    fsm = rc.RecoveryFsm(_params(window_s=4.0, replan_wait_s=4.0))
+    # 0.0..0.8s 处于正常跟踪但尚未位移
+    for i in range(5):
+        d = fsm.step(_inp(i * 0.2, cmd_v=0.5, safety_state='PASS', body_speed_mps=0.0))
+        assert d.state == rc.NORMAL
+    # 1.0..6.6s 路径过期等待规划重算（5.6s > window_s=4.0s）
+    for i in range(5, 34):
+        d = fsm.step(_inp(i * 0.2, inputs_trusted=False, cmd_v=0.0, safety_state='PASS'))
+        assert d.state == rc.NORMAL and d.action == rc.ACTION_STOP
+    # 6.8s 新路径到达：不得在首拍立刻误判 no_progress
+    d = fsm.step(_inp(6.8, inputs_trusted=True, cmd_v=1.0, safety_state='PASS', path_id='b'))
+    assert d.state == rc.NORMAL and d.action == rc.ACTION_TRACK and d.events_total == 0

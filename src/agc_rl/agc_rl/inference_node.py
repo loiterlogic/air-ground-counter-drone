@@ -432,8 +432,14 @@ class GroundPolicyRL(Node):
     def _on_safety_status(self, msg):
         """读取执行模式的安全档位，用于恢复归因与对准门控。"""
         if msg.schema_version == GroundSafetyStatus.VERSION:
+            prev = self._safety_state
             self._safety_state = msg.state
             self._t_safety = self._clock_now_s()
+            if (msg.state in ('PASS', 'SLOW')
+                    and self._fsm is not None
+                    and self._fsm.clear_safety_stop_latch()):
+                self.get_logger().info(
+                    '安全层恢复通行（%s → %s）：释放安全拦停锁存' % (prev, msg.state))
 
     def _on_path(self, msg):
         """收到新路径：**整体替换**，并立刻做一次质量门判定。
