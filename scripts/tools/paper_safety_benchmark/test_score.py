@@ -178,3 +178,44 @@ def test_lidar_veto_requires_moving_hit_without_overhead_occupancy_and_sustained
     assert not moving_brake_witness(case, [hit, stop, *truth[:12]], calibration, scoring)
     hit["air_prior"]["occupied_fraction"] = 1.0
     assert not moving_brake_witness(case, [hit, stop, *truth], calibration, scoring)
+
+
+def test_stratified_v2_protocol_expands_to_400_episodes_with_disjoint_seeds():
+    v2_path = PROTOCOL.with_name("protocol-v2-stratified.json")
+    protocol, digest = config(v2_path)
+    assert protocol["runtime"]["sim_rtf"] == 2.0
+    assert protocol["scoring"]["horizon_s"] == 100.0
+    preflight = list(cases(protocol, digest, "preflight"))
+    assert len(preflight) == 15
+    assert {c["seed"] for c in preflight} == {742195}
+
+    frozen = {**protocol, "status": "frozen"}
+    formal = list(cases(frozen, digest, "formal"))
+    assert len(formal) == 400
+    pairs = {}
+    for c in formal:
+        pairs.setdefault(c["pair"], []).append(c)
+    assert len(pairs) == 152
+    seeds = sorted({c["seed"] for c in formal})
+    assert seeds == list(range(742200, 742200 + 152))
+    primary_pairs = [rows for rows in pairs.values() if rows[0]["scene"] == "dynamic_obstacle"
+                     and rows[0]["level"] == "in_bound" and rows[0]["speed"] == "nominal"]
+    assert len(primary_pairs) == 32
+    assert all(len(rows) == 5 for rows in primary_pairs)
+    other_pairs = [rows for rows in pairs.values() if rows not in primary_pairs]
+    assert len(other_pairs) == 120
+    assert all(len(rows) == 2 for rows in other_pairs)
+    # 50/50 arm alternation per cell
+    by_cell = {}
+    for rows in pairs.values():
+        key = (rows[0]["scene"], rows[0]["level"], rows[0]["speed"])
+        by_cell.setdefault(key, []).append(rows[0]["arm"])
+    for key, first_arms in by_cell.items():
+        assert first_arms.count("fixed") == first_arms.count("envelope"), key
+
+
+def test_legacy_protocol_still_expands_to_1824_episodes():
+    protocol, digest = config(PROTOCOL)
+    frozen = {**protocol, "status": "frozen"}
+    formal = list(cases(frozen, digest, "formal"))
+    assert len(formal) == 1824

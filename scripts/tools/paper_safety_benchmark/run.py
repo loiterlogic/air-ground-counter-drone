@@ -1,16 +1,20 @@
-"""Run the configured Gazebo benchmark cases serially in an isolated namespace."""
+"""Run the configured Gazebo benchmark cases in isolated namespaces (1 or 2 workers)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
+import shlex
 from shutil import copytree
 import signal
 import subprocess
 import sys
-from time import monotonic
+import threading
+from time import monotonic, sleep
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -18,7 +22,16 @@ from cases import CAMPAIGN, PROTOCOL, ROOT, cases, config
 
 sys.path.insert(0, str(ROOT / "scripts/tools"))
 sys.path.insert(0, str(ROOT / "scripts/demo"))
-from worker_isolation import build_unshare_command, namespace_mount_evidence
+from worker_isolation import (
+    available_physical_cpus,
+    build_unshare_command,
+    namespace_mount_evidence,
+    plan_worker_resources,
+    worker_ports,
+)
+
+PX4_BUILD_DIR = ROOT / "toolchain/PX4-Autopilot/build/px4_sitl_default"
+YARD_MAP_PATH = ROOT / "src/agc_sim/config/maps/yard.yaml"
 
 
 def write_json(path, value):
@@ -138,7 +151,40 @@ def launch_stop(process):
     return process.wait()
 
 
-def trial(protocol, case, timeout, g0):
+def worker_extra_launch_args(runtime, worker_id, run_name, sim_rtf_override=None):
+    ports = worker_ports(worker_id)
+    extra = [
+        f"run_id_override:={run_name}",
+        f"agent0_port:={ports['agent0_port']}",
+        f"agent1_port:={ports['agent1_port']}",
+    ]
+    step_mode = runtime.get("step_mode")
+    if step_mode:
+        extra.append(f"step_mode:={step_mode}")
+    sim_rtf = runtime.get("sim_rtf") if sim_rtf_override is None else sim_rtf_override
+    if sim_rtf is not None:
+        extra.append(f"sim_rtf:={sim_rtf}")
+    return extra
+
+
+def worker_unshare_command(inner_argv, worker_id, *, shm_size="512M",
+                           frozen_yard=None, cpuset=None, px4_build=PX4_BUILD_DIR):
+    ro_binds = [px4_build] if px4_build and Path(px4_build).is_dir() else []
+    extra_setup = ""
+    if frozen_yard is not None:
+        src = shlex.quote(str(Path(frozen_yard).resolve()))
+        dst = shlex.quote(str(YARD_MAP_PATH.resolve()))
+        extra_setup = f"mount --bind {src} {dst}\nmount -o remount,ro,bind {dst}"
+    cmd = build_unshare_command(
+        inner_argv, worker_id, shm_size=shm_size, private_tmp=False,
+        ro_bind_dirs=ro_binds, extra_setup=extra_setup,
+    )
+    if cpuset:
+        cmd = ["taskset", "-c", cpuset, *cmd]
+    return cmd
+
+
+def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf_override=None):
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     import start
@@ -149,11 +195,15 @@ def trial(protocol, case, timeout, g0):
     stamp = datetime.now(ZoneInfo("Asia/Shanghai"))
     nonce = uuid4().hex[:4]
     name = f'{stamp:%Y%m%d}-{case["id"]}-{stamp:%H%M%S}-{nonce}'
-    run_dir = CAMPAIGN / name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = out_dir / name
     run_dir.mkdir(exist_ok=False)
     cfg, metrics, log_dir = (run_dir / name for name in ("config", "metrics", "log"))
     for path in (cfg, metrics, log_dir):
         path.mkdir()
+    tmp_dir, ros_log = log_dir / "tmp", log_dir / "ros"
+    tmp_dir.mkdir()
+    ros_log.mkdir()
     write_json(cfg / "case.json", case)
     write_json(cfg / "benchmark_build.json", identity)
     write_json(cfg / "protocol_snapshot.json", protocol)
@@ -163,10 +213,12 @@ def trial(protocol, case, timeout, g0):
     layers = settings(cfg, protocol, case)
 
     env = start.launch_env()
-    env.update(ROS_DOMAIN_ID=str(20 + int(nonce, 16) % 70),
-               GZ_PARTITION="paper-" + nonce, GZ_IP="127.0.0.1")
+    env.update(ROS_DOMAIN_ID=str(20 + worker_id),
+               GZ_PARTITION=f"paper-w{worker_id}-{nonce}", GZ_IP="127.0.0.1",
+               TMPDIR=str(tmp_dir), ROS_LOG_DIR=str(ros_log))
     os.environ.update(env)
     env["AMENT_PREFIX_PATH"] = os.pathsep.join([*map(str, layers), env["AMENT_PREFIX_PATH"]])
+    extra = worker_extra_launch_args(runtime, worker_id, name, sim_rtf_override=sim_rtf_override)
     argv = start.launch_argv(
         scene="custom", backend=runtime["backend"], entities="all",
         headless=runtime["mode"] == "headless", viz=False,
@@ -176,12 +228,17 @@ def trial(protocol, case, timeout, g0):
         safety_enforce=case["treatment"]["enforce"], target_motion="static",
         evidence_config_dir=cfg, core_replay_trace_path="", safety_trace_path=trace,
         px4_run_root=str(log_dir / "px4"),
-        extra=[f"run_id_override:={name}"])
+        extra=extra)
     argv = [f"seed:={case['seed']}" if arg.startswith("seed:=") else
             "scene:=paper_benchmark" if arg.startswith("scene:=") else arg for arg in argv]
-    write_json(cfg / "launch.json", {"argv": argv, "gz_partition": env["GZ_PARTITION"],
-                                     "ros_domain": env["ROS_DOMAIN_ID"],
-                                     "namespace": namespace_mount_evidence()})
+    sim_rtf_effective = runtime.get("sim_rtf") if sim_rtf_override is None else sim_rtf_override
+    write_json(cfg / "launch.json", {
+        "argv": argv, "worker_id": worker_id, "sim_rtf": sim_rtf_effective,
+        "cpus": sorted(os.sched_getaffinity(0)),
+        "gz_partition": env["GZ_PARTITION"], "ros_domain": env["ROS_DOMAIN_ID"],
+        "yard_sha256": sha256(YARD_MAP_PATH.read_bytes()).hexdigest(),
+        "namespace": namespace_mount_evidence(),
+    })
     started = monotonic()
     failure = None
     rclpy.init(args=[])
@@ -231,6 +288,77 @@ def trial(protocol, case, timeout, g0):
     return 3 if failure or return_code else 0
 
 
+def _dispatch_cases(selected, args, protocol):
+    n_workers = args.workers
+    if n_workers < 1 or n_workers > 4:
+        raise ValueError("--workers must be in [1, 4]")
+    cpusets = [None] * n_workers
+    if n_workers > 1:
+        sim_rtf = (args.sim_rtf if args.sim_rtf is not None
+                   else protocol.get("runtime", {}).get("sim_rtf", 1.0))
+        plan = plan_worker_resources(
+            available_physical_cpus(), n_workers=n_workers,
+            cores_per_worker=args.cores_per_worker, sim_rtf=sim_rtf,
+        )
+        cpusets = list(plan.cpusets)
+
+    def build_inner(case_id, wid):
+        inner = [
+            sys.executable, __file__, "--inside", "--phase", args.phase, "--case", case_id,
+            "--protocol", str(args.protocol), "--g0", str(args.g0),
+            "--wall-timeout", str(args.wall_timeout), "--worker-id", str(wid),
+            "--out-dir", str(args.out_dir),
+        ]
+        if args.sim_rtf is not None:
+            inner.extend(["--sim-rtf", str(args.sim_rtf)])
+        return inner
+
+    if n_workers == 1:
+        for case in selected:
+            cmd = worker_unshare_command(
+                build_inner(case["id"], args.worker_id), args.worker_id,
+                shm_size=args.shm_size, frozen_yard=args.frozen_yard,
+            )
+            code = subprocess.call(cmd)
+            if code:
+                return code
+        return 0
+
+    work = Queue()
+    for case in selected:
+        work.put(case)
+    stop_event = threading.Event()
+    first_error = []
+    lock = threading.Lock()
+
+    def worker_loop(slot):
+        wid = args.worker_id + slot
+        if slot > 0 and args.stagger_s > 0:
+            stop_event.wait(slot * args.stagger_s)
+        while not stop_event.is_set():
+            try:
+                case = work.get_nowait()
+            except Empty:
+                return
+            cmd = worker_unshare_command(
+                build_inner(case["id"], wid), wid,
+                shm_size=args.shm_size, frozen_yard=args.frozen_yard, cpuset=cpusets[slot],
+            )
+            code = subprocess.call(cmd)
+            if code:
+                with lock:
+                    if not first_error:
+                        first_error.append(code)
+                stop_event.set()
+                return
+
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        futures = [pool.submit(worker_loop, slot) for slot in range(n_workers)]
+        for fut in futures:
+            fut.result()
+    return first_error[0] if first_error else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol", type=Path, default=PROTOCOL)
@@ -240,6 +368,14 @@ def main():
     selection.add_argument("--pair", help="Select one pair and its configured observation or ablation arms")
     parser.add_argument("--g0", type=Path, required=True)
     parser.add_argument("--wall-timeout", type=float, default=420)
+    parser.add_argument("--out-dir", type=Path, default=CAMPAIGN)
+    parser.add_argument("--worker-id", type=int, default=0)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--cores-per-worker", type=int, default=6)
+    parser.add_argument("--stagger-s", type=float, default=20.0)
+    parser.add_argument("--shm-size", default="512M")
+    parser.add_argument("--sim-rtf", type=float, default=None)
+    parser.add_argument("--frozen-yard", type=Path, default=None)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     protocol, digest = config(args.protocol)
@@ -252,15 +388,9 @@ def main():
     if args.inside:
         if len(selected) != 1 or os.getenv("AGC_WORKER_SHM_ISOLATED") != "1":
             parser.error("one case per measured isolated process")
-        return trial(protocol, selected[0], args.wall_timeout, args.g0)
-    for case in selected:
-        argv = [sys.executable, __file__, "--inside", "--phase", args.phase, "--case", case["id"],
-                "--protocol", str(args.protocol), "--g0", str(args.g0),
-                "--wall-timeout", str(args.wall_timeout)]
-        code = subprocess.call(build_unshare_command(argv, 0, private_tmp=False))
-        if code:
-            return code
-    return 0
+        return trial(protocol, selected[0], args.wall_timeout, args.g0,
+                     worker_id=args.worker_id, out_dir=args.out_dir, sim_rtf_override=args.sim_rtf)
+    return _dispatch_cases(selected, args, protocol)
 
 
 if __name__ == "__main__":

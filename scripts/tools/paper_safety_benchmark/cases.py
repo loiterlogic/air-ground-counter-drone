@@ -25,16 +25,22 @@ def cases(protocol, digest, phase):
     if phase == "formal" and protocol["status"] != "frozen":
         raise ValueError("formal runs require the protocol frozen after real Gazebo preflight")
     if phase == "preflight":
-        cells = protocol["preflight_cases"]
+        specs = [(scene, level, speed, 1) for scene, level, speed in protocol["preflight_cases"]]
+    elif "formal_cells" in protocol:
+        specs = [(scene, level, speed, int(count)) for scene, level, speed, count in protocol["formal_cells"]]
     else:
-        cells = [(scene, level, speed) for scene, levels in protocol["scenes"].items()
+        default_count = int(protocol["formal_pairs_per_cell"])
+        specs = [(scene, level, speed, default_count) for scene, levels in protocol["scenes"].items()
                  for level in levels for speed in protocol["speed_caps_mps"]]
-    count = protocol["formal_pairs_per_cell"] if phase == "formal" else 1
-    for cell_index, (scene, level, speed) in enumerate(cells):
+    next_seed = protocol["formal_first_seed"]
+    for cell_index, (scene, level, speed, count) in enumerate(specs):
         route = {**protocol["route"], **protocol.get("scene_routes", {}).get(scene, {})}
         for index in range(count):
-            seed = (protocol["formal_first_seed"] + cell_index * count + index
-                    if phase == "formal" else protocol["preflight_seed"])
+            if phase == "formal":
+                seed = next_seed
+                next_seed += 1
+            else:
+                seed = protocol["preflight_seed"]
             arms = MAIN_ARMS if (index + cell_index) % 2 == 0 else MAIN_ARMS[::-1]
             if [scene, level, speed] == protocol["primary"]:
                 arms += ABLATIONS
