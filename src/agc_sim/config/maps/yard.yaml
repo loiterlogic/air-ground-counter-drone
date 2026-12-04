@@ -74,7 +74,7 @@
 # 三者都是地面：**不进**本文件 `obstacles`、不进空中安全层、不进感知占位栅格；
 # 纯视觉地表分层（不挂 `<collision>`，唯一物理支承为 `ground_plane`）；抬升 2–6 mm 避免与基层共面 z-fighting。
 #
-# ---- 分区（世界 ENU，m；作业区 [−50,50]²）----
+# ---- 分区（世界 ENU，m；作业区 [−75,75]²）----
 # 北外环 y 26..40：主厂房 hall_north / 仓库 hall_northeast / 办公楼 admin_block / 配电房 power_house
 # 东区 x 26..46：罐区 tank_farm_e（含防火堤 / 基础环）/ 管廊 pipe_rack_e / 变电站 substation_e
 # 南外环 y −44..−26：集装箱堆场 container_yard_a / 库房 warehouse_south / 配送库 depot_east
@@ -82,6 +82,7 @@
 # 中央南带 y −13..−22：集装箱堆场 container_yard_b / 薄板堆 slab_s / 筒仓 silo_s / 工具房 hut_s /
 # 隔离墩列 jersey_row / 锥桶列 cone_row / 石墩列 bollard_row / 花坛列 planter_row
 # 中央北带 y 9..13：监控塔 tower_n / 双罐 tank_pair_n / 指路牌 sign_a
+# 中央作业坪南侧 y ≈ −7：检修柜、防撞墩和周转箱集中布置，东西向车道从设施北侧通过。
 # 南门 / 环路沿线：岗亭 guard_booth / 道闸 boom_gate / 大门标牌 sign_gate / 指路牌 sign_b /
 # 消防栓 hydrant_a / 配电箱列 cabinet_row / 垃圾箱列 dumpster_row（本轮新增）
 # 周界：围墙 wall_n / wall_s / wall_w / wall_e（30–34 m 分段长墙 + 压顶，段间即门洞）
@@ -127,10 +128,10 @@ map: yard
 
 work_area:
   resolution: 0.5
-  size_x: 100.0
-  size_y: 100.0
-  origin_x: -50.0
-  origin_y: -50.0
+  size_x: 150.0
+  size_y: 150.0
+  origin_x: -75.0
+  origin_y: -75.0
 
 # ---- 飞行高度（ADR-0007；用户 2026-11-02 裁定「高度和地图绑定」）----
 # 本节是**本图固定飞行高度的配置文件**。运行期由 `composition.apply_flight_altitude`
@@ -2474,3 +2475,29 @@ obstacles:
           size: [11.6, 2.35, 2.6]
           color: [0.58, 0.26, 0.22]
           finish: paint
+
+  # 中央场坪检修设施沿东西向布置，避开默认进场线。
+  - id: apron_service_cabinet
+    x: -3.2
+    y: -6.9
+    z: 1.1
+    yaw: 0.0
+    size: [3.4, 2.2, 2.2]
+    color: [0.30, 0.39, 0.43]
+    finish: paint
+  - id: apron_cabinet_barrier
+    x: -0.6
+    y: -6.9
+    z: 0.4
+    yaw: 0.0
+    size: [0.55, 2.6, 0.8]
+    color: [0.63, 0.60, 0.54]
+    finish: concrete
+  - id: apron_staging_crate
+    x: 2.9
+    y: -7.1
+    z: 0.55
+    yaw: 0.0
+    size: [3.4, 1.8, 1.1]
+    color: [0.72, 0.47, 0.23]
+    finish: paint

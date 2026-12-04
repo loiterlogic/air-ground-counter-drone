@@ -200,17 +200,22 @@ def _disk_radius(ob, world_map_mod, ring):
     return (world_map_mod.obstacle_safety_radius(ob) + ring['obstacle_margin'] + ring['extra'])
 
 
+def _part_xy_yaw(part, ob, world_map_mod):
+    x, y = float(ob['x']), float(ob['y'])
+    yaw = float(part.get('yaw', 0.0))
+    if not world_map_mod.is_composite(ob):
+        return x, y, yaw
+    model_yaw = float(ob.get('yaw', 0.0))
+    local_x, local_y = float(part['x']), float(part['y'])
+    c, s = math.cos(model_yaw), math.sin(model_yaw)
+    return x + c * local_x - s * local_y, y + s * local_x + c * local_y, model_yaw + yaw
+
+
 def _obb_clearance(px, py, ob, world_map_mod):
     """点到实体**水平足迹**的距离（复合模型取全部 part 的最小值；重合为 0）。"""
     best = float('inf')
     for part in world_map_mod.obstacle_parts(ob):
-        yaw = float(part.get('yaw', 0.0))
-        # 复合适配：part 的 x/y 是相对锚点的局部偏移
-        ox = float(ob['x']) + float(part.get('x', 0.0)) if world_map_mod.is_composite(ob) \
-            else float(ob['x'])
-        oy = float(ob['y']) + float(part.get('y', 0.0)) if world_map_mod.is_composite(ob) \
-            else float(ob['y'])
-        yaw = yaw + (float(ob.get('yaw', 0.0)) if world_map_mod.is_composite(ob) else 0.0)
+        ox, oy, yaw = _part_xy_yaw(part, ob, world_map_mod)
         dx, dy = px - ox, py - oy
         c, s = math.cos(-yaw), math.sin(-yaw)
         lx, ly = c * dx - s * dy, s * dx + c * dy
@@ -236,10 +241,7 @@ def _part_h_poly(part, ob, world_map_mod):
  口径与 `_inject_static_obstacles` 注入的 `<geometry>` 一致：part 的 x/y 在复合模型里是
  相对锚点的局部偏移，旋转 = 锚点 yaw + part yaw。
     """
-    comp = world_map_mod.is_composite(ob)
-    ox = float(ob['x']) + (float(part.get('x', 0.0)) if comp else 0.0)
-    oy = float(ob['y']) + (float(part.get('y', 0.0)) if comp else 0.0)
-    yaw = float(part.get('yaw', 0.0)) + (float(ob.get('yaw', 0.0)) if comp else 0.0)
+    ox, oy, yaw = _part_xy_yaw(part, ob, world_map_mod)
     size = [float(v) for v in part['size']]
     shape = world_map_mod.obstacle_shape(part)
     c, s = math.cos(yaw), math.sin(yaw)
@@ -960,12 +962,15 @@ def main():
             _, gp = world_map_mod.geometry_path(sim_share, map_name)
             wa_all[map_name] = tuple(float(v) for v in (_load_yaml(gp)['work_area'][k]
                                      for k in ('resolution', 'size_x', 'size_y', 'origin_x', 'origin_y')))
+        expected_work_areas = {
+            'yard': (0.5, 150.0, 150.0, -75.0, -75.0),
+            'empty_field': (0.5, 200.0, 200.0, -100.0, -100.0),
+            'sparse_map': (0.5, 100.0, 100.0, -50.0, -50.0),
+            'dense_map': (0.5, 100.0, 100.0, -50.0, -50.0),
+        }
         p_res = {
             'work_area_per_map': {k: list(v) for k, v in wa_all.items()},
-            'dimensions_match': all(
-                dims == ((0.5, 200.0, 200.0, -100.0, -100.0) if name == 'empty_field'
-                         else (0.5, 100.0, 100.0, -50.0, -50.0))
-                for name, dims in wa_all.items()),
+            'dimensions_match': all(dims == expected_work_areas[name] for name, dims in wa_all.items()),
         }
         p_res['pass'] = p_res['dimensions_match']
         res['tests']['p_work_area_dimensions'] = p_res

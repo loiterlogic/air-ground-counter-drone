@@ -23,7 +23,12 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 
 import perception_quality as pq  # noqa: E402
 
-W, H = pq.W, pq.H
+
+@pytest.fixture(autouse=True)
+def _reset_yard_geometry():
+    pq._apply_map_geometry('yard')
+    yield
+    pq._apply_map_geometry('yard')
 
 
 @pytest.mark.parametrize('manifest', [
@@ -49,14 +54,16 @@ def test_missing_manifest_leaves_map_unverified(tmp_path, capsys):
 
 
 def _frame(cells):
-    data = [-1] * (W * H)
+    w, h = pq.W, pq.H
+    data = [-1] * (w * h)
     for (i, j) in cells:
-        data[j * W + i] = 100
+        data[j * w + i] = 100
     return {'data': data, 'occupied_cells': len(cells), 'per_obstacle_iou': {}}
 
 
 def _truth_block(i0, i1, j0, j1):
-    t = [[0] * W for _ in range(H)]
+    w, h = pq.W, pq.H
+    t = [[0] * w for _ in range(h)]
     for j in range(j0, j1):
         for i in range(i0, i1):
             t[j][i] = 1
@@ -396,8 +403,8 @@ def test_truth_can_be_rasterized_at_arbitrary_resolution():
     pq._apply_map_geometry('yard')
     t5, _po5, w5, h5 = pq._load_truth_at(0.5)
     t25, _po25, w25, h25 = pq._load_truth_at(0.25)
-    assert (w5, h5) == (200, 200)
-    assert (w25, h25) == (400, 400), '分辨率减半 ⇒ 格数翻倍（每维）'
+    assert (w5, h5) == (pq.W, pq.H) == (300, 300)
+    assert (w25, h25) == (pq.W * 2, pq.H * 2) == (600, 600), '分辨率减半 ⇒ 格数翻倍（每维）'
     n5 = sum(map(sum, t5))
     n25 = sum(map(sum, t25))
     assert n5 > 0 and n25 > 0
@@ -443,7 +450,7 @@ def test_reachable_mask_accepts_explicit_geometry():
     pq._apply_map_geometry('yard')
     cams = [(0.0, 0.0, 14.242)]
     m5 = pq._reachable_mask([], cams)                              # 默认 0.5 m
-    m25 = pq._reachable_mask([], cams, 0.25, 400, 400)             # 证据层
+    m25 = pq._reachable_mask([], cams, 0.25, pq.W * 2, pq.H * 2)  # 证据层
     c5 = sum(sum(1 for v in row if v) for row in m5)
     c25 = sum(sum(1 for v in row if v) for row in m25)
     assert c5 > 0 and c25 > 0

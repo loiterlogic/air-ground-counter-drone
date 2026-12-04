@@ -61,7 +61,8 @@ accepted（2026-11-02）
 ### (f) 作业区与地表
 
 - `empty_field` 的作业区和视觉、碰撞地面均为 200 × 200 m，原点为 (−100, −100)，规划栅格为 400 × 400 @ 0.5 m。地图声明 `obstacles: []` 与 `ground_style: untextured`，只生成无贴图的 `ground_plane`。这张图让目标运动、感知和基础运行可以在同一空旷条件下检查。
-- `yard`、`sparse_map` 与 `dense_map` 的作业区为 100 × 100 m，原点为 (−50, −50)，规划栅格为 200 × 200 @ 0.5 m。`yard` 采用场站式功能分区、道路留白和分段周界。`yard` 障碍投影并集覆盖率目标为 5%–12%。两张验证图的各自几何判据见 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)。
+- `yard` 的作业区为 150 × 150 m，原点为 (−75, −75)，规划栅格为 300 × 300 @ 0.5 m。`yard` 采用场站式功能分区、道路留白和分段周界。中央作业坪的检修设施集中在南侧，东西向进场线从设施北侧通过。障碍投影并集覆盖率目标为 5%–12%。
+- `sparse_map` 与 `dense_map` 的作业区为 100 × 100 m，原点为 (−50, −50)，规划栅格为 200 × 200 @ 0.5 m。几何判据见 [ADR-0037](0037-dense-map-random-layout-and-plain-ground.md#top)。
 
 ### (g) 材质与视觉保真（`finish`）
 几何真源新增**可选**字段 `finish` ∈ {`concrete`,`steel`,`paint`,`glass`,`rust`,`asphalt`,`rubber`}
@@ -98,8 +99,7 @@ flight_altitude:
 
 **用户裁定**：「双方放在相对两条短边附近，己方车机初始位置相近」。
 中央空旷区是 `agc_world.sdf` 的 `apron_center`（混凝土作业坪，**40 × 20 m**，中心 (0,0)），
-两条**短边** = x = −20（西）/ x = +20（东）。实测可用矩形是 40 × 18.75 m
-（北侧被 `sign_a`(−11, 9.5) 与 `tower_n`(−6, 11.5) 的图元侵入约 1.25 m）。
+两条**短边**位于 x = −20（西）与 x = +20（东）。南侧检修设施与北侧塔、标牌之间保留东西向进场通道。
 
 **坐标（单一真源 = `src/agc_task/config/spawn_layout.yaml`）**：
 

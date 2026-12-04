@@ -62,8 +62,8 @@ YARD = MAPS_DIR / 'yard.yaml'
 # 全错的数字（覆盖率 0.221 / 误覆盖 0.935）—— 那不是算法问题，是量错了尺子。
 # 现在由 `--map <name>` 切换，默认仍是 yard（既有判据与历史数字口径不变）。
 RES = 0.5
-OX, OY = -50.0, -50.0
-W, H = 200, 200
+OX, OY = -75.0, -75.0
+W, H = 300, 300
 
 # 当前使用的地图名（`main()` 里按 `--map` 改写；`_load_truth` 读它）
 _ACTIVE_MAP = 'yard'
@@ -95,6 +95,10 @@ def _apply_map_geometry(name: str) -> None:
     # 距离图缓存按真值算，换地图必须失效（否则沿用上一张图的距离场）
     global _TRUTH_DT_CACHE
     _TRUTH_DT_CACHE = None
+
+
+if YARD.exists():
+    _apply_map_geometry('yard')
 
 def _spawn_layout(name: str):
     """读该图的出生布局（车 / 目标），供**栅格可达率**当起终点。
