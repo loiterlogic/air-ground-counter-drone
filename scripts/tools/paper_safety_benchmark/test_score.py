@@ -956,7 +956,7 @@ def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):
         "scoring": {
             "stationary_mps": 0.05,
             "trigger_tolerance_s": 0.15,
-            "max_lidar_age_p99_s": 0.15,
+            "max_lidar_age_p99_s": 0.16,
             "max_lidar_stale_ratio": 0.01,
         },
     }

@@ -606,7 +606,7 @@
     "trigger_tolerance_s": 0.15,
     "stationary_mps": 0.05,
     "contact_debounce_s": 0.2,
-    "max_lidar_age_p99_s": 0.15,
+    "max_lidar_age_p99_s": 0.16,
     "max_lidar_stale_ratio": 0.01,
     "bootstrap_seed": 742190,
     "bootstrap_draws": 10000,

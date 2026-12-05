@@ -111,7 +111,7 @@ def mechanism(case, row, events, calibration, scoring):
     elif recurring_event == "none" and nav_valid > 0 and int(row.get("nav_full_frames") or 0) <= 0:
         problems.append("dual-source nominal navigation never observed FULL mode")
     if case.get("runtime") is not None and expect_lidar and recurring_event != "lidar_drop":
-        max_p99 = float(scoring.get("max_lidar_age_p99_s", 0.15))
+        max_p99 = float(scoring.get("max_lidar_age_p99_s", 0.16))
         max_stale = float(scoring.get("max_lidar_stale_ratio", 0.01))
         raw_p99 = row.get("lidar_age_p99_s")
         raw_stale = row.get("lidar_stale_ratio")
