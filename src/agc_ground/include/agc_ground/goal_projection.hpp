@@ -66,10 +66,8 @@ inline GoalProjection projectGoalToPassable(
   if (passable(out.pose)) {return out;}
   int goal_ix, goal_iy;
   if (worldToCell(grid, out.pose.x, out.pose.y, &goal_ix, &goal_iy) &&
-    !footprintHits(grid, out.pose, p.footprint_half_length, p.footprint_half_width,
-      p.footprint_margin, [](CellBand band) {
-        return band == CellBand::kInscribed || band == CellBand::kLethal;
-      }))
+    !footprintHitsObstacle(grid, out.pose, p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin))
   {
     // Keep an unobserved goal for frontier planning and the normal stopping checks.
     return out;

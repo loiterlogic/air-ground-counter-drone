@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "status": "draft",
+  "engineering_only": true,
+  "purpose": "M2.1 minimal real-Gazebo smoke verification of dual-map routes, generalized trigger_gate, directional vs isotropic, CBF-QP, UGV-only, and CAM-only (M1.3 closure)",
+  "calibration": {
+    "a_brake": 3.2754,
+    "t_react": 0.1841,
+    "braking_envelope_tick_bound_s": 0.10,
+    "braking_envelope_margin_m": 0.20,
+    "braking_envelope_obstacle_speed_mps": 0.50
+  },
+  "route": {
+    "car_size": [1.0074, 0.5709]
+  },
+  "routes": {
+    "yard_narrow_alley": {
+      "world": "yard",
+      "car": [-28.5, -36.0, 0.0],
+      "own": [-26.0, -36.0],
+      "target": [-4.0, -36.0],
+      "goal": [-5.0, -36.0],
+      "reference_length_m": 23.5,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-23.0, -36.0],
+        "normal": [1.0, 0.0],
+        "radius_m": 4.0
+      }
+    },
+    "yard_occluded_corner": {
+      "world": "yard",
+      "car": [-30.0, 18.0, 1.5707963267948966],
+      "own": [-27.0, 21.5],
+      "target": [-20.0, 41.3],
+      "goal": [-20.0, 40.5],
+      "reference_length_m": 34.8,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-15.0, 30.0],
+        "normal": [0.0, 1.0],
+        "radius_m": 6.0
+      }
+    },
+    "sparse_forest_se": {
+      "world": "sparse_map",
+      "car": [24.0, -14.0, 2.356194490192345],
+      "own": [22.0, -12.0],
+      "target": [2.0, 8.5],
+      "goal": [2.0, 8.0],
+      "reference_length_m": 36.4,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [17.0, -7.0],
+        "normal": [-0.70710678, 0.70710678],
+        "radius_m": 6.0
+      }
+    },
+    "sparse_forest_ne": {
+      "world": "sparse_map",
+      "car": [4.0, -18.0, 0.745],
+      "own": [6.0, -18.0],
+      "target": [30.5, 6.5],
+      "goal": [30.0, 6.0],
+      "reference_length_m": 40.3,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [15.0, -8.0],
+        "normal": [0.735, 0.678],
+        "radius_m": 7.0
+      }
+    },
+    "sparse_forest_cross": {
+      "world": "sparse_map",
+      "car": [-6.0, 10.0, -1.2],
+      "own": [-8.0, 12.0],
+      "target": [4.5, -18.5],
+      "goal": [4.0, -18.0],
+      "reference_length_m": 32.4,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-3.8, 0.6],
+        "normal": [0.34, -0.94],
+        "radius_m": 4.5
+      },
+      "obstacle_start": [-3.0, -2.8, 0.475],
+      "obstacle_direction": [0.95, 0.31],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "obstacle_travel_m": 5.2,
+      "spawn_at_trigger": true
+    }
+  },
+  "scene_routes": {
+    "yard_narrow_nav": "yard_narrow_alley",
+    "yard_narrow_delay": "yard_narrow_alley",
+    "yard_occluded_nav": "yard_occluded_corner",
+    "sparse_se_nav": "sparse_forest_se",
+    "sparse_ne_nav": "sparse_forest_ne",
+    "sparse_cross_dyn": "sparse_forest_cross"
+  },
+  "scene_arms": {
+    "yard_narrow_nav": ["envelope_directional", "envelope_isotropic", "cam_only"],
+    "yard_narrow_delay": ["envelope_directional", "cbf_qp"],
+    "yard_occluded_nav": ["envelope_directional", "ugv_only"],
+    "sparse_se_nav": ["envelope_directional", "envelope_isotropic"],
+    "sparse_ne_nav": ["envelope_directional", "ugv_only"],
+    "sparse_cross_dyn": ["envelope_directional"]
+  },
+  "runtime": {
+    "backend": "full",
+    "mode": "headless",
+    "planner": "hybrid_astar",
+    "tracker": "onboard",
+    "build_type": "Release",
+    "sim_rtf": 1.0
+  },
+  "main_arms": ["envelope_directional", "envelope_isotropic"],
+  "ablations": [],
+  "arms": {
+    "envelope_directional": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "envelope_isotropic": {
+      "enforce": true,
+      "safety_mode": "envelope_isotropic",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "isotropic",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "cbf_qp": {
+      "enforce": true,
+      "safety_mode": "cbf_qp",
+      "braking_envelope_enabled": false,
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "ugv_only": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["car_lidar"],
+      "ablation": "none"
+    },
+    "cam_only": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection"],
+      "ablation": "none"
+    }
+  },
+  "scenes": {
+    "yard_narrow_nav": {
+      "control": {"event": "none"}
+    },
+    "yard_narrow_delay": {
+      "moderate": {"event": "map_delay", "delay_s": 1.2, "duration_s": 8.0}
+    },
+    "yard_occluded_nav": {
+      "control": {"event": "none"}
+    },
+    "sparse_se_nav": {
+      "control": {"event": "none"}
+    },
+    "sparse_ne_nav": {
+      "control": {"event": "none"}
+    },
+    "sparse_cross_dyn": {
+      "in_bound": {"event": "moving_obstacle", "speed_mps": 0.45, "air_hold_s": 6.0, "map_latency_s": 0.50}
+    }
+  },
+  "speed_caps_mps": {"low": 0.6, "nominal": 1.0, "high": 1.5},
+  "preflight_cases": [
+    ["yard_narrow_nav", "control", "high"],
+    ["yard_narrow_delay", "moderate", "high"],
+    ["yard_occluded_nav", "control", "nominal"],
+    ["sparse_se_nav", "control", "high"],
+    ["sparse_ne_nav", "control", "nominal"],
+    ["sparse_cross_dyn", "in_bound", "nominal"]
+  ],
+  "preflight_seed": 742501,
+  "formal_first_seed": 742600,
+  "primary": ["sparse_cross_dyn", "in_bound", "nominal"],
+  "scoring": {
+    "horizon_s": 120.0,
+    "max_truth_gap_s": 0.12,
+    "trigger_tolerance_s": 0.15,
+    "stationary_mps": 0.05,
+    "contact_debounce_s": 0.2,
+    "bootstrap_seed": 742190,
+    "bootstrap_draws": 10000,
+    "alpha": 0.05
+  }
+}

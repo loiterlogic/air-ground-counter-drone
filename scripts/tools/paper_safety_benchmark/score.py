@@ -9,7 +9,10 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import beta, rankdata
 
-from cases import MAIN_ARMS, NS, cases, config, treatment_obstacle_sources, treatment_safety_params
+from cases import (
+    MAIN_ARMS, NS, cases, config, gate_reached, resolve_trigger_gate,
+    treatment_obstacle_sources, treatment_safety_params,
+)
 from geometry import minimum_static_gap, rectangle_gap, static_geometry
 
 
@@ -50,8 +53,8 @@ def episode(case, rows, scoring):
         raise ValueError("contact source was unavailable")
     route = case["route"]
     trigger = next(iter(grouped.get("trigger", ())), None)
-    missed_gate = (route.get("spawn_at_trigger") and route.get("trigger_at_y_m") is not None
-                   and trigger is None)
+    gate = resolve_trigger_gate(route, case["fault"]["event"])
+    missed_gate = gate is not None and trigger is None
     if case["fault"]["event"] != "none" and approach is not None:
         if not missed_gate and (trigger is None
                                 or abs(trigger["t"] - trigger["planned_t"]) > scoring["trigger_tolerance_s"] * NS):
@@ -70,8 +73,8 @@ def episode(case, rows, scoring):
     success = terminal == "TRACKING_SUCCESS"
     dynamic = case["fault"]["event"] == "moving_obstacle"
     obstacle_truth = [row for row in truth if row.get("obstacle") is not None]
-    if dynamic and missed_gate:
-        if obstacle_truth or any(row["car"][1] <= route["trigger_at_y_m"] for row in truth):
+    if missed_gate:
+        if (dynamic and obstacle_truth) or any(gate_reached(gate, row["car"]) for row in truth):
             raise ValueError("untriggered episode reached the entry gate or observed the obstacle")
     elif dynamic and route.get("spawn_at_trigger"):
         if not obstacle_truth or any(row.get("obstacle") is None for row in truth[-len(obstacle_truth):]):
@@ -429,23 +432,26 @@ def analyze(protocol, digest, phase, runs, out):
     arm_a, arm_b = pair_arms[0], pair_arms[1]
     scored_by_cell_arm = {}
     for pair, arms in by_pair.items():
-        a, b = arms[arm_a], arms[arm_b]
-        cell = tuple(a[key] for key in ("scene", "level", "speed"))
-        row = {
-            "pair": pair, "scene": cell[0], "level": cell[1], "speed": cell[2], "seed": a["seed"],
-            f"{arm_a}_status": a["status"], f"{arm_b}_status": b["status"],
-        }
-        if a["status"] == b["status"] == "scored":
-            matched.setdefault(cell, []).append((a, b))
-            for key in ("collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m",
-                        "restricted_time_s", "stopped_time_s", "mean_cruise_speed_mps",
-                        "path_length_m", "smoothness_rad_per_m", "detour_ratio",
-                        "envelope_speed_cap_ratio", "interventions"):
-                if a[key] is not None and b[key] is not None:
-                    row[f"delta_{key}"] = b[key] - a[key]
-        pair_rows.append(row)
-        if all(arms[label]["status"] == "scored" for label in main_arms):
-            for label in main_arms:
+        first_row = next(iter(arms.values()))
+        cell = tuple(first_row[key] for key in ("scene", "level", "speed"))
+        if arm_a in arms and arm_b in arms:
+            a, b = arms[arm_a], arms[arm_b]
+            row = {
+                "pair": pair, "scene": cell[0], "level": cell[1], "speed": cell[2], "seed": a["seed"],
+                f"{arm_a}_status": a["status"], f"{arm_b}_status": b["status"],
+            }
+            if a["status"] == b["status"] == "scored":
+                matched.setdefault(cell, []).append((a, b))
+                for key in ("collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m",
+                            "restricted_time_s", "stopped_time_s", "mean_cruise_speed_mps",
+                            "path_length_m", "smoothness_rad_per_m", "detour_ratio",
+                            "envelope_speed_cap_ratio", "interventions"):
+                    if a[key] is not None and b[key] is not None:
+                        row[f"delta_{key}"] = b[key] - a[key]
+            pair_rows.append(row)
+        cell_arms = tuple(protocol.get("scene_arms", {}).get(cell[0], main_arms))
+        if all(label in arms and arms[label]["status"] == "scored" for label in cell_arms):
+            for label in cell_arms:
                 scored_by_cell_arm.setdefault((cell, label), []).append(arms[label])
 
     comparisons = {}
@@ -470,7 +476,8 @@ def analyze(protocol, digest, phase, runs, out):
               "primary": "/".join(protocol["primary"]), "comparisons": comparisons,
               "pareto_points": points}
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    plot(points, out / "pareto.png", arms_order=main_arms)
+    arms_order = tuple(dict.fromkeys([*main_arms, *(p["arm"] for p in points)]))
+    plot(points, out / "pareto.png", arms_order=arms_order)
     return report
 
 

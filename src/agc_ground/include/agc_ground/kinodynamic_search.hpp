@@ -516,9 +516,10 @@ public:
       out.detail = "goal outside map";
       return out;
     }
-    if (classifyPlanningCell(cellValue(g, sx, sy)) != CellBand::kFree) {
+    const CellBand start_band = classifyPlanningCell(cellValue(g, sx, sy));
+    if (start_band != CellBand::kFree && start_band != CellBand::kCost) {
       out.failure = PlanFailure::kStartNotFree;
-      out.detail = std::string("start cell band=") + toString(cellBandAt(g, sx, sy));
+      out.detail = std::string("start cell band=") + toString(start_band);
       return out;
     }
     // 目标：允许「已知自由」或「有代价」（`1–98`）—— 目标落在膨胀带里是常见的
@@ -572,12 +573,8 @@ public:
     if (goal_passable && footprintCollides(
         g, goal_pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
     {
-      const auto obstacle_blocks = [](CellBand b) {
-          return b == CellBand::kInscribed || b == CellBand::kLethal;
-        };
-      if (footprintHits(
-          g, goal_pose, p.footprint_half_length, p.footprint_half_width,
-          p.footprint_margin, obstacle_blocks))
+      if (footprintHitsObstacle(
+          g, goal_pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
       {
         out.failure = PlanFailure::kGoalCollision;
         out.detail = "goal footprint collides";

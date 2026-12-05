@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 
-from cases import NS, cases, config, treatment_obstacle_sources
+from cases import NS, cases, config, gate_reached, resolve_trigger_gate, treatment_obstacle_sources
 
 
 def read_rows(path):
@@ -34,6 +34,15 @@ def timeline(case, rows, scoring):
                         if event == "moving_obstacle" else case["fault"]["duration_s"])
             if abs(release[0]["t"] - trigger[0]["t"] - duration * NS) > tolerance:
                 problems.append("event duration exceeded the registered tolerance")
+    gate = resolve_trigger_gate(case["route"], event)
+    if gate is not None:
+        for start in trigger:
+            epoch = start["epoch"]
+            approach = next((row["t"] for row in by_kind.get("approach", []) if row["epoch"] == epoch), start["t"])
+            truth = [row for row in by_kind.get("truth", []) if row["epoch"] == epoch and row["t"] >= approach]
+            reached = next((row for row in truth if gate_reached(gate, row["car"])), None)
+            if reached is None or not 0 <= start["t"] - reached["t"] <= tolerance:
+                problems.append(f"trigger did not follow the registered entry gate in epoch {epoch}")
     if late_entry:
         for start in trigger:
             epoch = start["epoch"]
@@ -43,11 +52,6 @@ def timeline(case, rows, scoring):
                 problems.append(f"missing or mistimed obstacle release in epoch {epoch}")
             approach = next((row["t"] for row in by_kind.get("approach", []) if row["epoch"] == epoch), start["t"])
             truth = [row for row in by_kind.get("truth", []) if row["epoch"] == epoch and row["t"] >= approach]
-            gate_y = case["route"].get("trigger_at_y_m")
-            if gate_y is not None:
-                reached = next((row for row in truth if row["car"][1] <= gate_y), None)
-                if reached is None or not 0 <= start["t"] - reached["t"] <= tolerance:
-                    problems.append(f"trigger did not follow the registered entry gate in epoch {epoch}")
             before = [row for row in truth if row["t"] < start["t"]]
             if not before or any(row.get("obstacle") is not None for row in before):
                 problems.append(f"obstacle absence before trigger was not established in epoch {epoch}")
@@ -216,6 +220,8 @@ def verify(protocol_path, runs, analysis):
             launch_info = json.loads(launch_meta.read_text())
             if "obstacle_sources" in launch_info and launch_info["obstacle_sources"] != expected_sources:
                 errors.append("launch.json obstacle_sources differs from protocol treatment")
+            if "world" in launch_info and launch_info["world"] != case["route"]["world"]:
+                errors.append("launch.json world differs from protocol route")
         overlay_perc = location / "config/overlay-agc_perception/share/agc_perception/config/perception.yaml"
         if overlay_perc.is_file():
             import yaml

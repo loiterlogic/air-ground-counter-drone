@@ -117,8 +117,8 @@
 
 - [x] **M1.1** 方向化感知-制动包络纯 C++ 核心实现、理论推导与单测（`agc_ground`，见 [ADR-0066](../adr/0066-directional-perception-braking-envelope.md#top)）
 - [x] **M1.2** 离散时间 CBF-QP 外部强基线纯 C++ 核心实现与单测（`agc_ground` + `paper_safety_benchmark` `fixed_tuned` 公式化标定接入，见 [ADR-0067](../adr/0067-cbf-qp-baseline-and-safety-mode-boundary.md#top)）
-- [x] **M1.3** `UGV-only` / `CAM-only` 对称单源透传、安全层配置态解耦（`expect_overhead_source` / `expect_lidar_source`，`CAM-only` 端到端禁订直连激光并审计零泄露）、显式包络顶级安全律分支与防漂移双证人（离线全绿；真实 Gazebo R2 已闭环验证双源与 `UGV-only`，纯无直连激光版 `CAM-only` 随 M2.1 预检补跑真机）
-- [ ] **M2.1** `yard` + `sparse_map` 双地图多拓扑路线几何核验
+- [x] **M1.3** `UGV-only` / `CAM-only` 对称单源透传、安全层配置态解耦（`expect_overhead_source` / `expect_lidar_source`，`CAM-only` 端到端禁订直连激光并审计零泄露）、显式包络顶级安全律分支与防漂移双证人（离线全绿；真实 Gazebo R2 已闭环验证双源、`UGV-only` 及纯无直连激光版 `CAM-only`：`yard_narrow_nav/cam_only` 19.2 s PASS，`CAM_ONLY=54 / LIDAR=0`）
+- [x] **M2.1** `yard` + `sparse_map` 双地图 6 拓扑路线库（`routes-v4-ral.json`）、通用空间触发门 `trigger_gate`、多地图防漂移泛化、4 级离线核查器（`routes.py`，6/6 PASS）及 `agc_ground` 规划器 `99` 环双重膨胀根治（343/343 单测全绿）；全部新路线均已在真实 Gazebo（`sim_rtf=1.0`）闭环验证（含 `directional` vs `isotropic`、`cbf_qp`、空间门 `map_delay`、`Air-Ground` vs `UGV-only`、`CAM-only` 及 `sparse_forest_cross` 动态障碍 `min_dyn_clr=1.78 m` 零碰撞零 `start_collision`）
 - [ ] **M2.2** 参数化随机场景族与有效故障注入点升级（`protocol-v4-ral`）
 - [ ] **M2.3** 边界相图（E1）与 Sim-to-Real 物理失配压测（E2）配置接入
 - [ ] **M3.1** v4 预检通过与正式冻结

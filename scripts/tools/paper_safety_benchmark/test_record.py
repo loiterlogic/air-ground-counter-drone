@@ -107,3 +107,35 @@ def test_repeat_map_records_only_occupied_cells_near_matched_pose():
         "repeat_map_cells", stamp, truth_t=stamp, car=car, origin=[-3, -3], resolution=1.0,
         occupied=[[3, 3, 1.0, 1]],
     )
+
+
+def test_recorder_triggers_generalized_spatial_gate_for_map_delay():
+    from cases import resolve_trigger_gate
+
+    route = {
+        "trigger_gate": {"type": "halfplane", "point": [-23.0, -37.2], "normal": [1.0, 0.0], "radius_m": 4.0},
+    }
+    recorder = SimpleNamespace(
+        clock=None, approach=10 * NS, planned=None, started=None, stopped=None,
+        terminal=None, last_truth=None, epoch=2, starting_epoch=1, first_finished=False,
+        contact_continuous=True, error=None, finished=False,
+        event="map_delay", fault={"delay_s": 1.2, "duration_s": 8.0}, route=route,
+        spawn_at_trigger=False, trigger_gate=resolve_trigger_gate(route, "map_delay"),
+        recent_poses=deque([(11 * NS, [-24.0, -37.2, 0.0], None, None, None)]),
+        drain_truth=Mock(), count_publishers=Mock(return_value=1),
+        active=lambda: False, write=Mock(),
+    )
+    # Before crossing x = -23.0 -> must not trigger.
+    Recorder.on_clock(recorder, SimpleNamespace(clock=SimpleNamespace(sec=11, nanosec=0)))
+    assert recorder.planned is None and recorder.started is None
+
+    # Past x = -23.0 but far outside radius_m=4.0 -> still must not trigger.
+    recorder.recent_poses.append((12 * NS, [-22.5, -20.0, 0.0], None, None, None))
+    Recorder.on_clock(recorder, SimpleNamespace(clock=SimpleNamespace(sec=12, nanosec=0)))
+    assert recorder.planned is None and recorder.started is None
+
+    # Crossing inside the alley gate -> triggers cleanly at exact pose stamp.
+    recorder.recent_poses.append((13 * NS, [-22.8, -37.2, 0.0], None, None, None))
+    Recorder.on_clock(recorder, SimpleNamespace(clock=SimpleNamespace(sec=13, nanosec=0)))
+    assert recorder.planned == 13 * NS and recorder.started == 13 * NS
+    recorder.write.assert_any_call("trigger", planned_t=13 * NS, event="map_delay")

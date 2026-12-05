@@ -41,14 +41,25 @@ inline CellBand classifyPlanningCell(int value)
   return CellBand::kCost;
 }
 
-// footprint 是否可以压在某一档上。
+// 车心（pose.x, pose.y）是否可以落在某一档上（ADR-0035）。
 //
-// **为什么 `kCost` 可压、`kInscribed` 不可压**：`99` 的语义是「车心进入即擦碰」——
-// 把车体 footprint 放到 `99` 格上就意味着可能擦碰，这是真碰撞风险，必须挡。
-// `1–98` 是「有代价但可通行」，它只该影响代价，不该禁止通行。
+// `99`（`kInscribed`）的语义是「车心进入即擦碰」（已按 `robot_radius` 外扩 0.60 m）；
+// `1–98`（`kCost`）是有代价但可通行。
 inline bool footprintBlocks(CellBand b)
 {
   return b == CellBand::kUnknown || b == CellBand::kInscribed || b == CellBand::kLethal;
+}
+
+// 外扩车体矩形探针（half_length + margin, half_width + margin）的阻挡档（对齐 ADR-0066）。
+//
+// **为什么矩形外廓只挡 `kUnknown` / `kLethal` 而不重复挡 `kInscribed`（99）**：
+// `99` 环本身已经按车体半径从真实障碍（`100`）外扩了一圈；若再用外扩矩形去碰检 `99`，
+// 会叠加产生 `0.60 m + 0.50 m + 0.29 m + 0.35 m ≈ 1.7 m` 的双重膨胀，导致车在 1.1–1.5 m
+// 合法窄道中一停下重规划就永久 `start_collision` 死锁。车心仍受 `footprintBlocks`（含 `99`）
+// 约束，矩形外廓则直接对真实障碍（`100`）与未知（`-1`）做精确防碰。
+inline bool footprintEdgeBlocks(CellBand b)
+{
+  return b == CellBand::kUnknown || b == CellBand::kLethal;
 }
 
 // 走廊判据的阻挡档。

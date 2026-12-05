@@ -191,6 +191,48 @@ TEST(PlannerCells, FootprintBlocksUnknownInscribedAndLethalButNotCost)
   EXPECT_TRUE(footprintBlocks(CellBand::kLethal));
   EXPECT_FALSE(footprintBlocks(CellBand::kCost));
   EXPECT_FALSE(footprintBlocks(CellBand::kFree));
+  // 外扩矩形探针只挡真实占据与未知，不对 99 膨胀环做二次膨胀（对齐 ADR-0066）。
+  EXPECT_TRUE(footprintEdgeBlocks(CellBand::kUnknown));
+  EXPECT_FALSE(footprintEdgeBlocks(CellBand::kInscribed));
+  EXPECT_TRUE(footprintEdgeBlocks(CellBand::kLethal));
+  EXPECT_FALSE(footprintEdgeBlocks(CellBand::kCost));
+  EXPECT_FALSE(footprintEdgeBlocks(CellBand::kFree));
+}
+
+TEST(PlannerFootprint, NoDoubleInflationOnInscribed99HaloAllowsNarrowStartAndBlocksCenter)
+{
+  // 复现 R1/R4/R5 真机 99 环双重膨胀死锁：
+  // 真实障碍 100 在 y=-1.5..-1.0（格 [-1.5,-1.0)），99 内切环在 y=-1.0..-0.5，
+  // 车心位于 y=0.0（kCost=5，距 100 边 1.0 m），外扩矩形角点触及 99 但远离 100。
+  Grid grid;
+  for (int ix = 0; ix < kDim; ++ix) {
+    grid.setCell(ix, 5, 100);  // y in [-1.5, -1.0)
+    grid.setCell(ix, 6, 99);   // y in [-1.0, -0.5)
+    grid.setCell(ix, 7, 5);    // y in [-0.5, 0.0)
+    grid.setCell(ix, 8, 5);    // y in [0.0, 0.5)
+  }
+  const PlannerParams p;
+  Pose2D safe_in_cost;
+  safe_in_cost.x = -2.0;
+  safe_in_cost.y = 0.05;
+  safe_in_cost.yaw = -0.15;
+  EXPECT_FALSE(footprintCollides(
+      grid.view(), safe_in_cost, p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin));
+
+  // 车心本身踩入 99 仍必须严格阻挡（ADR-0035：车心进入 99 即擦碰）。
+  Pose2D center_in_99 = safe_in_cost;
+  center_in_99.y = -0.75;
+  EXPECT_TRUE(footprintCollides(
+      grid.view(), center_in_99, p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin));
+
+  // 规划器应能从 kCost 格顺利起规划并绕离 99 环到达终点，而非 start_collision 僵死。
+  auto planner = createPlanner();
+  auto snap = makeSnapshot(grid, safe_in_cost.x, safe_in_cost.y, 2.0, 0.5);
+  snap.start.yaw = safe_in_cost.yaw;
+  const PathResult res = planner->plan(snap);
+  EXPECT_TRUE(res.success) << planner::toString(res.failure) << ": " << res.detail;
 }
 
 TEST(PlannerCells, CorridorBlocksOnlyLethal)
@@ -2254,7 +2296,7 @@ TEST(GuidedChannel, StartCellStaysOpenWhenCellCenterFootprintCollides)
   constexpr int wall_column = 50;
   std::vector<int8_t> cells(width * height, 0);
   for (int wall_row = 0; wall_row < height; ++wall_row) {
-    if ((wall_row >= 5 && wall_row < 12) || (wall_row >= 48 && wall_row < 55)) {continue;}
+    if ((wall_row >= 5 && wall_row < 11) || (wall_row >= 48 && wall_row < 55)) {continue;}
     for (int dy = -2; dy <= 2; ++dy) {
       const int row = wall_row + dy;
       if (row < 0 || row >= height) {continue;}
@@ -2269,7 +2311,9 @@ TEST(GuidedChannel, StartCellStaysOpenWhenCellCenterFootprintCollides)
   }
   PlannerSnapshot snapshot;
   snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "agc_world", 0.0};
-  snapshot.start = {24.165271574326606, 5.092528219241841, -0.27435100699257375};
+  // Cell (48, 10) center (24.25, 5.25, yaw=0) hits real lethal wall (50, 11) [25.0,25.5)x[5.5,6.0),
+  // while the angled start pose inside the same cell clears [5.5, 6.0) cleanly.
+  snapshot.start = {24.10, 5.02, -0.35};
   snapshot.goal = {45.0, 15.25, 0.0};
   snapshot.goal_valid = snapshot.authorized = true;
   int sx = 0, sy = 0;
@@ -2351,7 +2395,7 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
   constexpr int wall_column = 50;
   std::vector<int8_t> cells(width * height, 0);
   for (int wall_row = 0; wall_row < height; ++wall_row) {
-    if ((wall_row >= 5 && wall_row < 12) || (wall_row >= 48 && wall_row < 55)) {continue;}
+    if ((wall_row >= 6 && wall_row < 11) || (wall_row >= 48 && wall_row < 55)) {continue;}
     for (int dy = -2; dy <= 2; ++dy) {
       const int row = wall_row + dy;
       if (row < 0 || row >= height) {continue;}
@@ -2371,6 +2415,10 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
   snapshot.goal_valid = snapshot.authorized = true;
   snapshot.params.max_expanded_nodes = 60000;
   snapshot.params.search_time_budget_s = 3.0;
+  // Tighter turning radius makes the sharp narrow Gate 0 entry genuinely dynamics-infeasible
+  // while leaving the wide Gate 1 fallback cleanly feasible.
+  snapshot.params.kappa_max = 0.25;
+  snapshot.params.analytic_min_turn_radius_m = 4.0;
   const auto section = replay::findSection(snapshot, replay::Clock::now() + std::chrono::seconds(3));
   ASSERT_EQ(section.gates.size(), 2u);
   const auto deadline = replay::Clock::now() + std::chrono::seconds(3);

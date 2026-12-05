@@ -45,6 +45,21 @@ def test_worker_unshare_command_binds_frozen_yard_px4_and_cpuset(tmp_path):
     assert cmd[-1] == "agc-worker-1"
 
 
+def test_worker_unshare_command_binds_multiple_frozen_maps(tmp_path):
+    px4 = tmp_path / "px4"
+    px4.mkdir()
+    sparse = tmp_path / "sparse.yaml"
+    sparse.write_text("map: sparse_map\n")
+    cmd = worker_unshare_command(
+        ["python3", "run.py"], 0, shm_size="512M",
+        frozen_maps={"sparse_map": sparse}, px4_build=px4,
+    )
+    script = cmd[cmd.index("-c") + 1]
+    assert str(sparse.resolve()) in script
+    assert "sparse_map.yaml" in script
+    assert "remount,ro,bind" in script
+
+
 def test_dispatch_cases_serializes_worker_cold_start_window(monkeypatch, tmp_path):
     starts = []
 

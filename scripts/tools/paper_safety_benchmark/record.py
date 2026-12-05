@@ -29,7 +29,7 @@ from sensor_msgs_py.point_cloud2 import read_points_numpy
 from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
 
-from cases import NS, TERMINAL
+from cases import NS, TERMINAL, gate_reached, resolve_trigger_gate
 
 WORLD = "/world/agc_world"
 OBSTACLE = "agc_benchmark_obstacle"
@@ -72,7 +72,7 @@ class Recorder(Node):
         self.fault = case["fault"]
         self.event = self.fault["event"]
         self.spawn_at_trigger = self.event == "moving_obstacle" and self.route.get("spawn_at_trigger", False)
-        self.entry_gate_y = self.route.get("trigger_at_y_m") if self.spawn_at_trigger else None
+        self.trigger_gate = resolve_trigger_gate(self.route, self.event)
         self.clock = self.last_truth = self.commit = self.epoch = self.nav_epoch = None
         self.approach = self.planned = self.started = self.stopped = self.terminal = None
         self.future = None
@@ -213,7 +213,7 @@ class Recorder(Node):
             return
         if msg.state_name == "GROUND_APPROACH" and self.approach is None:
             self.approach = t
-            if self.entry_gate_y is None:
+            if self.trigger_gate is None and self.route.get("trigger_after_approach_s") is not None:
                 self.planned = t + round(self.route["trigger_after_approach_s"] * NS)
             self.write("approach", t, planned_t=self.planned)
         if msg.state_name in TERMINAL and self.terminal is None:
@@ -364,9 +364,9 @@ class Recorder(Node):
         self.drain_truth()
         if self.approach is not None:
             self.contact_continuous &= self.count_publishers(CONTACT) > 0
-            if self.entry_gate_y is not None and self.planned is None and self.recent_poses:
+            if self.trigger_gate is not None and self.planned is None and self.recent_poses:
                 stamp, car, *_ = self.recent_poses[-1]
-                if self.approach <= stamp <= current and car[1] <= self.entry_gate_y:
+                if self.approach <= stamp <= current and gate_reached(self.trigger_gate, car):
                     self.planned = stamp
         if self.planned is not None and current >= self.planned and self.started is None:
             self.started = current

@@ -19,6 +19,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from cases import CAMPAIGN, PROTOCOL, ROOT, cases, config, treatment_obstacle_sources
+from geometry import map_yaml_path
 
 sys.path.insert(0, str(ROOT / "scripts/tools"))
 sys.path.insert(0, str(ROOT / "scripts/demo"))
@@ -174,13 +175,20 @@ def worker_extra_launch_args(
 
 
 def worker_unshare_command(inner_argv, worker_id, *, shm_size="512M",
-                           frozen_yard=None, cpuset=None, px4_build=PX4_BUILD_DIR):
+                           frozen_yard=None, frozen_maps=None, cpuset=None, px4_build=PX4_BUILD_DIR):
     ro_binds = [px4_build] if px4_build and Path(px4_build).is_dir() else []
-    extra_setup = ""
+    mounts = {}
     if frozen_yard is not None:
-        src = shlex.quote(str(Path(frozen_yard).resolve()))
-        dst = shlex.quote(str(YARD_MAP_PATH.resolve()))
-        extra_setup = f"mount --bind {src} {dst}\nmount -o remount,ro,bind {dst}"
+        mounts["yard"] = Path(frozen_yard)
+    if frozen_maps:
+        for world, path in frozen_maps.items():
+            mounts[str(world)] = Path(path)
+    setup_lines = []
+    for world, src_path in sorted(mounts.items()):
+        src = shlex.quote(str(src_path.resolve()))
+        dst = shlex.quote(str(map_yaml_path(world).resolve()))
+        setup_lines.append(f"mount --bind {src} {dst}\nmount -o remount,ro,bind {dst}")
+    extra_setup = "\n".join(setup_lines)
     cmd = build_unshare_command(
         # PX4 SITL locks /tmp/px4_lock-<instance>; a shared host /tmp would make the
         # second worker's PX4 exit 255 ("server already running"), so isolate /tmp too.
@@ -243,11 +251,15 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
     argv = [f"seed:={case['seed']}" if arg.startswith("seed:=") else
             "scene:=paper_benchmark" if arg.startswith("scene:=") else arg for arg in argv]
     sim_rtf_effective = runtime.get("sim_rtf") if sim_rtf_override is None else sim_rtf_override
+    world_name = case["route"]["world"]
+    active_map_path = map_yaml_path(world_name)
     write_json(cfg / "launch.json", {
         "argv": argv, "worker_id": worker_id, "sim_rtf": sim_rtf_effective,
+        "world": world_name,
         "obstacle_sources": sources,
         "cpus": sorted(os.sched_getaffinity(0)),
         "gz_partition": env["GZ_PARTITION"], "ros_domain": env["ROS_DOMAIN_ID"],
+        "map_sha256": sha256(active_map_path.read_bytes()).hexdigest(),
         "yard_sha256": sha256(YARD_MAP_PATH.read_bytes()).hexdigest(),
         "namespace": namespace_mount_evidence(),
     })
@@ -328,11 +340,13 @@ def _dispatch_cases(selected, args, protocol):
             inner.extend(["--sim-rtf", str(args.sim_rtf)])
         return inner
 
+    frozen_maps = getattr(args, "frozen_maps", None) or None
     if n_workers == 1:
         for case in selected:
             cmd = worker_unshare_command(
                 build_inner(case["id"], args.worker_id), args.worker_id,
                 shm_size=args.shm_size, frozen_yard=args.frozen_yard,
+                frozen_maps=frozen_maps,
             )
             code = subprocess.call(cmd)
             if code:
@@ -370,7 +384,8 @@ def _dispatch_cases(selected, args, protocol):
                 return
             cmd = worker_unshare_command(
                 build_inner(case["id"], wid), wid,
-                shm_size=args.shm_size, frozen_yard=args.frozen_yard, cpuset=cpusets[slot],
+                shm_size=args.shm_size, frozen_yard=args.frozen_yard,
+                frozen_maps=frozen_maps, cpuset=cpusets[slot],
             )
             code = run_gated(cmd, args.stagger_s)
             if code:
@@ -405,8 +420,17 @@ def main():
     parser.add_argument("--shm-size", default="512M")
     parser.add_argument("--sim-rtf", type=float, default=None)
     parser.add_argument("--frozen-yard", type=Path, default=None)
+    parser.add_argument("--frozen-map", action="append", default=[],
+                        help="Repeatable WORLD=PATH bind-mount override (e.g. sparse_map=/path/to/sparse.yaml)")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    frozen_maps = {}
+    for spec in args.frozen_map:
+        if "=" not in spec:
+            parser.error(f"--frozen-map expects WORLD=PATH, got {spec!r}")
+        world_key, map_file = spec.split("=", 1)
+        frozen_maps[world_key.strip()] = Path(map_file.strip())
+    args.frozen_maps = frozen_maps
     protocol, digest = config(args.protocol)
     selected = [case for case in cases(protocol, digest, args.phase)
                 if (not args.case or args.case == case["id"]) and (not args.pair or args.pair == case["pair"])]

@@ -465,6 +465,27 @@ inline SweepReport classifySweep(
   const std::vector<Pose2D> & probes = footprintProbesCached(
     half_length + margin, half_width + margin, g.resolution);
   for (size_t i = 0; i < poses.size(); ++i) {
+    {
+      int cx = 0, cy = 0;
+      SweepBand cband = SweepBand::kFree;
+      if (!worldToCell(g, poses[i].x, poses[i].y, &cx, &cy)) {
+        cband = SweepBand::kUnknown;
+      } else {
+        const CellBand cb = classifyPlanningCell(cellValueAtWorld(g, poses[i].x, poses[i].y));
+        if (cb == CellBand::kUnknown) {
+          cband = SweepBand::kUnknown;
+        } else if (footprintBlocks(cb)) {
+          cband = SweepBand::kBlocked;
+        } else if (cb == CellBand::kCost) {
+          cband = SweepBand::kCost;
+        }
+      }
+      if (static_cast<int>(cband) > static_cast<int>(r.worst)) {
+        r.worst = cband;
+        r.pose_index = static_cast<int>(i);
+      }
+      if (!r.ok()) {return r;}
+    }
     for (const Pose2D & pr : probes) {
       const Pose2D w = localToWorld(poses[i], pr.x, pr.y);
       int ix = 0, iy = 0;
@@ -475,9 +496,9 @@ inline SweepReport classifySweep(
         const CellBand cb = classifyPlanningCell(cellValueAtWorld(g, w.x, w.y));
         if (cb == CellBand::kUnknown) {
           band = SweepBand::kUnknown;
-        } else if (footprintBlocks(cb)) {
+        } else if (footprintEdgeBlocks(cb)) {
           band = SweepBand::kBlocked;
-        } else if (cb == CellBand::kCost) {
+        } else if (cb == CellBand::kCost || cb == CellBand::kInscribed) {
           band = SweepBand::kCost;
         }
       }

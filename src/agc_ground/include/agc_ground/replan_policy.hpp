@@ -214,7 +214,7 @@ inline bool startPosePassable(
   double half_length, double half_width, double footprint_margin)
 {
   const auto center = classifyPlanningCell(cellValueAtWorld(grid, pose.x, pose.y));
-  return center == CellBand::kFree &&
+  return (center == CellBand::kFree || center == CellBand::kCost) &&
          !footprintCollides(grid, pose, half_length, half_width, footprint_margin);
 }
 
@@ -223,11 +223,8 @@ inline bool startPoseBlockedByKnownRisk(
   double half_length, double half_width, double footprint_margin)
 {
   const auto center = classifyPlanningCell(cellValueAtWorld(grid, pose.x, pose.y));
-  return (center != CellBand::kFree && center != CellBand::kUnknown) ||
-         footprintHits(
-    grid, pose, half_length, half_width, footprint_margin, [](CellBand band) {
-      return band == CellBand::kInscribed || band == CellBand::kLethal;
-    });
+  return (center == CellBand::kInscribed || center == CellBand::kLethal) ||
+         footprintHitsObstacle(grid, pose, half_length, half_width, footprint_margin);
 }
 
 // 等待类失败分类（ADR-0057(b)）：仅输入缺口可快速重试，真阻挡 / 搜索穷尽走慢拍并计连续失败。

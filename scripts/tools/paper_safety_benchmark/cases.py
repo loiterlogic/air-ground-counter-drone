@@ -109,6 +109,91 @@ def treatment_safety_params(protocol, case):
     return params
 
 
+def resolve_trigger_gate(route, event):
+    """Return normalized spatial trigger gate dict for an event, or None if time-based.
+
+    Supported schemas:
+    - {"type": "halfplane", "point": [gx, gy], "normal": [nx, ny], "radius_m": optional}
+    - {"type": "circle", "center": [cx, cy], "radius_m": r}
+    Legacy fallback: when event == "moving_obstacle" and spawn_at_trigger is True with
+    trigger_at_y_m set, synthesizes the equivalent southbound half-plane car_y <= trigger_at_y_m.
+    """
+    if event == "none":
+        return None
+    raw = route.get("trigger_gate")
+    if raw is not None:
+        if not isinstance(raw, dict):
+            raise ValueError(f"trigger_gate must be a dict, got {raw!r}")
+        kind = str(raw.get("type", "halfplane")).strip()
+        if kind == "halfplane":
+            pt = raw.get("point")
+            normal = raw.get("normal")
+            if not (isinstance(pt, (list, tuple)) and len(pt) == 2
+                    and isinstance(normal, (list, tuple)) and len(normal) == 2):
+                raise ValueError(f"halfplane trigger_gate requires 2D point and normal: {raw!r}")
+            nx, ny = float(normal[0]), float(normal[1])
+            mag = math.hypot(nx, ny)
+            if mag <= 1e-9:
+                raise ValueError(f"halfplane trigger_gate normal cannot be zero: {raw!r}")
+            gate = {"type": "halfplane", "point": [float(pt[0]), float(pt[1])],
+                    "normal": [nx / mag, ny / mag]}
+            if raw.get("radius_m") is not None:
+                radius = float(raw["radius_m"])
+                if radius <= 0.0:
+                    raise ValueError(f"trigger_gate radius_m must be > 0: {raw!r}")
+                gate["radius_m"] = radius
+            return gate
+        if kind == "circle":
+            center = raw.get("center")
+            radius = raw.get("radius_m")
+            if not (isinstance(center, (list, tuple)) and len(center) == 2 and radius is not None):
+                raise ValueError(f"circle trigger_gate requires 2D center and radius_m: {raw!r}")
+            r = float(radius)
+            if r <= 0.0:
+                raise ValueError(f"circle trigger_gate radius_m must be > 0: {raw!r}")
+            return {"type": "circle", "center": [float(center[0]), float(center[1])], "radius_m": r}
+        raise ValueError(f"unsupported trigger_gate type: {kind!r}")
+    if event == "moving_obstacle" and route.get("spawn_at_trigger", False) and route.get("trigger_at_y_m") is not None:
+        return {"type": "halfplane", "point": [0.0, float(route["trigger_at_y_m"])], "normal": [0.0, -1.0]}
+    return None
+
+
+def gate_reached(gate, car_pose):
+    """Evaluate whether a car pose [x, y, ...] has crossed or entered the spatial trigger gate."""
+    x, y = float(car_pose[0]), float(car_pose[1])
+    kind = gate["type"]
+    if kind == "halfplane":
+        gx, gy = gate["point"]
+        nx, ny = gate["normal"]
+        if (x - gx) * nx + (y - gy) * ny < 0.0:
+            return False
+        radius = gate.get("radius_m")
+        return radius is None or math.hypot(x - gx, y - gy) <= radius
+    if kind == "circle":
+        cx, cy = gate["center"]
+        return math.hypot(x - cx, y - cy) <= gate["radius_m"]
+    raise ValueError(f"unsupported trigger_gate type: {kind!r}")
+
+
+def resolve_route(protocol, scene):
+    """Resolve effective route dict for a scene, supporting optional named routes catalog."""
+    base = dict(protocol.get("route", {}))
+    override = protocol.get("scene_routes", {}).get(scene)
+    routes_catalog = protocol.get("routes", {})
+    if isinstance(override, str):
+        if override not in routes_catalog:
+            raise ValueError(f"unknown route_id '{override}' referenced by scene '{scene}'")
+        return {**base, **routes_catalog[override], "route_id": override}
+    if isinstance(override, dict):
+        route_id = override.get("route_id")
+        if route_id is not None:
+            if route_id not in routes_catalog:
+                raise ValueError(f"unknown route_id '{route_id}' referenced by scene '{scene}'")
+            return {**base, **routes_catalog[route_id], **override}
+        return {**base, **override}
+    return base
+
+
 def config(path):
     raw = path.read_bytes()
     protocol = json.loads(raw)
@@ -132,14 +217,16 @@ def cases(protocol, digest, phase):
     ablations = tuple(protocol.get("ablations", ABLATIONS))
     next_seed = protocol["formal_first_seed"]
     for cell_index, (scene, level, speed, count) in enumerate(specs):
-        route = {**protocol["route"], **protocol.get("scene_routes", {}).get(scene, {})}
+        route = resolve_route(protocol, scene)
         for index in range(count):
             if phase == "formal":
                 seed = next_seed
                 next_seed += 1
             else:
                 seed = protocol["preflight_seed"]
-            arms = main_arms if (index + cell_index) % 2 == 0 else main_arms[::-1]
+            scene_arms = protocol.get("scene_arms", {}).get(scene)
+            cell_main = tuple(scene_arms) if scene_arms is not None else main_arms
+            arms = cell_main if (index + cell_index) % 2 == 0 else cell_main[::-1]
             if [scene, level, speed] == protocol["primary"]:
                 arms += ablations
             pair = f"{scene}-{level}-{speed}-{seed}"

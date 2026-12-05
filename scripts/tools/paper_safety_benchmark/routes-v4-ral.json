@@ -1,0 +1,154 @@
+{
+  "schema": 1,
+  "version": "v4-ral-m2.1",
+  "max_speed_cap_mps": 1.5,
+  "calibration": {
+    "a_brake": 3.2754,
+    "t_react": 0.1841,
+    "braking_envelope_tick_bound_s": 0.10,
+    "braking_envelope_margin_m": 0.20,
+    "braking_envelope_obstacle_speed_mps": 0.50
+  },
+  "routes": {
+    "yard_corridor_cross": {
+      "world": "yard",
+      "role": "Structured open corridor with oblique late-entry dynamic obstacle (E1 phase diagram, CBF-QP vs directional, CAM-only compatible)",
+      "car": [14.0, 18.0, -1.5707963267948966],
+      "own": [14.0, 12.0],
+      "target": [14.0, -10.5],
+      "goal": [14.0, -10.0],
+      "reference_length_m": 28.0,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [14.0, 3.2],
+        "normal": [0.0, -1.0],
+        "radius_m": 6.0
+      },
+      "obstacle_start": [14.3, -0.35, 0.475],
+      "obstacle_direction": [-0.88, 0.475],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "obstacle_travel_m": 5.5,
+      "spawn_at_trigger": true,
+      "audit": {
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "yard_narrow_alley": {
+      "world": "yard",
+      "role": "Double-walled industrial narrow alley (directional vs isotropic efficiency, spatial-gated map_delay/camera_drop, CAM-only compatible)",
+      "car": [-28.5, -36.0, 0.0],
+      "own": [-26.0, -36.0],
+      "target": [-4.0, -36.0],
+      "goal": [-5.0, -36.0],
+      "reference_length_m": 23.5,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-23.0, -36.0],
+        "normal": [1.0, 0.0],
+        "radius_m": 4.0
+      },
+      "audit": {
+        "must_pass_near": [
+          {"point": [-17.0, -36.0], "radius_m": 1.8}
+        ],
+        "min_narrow_fraction": 0.65,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "yard_occluded_corner": {
+      "world": "yard",
+      "role": "Hall-north occluded barrier with sealed west gap between office_w and hall_north (Air-Ground vs UGV-only 15 m detour asymmetry + blind-corner fault injection)",
+      "car": [-30.0, 18.0, 1.5707963267948966],
+      "own": [-27.0, 21.5],
+      "target": [-20.0, 41.3],
+      "goal": [-20.0, 40.5],
+      "reference_length_m": 34.8,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-15.0, 30.0],
+        "normal": [0.0, 1.0],
+        "radius_m": 6.0
+      },
+      "audit": {
+        "must_pass_near": [
+          {"point": [-15.2, 30.0], "radius_m": 3.0}
+        ],
+        "require_occlusion_asymmetry": true
+      }
+    },
+    "sparse_forest_se": {
+      "world": "sparse_map",
+      "role": "Cross-forest SE-to-north-central pillar slalom (directional vs isotropic, spatial-gated map_delay/camera_drop, CAM-only compatible)",
+      "car": [24.0, -14.0, 2.356194490192345],
+      "own": [22.0, -12.0],
+      "target": [2.0, 8.5],
+      "goal": [2.0, 8.0],
+      "reference_length_m": 36.4,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [17.0, -7.0],
+        "normal": [-0.70710678, 0.70710678],
+        "radius_m": 6.0
+      },
+      "audit": {
+        "min_narrow_fraction": 0.50,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "sparse_forest_ne": {
+      "world": "sparse_map",
+      "role": "Long SW-to-NE unstructured pillar forest with lidar occlusion (Air-Ground vs UGV-only global prior advantage + mid-forest fault injection)",
+      "car": [4.0, -18.0, 0.745],
+      "own": [6.0, -18.0],
+      "target": [30.5, 6.5],
+      "goal": [30.0, 6.0],
+      "reference_length_m": 40.3,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [15.0, -8.0],
+        "normal": [0.735, 0.678],
+        "radius_m": 7.0
+      },
+      "audit": {
+        "min_narrow_fraction": 0.50,
+        "require_occlusion_asymmetry": true,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "sparse_forest_cross": {
+      "world": "sparse_map",
+      "role": "NW-to-SSE pinch-free forest transit with in-corridor eastbound late-entry dynamic obstacle crossing into the central clearing",
+      "car": [-6.0, 10.0, -1.2],
+      "own": [-8.0, 12.0],
+      "target": [4.5, -18.5],
+      "goal": [4.0, -18.0],
+      "reference_length_m": 32.4,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-3.8, 0.6],
+        "normal": [0.34, -0.94],
+        "radius_m": 4.5
+      },
+      "obstacle_start": [-3.0, -2.8, 0.475],
+      "obstacle_direction": [0.95, 0.31],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "obstacle_travel_m": 5.2,
+      "spawn_at_trigger": true,
+      "audit": {
+        "min_narrow_fraction": 0.35,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    }
+  }
+}

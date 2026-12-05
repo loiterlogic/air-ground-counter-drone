@@ -1,0 +1,197 @@
+"""Offline unit tests for generalized trigger_gate, multi-map resolution, and 4-gate route auditing."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+
+import pytest
+
+from cases import NS, gate_reached, resolve_route, resolve_trigger_gate
+from geometry import map_yaml_path, static_geometry
+from routes import check_catalog, check_route
+from score import episode as score_episode
+from verify import timeline
+
+
+CATALOG = Path(__file__).with_name("routes-v4-ral.json")
+
+
+def test_trigger_gate_halfplane_circle_and_legacy_fallback():
+    hp = resolve_trigger_gate(
+        {"trigger_gate": {"type": "halfplane", "point": [10.0, 2.0], "normal": [1.0, 0.0], "radius_m": 3.0}},
+        "map_delay",
+    )
+    assert hp["type"] == "halfplane"
+    assert not gate_reached(hp, [9.9, 2.0, 0.0])
+    assert gate_reached(hp, [10.0, 2.0, 0.0])
+    assert gate_reached(hp, [10.5, 4.0, 0.0])
+    # Beyond radius_m -> rejected even though past the infinite half-plane.
+    assert not gate_reached(hp, [10.5, 10.0, 0.0])
+
+    circ = resolve_trigger_gate(
+        {"trigger_gate": {"type": "circle", "center": [-5.0, 3.0], "radius_m": 2.0}},
+        "camera_drop",
+    )
+    assert not gate_reached(circ, [-2.5, 3.0, 0.0])
+    assert gate_reached(circ, [-3.5, 3.0, 0.0])
+
+    legacy = resolve_trigger_gate({"spawn_at_trigger": True, "trigger_at_y_m": 2.0}, "moving_obstacle")
+    assert legacy["type"] == "halfplane"
+    assert not gate_reached(legacy, [14.0, 2.5, -1.57])
+    assert gate_reached(legacy, [14.0, 2.0, -1.57])
+    assert resolve_trigger_gate({"trigger_gate": {"type": "circle", "center": [0, 0], "radius_m": 1}}, "none") is None
+
+
+def test_resolve_route_supports_named_catalog_and_overrides():
+    protocol = {
+        "route": {"car_size": [1.0, 0.6], "world": "yard"},
+        "routes": {
+            "r_sparse": {"world": "sparse_map", "car": [0.0, 0.0, 0.0], "goal": [10.0, 0.0]},
+        },
+        "scene_routes": {
+            "s1": "r_sparse",
+            "s2": {"route_id": "r_sparse", "goal": [12.0, 0.0]},
+        },
+    }
+    r1 = resolve_route(protocol, "s1")
+    assert r1["world"] == "sparse_map" and r1["car_size"] == [1.0, 0.6] and r1["route_id"] == "r_sparse"
+    r2 = resolve_route(protocol, "s2")
+    assert r2["world"] == "sparse_map" and r2["goal"] == [12.0, 0.0]
+    with pytest.raises(ValueError, match="unknown route_id"):
+        resolve_route({**protocol, "scene_routes": {"bad": "missing"}}, "bad")
+
+
+def test_multi_map_geometry_and_env_override(monkeypatch, tmp_path):
+    assert map_yaml_path("yard").name == "yard.yaml"
+    assert map_yaml_path("sparse_map").name == "sparse_map.yaml"
+    assert len(static_geometry("sparse_map")) == 150
+
+    fake = tmp_path / "sparse_frozen.yaml"
+    fake.write_text("map: sparse_map\n")
+    monkeypatch.setenv("AGC_BENCHMARK_MAP_YAML", json.dumps({"sparse_map": str(fake)}))
+    assert map_yaml_path("sparse_map") == fake
+
+
+def test_spatial_trigger_gate_works_for_non_obstacle_faults_in_score_and_verify():
+    route = {
+        "world": "yard",
+        "car": [-28.5, -37.2, 0.0],
+        "goal": [-6.0, -37.2],
+        "car_size": [1.0074, 0.5709],
+        "reference_length_m": 22.9,
+        "trigger_gate": {"type": "halfplane", "point": [-23.0, -37.2], "normal": [1.0, 0.0], "radius_m": 4.0},
+    }
+    case = {
+        "route": route,
+        "fault": {"event": "map_delay", "delay_s": 1.2, "duration_s": 8.0},
+        "treatment": {"enforce": True, "obstacle_sources": ["nadir_projection", "car_lidar"]},
+        "arm": "envelope_directional",
+        "level": "moderate",
+        "scene": "map_delay",
+        "speed_cap_mps": 1.0,
+    }
+    scoring = {
+        "horizon_s": 120.0, "max_truth_gap_s": 0.12, "trigger_tolerance_s": 0.15,
+        "stationary_mps": 0.05, "contact_debounce_s": 0.2,
+    }
+    # Build synthetic episode crossing x=-23.0 at t=1.0s and releasing at t=9.0s.
+    rows = [
+        {"kind": "reset", "t": 0, "epoch": 1},
+        {"kind": "approach", "t": 0, "epoch": 1, "planned_t": None},
+    ]
+    for step in range(105):
+        t = step * (NS // 10)
+        x = -24.0 + step * 0.1  # crosses -23.0 at step=10 (t=1.0s)
+        rows.append({"kind": "truth", "t": t, "epoch": 1, "car": [x, -37.2, 0.0], "obstacle": None})
+        rows.append({"kind": "safety", "t": t, "epoch": 1, "enforce": True, "intervened": False, "reason": "pass"})
+    rows.append({"kind": "trigger", "t": 1 * NS, "epoch": 1, "planned_t": 1 * NS, "event": "map_delay"})
+    rows.append({"kind": "release", "t": 9 * NS, "epoch": 1, "event": "map_delay"})
+    rows.append({"kind": "terminal", "t": 10 * NS, "epoch": 1, "state": "TRACKING_SUCCESS", "reason": "ok"})
+    rows.append({"kind": "end_receipt", "t": 10 * NS, "epoch": 1, "contact_ok": True, "trace_ok": True})
+
+    assert timeline(case, rows, scoring) == []
+    res = score_episode(case, rows, scoring)
+    assert res["exposed"] and res["success"]
+
+    # Mistimed trigger (before car reached the spatial gate) must be flagged by verify.timeline.
+    bad_rows = [dict(r, t=NS // 2, planned_t=NS // 2) if r["kind"] == "trigger" else r for r in rows]
+    bad_rows = [dict(r, t=int(8.5 * NS)) if r["kind"] == "release" else r for r in bad_rows]
+    errs = timeline(case, bad_rows, scoring)
+    assert any("registered entry gate" in err for err in errs)
+
+
+def test_v4_ral_route_catalog_passes_all_four_offline_gates():
+    summary = check_catalog(CATALOG)
+    assert summary["ok"], json.dumps(summary, indent=2)
+    routes = summary["routes"]
+    assert len(routes) == 6
+    yard_routes = [k for k, v in routes.items() if v["metrics"]["world"] == "yard"]
+    sparse_routes = [k for k, v in routes.items() if v["metrics"]["world"] == "sparse_map"]
+    assert len(yard_routes) == 3 and len(sparse_routes) == 3
+    for rep in routes.values():
+        assert all(rep["gates"].values())
+
+
+def test_route_checker_catches_each_gate_violation():
+    catalog = json.loads(CATALOG.read_text())
+    cal = catalog["calibration"]
+
+    # Gate 1: car start clipping into obstacle + own UAV ground spawn inside hall_north_part9.
+    bad_g1 = deepcopy(catalog["routes"]["yard_narrow_alley"])
+    bad_g1["car"] = [-20.0, -30.0, 0.0]  # dead-center inside container_yard_a
+    rep1 = check_route(bad_g1, cal)
+    assert not rep1["gates"]["gate1_static"]
+
+    bad_g1_uav = deepcopy(catalog["routes"]["yard_occluded_corner"])
+    bad_g1_uav["own"] = [-27.0, 25.0]  # inside hall_north_part9 -> caused air_hover_timeout in Gazebo
+    rep1_uav = check_route(bad_g1_uav, cal)
+    assert not rep1_uav["gates"]["gate1_static"]
+    assert any("own UAV ground spawn clearance" in p for p in rep1_uav["problems"])
+
+    # Gate 2: anti-escape checkpoint far from optimal path + 99-ring goal proximity regression.
+    bad_g2 = deepcopy(catalog["routes"]["yard_narrow_alley"])
+    bad_g2["audit"]["must_pass_near"] = [{"point": [0.0, 0.0], "radius_m": 2.0}]
+    rep2 = check_route(bad_g2, cal)
+    assert not rep2["gates"]["gate2_planning"]
+
+    bad_g2_99 = deepcopy(catalog["routes"]["yard_narrow_alley"])
+    bad_g2_99["goal"] = [-6.0, -37.2]  # d99=1.00 m -> caused hybrid_astar start_collision in Gazebo
+    rep2_99 = check_route(bad_g2_99, cal)
+    assert not rep2_99["gates"]["gate2_planning"]
+    assert any("99-ring" in p for p in rep2_99["problems"])
+
+    # Gate 3: trigger gate already satisfied at start.
+    bad_g3 = deepcopy(catalog["routes"]["yard_narrow_alley"])
+    bad_g3["trigger_gate"]["point"] = [-30.0, -37.2]
+    rep3 = check_route(bad_g3, cal)
+    assert not rep3["gates"]["gate3_observability"]
+
+    # Gate 4: dynamic obstacle placed too close to trigger point OR driving over car stop pose.
+    bad_g4 = deepcopy(catalog["routes"]["yard_corridor_cross"])
+    bad_g4["trigger_gate"]["point"] = [14.0, 1.0]
+    rep4 = check_route(bad_g4, cal, max_speed_cap_mps=1.5)
+    assert not rep4["gates"]["gate4_dynamic"]
+
+    bad_g4_chase = deepcopy(catalog["routes"]["sparse_forest_cross"])
+    bad_g4_chase["obstacle_start"] = [-3.0, -2.8, 0.475]
+    bad_g4_chase["obstacle_direction"] = [-0.24, 0.97]  # drives directly north over car stop pose at (-3.75, 0.25)
+    rep4_chase = check_route(bad_g4_chase, cal, max_speed_cap_mps=1.5)
+    assert not rep4_chase["gates"]["gate4_dynamic"]
+    assert any("encroaches on car stop pose" in p for p in rep4_chase["problems"])
+
+
+def test_m21_smoke_protocol_expands_and_passes_route_checks():
+    from cases import cases as expand_cases, config
+
+    smoke_path = Path(__file__).with_name("preflight-m21-routes-smoke.json")
+    protocol, digest = config(smoke_path)
+    assert protocol["engineering_only"] is True
+    expanded = list(expand_cases(protocol, digest, "preflight"))
+    assert len(expanded) == 12
+    worlds = {c["route"]["world"] for c in expanded}
+    assert worlds == {"yard", "sparse_map"}
+    arms = {c["arm"] for c in expanded}
+    assert {"envelope_directional", "envelope_isotropic", "cbf_qp", "ugv_only", "cam_only"} <= arms
+    for route_id, route in protocol["routes"].items():
+        rep = check_route(route, protocol["calibration"], max_speed_cap_mps=1.5)
+        assert rep["ok"], f"{route_id}: {rep['problems']}"

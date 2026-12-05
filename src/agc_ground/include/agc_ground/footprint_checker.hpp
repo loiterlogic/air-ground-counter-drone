@@ -151,7 +151,28 @@ inline bool footprintCollides(
   const GridView & g, const Pose2D & pose,
   double half_length, double half_width, double margin)
 {
-  return footprintHits(g, pose, half_length, half_width, margin, footprintBlocks);
+  if (!gridGeometryOk(g)) {return true;}
+  if (footprintBlocks(classifyPlanningCell(cellValueAtWorld(g, pose.x, pose.y)))) {
+    return true;
+  }
+  return footprintHits(g, pose, half_length, half_width, margin, footprintEdgeBlocks);
+}
+
+// 仅检查已知障碍阻挡（忽略未知 `-1`）：车心入 `99/100` 或外扩矩形触 `100`。
+// 与 `footprintCollides` 保持严格同口径，用于区分「真障碍碰撞」与「仅触及未知前沿」。
+inline bool footprintHitsObstacle(
+  const GridView & g, const Pose2D & pose,
+  double half_length, double half_width, double margin)
+{
+  if (!gridGeometryOk(g)) {return true;}
+  const CellBand center = classifyPlanningCell(cellValueAtWorld(g, pose.x, pose.y));
+  if (center == CellBand::kInscribed || center == CellBand::kLethal) {
+    return true;
+  }
+  return footprintHits(
+    g, pose, half_length, half_width, margin, [](CellBand band) {
+      return band == CellBand::kLethal;
+    });
 }
 
 // footprint 到最近**阻挡格**的距离（m）；无阻挡时返回 +inf。

@@ -45,6 +45,34 @@ def circle_gap(pose, size, center, radius):
     return math.hypot(max(0, u), max(0, v)) + min(0, max(u, v)) - radius
 
 
+def map_yaml_path(world):
+    """Resolve the geometry YAML path for any registered AGC world_map."""
+    sim = ROOT / "src/agc_sim"
+    sys.path.insert(0, str(sim))
+    try:
+        from agc_sim import world_map
+        _, path = world_map.geometry_path(sim, world)
+    finally:
+        sys.path.pop(0)
+    raw_map_overrides = os.environ.get("AGC_BENCHMARK_MAP_YAML")
+    if raw_map_overrides:
+        if raw_map_overrides.strip().startswith("{"):
+            import json
+            overrides = json.loads(raw_map_overrides)
+            if world in overrides:
+                return Path(overrides[world])
+        else:
+            for item in raw_map_overrides.split(os.pathsep):
+                if "=" in item:
+                    key, val = item.split("=", 1)
+                    if key.strip() == world:
+                        return Path(val.strip())
+    override = os.environ.get("AGC_BENCHMARK_YARD_YAML")
+    if override and world == "yard":
+        return Path(override)
+    return Path(path)
+
+
 @lru_cache
 def static_geometry(world):
     sim = ROOT / "src/agc_sim"
@@ -53,11 +81,7 @@ def static_geometry(world):
         from agc_sim import world_map
     finally:
         sys.path.pop(0)
-    override = os.environ.get("AGC_BENCHMARK_YARD_YAML")
-    if override and world == "yard":
-        path = Path(override)
-    else:
-        _, path = world_map.geometry_path(sim, world)
+    path = map_yaml_path(world)
     scene = yaml.safe_load(Path(path).read_text())
     pieces = []
     for model in scene["obstacles"]:
