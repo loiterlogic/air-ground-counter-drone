@@ -80,11 +80,31 @@ ground_safety_filter:
     lidar_memory_s: 2.0
     v_max_lidar_degraded: 0.8
     v_max_cam_degraded: 1.0
+    # 地图期望源（默认双源全期望；设 false 表示设计态单源对照而非运行期故障降级，fail-closed 边界不变）
+    expect_overhead_source: true
+    expect_lidar_source: true
+    # 统一安全模式：legacy（沿用 braking_envelope_*）| fixed | envelope_isotropic | envelope_directional | cbf_qp
+    safety_mode: "legacy"
     # 论文实验臂。启用后用制动包络替代两项固定降级速度。
     braking_envelope_enabled: false
+    braking_envelope_mode: "isotropic"  # isotropic | directional
     braking_envelope_tick_bound_s: 0.10
     braking_envelope_margin_m: 0.20
     braking_envelope_obstacle_speed_mps: 0.0  # 仅静态障碍；动态场景须填写接近速度上界
+    # 离散一步前向不变性速度跟踪误差上界 eps_v（v_cmd = max(0, v_hold - eps_v)，isotropic/directional 共享）
+    braking_envelope_tracking_error_mps: 0.0
+    braking_envelope_rear_passive_clip: true  # 仅 directional 生效：被动安全车尾半平面截断
+    # 外部强基线：双圆移位点离散时间 CBF-QP 安全滤波器（仅 safety_mode="cbf_qp" 生效）
+    cbf_gamma: 1.0
+    cbf_margin_m: 0.20
+    cbf_lookahead_offset_m: 0.25
+    cbf_horizon_m: 4.0
+    cbf_weight_v: 1.0
+    cbf_weight_w: 0.25
+    cbf_obstacle_speed_mps: 0.0
+    cbf_use_sensor_age: false
+    cbf_treat_unknown_as_obstacle: true
+    cbf_accel_limit_mps2: 0.0
     lidar_sweep_margin_m: 0.10
     # 射线穿透清除（ADR-0065）：消除动态障碍离开后的 2.0 s 激光幽灵尾迹，盲环内绝不清除。
     lidar_ray_clear_enabled: true

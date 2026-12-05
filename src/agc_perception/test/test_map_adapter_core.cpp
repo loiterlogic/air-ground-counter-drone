@@ -296,6 +296,10 @@ TEST(MapAdapterCoreConfig, SelectedSourceIsTheOnlyMapEvidenceWriter)
   for (const auto * enabled : {kOverheadSourceId, kGroundNearfieldSourceId}) {
     auto cfg = makeTestConfig();
     cfg.obstacle_sources = {enabled};
+    cfg.obstacle_source = "nadir_depth_car_lidar";
+    const bool expect_cam = std::string(enabled) == kOverheadSourceId;
+    EXPECT_EQ(cfg.resolvedObstacleSourceTag(), expect_cam ? "nadir_depth_only" : "car_lidar_only");
+    cfg.obstacle_source = cfg.resolvedObstacleSourceTag();
     MapAdapterCore core(cfg);
     feedStandardSensorSetup(core, 10.0);
     auto fp = makeFootprints();

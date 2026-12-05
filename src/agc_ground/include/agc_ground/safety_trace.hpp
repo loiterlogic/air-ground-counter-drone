@@ -56,10 +56,27 @@ void visitReplayParameters(PolicyParams & p, SourceParams & s, Visit visit)
   visit("lidar_ray_clear_enabled", s.lidar_ray_clear_enabled);
   visit("lidar_ray_clear_blind_min_m", s.lidar_ray_clear_blind_min_m);
   visit("lidar_ray_clear_margin_m", s.lidar_ray_clear_margin_m);
+  visit("expect_overhead_source", s.expect_overhead_source);
+  visit("expect_lidar_source", s.expect_lidar_source);
+  visit("safety_mode", s.safety_mode);
   visit("braking_envelope_enabled", s.braking_envelope.enabled);
+  visit("braking_envelope_mode", s.braking_envelope.mode);
   visit("braking_envelope_tick_bound_s", s.braking_envelope.period_s);
   visit("braking_envelope_margin_m", s.braking_envelope.margin_m);
   visit("braking_envelope_obstacle_speed_mps", s.braking_envelope.obstacle_speed_mps);
+  visit("braking_envelope_tracking_error_mps", s.braking_envelope.tracking_speed_error_mps);
+  visit("braking_envelope_rear_passive_clip", s.braking_envelope.rear_passive_clip);
+  visit("cbf_gamma", s.cbf.gamma);
+  visit("cbf_margin_m", s.cbf.margin_m);
+  visit("cbf_lookahead_offset_m", s.cbf.lookahead_offset_m);
+  visit("cbf_horizon_m", s.cbf.horizon_m);
+  visit("cbf_weight_v", s.cbf.weight_v);
+  visit("cbf_weight_w", s.cbf.weight_w);
+  visit("cbf_obstacle_speed_mps", s.cbf.obstacle_speed_mps);
+  visit("cbf_use_sensor_age", s.cbf.use_sensor_age);
+  visit("cbf_treat_unknown_as_obstacle", s.cbf.treat_unknown_as_obstacle);
+  visit("cbf_accel_limit_mps2", s.cbf.accel_limit_mps2);
+  visit("cbf_period_s", s.cbf.period_s);
   visit("simulation_skip_map_release", s.simulation_skip_map_release);
   visit("simulation_skip_lidar_veto", s.simulation_skip_lidar_veto);
 }
@@ -79,7 +96,11 @@ public:
       out_ << ",\"" << name << "\":";
       using Value = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<Value, std::vector<int>>) {writeArray(value);}
-      else {out_ << value;}
+      else if constexpr (std::is_same_v<Value, BrakingEnvelopeMode> ||
+        std::is_same_v<Value, SafetyMode>)
+      {
+        out_ << '"' << toString(value) << '"';
+      } else {out_ << value;}
     });
     out_ << "}\n";
   }
@@ -139,8 +160,16 @@ public:
       out_ << "{\"stamp_s\":" << frame.stamp << ",\"radius_m\":" << frame.voxel_radius_m
            << ",\"sensor_x\":" << frame.sensor_origin.x
            << ",\"sensor_y\":" << frame.sensor_origin.y
-           << ",\"visible_radius_m\":" << frame.visible_radius_m
-           << ",\"points\":[";
+           << ",\"visible_radius_m\":" << frame.visible_radius_m;
+      if (frame.visible_sector_radii_m) {
+        out_ << ",\"visible_sector_radii_m\":[";
+        for (size_t k = 0; k < frame.visible_sector_radii_m->size(); ++k) {
+          if (k > 0) {out_ << ',';}
+          out_ << finiteValue((*frame.visible_sector_radii_m)[k]);
+        }
+        out_ << ']';
+      }
+      out_ << ",\"points\":[";
       bool first_point = true;
       for (const auto & [x, y] : frame.points) {
         if (!first_point) {out_ << ',';}
@@ -155,7 +184,9 @@ public:
          << ",\"expect_lidar_stale\":" << result.lidar_stale
          << ",\"expect_cam_degraded\":" << result.cam_degraded
          << ",\"effective_radius_m\":" << result.effective_radius_m
-         << ",\"envelope_speed_mps\":" << result.envelope_speed_mps << "}\n";
+         << ",\"envelope_speed_mps\":" << result.envelope_speed_mps
+         << ",\"envelope_release_speed_mps\":" << result.envelope_release_speed_mps
+         << ",\"envelope_stop_speed_mps\":" << result.envelope_stop_speed_mps << "}\n";
     reset_ = false;
     ++samples_;
     return static_cast<bool>(out_);

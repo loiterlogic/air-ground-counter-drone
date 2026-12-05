@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import beta, rankdata
 
-from cases import MAIN_ARMS, NS, cases, config
+from cases import MAIN_ARMS, NS, cases, config, treatment_obstacle_sources, treatment_safety_params
 from geometry import minimum_static_gap, rectangle_gap, static_geometry
 
 
@@ -102,6 +102,10 @@ def episode(case, rows, scoring):
     dynamic_gap = min(gap, default=None)
     all_gaps = [value for value in (static_gap, dynamic_gap) if value is not None]
     source_receipt = fault_receipt(case, grouped)
+    nav_witness = source_witness(case, grouped)
+    envelope_stop_ticks = sum(row.get("reason") == "braking_envelope_stop" for row in statuses)
+    envelope_speed_cap_ticks = sum(row.get("reason") == "braking_envelope_speed_cap" for row in statuses)
+    n_statuses = len(statuses)
     return {"terminal": terminal, "reason": reason, "success": success,
             "exposed": bool(grouped.get("trigger")), "collision": bool(contact_times),
             "contact_events": separated_events(contact_times, scoring["contact_debounce_s"] * NS),
@@ -111,17 +115,87 @@ def episode(case, rows, scoring):
             "relative_closing_max_mps": relative_intrusion, "first_lidar_clearance_m": first_lidar_clearance,
             "moving_lidar_seen": bool(grouped.get("lidar_moving_hit") or (first_hit and first_hit.get("moving"))),
             "lidar_veto_ticks": sum(row.get("reason") == "lidar_braking_sweep" for row in statuses),
-            "envelope_stop_ticks": sum(row.get("reason") == "braking_envelope_stop" for row in statuses),
-            "envelope_speed_cap_ticks": sum(row.get("reason") == "braking_envelope_speed_cap" for row in statuses),
+            "envelope_stop_ticks": envelope_stop_ticks,
+            "envelope_speed_cap_ticks": envelope_speed_cap_ticks,
+            "envelope_stop_ratio": envelope_stop_ticks / n_statuses,
+            "envelope_speed_cap_ratio": envelope_speed_cap_ticks / n_statuses,
+            "intervention_tick_ratio": sum(bool(row["intervened"]) for row in statuses) / n_statuses,
+            "cbf_filter_ticks": sum(row.get("reason") == "cbf_qp_filter" for row in statuses),
+            "cbf_infeasible_ticks": sum(row.get("reason") == "cbf_qp_infeasible" for row in statuses),
+            **nav_witness,
             **source_receipt,
             "duration_s": (end - start) / NS, "treatment_s": (end - start) / NS if success else None,
             "restricted_time_s": min(scoring["horizon_s"], (end - start) / NS)
             if success else scoring["horizon_s"],
+            "stopped_time_s": float(dt[~moving].sum()),
             "mean_cruise_speed_mps": distance / dt[moving].sum() if moving.any() else 0.0,
             "path_length_m": distance, "smoothness_rad_per_m": float(yaw_step.sum() / distance)
             if distance else None,
             "detour_ratio": distance / route["reference_length_m"] if success else None,
             "interventions": interventions}
+
+
+def source_witness(case, grouped):
+    """Record and validate runtime navigation source modes against configured obstacle_sources."""
+    sources = treatment_obstacle_sources(case)
+    expect_cam = "nadir_projection" in sources
+    expect_lidar = "car_lidar" in sources
+    nav = grouped.get("navigation", ())
+    nav_valid = [row for row in nav if row.get("valid")]
+    nav_valid_frames = len(nav_valid)
+    nav_full_frames = sum(row.get("mode") == 3 for row in nav_valid)
+    nav_lidar_only_frames = sum(row.get("mode") == 2 for row in nav_valid)
+    nav_cam_only_frames = sum(row.get("mode") == 1 for row in nav_valid)
+    nav_invalid_frames = sum((not row.get("valid")) or row.get("mode") == 0 for row in nav)
+    camera_valid_frames = sum(bool(row.get("camera_valid")) for row in nav_valid)
+    lidar_valid_frames = sum(bool(row.get("lidar_valid")) for row in nav_valid)
+    map_tags = sorted({
+        row["obstacle_source"] for row in grouped.get("input", ())
+        if row.get("source") == "map" and row.get("obstacle_source")
+    })
+
+    if not expect_cam:
+        if nav_valid_frames == 0:
+            raise ValueError("UGV-only episode missing valid navigation source witness")
+        if (camera_valid_frames > 0 or nav_full_frames > 0 or nav_cam_only_frames > 0
+                or nav_lidar_only_frames != nav_valid_frames):
+            raise ValueError(
+                f"UGV-only source configuration drift: camera_valid={camera_valid_frames}, "
+                f"full={nav_full_frames}, cam_only={nav_cam_only_frames}, "
+                f"lidar_only={nav_lidar_only_frames}/{nav_valid_frames}"
+            )
+        bad_tags = [tag for tag in map_tags if tag not in {"car_lidar_only", "config"}]
+        if bad_tags:
+            raise ValueError(f"UGV-only map_snapshot obstacle_source drift: {bad_tags}")
+    elif not expect_lidar:
+        if nav_valid_frames == 0:
+            raise ValueError("CAM-only episode missing valid navigation source witness")
+        if (lidar_valid_frames > 0 or nav_full_frames > 0 or nav_lidar_only_frames > 0
+                or nav_cam_only_frames != nav_valid_frames):
+            raise ValueError(
+                f"CAM-only source configuration drift: lidar_valid={lidar_valid_frames}, "
+                f"full={nav_full_frames}, lidar_only={nav_lidar_only_frames}, "
+                f"cam_only={nav_cam_only_frames}/{nav_valid_frames}"
+            )
+        bad_tags = [tag for tag in map_tags if tag not in {"nadir_depth_only", "config"}]
+        if bad_tags:
+            raise ValueError(f"CAM-only map_snapshot obstacle_source drift: {bad_tags}")
+    else:
+        bad_tags = [tag for tag in map_tags if tag in {"car_lidar_only", "nadir_depth_only"}]
+        if bad_tags:
+            raise ValueError(f"dual-source map_snapshot obstacle_source drift: {bad_tags}")
+
+    return {
+        "configured_obstacle_sources": ",".join(sources),
+        "observed_map_source_tags": ",".join(map_tags),
+        "nav_valid_frames": nav_valid_frames,
+        "nav_full_frames": nav_full_frames,
+        "nav_lidar_only_frames": nav_lidar_only_frames,
+        "nav_cam_only_frames": nav_cam_only_frames,
+        "nav_invalid_frames": nav_invalid_frames,
+        "camera_valid_frames": camera_valid_frames,
+        "lidar_valid_frames": lidar_valid_frames,
+    }
 
 
 def fault_receipt(case, grouped):
@@ -150,17 +224,42 @@ def fault_receipt(case, grouped):
 
 def trace_check(path, case, protocol):
     with path.open() as source:
-        settings = json.loads(source.readline())
-    expected = dict(protocol["calibration"])
-    treatment = case["treatment"]
-    for name in ("enforce", "braking_envelope_enabled"):
-        expected[name] = treatment[name]
-    for ablation, flag in (("release", "simulation_skip_map_release"), ("lidar_veto", "simulation_skip_lidar_veto")):
-        expected[flag] = treatment["ablation"] == ablation
-    differences = {key: [settings.get(key), value] for key, value in expected.items()
-                   if settings.get(key) != value}
-    if settings.get("kind") != "safety_trace_config" or differences:
-        raise ValueError("effective trace configuration differs: " + str(differences))
+        first_line = source.readline()
+        settings = json.loads(first_line)
+        trace_aliases = {
+            "v_max_cam_degraded": "camera_stale_cap_mps",
+            "v_max_lidar_degraded": "lidar_stale_cap_mps",
+        }
+        expected = {trace_aliases.get(k, k): v for k, v in treatment_safety_params(protocol, case).items()}
+        treatment = case["treatment"]
+        expected["enforce"] = treatment["enforce"]
+        for ablation, flag in (("release", "simulation_skip_map_release"), ("lidar_veto", "simulation_skip_lidar_veto")):
+            expected[flag] = treatment.get("ablation", "none") == ablation
+        legacy_true_defaults = {"expect_overhead_source", "expect_lidar_source"}
+        differences = {}
+        for key, value in expected.items():
+            actual = settings.get(key)
+            if actual is None and key in legacy_true_defaults and value is True:
+                actual = True
+            if actual != value:
+                differences[key] = [settings.get(key), value]
+        if settings.get("kind") != "safety_trace_config" or differences:
+            raise ValueError("effective trace configuration differs: " + str(differences))
+        if expected.get("expect_lidar_source") is False:
+            for line_no, raw in enumerate(source, 2):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                row = json.loads(raw)
+                if row.get("kind") != "sample":
+                    continue
+                ds = row.get("dual_source") or {}
+                if (ds.get("frames") or ds.get("compact_frames")
+                        or float(ds.get("last_lidar_stamp_s", -1.0)) >= 0.0):
+                    raise ValueError(
+                        f"CAM-only direct LiDAR leak in safety_trace line {line_no}: "
+                        f"last_lidar_stamp_s={ds.get('last_lidar_stamp_s')}"
+                    )
 
 
 def signed_rank(differences):
@@ -230,10 +329,27 @@ def compare(pairs, scoring):
     return results
 
 
-def plot(points, path):
+def plot(points, path, arms_order=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
+    palette = {
+        "fixed": "tab:blue",
+        "fixed_tuned": "tab:blue",
+        "envelope": "tab:orange",
+        "envelope_isotropic": "tab:orange",
+        "envelope_directional": "tab:green",
+        "cbf_qp": "tab:red",
+        "cbf_qp_robust": "tab:purple",
+        "ugv_only": "tab:brown",
+        "cam_only": "tab:cyan",
+    }
+    fallback_colors = ("tab:brown", "tab:pink", "tab:gray", "tab:olive", "tab:cyan")
+    present_arms = list(arms_order) if arms_order else sorted({point["arm"] for point in points})
+    for point in points:
+        if point["arm"] not in present_arms:
+            present_arms.append(point["arm"])
 
     groups = sorted({(point["scene"], point["level"]) for point in points})
     columns = min(3, max(1, len(groups)))
@@ -241,12 +357,12 @@ def plot(points, path):
     fig, axes = plt.subplots(rows, columns, squeeze=False,
                              figsize=(5.6 * columns, 4.2 * rows), layout="constrained")
     for (scene, level), axis in zip(groups, axes.flat):
-        for arm in MAIN_ARMS:
+        for arm_idx, arm in enumerate(present_arms):
             group = [point for point in points if (point["scene"], point["level"], point["arm"])
                      == (scene, level, arm)]
             if not group:
                 continue
-            color = {"fixed": "tab:blue", "envelope": "tab:orange"}[arm]
+            color = palette.get(arm, fallback_colors[arm_idx % len(fallback_colors)])
             best = sorted(frontier(group), key=lambda item: item["time"])
             axis.plot([p["time"] for p in best], [p["clearance"] for p in best], color=color, label=arm)
             for p in group:
@@ -254,7 +370,7 @@ def plot(points, path):
                 axis.vlines(p["time"], *p["clearance_ci"], colors=color, alpha=.5)
                 axis.scatter(p["time"], p["clearance"], color=color)
                 axis.annotate(f'{p["speed"]} (n={p["n"]})', (p["time"], p["clearance"]),
-                              xytext=(6, 6 if arm == "fixed" else -12), textcoords="offset points")
+                              xytext=(6, 6 if arm_idx % 2 == 0 else -12), textcoords="offset points")
         axis.set(title=f"{scene} / {level}", xlabel="Mean restricted completion time (s)",
                  ylabel="Mean minimum signed clearance (m)")
         axis.legend()
@@ -268,6 +384,8 @@ def plot(points, path):
 
 def analyze(protocol, digest, phase, runs, out):
     scoring = protocol["scoring"]
+    main_arms = tuple(protocol.get("main_arms", MAIN_ARMS))
+    pair_arms = tuple(protocol.get("primary_pair", main_arms[:2]))
     scores, pair_rows, matched = [], [], {}
     slots = {}
     for path in sorted(runs.glob("*/config/case.json")):
@@ -308,33 +426,41 @@ def analyze(protocol, digest, phase, runs, out):
         by_pair.setdefault(case["pair"], {})[case["arm"]] = row
 
     points = []
+    arm_a, arm_b = pair_arms[0], pair_arms[1]
+    scored_by_cell_arm = {}
     for pair, arms in by_pair.items():
-        a, b = (arms[arm] for arm in MAIN_ARMS)
+        a, b = arms[arm_a], arms[arm_b]
         cell = tuple(a[key] for key in ("scene", "level", "speed"))
-        row = dict(pair=pair, scene=cell[0], level=cell[1], speed=cell[2], seed=a["seed"],
-                   fixed_status=a["status"], envelope_status=b["status"])
+        row = {
+            "pair": pair, "scene": cell[0], "level": cell[1], "speed": cell[2], "seed": a["seed"],
+            f"{arm_a}_status": a["status"], f"{arm_b}_status": b["status"],
+        }
         if a["status"] == b["status"] == "scored":
             matched.setdefault(cell, []).append((a, b))
             for key in ("collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m",
-                        "restricted_time_s", "mean_cruise_speed_mps", "smoothness_rad_per_m",
-                        "detour_ratio", "interventions"):
+                        "restricted_time_s", "stopped_time_s", "mean_cruise_speed_mps",
+                        "path_length_m", "smoothness_rad_per_m", "detour_ratio",
+                        "envelope_speed_cap_ratio", "interventions"):
                 if a[key] is not None and b[key] is not None:
                     row[f"delta_{key}"] = b[key] - a[key]
         pair_rows.append(row)
+        if all(arms[label]["status"] == "scored" for label in main_arms):
+            for label in main_arms:
+                scored_by_cell_arm.setdefault((cell, label), []).append(arms[label])
 
     comparisons = {}
     for cell, pairs in matched.items():
         comparisons["/".join(cell)] = compare(pairs, scoring)
-        for label, arm in zip(MAIN_ARMS, zip(*pairs)):
-            eligible = [entry for entry in arm if entry["minimum_clearance_m"] is not None]
-            if not eligible:
-                continue
-            clear = [entry["minimum_clearance_m"] for entry in eligible]
-            times = [entry["restricted_time_s"] for entry in eligible]
-            points.append(dict(scene=cell[0], level=cell[1], speed=cell[2], arm=label, n=len(eligible),
-                               clearance=float(np.mean(clear)), time=float(np.mean(times)),
-                               clearance_ci=bootstrap(clear, scoring, np.mean),
-                               time_ci=bootstrap(times, scoring, np.mean)))
+    for (cell, label), entries in sorted(scored_by_cell_arm.items()):
+        eligible = [entry for entry in entries if entry["minimum_clearance_m"] is not None]
+        if not eligible:
+            continue
+        clear = [entry["minimum_clearance_m"] for entry in eligible]
+        times = [entry["restricted_time_s"] for entry in eligible]
+        points.append(dict(scene=cell[0], level=cell[1], speed=cell[2], arm=label, n=len(eligible),
+                           clearance=float(np.mean(clear)), time=float(np.mean(times)),
+                           clearance_ci=bootstrap(clear, scoring, np.mean),
+                           time_ci=bootstrap(times, scoring, np.mean)))
     out.mkdir(parents=True, exist_ok=False)
     write_csv(out / "episodes.csv", scores)
     write_csv(out / "pairs.csv", pair_rows)
@@ -344,7 +470,7 @@ def analyze(protocol, digest, phase, runs, out):
               "primary": "/".join(protocol["primary"]), "comparisons": comparisons,
               "pareto_points": points}
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    plot(points, out / "pareto.png")
+    plot(points, out / "pareto.png", arms_order=main_arms)
     return report
 
 

@@ -18,7 +18,7 @@ from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from cases import CAMPAIGN, PROTOCOL, ROOT, cases, config
+from cases import CAMPAIGN, PROTOCOL, ROOT, cases, config, treatment_obstacle_sources
 
 sys.path.insert(0, str(ROOT / "scripts/tools"))
 sys.path.insert(0, str(ROOT / "scripts/demo"))
@@ -93,10 +93,11 @@ def settings(config_dir, protocol, case):
     from record import DEPTH_RELAY, MAP_RELAY
 
     def ground(data):
+        from cases import treatment_safety_params
+
         safety = data["ground_safety_filter"]["ros__parameters"]
-        safety.update(protocol["calibration"],
-                      braking_envelope_enabled=case["treatment"]["braking_envelope_enabled"])
-        ablation = case["treatment"]["ablation"]
+        safety.update(treatment_safety_params(protocol, case))
+        ablation = case["treatment"].get("ablation", "none")
         if ablation != "none":
             safety["simulation_ablation"] = ablation
         data["ground_costmap"]["ros__parameters"]["geometry_snapshot_topic"] = MAP_RELAY
@@ -104,6 +105,7 @@ def settings(config_dir, protocol, case):
 
     def perception(data):
         data["nadir_projection"]["ros__parameters"]["depth_topic"] = DEPTH_RELAY
+        data["map_adapter"]["ros__parameters"]["obstacle_sources"] = treatment_obstacle_sources(case)
 
     def task(data):
         route = case["route"]
@@ -151,7 +153,9 @@ def launch_stop(process):
     return process.wait()
 
 
-def worker_extra_launch_args(runtime, worker_id, run_name, sim_rtf_override=None):
+def worker_extra_launch_args(
+    runtime, worker_id, run_name, sim_rtf_override=None, obstacle_sources=None,
+):
     ports = worker_ports(worker_id)
     extra = [
         f"run_id_override:={run_name}",
@@ -164,6 +168,8 @@ def worker_extra_launch_args(runtime, worker_id, run_name, sim_rtf_override=None
     sim_rtf = runtime.get("sim_rtf") if sim_rtf_override is None else sim_rtf_override
     if sim_rtf is not None:
         extra.append(f"sim_rtf:={sim_rtf}")
+    if obstacle_sources:
+        extra.append(f"obstacle_sources:={','.join(obstacle_sources)}")
     return extra
 
 
@@ -220,7 +226,10 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
                TMPDIR=str(tmp_dir), ROS_LOG_DIR=str(ros_log))
     os.environ.update(env)
     env["AMENT_PREFIX_PATH"] = os.pathsep.join([*map(str, layers), env["AMENT_PREFIX_PATH"]])
-    extra = worker_extra_launch_args(runtime, worker_id, name, sim_rtf_override=sim_rtf_override)
+    sources = treatment_obstacle_sources(case)
+    extra = worker_extra_launch_args(
+        runtime, worker_id, name, sim_rtf_override=sim_rtf_override, obstacle_sources=sources,
+    )
     argv = start.launch_argv(
         scene="custom", backend=runtime["backend"], entities="all",
         headless=runtime["mode"] == "headless", viz=False,
@@ -236,6 +245,7 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
     sim_rtf_effective = runtime.get("sim_rtf") if sim_rtf_override is None else sim_rtf_override
     write_json(cfg / "launch.json", {
         "argv": argv, "worker_id": worker_id, "sim_rtf": sim_rtf_effective,
+        "obstacle_sources": sources,
         "cpus": sorted(os.sched_getaffinity(0)),
         "gz_partition": env["GZ_PARTITION"], "ros_domain": env["ROS_DOMAIN_ID"],
         "yard_sha256": sha256(YARD_MAP_PATH.read_bytes()).hexdigest(),
@@ -286,6 +296,9 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
     if trace.exists() and trace.stat().st_size:
         with trace.open() as source:
             write_json(cfg / "effective_safety.json", json.loads(source.readline()))
+    import evidence_archive
+    write_json(cfg / "evidence_manifest.json",
+               evidence_archive.build_manifest(str(run_dir), out_dir.name, name))
     print(f"{name}  {failure or 'episode recorded'}", flush=True)
     return 3 if failure or return_code else 0
 

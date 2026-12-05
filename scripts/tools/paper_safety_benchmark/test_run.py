@@ -17,6 +17,14 @@ def test_worker_extra_launch_args_distinct_ports_and_sim_rtf():
     assert "sim_rtf:=2.0" in a0 and "sim_rtf:=2.0" in a1
     a_override = worker_extra_launch_args(runtime, 0, "run-c", sim_rtf_override=1.5)
     assert "sim_rtf:=1.5" in a_override
+    a_ugv = worker_extra_launch_args(runtime, 0, "run-ugv", obstacle_sources=["car_lidar"])
+    assert "obstacle_sources:=car_lidar" in a_ugv
+    a_cam = worker_extra_launch_args(runtime, 0, "run-cam", obstacle_sources=["nadir_projection"])
+    assert "obstacle_sources:=nadir_projection" in a_cam
+    a_dual = worker_extra_launch_args(
+        runtime, 0, "run-dual", obstacle_sources=["nadir_projection", "car_lidar"],
+    )
+    assert "obstacle_sources:=nadir_projection,car_lidar" in a_dual
 
 
 def test_worker_unshare_command_binds_frozen_yard_px4_and_cpuset(tmp_path):
@@ -67,3 +75,38 @@ def test_dispatch_cases_serializes_worker_cold_start_window(monkeypatch, tmp_pat
     assert len(starts) == 4
     deltas = [b - a for a, b in zip(starts, starts[1:])]
     assert all(d >= 0.10 for d in deltas), deltas
+
+
+def test_settings_writes_single_source_perception_and_safety_overlays(tmp_path):
+    pytest = __import__("pytest")
+    pytest.importorskip("ament_index_python")
+    yaml = __import__("yaml")
+    from cases import PROTOCOL, config
+
+    protocol, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    for sources, exp_over, exp_lidar in (
+        (["car_lidar"], False, True),
+        (["nadir_projection"], True, False),
+        (["nadir_projection", "car_lidar"], True, True),
+    ):
+        case = {
+            "route": protocol["route"],
+            "speed_cap_mps": 1.5,
+            "treatment": {
+                "enforce": True,
+                "safety_mode": "envelope_directional",
+                "obstacle_sources": sources,
+                "ablation": "none",
+            },
+        }
+        cfg_dir = tmp_path / ("cfg-" + "-".join(sources))
+        cfg_dir.mkdir()
+        bench_run.settings(cfg_dir, protocol, case)
+        perc_yaml = cfg_dir / "overlay-agc_perception/share/agc_perception/config/perception.yaml"
+        ground_yaml = cfg_dir / "overlay-agc_ground/share/agc_ground/config/ground.yaml"
+        perc = yaml.safe_load(perc_yaml.read_text())
+        ground = yaml.safe_load(ground_yaml.read_text())
+        assert perc["map_adapter"]["ros__parameters"]["obstacle_sources"] == sources
+        safety = ground["ground_safety_filter"]["ros__parameters"]
+        assert safety["expect_overhead_source"] is exp_over
+        assert safety["expect_lidar_source"] is exp_lidar

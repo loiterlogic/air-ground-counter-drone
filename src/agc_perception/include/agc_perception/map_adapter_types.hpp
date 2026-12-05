@@ -209,6 +209,17 @@ struct MapAdapterConfig
     return std::find(obstacle_sources.begin(), obstacle_sources.end(), id) != obstacle_sources.end();
   }
 
+  std::string resolvedObstacleSourceTag() const
+  {
+    if (obstacle_source != "nadir_depth_car_lidar") {return obstacle_source;}
+    const bool cam = sourceEnabled(kOverheadSourceId);
+    const bool lidar = sourceEnabled(kGroundNearfieldSourceId);
+    if (cam && lidar) {return "nadir_depth_car_lidar";}
+    if (lidar) {return "car_lidar_only";}
+    if (cam) {return "nadir_depth_only";}
+    return obstacle_source;
+  }
+
   bool cameraFrameSizeOk(size_t points, size_t self_points) const
   {
     const auto limit = static_cast<size_t>(camera_max_points);

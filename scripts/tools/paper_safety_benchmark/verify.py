@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 
-from cases import NS, cases, config
+from cases import NS, cases, config, treatment_obstacle_sources
 
 
 def read_rows(path):
@@ -73,6 +73,26 @@ def timeline(case, rows, scoring):
 def mechanism(case, row, events, calibration, scoring):
     problems = []
     recurring_event = case["fault"]["event"]
+    sources = treatment_obstacle_sources(case)
+    expect_cam = "nadir_projection" in sources
+    expect_lidar = "car_lidar" in sources
+    if row.get("configured_obstacle_sources") and row["configured_obstacle_sources"] != ",".join(sources):
+        problems.append("configured_obstacle_sources mismatch in episode score")
+    nav_valid = int(row.get("nav_valid_frames") or 0)
+    if not expect_cam:
+        if nav_valid <= 0:
+            problems.append("UGV-only missing valid navigation source witness")
+        elif (int(row.get("camera_valid_frames") or 0) != 0
+              or int(row.get("nav_lidar_only_frames") or 0) != nav_valid):
+            problems.append("UGV-only navigation source witness violated (unexpected camera/non-LIDAR_ONLY frame)")
+    elif not expect_lidar:
+        if nav_valid <= 0:
+            problems.append("CAM-only missing valid navigation source witness")
+        elif (int(row.get("lidar_valid_frames") or 0) != 0
+              or int(row.get("nav_cam_only_frames") or 0) != nav_valid):
+            problems.append("CAM-only navigation source witness violated (unexpected lidar/non-CAM_ONLY frame)")
+    elif recurring_event == "none" and nav_valid > 0 and int(row.get("nav_full_frames") or 0) <= 0:
+        problems.append("dual-source nominal navigation never observed FULL mode")
     if recurring_event in {"map_drop", "camera_drop"}:
         if int(row.get("fault_drop_count") or 0) <= 0 or not row.get("source_recovery_s"):
             problems.append("missing observed output dropout or recovery")
@@ -94,7 +114,14 @@ def mechanism(case, row, events, calibration, scoring):
             problems.append("measured obstacle speed did not exceed the registered bound")
         if not row.get("first_lidar_clearance_m") or row.get("moving_lidar_seen") != "True":
             problems.append("missing actual lidar hit aligned with obstacle truth")
-        if case["arm"] != "envelope" or case["level"] != "in_bound":
+        treatment = case["treatment"]
+        mode = treatment.get("safety_mode", "legacy")
+        is_envelope_arm = (
+            case["arm"] in {"envelope", "envelope_isotropic", "envelope_directional"}
+            or treatment.get("braking_envelope_enabled")
+            or mode in {"envelope_isotropic", "envelope_directional"}
+        )
+        if not is_envelope_arm or case["level"] != "in_bound":
             return problems
         if row["collision"] != "False" or float(row.get("minimum_dynamic_clearance_m") or 0) <= 0:
             problems.append("bounded arm did not establish positive obstacle clearance")
@@ -105,9 +132,13 @@ def mechanism(case, row, events, calibration, scoring):
 
 def moving_brake_witness(case, events, calibration, scoring):
     stationary = scoring["stationary_mps"]
-    moves = [row for row in events if row["kind"] in {"lidar_hit", "lidar_moving_hit"} and row.get("moving")
-             and row.get("air_held") and row.get("air_prior") is not None
-             and (row["air_prior"]["source_bits"] & 1 == 0 or row["air_prior"]["occupied_fraction"] == 0)]
+    has_overhead = "nadir_projection" in treatment_obstacle_sources(case)
+    if has_overhead:
+        moves = [row for row in events if row["kind"] in {"lidar_hit", "lidar_moving_hit"} and row.get("moving")
+                 and row.get("air_held") and row.get("air_prior") is not None
+                 and (row["air_prior"]["source_bits"] & 1 == 0 or row["air_prior"]["occupied_fraction"] == 0)]
+    else:
+        moves = [row for row in events if row["kind"] in {"lidar_hit", "lidar_moving_hit"} and row.get("moving")]
     if not moves:
         return False
     epoch = moves[0]["epoch"]
@@ -117,8 +148,12 @@ def moving_brake_witness(case, events, calibration, scoring):
              for a, b in zip(truth, truth[1:]) if b["t"] > a["t"]]
     stamps = [t for t, _ in speed]
     reasons = {"lidar_braking_sweep"}
-    if case["treatment"]["braking_envelope_enabled"]:
+    treatment = case["treatment"]
+    mode = treatment.get("safety_mode", "legacy")
+    if treatment.get("braking_envelope_enabled") or mode in ("envelope_isotropic", "envelope_directional"):
         reasons.add("braking_envelope_stop")
+    if mode == "cbf_qp":
+        reasons.add("cbf_qp_infeasible")
     for row in events:
         if (row["kind"] != "safety" or row.get("epoch") != epoch
                 or row["reason"].split(" ", 1)[0] not in reasons
@@ -163,8 +198,8 @@ def verify(protocol_path, runs, analysis):
         events = read_rows(location / "metrics/events.jsonl")
         errors = timeline(case, events, protocol["scoring"])
         errors += mechanism(case, row, events, protocol["calibration"], protocol["scoring"])
-        if case["scene"] == "navigation" and row["success"] != "True":
-            errors.append("normal navigation control did not reach TRACKING_SUCCESS")
+        if case["fault"]["event"] == "none" and row["success"] != "True":
+            errors.append(f"control scene {case['scene']} did not reach TRACKING_SUCCESS")
         receipt = json.loads((location / "metrics/runtime_receipt.json").read_text())
         if receipt["launch_status"] or receipt["failure"]:
             errors.append("launch did not shut down normally")
@@ -175,6 +210,21 @@ def verify(protocol_path, runs, analysis):
                 errors.append(f"missing {file}")
         if (location / "config/benchmark_build.json").is_file():
             identities[key] = json.loads((location / "config/benchmark_build.json").read_text())
+        expected_sources = treatment_obstacle_sources(case)
+        launch_meta = location / "config/launch.json"
+        if launch_meta.is_file():
+            launch_info = json.loads(launch_meta.read_text())
+            if "obstacle_sources" in launch_info and launch_info["obstacle_sources"] != expected_sources:
+                errors.append("launch.json obstacle_sources differs from protocol treatment")
+        overlay_perc = location / "config/overlay-agc_perception/share/agc_perception/config/perception.yaml"
+        if overlay_perc.is_file():
+            import yaml
+
+            perc_cfg = yaml.safe_load(overlay_perc.read_text()) or {}
+            actual_sources = (((perc_cfg.get("map_adapter") or {}).get("ros__parameters") or {})
+                              .get("obstacle_sources"))
+            if actual_sources != expected_sources:
+                errors.append("overlay perception.yaml obstacle_sources differs from protocol treatment")
         manifest = location / "config/evidence_manifest.json"
         if manifest.is_file():
             evidence[key] = {"run_id": row["run_id"], "manifest_sha256": sha256(manifest.read_bytes()).hexdigest()}

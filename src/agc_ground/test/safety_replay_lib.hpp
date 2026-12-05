@@ -113,6 +113,31 @@ std::vector<Integer> parseIntArray(const std::string & line, const char * key = 
   return out;
 }
 
+inline std::vector<double> parseDoubleArray(const std::string & arr)
+{
+  std::vector<double> out;
+  if (arr.size() < 2 || arr.front() != '[') {return out;}
+  std::string buf;
+  for (size_t i = 1; i < arr.size(); ++i) {
+    const char c = arr[i];
+    if (c == ']') {
+      if (!buf.empty()) {
+        try {out.push_back(std::stod(buf));} catch (...) {}
+      }
+      break;
+    }
+    if (c == ',' || c == ' ' || c == '\t') {
+      if (!buf.empty()) {
+        try {out.push_back(std::stod(buf));} catch (...) {}
+        buf.clear();
+      }
+      continue;
+    }
+    buf += c;
+  }
+  return out;
+}
+
 inline std::vector<std::array<double, 2>> parsePoint2Array(const std::string & arr)
 {
   std::vector<std::array<double, 2>> out;
@@ -215,7 +240,17 @@ inline ReplayReport runTraceFile(
       visitReplayParameters(params, ds_cfg, [&](const char * name, auto & value) {
         using Value = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<Value, bool>) {value = boolean(line, name, value);}
-        else if constexpr (std::is_same_v<Value, std::vector<int>>) {
+        else if constexpr (std::is_same_v<Value, SafetyMode>) {
+          std::string mode_str;
+          if (findKey(line, name, &mode_str)) {
+            if (const auto parsed = parseSafetyMode(mode_str)) {value = *parsed;}
+          }
+        } else if constexpr (std::is_same_v<Value, BrakingEnvelopeMode>) {
+          std::string mode_str;
+          if (findKey(line, name, &mode_str)) {
+            if (const auto parsed = parseBrakingEnvelopeMode(mode_str)) {value = *parsed;}
+          }
+        } else if constexpr (std::is_same_v<Value, std::vector<int>>) {
           value = parseIntArray<int>(line, name);
         } else {value = static_cast<Value>(num(line, name, value));}
       });
@@ -384,6 +419,15 @@ inline ReplayReport runTraceFile(
           lf.voxel_radius_m = num(frame, "radius_m", 0.0);
           lf.sensor_origin = {num(frame, "sensor_x", 0.0), num(frame, "sensor_y", 0.0)};
           lf.visible_radius_m = num(frame, "visible_radius_m", 0.0);
+          std::string sector_arr;
+          if (findKey(frame, "visible_sector_radii_m", &sector_arr)) {
+            const auto parsed = parseDoubleArray(sector_arr);
+            if (parsed.size() == PolarFreeProfile::kSectors) {
+              std::array<double, PolarFreeProfile::kSectors> sectors{};
+              std::copy(parsed.begin(), parsed.end(), sectors.begin());
+              lf.visible_sector_radii_m = sectors;
+            }
+          }
           std::string points;
           if (findKey(frame, "points", &points)) {lf.points = parsePoint2Array(points);}
           rememberLidarFrame(lidar_frames, std::move(lf), 0.0, dedup_workspace);

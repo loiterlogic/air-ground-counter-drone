@@ -40,6 +40,14 @@ inline CellRisk classifyCellRisk(int value)
   return CellRisk::kCost;
 }
 
+// Physical obstacle (>=100) or unknown/unconfirmed (<0) in /agc/map risk grid.
+// Cells 0..99 are verified free (geometry==0); 99 is the point-mass robot_radius inflation halo
+// and must not be double-counted by footprint-explicit physics safety filters.
+inline bool isPhysicalMapObstacleOrUnknown(int value)
+{
+  return value < 0 || value >= 100;
+}
+
 // ---------------------------------------------------------------------------------
 // 状态与档位
 // ---------------------------------------------------------------------------------
@@ -565,10 +573,11 @@ public:
       p.dynamic_stop_distance ? p.d_stop_margin : 0.0, brakingDistance(v));
   }
 
-  // 一拍判定。纯函数式：除 `prev_state_` / `recover_count_` 的迟滞记忆外不保留其它状态。
-  SafetyDecision step(const SafetyInputs & in, bool simulation_skip_map_release = false)
+  // 共享基础设施闸（① 参数 / ② 时钟 / ③ 存在性 / ④ 超时 / ⑤ 一致性 / ⑥ 任务许可）。
+  // 返回 true 表示基础输入合法且具任务许可，可进入具体安全律；返回 false 时 out 已通过 finish() 收口。
+  bool validateInputsAndPermit(const SafetyInputs & in, SafetyDecision & out)
   {
-    SafetyDecision out;
+    out = SafetyDecision{};
     out.diag.v_raw = in.command.v;
     out.diag.w_raw = in.command.w;
 
@@ -576,7 +585,8 @@ public:
     if (!params_error_.empty()) {
       out.state = SafetyState::kParamInvalid;
       out.reason = params_error_;
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
 
     // ② 时钟闸：仅 odom 允许同拍微差；诊断保留实际的有符号年龄。
@@ -598,7 +608,8 @@ public:
     if (!std::isfinite(in.now_s) || cmd_future || body_future || map_future || permit_future) {
       out.state = SafetyState::kClockAnomaly;
       out.reason = "future stamp";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
 
     // ③ 输入存在性闸：什么都没收到 = 启动期；缺哪一项就报哪一项（不合并成一句"没数据"，
@@ -606,76 +617,90 @@ public:
     if (!in.has_command && !in.has_body && !in.has_map) {
       out.state = SafetyState::kStartup;
       out.reason = "no inputs yet";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.has_map) {
       out.state = SafetyState::kMapMissing;
       out.reason = "map never received";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.has_body) {
       out.state = SafetyState::kBodyInvalid;
       out.reason = "odom never received";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.has_command) {
       out.state = SafetyState::kNoCommand;
       out.reason = "command never received";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
 
     // ④ 输入时效闸。
     if (out.diag.map_age_s > params_.t_map_timeout) {
       out.state = SafetyState::kMapStale;
       out.reason = "map age=" + fmt(out.diag.map_age_s);
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (out.diag.body_age_s > params_.t_body_timeout) {
       out.state = SafetyState::kBodyInvalid;
       out.reason = "body age=" + fmt(out.diag.body_age_s);
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (out.diag.cmd_age_s > params_.t_cmd_timeout) {
       out.state = SafetyState::kNoCommand;
       out.reason = "command age=" + fmt(out.diag.cmd_age_s);
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
 
     // ⑤ 一致性闸。
     if (!mapGeometryOk(in.map)) {
       out.state = SafetyState::kMapInvalid;
       out.reason = "map geometry invalid";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.map.frame_ok) {
       out.state = SafetyState::kMapInvalid;
       out.reason = "map frame mismatch";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.map_valid_flag) {
       out.state = SafetyState::kMapInvalid;
       out.reason = "map valid=false";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.body.finite || !in.body.valid) {
       out.state = SafetyState::kBodyInvalid;
       out.reason = in.body.finite ? "odom_valid=false" : "non-finite odom";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.command.finite) {
       out.state = SafetyState::kParamInvalid;
       out.reason = "non-finite command";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.command.frame_ok) {
       out.state = SafetyState::kParamInvalid;
       out.reason = "command frame mismatch";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
     if (!in.command.holonomic_ok) {
       out.state = SafetyState::kParamInvalid;
       out.reason = "linear.y on holonomic=false car";
-      return finish(out, in);
+      out = finish(std::move(out), in);
+      return false;
     }
 
     // ⑥ 许可闸：晚于一致性闸——"地图不可用"可能是许可缺失的根因，先报许可会掩盖失效源。
@@ -683,12 +708,14 @@ public:
       if (!in.has_permit) {
         out.state = SafetyState::kNoPermit;
         out.reason = "no task state";
-        return finish(out, in);
+        out = finish(std::move(out), in);
+        return false;
       }
       if (out.diag.permit_age_s > params_.t_permit_timeout) {
         out.state = SafetyState::kNoPermit;
         out.reason = "permit age=" + fmt(out.diag.permit_age_s);
-        return finish(out, in);
+        out = finish(std::move(out), in);
+        return false;
       }
       bool permitted = false;
       for (int s : params_.permit_states) {
@@ -697,8 +724,49 @@ public:
       if (!permitted) {
         out.state = SafetyState::kNoPermit;
         out.reason = "task state=" + std::to_string(in.permit.state);
-        return finish(out, in);
+        out = finish(std::move(out), in);
+        return false;
       }
+    }
+    return true;
+  }
+
+  // 独立外部安全律（如 CBF-QP）的统一出口收口：共享 enforce 开关语义与状态追踪，
+  // 不覆写外部安全律已经解出的 (out_v, out_w)。
+  SafetyDecision commitExternalDecision(SafetyDecision d, const SafetyInputs & in)
+  {
+    const SafetyParams & p = params_;
+    if (!p.enforce) {
+      d.enforced = false;
+      d.out_v = std::isfinite(in.command.v) ? in.command.v : 0.0;
+      d.out_w = std::isfinite(in.command.w) ? in.command.w : 0.0;
+      prev_state_ = d.state;
+      recover_count_ = 0;
+      have_ever_driven_ = true;
+      return d;
+    }
+    d.enforced = true;
+    if (!isDrivingState(d.state)) {
+      d.out_v = 0.0;
+      d.out_w = 0.0;
+      prev_state_ = d.state;
+      recover_count_ = 0;
+      return d;
+    }
+    d.out_v = clamp(d.out_v, p.v_cap);
+    d.out_w = clamp(d.out_w, p.w_cap);
+    prev_state_ = d.state;
+    recover_count_ = 0;
+    have_ever_driven_ = true;
+    return d;
+  }
+
+  // 一拍判定。纯函数式：除 `prev_state_` / `recover_count_` 的迟滞记忆外不保留其它状态。
+  SafetyDecision step(const SafetyInputs & in, bool simulation_skip_map_release = false)
+  {
+    SafetyDecision out;
+    if (!validateInputsAndPermit(in, out)) {
+      return out;
     }
 
     if (simulation_skip_map_release) {

@@ -203,6 +203,10 @@ def generate_launch_description():
         DeclareLaunchArgument('scenario_version', default_value='',
                               description='场景 / 源版本（由上层按场景轴选择；折入地图内容身份 hash）'),
         DeclareLaunchArgument(
+            'obstacle_sources', default_value='',
+            description='map_adapter 障碍地图源覆盖（空=沿用 perception.yaml；'
+                        '可选逗号分隔 nadir_projection,car_lidar | car_lidar | nadir_projection）'),
+        DeclareLaunchArgument(
             'target_container', default_value='',
             description='外部高频感知容器名（非空时以 LoadComposableNodes 注入以与 ros_gz_bridge '
                         '共享进程内零拷贝；空时自行拉起 agc_perception_container）'),
@@ -303,12 +307,29 @@ def generate_launch_description():
         target = LaunchConfiguration('target_container').perform(context).strip()
         control = LaunchConfiguration('control_container').perform(context).strip()
         entities = LaunchConfiguration('entities').perform(context).strip()
+        raw_sources = LaunchConfiguration('obstacle_sources').perform(context).strip()
+        map_adapter_node = map_adapter_comp
+        if raw_sources:
+            parsed_sources = [item.strip() for item in raw_sources.split(',') if item.strip()]
+            valid_sources = {'nadir_projection', 'car_lidar'}
+            if (not parsed_sources or len(set(parsed_sources)) != len(parsed_sources)
+                    or any(item not in valid_sources for item in parsed_sources)):
+                raise RuntimeError(
+                    'perception_bringup: invalid obstacle_sources=%r '
+                    '(expected unique nadir_projection and/or car_lidar)' % raw_sources)
+            map_adapter_node = ComposableNode(
+                package='agc_perception',
+                plugin='agc_perception::MapAdapter',
+                name='map_adapter',
+                parameters=list(map_adapter_comp.parameters) + [{'obstacle_sources': parsed_sources}],
+                extra_arguments=intra,
+            )
         odom_components = [gt_bypass_comp]
         if entities == 'all':
             odom_components.append(ground_odom_comp)
         components = [] if control else odom_components.copy()
         if entities != 'target':
-            components.extend([gt_adapter_comp, map_adapter_comp, nadir_comp])
+            components.extend([gt_adapter_comp, map_adapter_node, nadir_comp])
         actions = []
         if control:
             # 适配器并不消费桥出的 raw odom；必须同时搬走其 gt_bypass 真值源。

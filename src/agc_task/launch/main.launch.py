@@ -727,6 +727,7 @@ def _compose_full(ctx, agc_root):
                 'target_occlusion_floor_m': str(target_floor),
                 'target_container': perception_container,
                  'control_container': control_container,
+                'obstacle_sources': LaunchConfiguration('obstacle_sources'),
                 # 视觉定位路径已于 退役（`perception_path` / `target_plane_z_m` /
                 # `obstacles_source` 的 vision 特判一并删除）。`/agc/targets` 的发布者恒为 gt_adapter。
             }.items()),
@@ -1004,6 +1005,10 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         'target_source', default_value='',
         description='观测来源覆盖（空=用 backend 能力表值，恒为 gt_adapter；air_fusion 已退役）'))
+    ld.add_action(DeclareLaunchArgument(
+        'obstacle_sources', default_value='',
+        description='map_adapter 障碍地图源覆盖（空=沿用 perception.yaml；'
+                    '可选逗号分隔 nadir_projection,car_lidar | car_lidar | nadir_projection）'))
     ld.add_action(DeclareLaunchArgument(
         'target_gate', default_value='off', choices=['off', 'on'],
         description='目标采样策略：off=真值直通，on=解析几何门控（full 且有己方机）'))

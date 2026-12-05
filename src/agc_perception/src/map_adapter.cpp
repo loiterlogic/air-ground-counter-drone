@@ -71,6 +71,7 @@ public:
     cfg.world_frame = declare_parameter<std::string>("world_frame", cfg.world_frame);
     map_file_ = declare_parameter<std::string>("map_file", "");
     cfg.obstacle_source = declare_parameter<std::string>("obstacles_source", cfg.obstacle_source);
+    cfg.obstacle_source = cfg.resolvedObstacleSourceTag();
     rate_hz_ = declare_parameter<double>("rate_hz", 2.0);
     const auto geometry_topic = declare_parameter<std::string>(
       "geometry_snapshot_topic", "/agc/perception/map_snapshot");

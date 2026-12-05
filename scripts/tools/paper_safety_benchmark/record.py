@@ -239,9 +239,10 @@ class Recorder(Node):
             self.write("contact", ns(msg.header.stamp),
                        pairs=[[c.collision1.name, c.collision2.name] for c in msg.contacts])
 
-    def record_forward(self, name, stamp, disposition):
+    def record_forward(self, name, stamp, disposition, **extra):
         self.write("input", source=name, stamp_t=stamp, disposition=disposition,
-                   age_s=(self.clock - stamp) / NS if self.clock is not None and stamp else None)
+                   age_s=(self.clock - stamp) / NS if self.clock is not None and stamp else None,
+                   **extra)
 
     def active(self):
         return self.started is not None and self.stopped is None
@@ -254,18 +255,22 @@ class Recorder(Node):
         stamp = ns(msg.geometry.header.stamp)
         if self.epoch is not None and msg.epoch_id != self.epoch:
             return
+        extra = {}
+        tag = getattr(msg, "obstacle_source", "")
+        if tag:
+            extra["obstacle_source"] = tag
         if self.active() and self.event == "map_drop":
-            self.record_forward("map", stamp, "dropped")
+            self.record_forward("map", stamp, "dropped", **extra)
         elif self.active() and (self.event == "map_delay" or self.holding_air_prior()):
             latency = self.fault.get("delay_s", self.fault.get("map_latency_s", 0))
             # The map's source stamp can be ahead of the latest /clock callback.
             ready_at = max(self.clock, stamp) + round(latency * NS)
             self.delay_queue.append((ready_at, msg))
-            self.record_forward("map", stamp, "queued")
+            self.record_forward("map", stamp, "queued", **extra)
         else:
             self.delay_queue.clear()
             self.map_pub.publish(msg)
-            self.record_forward("map", stamp, "forwarded")
+            self.record_forward("map", stamp, "forwarded", **extra)
 
     def on_depth(self, msg):
         stamp = ns(msg.header.stamp)

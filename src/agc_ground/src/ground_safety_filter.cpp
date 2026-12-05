@@ -153,24 +153,91 @@ public:
       "lidar_ray_clear_blind_min_m", dual_config_.lidar_ray_clear_blind_min_m);
     dual_config_.lidar_ray_clear_margin_m = declare_parameter<double>(
       "lidar_ray_clear_margin_m", dual_config_.lidar_ray_clear_margin_m);
+    dual_config_.expect_overhead_source = declare_parameter<bool>(
+      "expect_overhead_source", dual_config_.expect_overhead_source);
+    dual_config_.expect_lidar_source = declare_parameter<bool>(
+      "expect_lidar_source", dual_config_.expect_lidar_source);
+    if (!dual_config_.expect_overhead_source && !dual_config_.expect_lidar_source) {
+      throw std::invalid_argument("at least one map obstacle source must be expected");
+    }
+    const auto safety_mode_str = declare_parameter<std::string>(
+      "safety_mode", agc_ground::toString(dual_config_.safety_mode));
+    const auto parsed_safety_mode = agc_ground::parseSafetyMode(safety_mode_str);
+    if (!parsed_safety_mode) {
+      throw std::invalid_argument("invalid safety_mode: " + safety_mode_str);
+    }
+    dual_config_.safety_mode = *parsed_safety_mode;
+
     auto & envelope = dual_config_.braking_envelope;
     envelope.enabled = declare_parameter<bool>("braking_envelope_enabled", envelope.enabled);
+    const auto envelope_mode_str = declare_parameter<std::string>(
+      "braking_envelope_mode", agc_ground::toString(envelope.mode));
+    const auto parsed_mode = agc_ground::parseBrakingEnvelopeMode(envelope_mode_str);
+    if (!parsed_mode) {
+      throw std::invalid_argument("invalid braking_envelope_mode: " + envelope_mode_str);
+    }
+    envelope.mode = *parsed_mode;
     envelope.period_s = declare_parameter<double>("braking_envelope_tick_bound_s", 1.0 / hz);
     envelope.margin_m = declare_parameter<double>("braking_envelope_margin_m", envelope.margin_m);
     envelope.obstacle_speed_mps = declare_parameter<double>(
       "braking_envelope_obstacle_speed_mps", envelope.obstacle_speed_mps);
+    envelope.tracking_speed_error_mps = declare_parameter<double>(
+      "braking_envelope_tracking_error_mps", envelope.tracking_speed_error_mps);
+    envelope.rear_passive_clip = declare_parameter<bool>(
+      "braking_envelope_rear_passive_clip", envelope.rear_passive_clip);
+
+    auto & cbf = dual_config_.cbf;
+    cbf.gamma = declare_parameter<double>("cbf_gamma", cbf.gamma);
+    cbf.margin_m = declare_parameter<double>("cbf_margin_m", cbf.margin_m);
+    cbf.lookahead_offset_m = declare_parameter<double>(
+      "cbf_lookahead_offset_m", cbf.lookahead_offset_m);
+    cbf.horizon_m = declare_parameter<double>("cbf_horizon_m", cbf.horizon_m);
+    cbf.weight_v = declare_parameter<double>("cbf_weight_v", cbf.weight_v);
+    cbf.weight_w = declare_parameter<double>("cbf_weight_w", cbf.weight_w);
+    cbf.obstacle_speed_mps = declare_parameter<double>(
+      "cbf_obstacle_speed_mps", cbf.obstacle_speed_mps);
+    cbf.use_sensor_age = declare_parameter<bool>("cbf_use_sensor_age", cbf.use_sensor_age);
+    cbf.treat_unknown_as_obstacle = declare_parameter<bool>(
+      "cbf_treat_unknown_as_obstacle", cbf.treat_unknown_as_obstacle);
+    cbf.accel_limit_mps2 = declare_parameter<double>("cbf_accel_limit_mps2", cbf.accel_limit_mps2);
+    cbf.period_s = 1.0 / hz;
+
+    if ((dual_config_.safety_mode == agc_ground::SafetyMode::kFixed ||
+      dual_config_.safety_mode == agc_ground::SafetyMode::kCbfQp) && envelope.enabled)
+    {
+      throw std::invalid_argument(
+        "conflicting safety_mode=" + safety_mode_str + " with braking_envelope_enabled=true");
+    }
+    if (dual_config_.safety_mode == agc_ground::SafetyMode::kEnvelopeIsotropic) {
+      envelope.enabled = true;
+      envelope.mode = agc_ground::BrakingEnvelopeMode::kIsotropic;
+    } else if (dual_config_.safety_mode == agc_ground::SafetyMode::kEnvelopeDirectional) {
+      envelope.enabled = true;
+      envelope.mode = agc_ground::BrakingEnvelopeMode::kDirectional;
+    }
+
+    const auto effective_mode = agc_ground::effectiveSafetyMode(dual_config_);
     const auto ablation = declare_parameter<std::string>("simulation_ablation", "none");
     if (ablation != "none") {
       if ((ablation != "release" && ablation != "lidar_veto") ||
-        !get_parameter("use_sim_time").as_bool() || !p.enforce || envelope.enabled)
+        !get_parameter("use_sim_time").as_bool() || !p.enforce ||
+        effective_mode != agc_ground::SafetyMode::kFixed)
       {
         throw std::invalid_argument("invalid simulation safety ablation");
       }
       dual_config_.simulation_skip_map_release = ablation == "release";
       dual_config_.simulation_skip_lidar_veto = ablation == "lidar_veto";
     }
-    if (envelope.enabled && (!envelope.valid() || envelope.period_s < 1.0 / hz)) {
+    if (agc_ground::usesBrakingEnvelope(dual_config_) &&
+      (!envelope.valid() || envelope.period_s < 1.0 / hz ||
+      envelope.tracking_speed_error_mps >= p.v_cap))
+    {
       throw std::invalid_argument("invalid braking envelope settings or tick bound below period");
+    }
+    if (effective_mode == agc_ground::SafetyMode::kCbfQp &&
+      !cbf.validForFootprint(p.footprint_half_length))
+    {
+      throw std::invalid_argument("invalid cbf_qp safety filter parameters");
     }
     if (!(lidar_max_points_ > 0 && dual_config_.lidar_max_age_s > 0.0 &&
       dual_config_.lidar_max_age_s <= dual_config_.lidar_memory_s && dual_config_.lidar_memory_s <= 2.0 &&
@@ -236,22 +303,26 @@ public:
     tf_buffer_->setCreateTimerInterface(std::make_shared<tf2_ros::CreateTimerROS>(
       get_node_base_interface(), get_node_timers_interface()));
     tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_, this, false);
-    lidar_filter_ = std::make_unique<CloudFilter>(
-      *tf_buffer_, expected_map_frame_, 8, get_node_logging_interface(),
-      get_node_clock_interface(), std::chrono::milliseconds(100));
-    lidar_filter_->registerCallback(
-      [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {onLidar(*msg);});
-    sub_lidar_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      lidar_topic, agc_control::sensorStreamQoS(),
-      [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-        if (msg->header.frame_id == lidar_frame_ &&
-          msg->header.stamp.sec >= 0 && msg->header.stamp.nanosec < 1000000000u &&
-          (msg->header.stamp.sec != 0 || msg->header.stamp.nanosec != 0))
-        {
-          lidar_filter_->add(msg);
-        }
-      },
-      qos_monitor_.subOptions(lidar_topic));
+    if (dual_config_.expect_lidar_source) {
+      lidar_filter_ = std::make_unique<CloudFilter>(
+        *tf_buffer_, expected_map_frame_, 8, get_node_logging_interface(),
+        get_node_clock_interface(), std::chrono::milliseconds(100));
+      lidar_filter_->registerCallback(
+        [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {onLidar(*msg);});
+      sub_lidar_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+        lidar_topic, agc_control::sensorStreamQoS(),
+        [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+          if (msg->header.frame_id == lidar_frame_ &&
+            msg->header.stamp.sec >= 0 && msg->header.stamp.nanosec < 1000000000u &&
+            (msg->header.stamp.sec != 0 || msg->header.stamp.nanosec != 0))
+          {
+            lidar_filter_->add(msg);
+          }
+        },
+        qos_monitor_.subOptions(lidar_topic));
+    } else {
+      lidar_stale_ = false;
+    }
     sub_reset_epoch_ = create_subscription<std_msgs::msg::Int32>(
       "/agc/scenario/reset_epoch", agc_control::stateLatchedQoS(),
       [this](std_msgs::msg::Int32::ConstSharedPtr msg) {
@@ -375,7 +446,7 @@ private:
       (no_odom ? "odom_progress_timeout" : "command_progress_timeout");
     d.enforced = true;  // A liveness fault is not an algorithm-comparison arm.
     d.diag.minor_negative_skew_count = policy_.minorNegativeSkewCount();
-    lidar_stale_ = true;
+    lidar_stale_ = dual_config_.expect_lidar_source;
     publishCommand(d);
     publishStatus(d, stamp);
     return true;
@@ -383,7 +454,7 @@ private:
 
   void clearLidar()
   {
-    lidar_filter_->clear();
+    if (lidar_filter_) {lidar_filter_->clear();}
     tf_buffer_->clear();
     lidar_frames_.clear();
     have_lidar_rx_ = false;
@@ -525,6 +596,7 @@ private:
 
   void onLidar(const sensor_msgs::msg::PointCloud2 & msg)
   {
+    if (!dual_config_.expect_lidar_source) {return;}
     if (!odom_valid_ || !have_odom_ || !odom_finite_ ||
       msg.is_bigendian || msg.width == 0 || msg.height == 0 ||
       static_cast<uint64_t>(msg.width) * msg.height > static_cast<uint64_t>(lidar_max_points_) ||
@@ -572,7 +644,7 @@ private:
     LidarFrame frame;
     frame.stamp = stamp;
     frame.sensor_origin = {sensor_x, sensor_y};
-    const bool measure_visibility = dual_config_.braking_envelope.enabled;
+    const bool measure_visibility = agc_ground::usesBrakingEnvelope(dual_config_);
     agc_ground::LidarVisibility visibility;
     frame.points.swap(lidar_recycled_points_);
     bool have_return = false;
@@ -613,7 +685,17 @@ private:
         lidar_frames_, sensor_x, sensor_y, body_yaw,
         lidar_ray_clear_ws_, dual_config_.lidar_ray_clear_blind_min_m);
     }
-    if (measure_visibility) {frame.visible_radius_m = visibility.radius();}
+    if (measure_visibility) {
+      const auto sectors = visibility.sectorRadii();
+      double min_r = std::numeric_limits<double>::infinity();
+      for (double r : sectors) {min_r = std::min(min_r, r);}
+      frame.visible_radius_m = std::isfinite(min_r) ? min_r : 0.0;
+      if (agc_ground::effectiveBrakingEnvelopeMode(dual_config_) ==
+        agc_ground::BrakingEnvelopeMode::kDirectional)
+      {
+        frame.visible_sector_radii_m = sectors;
+      }
+    }
     last_lidar_stamp_ = stamp;
     last_lidar_rx_s_ = now().seconds();
     have_lidar_rx_ = true;

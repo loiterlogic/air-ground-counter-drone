@@ -5,9 +5,12 @@ import math
 
 import pytest
 
-from cases import NS, PROTOCOL, cases, config
-from score import analyze, episode, frontier, rectangle_gap, risk_difference, signed_rank
-from verify import moving_brake_witness, timeline
+from cases import (
+    NS, PROTOCOL, cases, config, fixed_tuned_safety_params,
+    treatment_obstacle_sources, treatment_safety_params,
+)
+from score import analyze, episode, frontier, rectangle_gap, risk_difference, signed_rank, trace_check
+from verify import mechanism, moving_brake_witness, timeline, verify
 
 
 def dynamic_case():
@@ -219,3 +222,402 @@ def test_legacy_protocol_still_expands_to_1824_episodes():
     frozen = {**protocol, "status": "frozen"}
     formal = list(cases(frozen, digest, "formal"))
     assert len(formal) == 1824
+
+
+def test_fixed_tuned_thresholds_are_physics_derived_and_valid_across_speed_tiers():
+    protocol, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    cal = protocol["calibration"]
+    low = fixed_tuned_safety_params(cal, 0.6)
+    nom = fixed_tuned_safety_params(cal, 1.0)
+    high = fixed_tuned_safety_params(cal, 1.5)
+    for tier, v_cap in ((low, 0.6), (nom, 1.0), (high, 1.5)):
+        assert 0.0 < tier["d_emergency"] < tier["d_collision"] < tier["d_safety"] < tier["d_recover_pass"]
+        assert tier["d_recover_slow"] >= tier["d_collision"]
+        assert 0.10 <= tier["lidar_sweep_margin_m"] <= 0.3536
+        assert 0.0 < tier["v_max_lidar_degraded"] <= tier["v_max_cam_degraded"] <= v_cap
+    # Monotonic tightening/relaxation with speed tier.
+    assert low["d_collision"] < nom["d_collision"] < high["d_collision"]
+    assert low["d_safety"] < nom["d_safety"] < high["d_safety"]
+    assert low["lidar_sweep_margin_m"] < nom["lidar_sweep_margin_m"] < high["lidar_sweep_margin_m"]
+
+
+def test_cbf_qp_and_fixed_tuned_trace_check_and_status_counters(tmp_path):
+    protocol, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    cbf_case = {
+        "speed_cap_mps": 1.0,
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "cbf_qp",
+            "ablation": "none",
+            "safety_overrides": {"cbf_gamma": 1.2, "cbf_margin_m": 0.20},
+        },
+    }
+    params = treatment_safety_params(protocol, cbf_case)
+    assert params["safety_mode"] == "cbf_qp"
+    assert params["cbf_gamma"] == 1.2
+    trace_file = tmp_path / "cbf_trace.jsonl"
+    header = {
+        "kind": "safety_trace_config",
+        **params,
+        "enforce": True,
+        "simulation_skip_map_release": False,
+        "simulation_skip_lidar_veto": False,
+    }
+    trace_file.write_text(json.dumps(header) + "\n")
+    trace_check(trace_file, cbf_case, protocol)
+
+    ft_case = {
+        "speed_cap_mps": 1.5,
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "fixed",
+            "fixed_tuned": True,
+            "ablation": "none",
+        },
+    }
+    ft_params = treatment_safety_params(protocol, ft_case)
+    ft_trace = tmp_path / "ft_trace.jsonl"
+    ft_header = {
+        "kind": "safety_trace_config",
+        **{("camera_stale_cap_mps" if k == "v_max_cam_degraded"
+            else "lidar_stale_cap_mps" if k == "v_max_lidar_degraded" else k): v
+           for k, v in ft_params.items()},
+        "enforce": True,
+        "simulation_skip_map_release": False,
+        "simulation_skip_lidar_veto": False,
+    }
+    ft_trace.write_text(json.dumps(ft_header) + "\n")
+    trace_check(ft_trace, ft_case, protocol)
+
+    # Verify cbf_filter_ticks and cbf_infeasible_ticks are counted in episode().
+    case, scoring = dynamic_case()
+    rows = list(records(case, contact=False))
+    rows.append({"kind": "safety", "t": NS // 5, "enforce": True, "intervened": True, "reason": "cbf_qp_filter"})
+    rows.append({"kind": "safety", "t": NS // 4, "enforce": True, "intervened": True, "reason": "cbf_qp_infeasible"})
+    res = episode(case, rows, scoring)
+    assert res["cbf_filter_ticks"] == 1
+    assert res["cbf_infeasible_ticks"] == 1
+
+
+def test_multi_arm_v4_analyze_and_plot_support_cbf_qp_and_fixed_tuned(tmp_path):
+    base, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    v4 = {
+        **base,
+        "runtime": None,
+        "main_arms": ["fixed_tuned", "envelope_directional", "cbf_qp"],
+        "primary_pair": ["fixed_tuned", "envelope_directional"],
+        "ablations": [],
+        "preflight_cases": [["navigation", "control", "nominal"]],
+        "arms": {
+            "fixed_tuned": {"enforce": True, "safety_mode": "fixed", "fixed_tuned": True, "ablation": "none"},
+            "envelope_directional": {"enforce": True, "safety_mode": "envelope_directional", "ablation": "none"},
+            "cbf_qp": {"enforce": True, "safety_mode": "cbf_qp", "ablation": "none"},
+        },
+    }
+    digest = "v4-test-digest"
+    runs = tmp_path / "runs"
+    for case in cases(v4, digest, "preflight"):
+        run_dir = runs / case["id"]
+        (run_dir / "config").mkdir(parents=True)
+        (run_dir / "metrics").mkdir(parents=True)
+        (run_dir / "config" / "case.json").write_text(json.dumps(case))
+        sample = NS // 10
+        ev = [
+            {"kind": "approach", "t": 0, "planned_t": 0},
+            {"kind": "safety", "t": sample, "enforce": True, "intervened": False},
+            {"kind": "truth", "t": 0, "car": [-22.0, 8.0, 0.0], "obstacle": None},
+            {"kind": "truth", "t": sample, "car": [-21.9, 8.0, 0.0], "obstacle": None},
+            {"kind": "truth", "t": 2 * sample, "car": [-21.8, 8.0, 0.0], "obstacle": None},
+            {"kind": "terminal", "t": 2 * sample, "state": "TRACKING_SUCCESS", "reason": "DONE"},
+            {"kind": "end_receipt", "t": 2 * sample, "contact_ok": True, "trace_ok": True},
+        ]
+        (run_dir / "metrics" / "events.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
+    out = tmp_path / "report"
+    report = analyze(v4, digest, "preflight", runs, out)
+    assert report["scored_episodes"] == 3
+    assert report["complete_pairs"] == 1
+    assert {pt["arm"] for pt in report["pareto_points"]} == {"fixed_tuned", "envelope_directional", "cbf_qp"}
+    assert (out / "pareto.png").exists()
+
+
+def test_obstacle_sources_validation_and_safety_expectation_coupling(tmp_path):
+    protocol, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    ugv_case = {
+        "speed_cap_mps": 1.5,
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "envelope_directional",
+            "obstacle_sources": ["car_lidar"],
+            "ablation": "none",
+        },
+    }
+    cam_case = {
+        "speed_cap_mps": 1.5,
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "fixed",
+            "obstacle_sources": ["nadir_projection"],
+            "ablation": "none",
+        },
+    }
+    dual_case = {
+        "speed_cap_mps": 1.5,
+        "treatment": {"enforce": True, "safety_mode": "envelope_directional", "ablation": "none"},
+    }
+    assert treatment_obstacle_sources(ugv_case) == ["car_lidar"]
+    assert treatment_obstacle_sources(cam_case) == ["nadir_projection"]
+    assert treatment_obstacle_sources(dual_case) == ["nadir_projection", "car_lidar"]
+
+    ugv_params = treatment_safety_params(protocol, ugv_case)
+    assert ugv_params["expect_overhead_source"] is False
+    assert ugv_params["expect_lidar_source"] is True
+
+    cam_params = treatment_safety_params(protocol, cam_case)
+    assert cam_params["expect_overhead_source"] is True
+    assert cam_params["expect_lidar_source"] is False
+
+    # Legacy dual-source trace missing expect_* keys still passes; single-source trace MUST state False.
+    legacy_header = {
+        "kind": "safety_trace_config",
+        **{k: v for k, v in treatment_safety_params(protocol, dual_case).items()
+           if k not in {"expect_overhead_source", "expect_lidar_source"}},
+        "enforce": True,
+        "simulation_skip_map_release": False,
+        "simulation_skip_lidar_veto": False,
+    }
+    legacy_trace = tmp_path / "legacy.jsonl"
+    legacy_trace.write_text(json.dumps(legacy_header) + "\n")
+    trace_check(legacy_trace, dual_case, protocol)
+
+    bad_ugv_trace = tmp_path / "bad_ugv.jsonl"
+    bad_ugv_trace.write_text(json.dumps(legacy_header) + "\n")
+    with pytest.raises(ValueError, match="expect_overhead_source"):
+        trace_check(bad_ugv_trace, ugv_case, protocol)
+
+    for bad_sources in ([], ["unknown"], ["car_lidar", "car_lidar"], "car_lidar"):
+        with pytest.raises(ValueError):
+            treatment_obstacle_sources({"treatment": {"obstacle_sources": bad_sources}})
+
+    # Incompatible UGV-only + camera_drop rejected during case expansion.
+    bad_proto = {
+        **protocol,
+        "main_arms": ["ugv_only"],
+        "ablations": [],
+        "preflight_cases": [["camera_dropout", "long", "nominal"]],
+        "arms": {"ugv_only": ugv_case["treatment"]},
+    }
+    with pytest.raises(ValueError, match="camera_drop"):
+        list(cases(bad_proto, "digest", "preflight"))
+
+    # Symmetric: incompatible CAM-only + lidar_drop rejected during case expansion.
+    bad_cam_proto = {
+        **protocol,
+        "scenes": {**protocol["scenes"], "lidar_dropout": {"long": {"event": "lidar_drop", "duration_s": 4.0}}},
+        "main_arms": ["cam_only"],
+        "ablations": [],
+        "preflight_cases": [["lidar_dropout", "long", "nominal"]],
+        "arms": {"cam_only": cam_case["treatment"]},
+    }
+    with pytest.raises(ValueError, match="lidar_drop"):
+        list(cases(bad_cam_proto, "digest", "preflight"))
+
+    # CAM-only trace_check rejects any direct LiDAR leak in safety_trace samples.
+    cam_header = {
+        "kind": "safety_trace_config",
+        **{("camera_stale_cap_mps" if k == "v_max_cam_degraded"
+            else "lidar_stale_cap_mps" if k == "v_max_lidar_degraded" else k): v
+           for k, v in treatment_safety_params(protocol, cam_case).items()},
+        "enforce": True,
+        "simulation_skip_map_release": False,
+        "simulation_skip_lidar_veto": False,
+    }
+    clean_cam_trace = tmp_path / "clean_cam.jsonl"
+    clean_cam_trace.write_text(
+        json.dumps(cam_header) + "\n"
+        + json.dumps({"kind": "sample", "dual_source": {"last_lidar_stamp_s": -1.0, "compact_frames": []}}) + "\n"
+    )
+    trace_check(clean_cam_trace, cam_case, protocol)
+
+    leaked_cam_trace = tmp_path / "leaked_cam.jsonl"
+    leaked_cam_trace.write_text(
+        json.dumps(cam_header) + "\n"
+        + json.dumps({"kind": "sample", "dual_source": {"last_lidar_stamp_s": 12.5, "compact_frames": [{"stamp": 12.5}]}}) + "\n"
+    )
+    with pytest.raises(ValueError, match="direct LiDAR leak"):
+        trace_check(leaked_cam_trace, cam_case, protocol)
+
+
+def test_single_source_runtime_witness_and_drift_rejection():
+    base_case, scoring = dynamic_case()
+
+    # 1) Valid UGV-only episode passes and records synergy/source metrics.
+    ugv_case = {
+        **base_case,
+        "treatment": {
+            **base_case["treatment"],
+            "safety_mode": "envelope_directional",
+            "obstacle_sources": ["car_lidar"],
+        },
+    }
+    ugv_rows = list(records(ugv_case, contact=False))
+    ugv_rows.append({
+        "kind": "navigation", "t": NS // 5, "valid": True, "mode": 2,
+        "camera_valid": False, "lidar_valid": True, "receipt_t": NS // 5,
+    })
+    ugv_rows.append({
+        "kind": "input", "t": NS // 5, "source": "map", "disposition": "forwarded",
+        "obstacle_source": "car_lidar_only",
+    })
+    res_ugv = episode(ugv_case, ugv_rows, scoring)
+    assert res_ugv["configured_obstacle_sources"] == "car_lidar"
+    assert res_ugv["nav_valid_frames"] == 1
+    assert res_ugv["nav_lidar_only_frames"] == 1
+    assert res_ugv["camera_valid_frames"] == 0
+    assert res_ugv["stopped_time_s"] == 0.0
+    assert res_ugv["envelope_speed_cap_ratio"] == 0.0
+
+    # UGV-only without navigation witness -> rejected.
+    with pytest.raises(ValueError, match="missing valid navigation source witness"):
+        episode(ugv_case, list(records(ugv_case, contact=False)), scoring)
+
+    # UGV-only with leaked camera frame -> rejected as drift.
+    drifted_ugv = list(ugv_rows) + [{
+        "kind": "navigation", "t": NS // 4, "valid": True, "mode": 3,
+        "camera_valid": True, "lidar_valid": True, "receipt_t": NS // 4,
+    }]
+    with pytest.raises(ValueError, match="UGV-only source configuration drift"):
+        episode(ugv_case, drifted_ugv, scoring)
+
+    # UGV-only with wrong map_snapshot tag -> rejected as drift.
+    bad_tag_ugv = list(records(ugv_case, contact=False)) + [
+        {"kind": "navigation", "t": NS // 5, "valid": True, "mode": 2,
+         "camera_valid": False, "lidar_valid": True, "receipt_t": NS // 5},
+        {"kind": "input", "t": NS // 5, "source": "map", "disposition": "forwarded",
+         "obstacle_source": "nadir_depth_car_lidar"},
+    ]
+    with pytest.raises(ValueError, match="obstacle_source drift"):
+        episode(ugv_case, bad_tag_ugv, scoring)
+
+    # 2) Symmetric CAM-only validation and drift rejection.
+    cam_case = {
+        **base_case,
+        "treatment": {
+            **base_case["treatment"],
+            "safety_mode": "fixed",
+            "obstacle_sources": ["nadir_projection"],
+        },
+    }
+    cam_rows = list(records(cam_case, contact=False)) + [
+        {"kind": "navigation", "t": NS // 5, "valid": True, "mode": 1,
+         "camera_valid": True, "lidar_valid": False, "receipt_t": NS // 5},
+        {"kind": "input", "t": NS // 5, "source": "map", "disposition": "forwarded",
+         "obstacle_source": "nadir_depth_only"},
+    ]
+    res_cam = episode(cam_case, cam_rows, scoring)
+    assert res_cam["configured_obstacle_sources"] == "nadir_projection"
+    assert res_cam["nav_cam_only_frames"] == 1
+    assert res_cam["lidar_valid_frames"] == 0
+
+    drifted_cam = list(cam_rows) + [{
+        "kind": "navigation", "t": NS // 4, "valid": True, "mode": 3,
+        "camera_valid": True, "lidar_valid": True, "receipt_t": NS // 4,
+    }]
+    with pytest.raises(ValueError, match="CAM-only source configuration drift"):
+        episode(cam_case, drifted_cam, scoring)
+
+
+def test_ugv_only_moving_brake_witness_and_verify_mechanism():
+    protocol, digest = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    case = next(item for item in cases(protocol, digest, "preflight")
+                if item["scene"] == "dynamic_obstacle" and item["arm"] == "envelope")
+    ugv_case = {
+        **case,
+        "treatment": {
+            **case["treatment"],
+            "safety_mode": "envelope_directional",
+            "obstacle_sources": ["car_lidar"],
+        },
+    }
+    # UGV-only has no air_prior / air_held; moving lidar hit + braking stop must satisfy witness.
+    hit = {"kind": "lidar_moving_hit", "epoch": 1, "t": 10 * NS, "moving": True, "air_held": False, "air_prior": None}
+    stop = {"kind": "safety", "epoch": 1, "t": 10 * NS + 50_000_000, "reason": "braking_envelope_stop",
+            "intervened": True, "executed": [0.0, 0.0]}
+    truth = [
+        {"kind": "truth", "epoch": 1, "t": 9_900_000_000, "car": [0.0, 0.0, 0.0]},
+        {"kind": "truth", "epoch": 1, "t": 10_000_000_000, "car": [0.10, 0.0, 0.0]},
+        {"kind": "truth", "epoch": 1, "t": 10_200_000_000, "car": [0.15, 0.0, 0.0]},
+        {"kind": "truth", "epoch": 1, "t": 10_300_000_000, "car": [0.15, 0.0, 0.0]},
+        {"kind": "truth", "epoch": 1, "t": 10_420_000_000, "car": [0.15, 0.0, 0.0]},
+    ]
+    assert moving_brake_witness(ugv_case, [hit, stop, *truth], protocol["calibration"], protocol["scoring"])
+
+    # verify.mechanism flags source drift in CSV row for both UGV-only and CAM-only.
+    ugv_row = {
+        "configured_obstacle_sources": "car_lidar",
+        "nav_valid_frames": "5",
+        "camera_valid_frames": "1",
+        "nav_lidar_only_frames": "4",
+        "obstacle_speed_max_mps": "0.45",
+        "first_lidar_clearance_m": "2.0",
+        "moving_lidar_seen": "True",
+        "collision": "False",
+        "minimum_dynamic_clearance_m": "1.2",
+    }
+    errs = mechanism(ugv_case, ugv_row, [hit, stop, *truth], protocol["calibration"], protocol["scoring"])
+    assert any("UGV-only navigation source witness violated" in e for e in errs)
+
+
+def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
+    base, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    proto = {
+        **base,
+        "runtime": None,
+        "main_arms": ["envelope_directional", "ugv_only"],
+        "primary_pair": ["envelope_directional", "ugv_only"],
+        "ablations": [],
+        "scenes": {"sparse_forest": {"control": {"event": "none"}}},
+        "preflight_cases": [["sparse_forest", "control", "high"]],
+        "arms": {
+            "envelope_directional": {
+                "enforce": True, "safety_mode": "envelope_directional",
+                "obstacle_sources": ["nadir_projection", "car_lidar"], "ablation": "none",
+            },
+            "ugv_only": {
+                "enforce": True, "safety_mode": "envelope_directional",
+                "obstacle_sources": ["car_lidar"], "ablation": "none",
+            },
+        },
+    }
+    proto_path = tmp_path / "proto.json"
+    proto_path.write_text(json.dumps(proto))
+    proto_loaded, digest = config(proto_path)
+    runs = tmp_path / "runs"
+    for case in cases(proto_loaded, digest, "preflight"):
+        run_dir = runs / case["id"]
+        (run_dir / "config").mkdir(parents=True)
+        (run_dir / "metrics").mkdir(parents=True)
+        (run_dir / "config/case.json").write_text(json.dumps(case))
+        (run_dir / "metrics/runtime_receipt.json").write_text(json.dumps({"launch_status": 0, "failure": None}))
+        for fname in ("benchmark_build.json", "git_commit.txt", "params_applied.yaml",
+                      "workspace_fingerprint.json", "toolchain_world.json", "evidence_manifest.json"):
+            (run_dir / "config" / fname).write_text("{}" if fname.endswith(".json") else "ok\n")
+        sample = NS // 10
+        is_ugv = case["arm"] == "ugv_only"
+        nav = {"kind": "navigation", "t": sample, "valid": True,
+               "mode": 2 if is_ugv else 3, "camera_valid": not is_ugv, "lidar_valid": True, "receipt_t": sample}
+        term = "MISSION_FAILED" if is_ugv else "TRACKING_SUCCESS"
+        ev = [
+            {"kind": "approach", "t": 0, "planned_t": 0},
+            nav,
+            {"kind": "safety", "t": sample, "enforce": True, "intervened": False},
+            {"kind": "truth", "t": 0, "car": [-22.0, 8.0, 0.0], "obstacle": None},
+            {"kind": "truth", "t": sample, "car": [-21.9, 8.0, 0.0], "obstacle": None},
+            {"kind": "terminal", "t": 2 * sample, "state": term, "reason": "TIMEOUT" if is_ugv else "DONE"},
+            {"kind": "end_receipt", "t": 2 * sample, "contact_ok": True, "trace_ok": True},
+        ]
+        (run_dir / "metrics/events.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
+    analysis = tmp_path / "analysis"
+    analyze(proto_loaded, digest, "preflight", runs, analysis)
+    _, result = verify(proto_path, runs, analysis)
+    ugv_id = next(c["id"] for c in cases(proto_loaded, digest, "preflight") if c["arm"] == "ugv_only")
+    assert any("did not reach TRACKING_SUCCESS" in err for err in result["problems"].get(ugv_id, []))
