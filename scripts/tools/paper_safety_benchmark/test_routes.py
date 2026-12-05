@@ -195,3 +195,96 @@ def test_m21_smoke_protocol_expands_and_passes_route_checks():
     for route_id, route in protocol["routes"].items():
         rep = check_route(route, protocol["calibration"], max_speed_cap_mps=1.5)
         assert rep["ok"], f"{route_id}: {rep['problems']}"
+
+
+def test_gate3b_catches_short_fault_recovery_window_and_open_fault_zone():
+    catalog = json.loads(CATALOG.read_text())
+    cal = catalog["calibration"]
+
+    # Late trigger gate on yard_narrow_alley leaves < 1.5*(6.0+2.5)=12.75 m -> must fail Gate 3b.
+    late_gate = deepcopy(catalog["routes"]["yard_narrow_alley"])
+    late_gate["trigger_gate"]["point"] = [-13.0, -36.0]
+    rep_late = check_route(
+        late_gate, cal, max_speed_cap_mps=1.5,
+        fault={"event": "map_delay", "delay_s": 1.1, "duration_s": 6.0},
+        speed_cap_mps=1.5,
+    )
+    assert not rep_late["gates"]["gate3_observability"]
+    assert any("timed fault recovery window too short" in p for p in rep_late["problems"])
+
+    # Open corridor fault zone violates max_fault_window_p50_clearance_m.
+    open_route = deepcopy(catalog["routes"]["yard_corridor_cross"])
+    open_route.pop("obstacle_start")
+    open_route["audit"]["max_fault_window_p50_clearance_m"] = 2.8
+    rep_open = check_route(
+        open_route, cal, max_speed_cap_mps=1.0,
+        fault={"event": "map_delay", "delay_s": 1.1, "duration_s": 6.0},
+        speed_cap_mps=1.0,
+    )
+    assert not rep_open["gates"]["gate3_observability"]
+    assert any("fault window median clearance" in p for p in rep_open["problems"])
+
+
+def test_gate4b_catches_non_encounter_air_swing():
+    catalog = json.loads(CATALOG.read_text())
+    cal = catalog["calibration"]
+    route = deepcopy(catalog["routes"]["yard_corridor_cross"])
+    # Move trigger gate far back (y=12) + fast obstacle (1.2 m/s) + slow car (0.6 m/s) -> obstacle clears long before arrival.
+    route["trigger_gate"]["point"] = [14.0, 12.0]
+    rep = check_route(
+        route, cal, max_speed_cap_mps=0.6,
+        fault={"event": "moving_obstacle", "speed_mps": 1.2},
+        speed_cap_mps=0.6,
+    )
+    assert not rep["gates"]["gate4_dynamic"]
+    assert any("clears corridor before car arrives" in p for p in rep["problems"])
+
+
+def test_v4_ral_protocol_balanced_pools_determinism_and_full_audit():
+    from cases import cases as expand_cases, config
+    from routes import audit_protocol
+
+    v4_path = Path(__file__).with_name("protocol-v4-ral.json")
+    protocol, digest = config(v4_path)
+
+    # Draft protocol still blocks formal expansion without allow_draft=True.
+    with pytest.raises(ValueError, match="frozen"):
+        list(expand_cases(protocol, digest, "formal"))
+
+    # Preflight and formal offline 6-gate audits both pass 100%.
+    pre_audit = audit_protocol(v4_path, phase="preflight")
+    assert pre_audit["ok"], json.dumps(pre_audit["failures"], indent=2)
+    formal_audit = audit_protocol(v4_path, phase="formal")
+    assert formal_audit["ok"], json.dumps(formal_audit["failures"], indent=2)
+    assert formal_audit["unique_pairs"] == 88
+    assert formal_audit["total_episodes"] == 346
+
+    # Exact determinism across repeated expansions and byte-for-byte identity across paired arms.
+    run1 = list(expand_cases(protocol, digest, "formal", allow_draft=True))
+    run2 = list(expand_cases(protocol, digest, "formal", allow_draft=True))
+    assert run1 == run2
+
+    by_pair = {}
+    for c in run1:
+        by_pair.setdefault(c["pair"], []).append(c)
+    for pair_id, group in by_pair.items():
+        first = group[0]
+        for other in group[1:]:
+            assert other["route"] == first["route"], f"{pair_id} route drifted across arms"
+            assert other["fault"] == first["fault"], f"{pair_id} fault drifted across arms"
+            assert other.get("realization") == first.get("realization")
+
+    # Different seeds on the same dynamic route produce genuinely distinct geometries.
+    dyn_yard = [
+        group[0] for group in by_pair.values()
+        if group[0]["scene"] == "dynamic_obstacle" and group[0]["level"] == "in_bound"
+        and group[0]["speed"] == "nominal" and group[0]["route"]["route_id"] == "yard_corridor_cross"
+    ]
+    assert len(dyn_yard) == 5
+    assert len({tuple(c["route"]["car"]) for c in dyn_yard}) == 5
+    assert len({tuple(c["route"]["obstacle_direction"]) for c in dyn_yard}) == 5
+    assert len({c["fault"]["speed_mps"] for c in dyn_yard}) == 5
+    assert all(0.38 <= c["fault"]["speed_mps"] <= 0.47 for c in dyn_yard)
+
+    # High live map_delay stays strictly below t_map_timeout=2.0s.
+    assert protocol["scenes"]["map_delay"]["high"]["delay_s"] == 1.6

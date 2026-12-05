@@ -621,3 +621,130 @@ def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
     _, result = verify(proto_path, runs, analysis)
     ugv_id = next(c["id"] for c in cases(proto_loaded, digest, "preflight") if c["arm"] == "ugv_only")
     assert any("did not reach TRACKING_SUCCESS" in err for err in result["problems"].get(ugv_id, []))
+
+
+def test_fault_window_engagement_probe_and_zero_trigger_rejection():
+    protocol, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    case = {
+        "arm": "envelope_directional",
+        "scene": "map_delay",
+        "level": "moderate",
+        "route": {
+            "route_id": "yard_narrow_alley",
+            "world": "yard",
+            "car": [-28.5, -36.0, 0.0],
+            "goal": [-5.0, -36.0],
+            "car_size": [1.0074, 0.5709],
+            "reference_length_m": 23.5,
+            "trigger_gate": {"type": "halfplane", "point": [-23.0, -36.0], "normal": [1.0, 0.0], "radius_m": 4.0},
+        },
+        "fault": {"event": "map_delay", "delay_s": 1.1, "duration_s": 6.0, "require_envelope_engagement": True},
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "envelope_directional",
+            "braking_envelope_enabled": True,
+            "obstacle_sources": ["nadir_projection", "car_lidar"],
+        },
+        "speed_cap_mps": 1.5,
+    }
+
+    def build_events(cap_inside_window):
+        rows = [{"kind": "approach", "t": 0, "epoch": 1, "planned_t": None}]
+        for step in range(85):
+            t = step * (NS // 10)
+            x = -24.0 + step * 0.1
+            in_win = 1 * NS <= t <= 7 * NS
+            reason = "braking_envelope_speed_cap" if (in_win and cap_inside_window) else "braking_envelope_pass"
+            rows.append({"kind": "truth", "t": t, "epoch": 1, "car": [x, -36.0, 0.0], "obstacle": None})
+            rows.append({"kind": "safety", "t": t, "epoch": 1, "enforce": True,
+                         "intervened": in_win and cap_inside_window, "reason": reason})
+        rows.append({"kind": "trigger", "t": 1 * NS, "epoch": 1, "planned_t": 1 * NS, "event": "map_delay"})
+        rows.append({"kind": "input", "t": 2 * NS, "epoch": 1, "source": "map", "disposition": "delayed", "age_s": 1.25})
+        rows.append({"kind": "release", "t": 7 * NS, "epoch": 1, "event": "map_delay"})
+        rows.append({"kind": "input", "t": int(7.2 * NS), "epoch": 1, "source": "map", "disposition": "forwarded", "age_s": 0.05})
+        rows.append({"kind": "terminal", "t": 8 * NS, "epoch": 1, "state": "TRACKING_SUCCESS", "reason": "DONE"})
+        rows.append({"kind": "end_receipt", "t": 8 * NS, "epoch": 1, "contact_ok": True, "trace_ok": True})
+        return rows
+
+    # 0/0 engagement inside fault window must be caught by verify.mechanism.
+    ev_zero = build_events(False)
+    scored_zero = episode(case, ev_zero, protocol["scoring"])
+    assert scored_zero["fault_window_ticks"] > 0
+    assert scored_zero["fault_window_envelope_cap_ticks"] == 0
+    assert abs(scored_zero["fault_window_mean_speed_mps"] - 1.0) < 1e-6
+    row_zero = {k: ("" if v is None else str(v)) for k, v in scored_zero.items()}
+    errs_zero = mechanism(case, row_zero, ev_zero, protocol["calibration"], protocol["scoring"])
+    assert any("did not engage braking envelope" in e for e in errs_zero)
+
+    # Positive engagement inside fault window passes cleanly.
+    ev_ok = build_events(True)
+    scored_ok = episode(case, ev_ok, protocol["scoring"])
+    assert scored_ok["fault_window_envelope_cap_ticks"] > 0
+    assert scored_ok["fault_window_intervened_ratio"] == 1.0
+    row_ok = {k: ("" if v is None else str(v)) for k, v in scored_ok.items()}
+    assert mechanism(case, row_ok, ev_ok, protocol["calibration"], protocol["scoring"]) == []
+
+
+def test_multi_comparisons_and_world_stratified_breakdown(tmp_path):
+    base, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    proto = {
+        **base,
+        "status": "frozen",
+        "runtime": None,
+        "routes": {
+            "yard_r": {
+                "world": "yard", "car": [-28.5, -36.0, 0.0], "goal": [-5.0, -36.0],
+                "car_size": [1.0074, 0.5709], "reference_length_m": 23.5,
+            },
+            "sparse_r": {
+                "world": "sparse_map", "car": [24.0, -14.0, 2.35], "goal": [2.0, 8.0],
+                "car_size": [1.0074, 0.5709], "reference_length_m": 36.4,
+            },
+        },
+        "scene_routes": {"nav_pool": ["yard_r", "sparse_r"]},
+        "main_arms": ["envelope_directional", "envelope_isotropic", "cbf_qp"],
+        "primary_pair": ["envelope_isotropic", "envelope_directional"],
+        "comparison_pairs": [
+            ["envelope_isotropic", "envelope_directional"],
+            ["cbf_qp", "envelope_directional"],
+        ],
+        "ablations": [],
+        "scenes": {"nav_pool": {"control": {"event": "none"}}},
+        "formal_cells": [["nav_pool", "control", "high", 4]],
+        "primary": ["nav_pool", "control", "high"],
+        "arms": {
+            "envelope_directional": {"enforce": True, "safety_mode": "envelope_directional", "ablation": "none"},
+            "envelope_isotropic": {"enforce": True, "safety_mode": "envelope_isotropic", "ablation": "none"},
+            "cbf_qp": {"enforce": True, "safety_mode": "cbf_qp", "ablation": "none"},
+        },
+    }
+    proto_path = tmp_path / "proto.json"
+    proto_path.write_text(json.dumps(proto))
+    proto_loaded, digest = config(proto_path)
+    runs = tmp_path / "runs"
+    step = NS // 10
+    for case in cases(proto_loaded, digest, "formal"):
+        run_dir = runs / case["id"]
+        (run_dir / "config").mkdir(parents=True)
+        (run_dir / "metrics").mkdir(parents=True)
+        (run_dir / "config/case.json").write_text(json.dumps(case))
+        dur_steps = {"envelope_directional": 4, "cbf_qp": 5, "envelope_isotropic": 6}[case["arm"]]
+        x0, y0 = case["route"]["car"][:2]
+        ev = [{"kind": "approach", "t": 0, "epoch": 1, "planned_t": None}]
+        for i in range(dur_steps + 1):
+            ev.append({"kind": "truth", "t": i * step, "epoch": 1, "car": [x0 + 0.1 * i, y0, 0.0], "obstacle": None})
+            ev.append({"kind": "safety", "t": i * step, "epoch": 1, "enforce": True, "intervened": False, "reason": "pass"})
+        ev.append({"kind": "terminal", "t": dur_steps * step, "epoch": 1, "state": "TRACKING_SUCCESS", "reason": "DONE"})
+        ev.append({"kind": "end_receipt", "t": dur_steps * step, "epoch": 1, "contact_ok": True, "trace_ok": True})
+        (run_dir / "metrics/events.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
+
+    out = tmp_path / "analysis"
+    report = analyze(proto_loaded, digest, "formal", runs, out)
+    mc = report["multi_comparisons"]
+    assert "envelope_isotropic_vs_envelope_directional" in mc
+    assert "cbf_qp_vs_envelope_directional" in mc
+    iso_vs_dir = mc["envelope_isotropic_vs_envelope_directional"]
+    assert iso_vs_dir["nav_pool/control/high"]["restricted_time_s"]["n"] == 4
+    assert iso_vs_dir["nav_pool/control/high@world=yard"]["restricted_time_s"]["n"] == 2
+    assert iso_vs_dir["nav_pool/control/high@world=sparse_map"]["restricted_time_s"]["n"] == 2
+    assert iso_vs_dir["nav_pool/control/high"]["restricted_time_s"]["median_difference"] < 0.0

@@ -109,7 +109,52 @@ def episode(case, rows, scoring):
     envelope_stop_ticks = sum(row.get("reason") == "braking_envelope_stop" for row in statuses)
     envelope_speed_cap_ticks = sum(row.get("reason") == "braking_envelope_speed_cap" for row in statuses)
     n_statuses = len(statuses)
-    return {"terminal": terminal, "reason": reason, "success": success,
+    release_row = next(iter(grouped.get("release", ())), None)
+    fw_metrics = {
+        "fault_window_ticks": 0,
+        "fault_window_envelope_cap_ticks": 0,
+        "fault_window_envelope_stop_ticks": 0,
+        "fault_window_cbf_ticks": 0,
+        "fault_window_intervened_ticks": 0,
+        "fault_window_intervened_ratio": None,
+        "fault_window_mean_speed_mps": None,
+    }
+    if trigger is not None:
+        win_start = trigger["t"]
+        win_end = release_row["t"] if release_row is not None else end
+        win_statuses = [row for row in statuses if win_start <= row["t"] <= win_end]
+        fw_n = len(win_statuses)
+        fw_int = sum(bool(row["intervened"]) for row in win_statuses)
+        fw_metrics.update(
+            fault_window_ticks=fw_n,
+            fault_window_envelope_cap_ticks=sum(
+                row.get("reason") == "braking_envelope_speed_cap" for row in win_statuses
+            ),
+            fault_window_envelope_stop_ticks=sum(
+                row.get("reason") == "braking_envelope_stop" for row in win_statuses
+            ),
+            fault_window_cbf_ticks=sum(
+                row.get("reason") in {"cbf_qp_filter", "cbf_qp_infeasible"} for row in win_statuses
+            ),
+            fault_window_intervened_ticks=fw_int,
+            fault_window_intervened_ratio=(fw_int / fw_n) if fw_n else None,
+        )
+        win_truth = [row for row in truth if win_start <= row["t"] <= win_end]
+        if len(win_truth) >= 2:
+            win_poses = np.array([row["car"] for row in win_truth])
+            win_dt = np.diff(np.array([row["t"] for row in win_truth])) / NS
+            valid_dt = win_dt > 0
+            if np.any(valid_dt):
+                win_ds = np.linalg.norm(np.diff(win_poses[:, :2], axis=0), axis=1)
+                fw_metrics["fault_window_mean_speed_mps"] = float(win_ds[valid_dt].sum() / win_dt[valid_dt].sum())
+    real = case.get("realization") or {}
+    return {"route_id": route.get("route_id"), "world": route["world"],
+            "realization_attempt": real.get("attempt"),
+            "perturbed_obstacle_angle_deg": real.get("obstacle_angle_deg"),
+            "perturbed_entry_gap_m": real.get("dynamic_entry_clearance_m"),
+            "perturbed_gate_progress_m": real.get("gate_progress_m"),
+            "perturbed_obstacle_speed_mps": real.get("obstacle_speed_mps"),
+            "terminal": terminal, "reason": reason, "success": success,
             "exposed": bool(grouped.get("trigger")), "collision": bool(contact_times),
             "contact_events": separated_events(contact_times, scoring["contact_debounce_s"] * NS),
             "minimum_clearance_m": min(all_gaps, default=None),
@@ -125,6 +170,7 @@ def episode(case, rows, scoring):
             "intervention_tick_ratio": sum(bool(row["intervened"]) for row in statuses) / n_statuses,
             "cbf_filter_ticks": sum(row.get("reason") == "cbf_qp_filter" for row in statuses),
             "cbf_infeasible_ticks": sum(row.get("reason") == "cbf_qp_infeasible" for row in statuses),
+            **fw_metrics,
             **nav_witness,
             **source_receipt,
             "duration_s": (end - start) / NS, "treatment_s": (end - start) / NS if success else None,
@@ -399,6 +445,8 @@ def analyze(protocol, digest, phase, runs, out):
     by_pair = {}
     for case in cases(protocol, digest, phase):
         row = {key: case[key] for key in ("id", "pair", "scene", "level", "speed", "seed", "arm", "order")}
+        row["route_id"] = case["route"].get("route_id")
+        row["world"] = case["route"]["world"]
         attempts = slots.get(case["id"], [])
         row["attempts"] = ",".join(path.name for path, _ in attempts)
         valid = []
@@ -431,6 +479,8 @@ def analyze(protocol, digest, phase, runs, out):
     points = []
     arm_a, arm_b = pair_arms[0], pair_arms[1]
     scored_by_cell_arm = {}
+    comparison_pairs = [tuple(pair) for pair in protocol.get("comparison_pairs", ())]
+    multi_matched = {cp: {} for cp in comparison_pairs}
     for pair, arms in by_pair.items():
         first_row = next(iter(arms.values()))
         cell = tuple(first_row[key] for key in ("scene", "level", "speed"))
@@ -438,6 +488,7 @@ def analyze(protocol, digest, phase, runs, out):
             a, b = arms[arm_a], arms[arm_b]
             row = {
                 "pair": pair, "scene": cell[0], "level": cell[1], "speed": cell[2], "seed": a["seed"],
+                "route_id": a.get("route_id"), "world": a.get("world"),
                 f"{arm_a}_status": a["status"], f"{arm_b}_status": b["status"],
             }
             if a["status"] == b["status"] == "scored":
@@ -445,10 +496,13 @@ def analyze(protocol, digest, phase, runs, out):
                 for key in ("collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m",
                             "restricted_time_s", "stopped_time_s", "mean_cruise_speed_mps",
                             "path_length_m", "smoothness_rad_per_m", "detour_ratio",
-                            "envelope_speed_cap_ratio", "interventions"):
+                            "envelope_speed_cap_ratio", "fault_window_intervened_ratio", "interventions"):
                     if a[key] is not None and b[key] is not None:
                         row[f"delta_{key}"] = b[key] - a[key]
             pair_rows.append(row)
+        for ca, cb in comparison_pairs:
+            if ca in arms and cb in arms and arms[ca]["status"] == arms[cb]["status"] == "scored":
+                multi_matched[(ca, cb)].setdefault(cell, []).append((arms[ca], arms[cb]))
         cell_arms = tuple(protocol.get("scene_arms", {}).get(cell[0], main_arms))
         if all(label in arms and arms[label]["status"] == "scored" for label in cell_arms):
             for label in cell_arms:
@@ -457,6 +511,20 @@ def analyze(protocol, digest, phase, runs, out):
     comparisons = {}
     for cell, pairs in matched.items():
         comparisons["/".join(cell)] = compare(pairs, scoring)
+    multi_comparisons = {}
+    for (ca, cb), cell_map in multi_matched.items():
+        label_key = f"{ca}_vs_{cb}"
+        bucket = {}
+        for cell, pairs in cell_map.items():
+            cell_name = "/".join(cell)
+            bucket[cell_name] = compare(pairs, scoring)
+            worlds = sorted({a.get("world") for a, _ in pairs if a.get("world")})
+            if len(worlds) > 1:
+                for world in worlds:
+                    w_pairs = [(a, b) for a, b in pairs if a.get("world") == world]
+                    bucket[f"{cell_name}@world={world}"] = compare(w_pairs, scoring)
+        if bucket:
+            multi_comparisons[label_key] = bucket
     for (cell, label), entries in sorted(scored_by_cell_arm.items()):
         eligible = [entry for entry in entries if entry["minimum_clearance_m"] is not None]
         if not eligible:
@@ -474,6 +542,7 @@ def analyze(protocol, digest, phase, runs, out):
               "expected_pairs": len(pair_rows), "expected_episodes": len(scores),
               "scored_episodes": sum(row["status"] == "scored" for row in scores),
               "primary": "/".join(protocol["primary"]), "comparisons": comparisons,
+              **({"multi_comparisons": multi_comparisons} if multi_comparisons else {}),
               "pareto_points": points}
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     arms_order = tuple(dict.fromkeys([*main_arms, *(p["arm"] for p in points)]))

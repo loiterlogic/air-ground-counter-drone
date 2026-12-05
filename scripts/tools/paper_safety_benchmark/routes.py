@@ -1,11 +1,14 @@
-"""Offline 4-gate geometric, planning, observability, and theorem-precondition checker for benchmark routes."""
+"""Offline geometric, planning, observability, fault-window, and theorem-precondition checker + sampler."""
 
 import argparse
+from copy import deepcopy
 from functools import lru_cache
+from hashlib import sha256
 import heapq
 import json
 import math
 from pathlib import Path
+import random
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt
@@ -292,14 +295,23 @@ def _path_distance_to_point(path, xy):
     return float(np.linalg.norm(pts - np.asarray(xy, dtype=float), axis=1).min())
 
 
-def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
-    """Run all 4 offline feasibility and observability gates on a single route definition."""
+def check_route(
+    route,
+    calibration=None,
+    *,
+    audit=None,
+    max_speed_cap_mps=1.5,
+    fault=None,
+    speed_cap_mps=None,
+):
+    """Run all offline feasibility, observability, fault-window, and theorem-precondition gates."""
     cal = dict(DEFAULT_CALIBRATION)
     if calibration:
         cal.update(calibration)
     spec = dict(route.get("audit", {}))
     if audit:
         spec.update(audit)
+    v_eval = float(speed_cap_mps if speed_cap_mps is not None else max_speed_cap_mps)
 
     world = route["world"]
     pieces = static_geometry(world)
@@ -452,19 +464,23 @@ def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
                 f"CAM-only UAV FOV coverage {uav_cov:.2f} < {float(spec.get('min_uav_coverage', 0.80)):.2f}"
             )
         # Validate spatial trigger gate if configured.
-        probe_event = "moving_obstacle" if "obstacle_start" in route else "map_delay"
+        probe_event = (
+            fault["event"] if isinstance(fault, dict) and fault.get("event")
+            else ("moving_obstacle" if "obstacle_start" in route else "map_delay")
+        )
         gate = resolve_trigger_gate(route, probe_event)
         if gate is not None:
             if gate_reached(gate, car):
                 g3_errors.append("trigger_gate is already satisfied at car start pose")
             acc = 0.0
+            cum_s = [0.0]
             for idx, pt in enumerate(ref_path):
                 if idx > 0:
                     acc += math.hypot(pt[0] - ref_path[idx - 1][0], pt[1] - ref_path[idx - 1][1])
-                if gate_reached(gate, pt):
+                    cum_s.append(acc)
+                if gate_crossing is None and gate_reached(gate, pt):
                     gate_crossing = pt
                     gate_progress_m = acc
-                    break
             if gate_crossing is None:
                 g3_errors.append("reference path never crosses the configured trigger_gate")
             else:
@@ -475,12 +491,44 @@ def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
                     g3_errors.append(f"trigger_gate fires too early ({gate_progress_m:.2f} m from start)")
                 if remaining < 4.0:
                     g3_errors.append(f"trigger_gate fires too late ({remaining:.2f} m remaining to goal)")
+                # Gate 3b: Timed fault recovery window & local confinement check.
+                if isinstance(fault, dict) and fault.get("event") in {"map_drop", "map_delay", "camera_drop"}:
+                    duration_s = float(fault.get("duration_s", 0.0))
+                    recovery_margin_s = float(spec.get("fault_recovery_margin_s", 2.5))
+                    min_remaining = v_eval * (duration_s + recovery_margin_s)
+                    metrics["fault_min_remaining_m"] = round(min_remaining, 2)
+                    if remaining < min_remaining:
+                        g3_errors.append(
+                            f"timed fault recovery window too short ({remaining:.2f} m < "
+                            f"{v_eval:.2f}*({duration_s:.1f}+{recovery_margin_s:.1f})={min_remaining:.2f} m)"
+                        )
+                    win_end = gate_progress_m + max(4.0, v_eval * duration_s)
+                    win_clrs = [c for s, c in zip(cum_s, clrs) if gate_progress_m <= s <= win_end]
+                    if win_clrs:
+                        fw_min = min(win_clrs)
+                        fw_p50 = float(np.median(win_clrs))
+                        fw_narrow = sum(1.20 <= c <= 2.60 for c in win_clrs) / len(win_clrs)
+                        metrics.update(
+                            fault_window_min_clearance_m=round(fw_min, 3),
+                            fault_window_p50_clearance_m=round(fw_p50, 3),
+                            fault_window_narrow_fraction=round(fw_narrow, 3),
+                        )
+                        max_fw_p50 = spec.get("max_fault_window_p50_clearance_m")
+                        if max_fw_p50 is not None and fw_p50 > float(max_fw_p50):
+                            g3_errors.append(
+                                f"fault window median clearance {fw_p50:.2f} m > max {float(max_fw_p50):.2f} m (too open)"
+                            )
+                        min_fw_narrow = spec.get("min_fault_window_narrow_fraction")
+                        if min_fw_narrow is not None and fw_narrow < float(min_fw_narrow):
+                            g3_errors.append(
+                                f"fault window narrow fraction {fw_narrow:.2f} < min {float(min_fw_narrow):.2f}"
+                            )
     else:
         g3_errors.append("skipped observability check because Gate 2 failed")
     gates["gate3_observability"] = not g3_errors
     problems.extend(f"[G3] {e}" for e in g3_errors)
 
-    # --- Gate 4: Dynamic obstacle theorem preconditions ---
+    # --- Gate 4: Dynamic obstacle theorem preconditions & encounter timing ---
     g4_errors = []
     has_dynamic = all(k in route for k in ("obstacle_start", "obstacle_direction", "obstacle_travel_m", "obstacle_size"))
     if has_dynamic:
@@ -529,7 +577,7 @@ def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
                     (sweep_pts[0][0], sweep_pts[0][1], oyaw),
                     osize,
                 )
-                d_req = required_braking_clearance_m(cal, max_speed_cap_mps)
+                d_req = required_braking_clearance_m(cal, v_eval)
                 metrics.update(
                     dynamic_entry_los=bool(los_to_obs),
                     dynamic_entry_clearance_m=round(entry_gap, 3),
@@ -539,7 +587,7 @@ def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
                     g4_errors.append("static obstacle blocks lidar LOS from trigger pose to obstacle_start")
                 if entry_gap <= d_req + 0.30:
                     g4_errors.append(
-                        f"entry clearance {entry_gap:.2f} m <= D_req({max_speed_cap_mps}) + 0.30 = {d_req + 0.30:.2f} m"
+                        f"entry clearance {entry_gap:.2f} m <= D_req({v_eval}) + 0.30 = {d_req + 0.30:.2f} m"
                     )
                 if entry_gap > 16.0:
                     g4_errors.append(f"entry clearance {entry_gap:.2f} m > 16.0 m (outside reliable lidar engagement)")
@@ -559,6 +607,49 @@ def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
                     g4_errors.append(
                         f"dynamic obstacle sweep encroaches on car stop pose at gate ({min_gate_stop_gap:.2f} m < 0.50 m)"
                     )
+                # Gate 4b: Dynamic encounter timing validity (prevent non-encounter air swings).
+                if (isinstance(fault, dict) and fault.get("event") == "moving_obstacle"
+                        and float(fault.get("speed_mps", 0.0)) > 0.0 and gate_progress_m is not None):
+                    u_obs = float(fault["speed_mps"])
+                    pts_arr = np.asarray(ref_path, dtype=float)
+                    cum_path = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts_arr, axis=0), axis=1))])
+                    best_cross_dist = math.inf
+                    cross_path_idx = 0
+                    corridor_r = car_size[1] / 2.0 + math.hypot(osize[0], osize[1]) / 2.0 + 0.35
+                    hit_indices = []
+                    for s_idx, pt in enumerate(sweep_pts):
+                        dists = np.linalg.norm(pts_arr - np.asarray(pt, dtype=float), axis=1)
+                        p_idx = int(np.argmin(dists))
+                        d_min = float(dists[p_idx])
+                        if d_min < best_cross_dist:
+                            best_cross_dist = d_min
+                            cross_path_idx = p_idx
+                        if d_min <= corridor_r:
+                            hit_indices.append(s_idx)
+                    d_car_to_cross = float(cum_path[cross_path_idx]) - gate_progress_m
+                    metrics["encounter_car_to_cross_m"] = round(d_car_to_cross, 2)
+                    if d_car_to_cross <= 0.50:
+                        g4_errors.append(
+                            f"dynamic crossing lies behind or on top of trigger_gate ({d_car_to_cross:.2f} m)"
+                        )
+                    elif hit_indices:
+                        s_enter = travel * hit_indices[0] / (samples - 1)
+                        s_exit = travel * hit_indices[-1] / (samples - 1)
+                        t_car_nom = d_car_to_cross / max(0.1, v_eval)
+                        t_obs_enter = s_enter / u_obs
+                        t_obs_exit = s_exit / u_obs
+                        metrics["encounter_car_nom_s"] = round(t_car_nom, 2)
+                        metrics["encounter_obs_window_s"] = [round(t_obs_enter, 2), round(t_obs_exit, 2)]
+                        if t_car_nom > t_obs_exit + 1.5:
+                            g4_errors.append(
+                                f"obstacle clears corridor before car arrives "
+                                f"(t_car={t_car_nom:.2f}s > t_exit={t_obs_exit:.2f}s + 1.5s)"
+                            )
+                        if t_obs_enter > t_car_nom + 2.5:
+                            g4_errors.append(
+                                f"obstacle enters corridor too late after car passes "
+                                f"(t_enter={t_obs_enter:.2f}s > t_car={t_car_nom:.2f}s + 2.5s)"
+                            )
     gates["gate4_dynamic"] = not g4_errors
     problems.extend(f"[G4] {e}" for e in g4_errors)
 
@@ -568,6 +659,218 @@ def check_route(route, calibration=None, *, audit=None, max_speed_cap_mps=1.5):
         "metrics": metrics,
         "problems": problems,
     }
+
+
+def _sample_range(rng, spec):
+    """Sample uniformly from either a symmetric scalar ±r or explicit [lo, hi] interval."""
+    if spec is None:
+        return 0.0
+    if isinstance(spec, (int, float)):
+        r = float(spec)
+        return 0.0 if r == 0.0 else rng.uniform(-r, r)
+    if isinstance(spec, (list, tuple)) and len(spec) == 2:
+        lo, hi = float(spec[0]), float(spec[1])
+        return lo if abs(hi - lo) <= 1e-12 else rng.uniform(lo, hi)
+    raise ValueError(f"invalid perturbation range spec: {spec!r}")
+
+
+def _wrap_angle(rad):
+    return (rad + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _nominal_crossing_geometry(base_route):
+    """Extract the nominal path crossing pivot, corridor tangent, and obstacle sweep decomposition."""
+    ref_path = plan_reference_path(base_route["world"], base_route["car"][:2], base_route["goal"])
+    if not ref_path:
+        raise ValueError(f"base route has no offline reference path: {base_route.get('route_id')}")
+    ostart = base_route["obstacle_start"]
+    odir = base_route["obstacle_direction"]
+    omag = math.hypot(float(odir[0]), float(odir[1]))
+    ux, uy = float(odir[0]) / omag, float(odir[1]) / omag
+    travel = float(base_route["obstacle_travel_m"])
+    samples = max(8, int(math.ceil(travel / 0.10)) + 1)
+    pts_arr = np.asarray(ref_path, dtype=float)
+    best_dist = math.inf
+    best_s = 0.0
+    best_p_idx = 0
+    for i in range(samples):
+        s = travel * i / (samples - 1)
+        px = float(ostart[0]) + ux * s
+        py = float(ostart[1]) + uy * s
+        dists = np.linalg.norm(pts_arr - np.array([px, py]), axis=1)
+        p_idx = int(np.argmin(dists))
+        if float(dists[p_idx]) < best_dist:
+            best_dist = float(dists[p_idx])
+            best_s = s
+            best_p_idx = p_idx
+    p_cross = (float(ostart[0]) + ux * best_s, float(ostart[1]) + uy * best_s)
+    nxt = ref_path[min(best_p_idx + 1, len(ref_path) - 1)]
+    prv = ref_path[max(best_p_idx - 1, 0)]
+    tx, ty = nxt[0] - prv[0], nxt[1] - prv[1]
+    tmag = math.hypot(tx, ty)
+    tangent = (tx / tmag, ty / tmag) if tmag > 1e-9 else (1.0, 0.0)
+    return {
+        "p_cross": p_cross,
+        "tangent": tangent,
+        "l_pre": best_s,
+        "l_post": max(0.5, travel - best_s),
+        "oyaw": math.atan2(uy, ux),
+    }
+
+
+def realize_route_and_fault(
+    base_route,
+    base_fault,
+    perturbation,
+    *,
+    seed,
+    scene,
+    level,
+    speed,
+    speed_cap_mps,
+    calibration,
+    max_attempts=64,
+):
+    """Deterministically sample a constraint-verified route & fault realization for one paired seed.
+
+    Uses SHA-256 seeded RNG and offline 6-gate rejection sampling so every paired arm receives
+    an identical, geometry-verified, theorem-compliant scenario instance.
+    """
+    if not perturbation:
+        return deepcopy(base_route), deepcopy(base_fault), None
+
+    has_dynamic = all(
+        k in base_route for k in ("obstacle_start", "obstacle_direction", "obstacle_travel_m", "obstacle_size")
+    )
+    cross_info = _nominal_crossing_geometry(base_route) if has_dynamic else None
+    last_problems = []
+
+    for attempt in range(int(max_attempts)):
+        token = f"m22-v1|{seed}|{scene}|{level}|{speed}|{base_route.get('route_id', '')}|{attempt}".encode()
+        rng = random.Random(int.from_bytes(sha256(token).digest()[:8], "big"))
+
+        cand_route = deepcopy(base_route)
+        cand_fault = deepcopy(base_fault)
+
+        # 1. Perturb car start pose along / perpendicular to initial heading.
+        cx, cy, cyaw = map(float, base_route["car"])
+        car_along = _sample_range(rng, perturbation.get("car_along_m"))
+        car_lat = _sample_range(rng, perturbation.get("car_lateral_m"))
+        car_yaw_deg = _sample_range(rng, perturbation.get("car_yaw_deg"))
+        hx, hy = math.cos(cyaw), math.sin(cyaw)
+        nx, ny = -hy, hx
+        cand_route["car"] = [
+            round(cx + car_along * hx + car_lat * nx, 4),
+            round(cy + car_along * hy + car_lat * ny, 4),
+            round(_wrap_angle(cyaw + math.radians(car_yaw_deg)), 4),
+        ]
+
+        # 2. Perturb goal & target coherently (preserves target_goal_dist).
+        goal_r = perturbation.get("goal_xy_m")
+        if goal_r:
+            dgx = _sample_range(rng, goal_r)
+            dgy = _sample_range(rng, goal_r)
+            cand_route["goal"] = [round(float(base_route["goal"][0]) + dgx, 4),
+                                  round(float(base_route["goal"][1]) + dgy, 4)]
+            cand_route["target"] = [round(float(base_route["target"][0]) + dgx, 4),
+                                    round(float(base_route["target"][1]) + dgy, 4)]
+
+        # 3. Perturb own UAV takeoff pose.
+        own_r = perturbation.get("own_xy_m")
+        if own_r:
+            dox = _sample_range(rng, own_r)
+            doy = _sample_range(rng, own_r)
+            cand_route["own"] = [round(float(base_route["own"][0]) + dox, 4),
+                                 round(float(base_route["own"][1]) + doy, 4)]
+
+        # 4. Perturb spatial trigger_gate along its unit normal (or circle center along heading).
+        gate_along = _sample_range(rng, perturbation.get("gate_along_m"))
+        if gate_along != 0.0 and isinstance(cand_route.get("trigger_gate"), dict):
+            gate = cand_route["trigger_gate"]
+            if gate.get("type", "halfplane") == "halfplane":
+                gnx, gny = float(gate["normal"][0]), float(gate["normal"][1])
+                gmag = math.hypot(gnx, gny)
+                if gmag > 1e-9:
+                    gate["point"] = [
+                        round(float(gate["point"][0]) + gate_along * gnx / gmag, 4),
+                        round(float(gate["point"][1]) + gate_along * gny / gmag, 4),
+                    ]
+            elif gate.get("type") == "circle":
+                gate["center"] = [
+                    round(float(gate["center"][0]) + gate_along * hx, 4),
+                    round(float(gate["center"][1]) + gate_along * hy, 4),
+                ]
+
+        # 5. Constraint-aware dynamic obstacle perturbation pivoted around P_cross.
+        obs_angle_deg = 0.0
+        obs_cross_along = 0.0
+        obs_pre_delta = 0.0
+        if has_dynamic and cross_info is not None:
+            obs_angle_deg = _sample_range(rng, perturbation.get("obstacle_angle_deg"))
+            obs_cross_along = _sample_range(rng, perturbation.get("obstacle_cross_along_m"))
+            obs_pre_delta = _sample_range(rng, perturbation.get("obstacle_pre_m"))
+            new_yaw = _wrap_angle(cross_info["oyaw"] + math.radians(obs_angle_deg))
+            ux, uy = math.cos(new_yaw), math.sin(new_yaw)
+            tx, ty = cross_info["tangent"]
+            pcx = cross_info["p_cross"][0] + obs_cross_along * tx
+            pcy = cross_info["p_cross"][1] + obs_cross_along * ty
+            l_pre = max(0.6, cross_info["l_pre"] + obs_pre_delta)
+            l_post = cross_info["l_post"]
+            cand_route["obstacle_start"] = [
+                round(pcx - ux * l_pre, 4),
+                round(pcy - uy * l_pre, 4),
+                round(float(base_route["obstacle_start"][2]), 4),
+            ]
+            cand_route["obstacle_direction"] = [round(ux, 4), round(uy, 4)]
+            cand_route["obstacle_travel_m"] = round(l_pre + l_post, 4)
+
+        # 6. Fault kinematics/duration micro-perturbation.
+        if (cand_fault.get("event") == "moving_obstacle"
+                and perturbation.get("obstacle_speed_mps") is not None):
+            cand_fault["speed_mps"] = round(_sample_range(rng, perturbation["obstacle_speed_mps"]), 4)
+        if (cand_fault.get("event") in {"map_drop", "map_delay", "camera_drop"}
+                and perturbation.get("fault_duration_s") is not None):
+            cand_fault["duration_s"] = round(_sample_range(rng, perturbation["fault_duration_s"]), 4)
+
+        # Recompute reference_length_m for perturbed car->goal so detour_ratio stays unbiased.
+        cand_path = plan_reference_path(cand_route["world"], cand_route["car"][:2], cand_route["goal"])
+        if not cand_path:
+            last_problems = ["[G2] no offline costmap-feasible path for perturbed car->goal"]
+            continue
+        cand_route["reference_length_m"] = round(path_length(cand_path), 3)
+
+        rep = check_route(
+            cand_route,
+            calibration,
+            max_speed_cap_mps=float(speed_cap_mps),
+            fault=cand_fault,
+            speed_cap_mps=float(speed_cap_mps),
+        )
+        if rep["ok"]:
+            m = rep["metrics"]
+            meta = {
+                "attempt": attempt,
+                "route_id": cand_route.get("route_id"),
+                "world": cand_route["world"],
+                "car_along_m": round(car_along, 4),
+                "car_lateral_m": round(car_lat, 4),
+                "car_yaw_deg": round(car_yaw_deg, 3),
+                "gate_along_m": round(gate_along, 4),
+                "gate_progress_m": m.get("gate_progress_m"),
+                "gate_remaining_m": m.get("gate_remaining_m"),
+                "fault_window_p50_clearance_m": m.get("fault_window_p50_clearance_m"),
+                "obstacle_angle_deg": round(obs_angle_deg, 3) if has_dynamic else None,
+                "obstacle_speed_mps": cand_fault.get("speed_mps") if cand_fault.get("event") == "moving_obstacle" else None,
+                "dynamic_entry_clearance_m": m.get("dynamic_entry_clearance_m"),
+            }
+            return cand_route, cand_fault, meta
+        last_problems = rep["problems"]
+
+    raise RuntimeError(
+        f"failed to sample valid realization for {scene}/{level}/{speed} seed={seed} "
+        f"route={base_route.get('route_id')} after {max_attempts} attempts; "
+        f"last problems: {last_problems}"
+    )
 
 
 def check_catalog(catalog_path, calibration=None):
@@ -583,11 +886,117 @@ def check_catalog(catalog_path, calibration=None):
     return {"ok": all(r["ok"] for r in reports.values()), "routes": reports}
 
 
+def audit_protocol(protocol_path, phase="formal"):
+    """Expand every unique pair in a protocol and audit all realized routes & faults offline."""
+    from cases import cases as expand_cases
+
+    protocol, digest = config(Path(protocol_path))
+    cal = protocol["calibration"]
+    pairs = {}
+    episodes_total = 0
+    for case in expand_cases(protocol, digest, phase, allow_draft=True):
+        episodes_total += 1
+        pairs.setdefault(case["pair"], case)
+
+    by_cell = {}
+    failures = {}
+    for pair_id, case in pairs.items():
+        rep = check_route(
+            case["route"],
+            cal,
+            max_speed_cap_mps=float(case["speed_cap_mps"]),
+            fault=case["fault"],
+            speed_cap_mps=float(case["speed_cap_mps"]),
+        )
+        if not rep["ok"]:
+            failures[pair_id] = rep["problems"]
+        cell_key = f"{case['scene']}/{case['level']}/{case['speed']}"
+        bucket = by_cell.setdefault(cell_key, {
+            "pairs": 0, "worlds": {}, "routes": {}, "attempts": [],
+            "entry_gaps": [], "angles": [], "speeds": [],
+            "gate_remaining": [], "fw_p50": [],
+        })
+        bucket["pairs"] += 1
+        w = case["route"]["world"]
+        rid = case["route"].get("route_id", "default")
+        bucket["worlds"][w] = bucket["worlds"].get(w, 0) + 1
+        bucket["routes"][rid] = bucket["routes"].get(rid, 0) + 1
+        real = case.get("realization") or {}
+        if real.get("attempt") is not None:
+            bucket["attempts"].append(real["attempt"])
+        m = rep["metrics"]
+        if m.get("dynamic_entry_clearance_m") is not None:
+            bucket["entry_gaps"].append(m["dynamic_entry_clearance_m"])
+        if real.get("obstacle_angle_deg") is not None:
+            bucket["angles"].append(real["obstacle_angle_deg"])
+        if case["fault"].get("event") == "moving_obstacle":
+            bucket["speeds"].append(float(case["fault"]["speed_mps"]))
+        if m.get("gate_remaining_m") is not None:
+            bucket["gate_remaining"].append(m["gate_remaining_m"])
+        if m.get("fault_window_p50_clearance_m") is not None:
+            bucket["fw_p50"].append(m["fault_window_p50_clearance_m"])
+
+    summary_cells = {}
+    for cell_key, b in by_cell.items():
+        def _span(vals):
+            return [round(min(vals), 3), round(max(vals), 3)] if vals else None
+
+        summary_cells[cell_key] = {
+            "pairs": b["pairs"],
+            "worlds": b["worlds"],
+            "routes": b["routes"],
+            "max_attempt": max(b["attempts"]) if b["attempts"] else 0,
+            "entry_gap_m_range": _span(b["entry_gaps"]),
+            "angle_deg_range": _span(b["angles"]),
+            "obstacle_speed_mps_range": _span(b["speeds"]),
+            "gate_remaining_m_range": _span(b["gate_remaining"]),
+            "fault_window_p50_m_range": _span(b["fw_p50"]),
+        }
+
+    return {
+        "ok": not failures,
+        "phase": phase,
+        "protocol_sha256": digest,
+        "unique_pairs": len(pairs),
+        "total_episodes": episodes_total,
+        "cells": summary_cells,
+        "failures": failures,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", type=Path, default=Path(__file__).with_name("routes-v4-ral.json"))
+    parser.add_argument("--protocol", type=Path, help="Audit all expanded realizations of a benchmark protocol")
+    parser.add_argument("--phase", choices=("preflight", "formal"), default="formal")
     parser.add_argument("--json", action="store_true", help="Emit full machine-readable JSON report")
     args = parser.parse_args()
+    if args.protocol:
+        summary = audit_protocol(args.protocol, phase=args.phase)
+        if args.json:
+            print(json.dumps(summary, indent=2, ensure_ascii=False))
+        else:
+            status = "PASS" if summary["ok"] else "FAIL"
+            print(f"[{status}] protocol={args.protocol.name} phase={args.phase} "
+                  f"pairs={summary['unique_pairs']} episodes={summary['total_episodes']}")
+            for cell_key, info in summary["cells"].items():
+                extras = []
+                if info["entry_gap_m_range"]:
+                    extras.append(f"gap={info['entry_gap_m_range']}")
+                if info["angle_deg_range"]:
+                    extras.append(f"ang={info['angle_deg_range']}")
+                if info["obstacle_speed_mps_range"]:
+                    extras.append(f"u={info['obstacle_speed_mps_range']}")
+                if info["fault_window_p50_m_range"]:
+                    extras.append(f"fw_p50={info['fault_window_p50_m_range']}")
+                if info["gate_remaining_m_range"]:
+                    extras.append(f"rem={info['gate_remaining_m_range']}")
+                print(f"  {cell_key:38s} n={info['pairs']:2d} worlds={info['worlds']} "
+                      f"max_try={info['max_attempt']} {' '.join(extras)}")
+            for pid, errs in summary["failures"].items():
+                print(f"  ! {pid}: {errs}")
+        return 0 if summary["ok"] else 2
+
     summary = check_catalog(args.catalog)
     if args.json:
         print(json.dumps(summary, indent=2, ensure_ascii=False))

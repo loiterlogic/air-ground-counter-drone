@@ -50,11 +50,17 @@ def xy_yaw(pose):
     return [pose.position.x, pose.position.y, yaw]
 
 
+def obstacle_yaw(route):
+    dx, dy = route.get("obstacle_direction", (0.0, -1.0))
+    return math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-9 else 0.0
+
+
 def obstacle_sdf(route):
     box = "<geometry><box><size>" + " ".join(map(str, route["obstacle_size"])) + "</size></box></geometry>"
     pose = " ".join(map(str, route["obstacle_start"]))
+    yaw = obstacle_yaw(route)
     return f"""<sdf version="1.9"><model name="{OBSTACLE}">
-      <pose>{pose} 0 0 0</pose><link name="body"><gravity>false</gravity>
+      <pose>{pose} 0 0 {yaw:.6f}</pose><link name="body"><gravity>false</gravity>
       <inertial><mass>1000</mass><inertia><ixx>100</ixx><iyy>100</iyy><izz>100</izz></inertia></inertial>
       <collision name="box">{box}</collision><visual name="box">{box}
       <material><ambient>0.8 0.15 0.05 1</ambient><diffuse>0.8 0.15 0.05 1</diffuse></material>
@@ -164,10 +170,10 @@ class Recorder(Node):
 
     def move(self, speed):
         command = Twist()
-        dx, dy = self.route.get("obstacle_direction", (0.0, -1.0))
-        magnitude = math.hypot(dx, dy)
-        command.linear.x = speed * dx / magnitude
-        command.linear.y = speed * dy / magnitude
+        # Model is spawned oriented along obstacle_yaw(route) and gz-sim VelocityControl
+        # interprets Twist.linear in the model's body frame (+x along obstacle_direction).
+        command.linear.x = float(speed)
+        command.linear.y = 0.0
         if not self.obstacle_cmd.publish(command):
             self.error = "Gazebo obstacle velocity publish failed"
 
@@ -435,9 +441,11 @@ class Recorder(Node):
                 self.obstacle_created = self.pose_reset_pending = False
             else:
                 self.move(0.0)
+                yaw = obstacle_yaw(self.route)
                 pose = Pose(name=OBSTACLE)
                 pose.position.x, pose.position.y, pose.position.z = self.route["obstacle_start"]
-                pose.orientation.w = 1
+                pose.orientation.z = math.sin(yaw / 2.0)
+                pose.orientation.w = math.cos(yaw / 2.0)
                 self.pose_reset_pending = not self.obstacle_request("/set_pose", pose)
                 if not self.pose_reset_pending:
                     self.write("obstacle_reposition")

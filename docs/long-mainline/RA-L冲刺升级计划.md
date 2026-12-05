@@ -70,7 +70,7 @@
 * 升级 `scripts/tools/paper_safety_benchmark/cases.py` 与 `record.py`：
   * 每个 `seed` 确定性地采样：路线索引、障碍切入角度扰动（如 ±20°）、障碍触发位置/横偏扰动、动态速度微扰（区间内）以及故障注入触发位置；
   * 配对臂（`directional` / `isotropic` / `cbf_qp` / `fixed` / 消融臂）共享**完全相同的** `seed` 派生场景几何与故障脚本，保持严格预注册配对检验统计功效；
-  * 将 `map_delay`（0.5 / 1.2 / 2.0 s）与 `camera_dropout`（8 s）精确注入在**进入窄道或 `sparse_map` 密集区前/中段**，确保包络机制真实介入并产生清晰的安全–效率帕累托分叉。
+  * 将 `map_delay`（0.5 / 1.1 / 1.6 s，严格位于 `t_map_timeout = 2.0 s` 活体收缩区内；超时断流统一归 `map_dropout`）与 `camera_dropout`（6 s）精确注入在**进入窄道、遮挡转角或 `sparse_map` 密集区前/中段**，并经故障恢复时间窗与故障窗包络介入探针强制门控，确保包络机制真实介入并产生清晰的安全–效率帕累托分叉。
 
 ### M2.3 理论边界相图与 Sim-to-Real 物理失配压力测试
 * **实验组 E1 — 边界紧致性扫描（Phase Transition）**：固定标定上界 $u_{\max} = 0.50\text{ m/s}$，扫描真实动态障碍速度 $u_{\mathrm{obs}} \in \{0.3, 0.5, 0.7, 0.9, 1.2\}\text{ m/s}$，画出“理论安全界 vs 实测零碰撞率 / 最小净空”相变曲线，证明理论界既安全又不空泛。
@@ -119,7 +119,7 @@
 - [x] **M1.2** 离散时间 CBF-QP 外部强基线纯 C++ 核心实现与单测（`agc_ground` + `paper_safety_benchmark` `fixed_tuned` 公式化标定接入，见 [ADR-0067](../adr/0067-cbf-qp-baseline-and-safety-mode-boundary.md#top)）
 - [x] **M1.3** `UGV-only` / `CAM-only` 对称单源透传、安全层配置态解耦（`expect_overhead_source` / `expect_lidar_source`，`CAM-only` 端到端禁订直连激光并审计零泄露）、显式包络顶级安全律分支与防漂移双证人（离线全绿；真实 Gazebo R2 已闭环验证双源、`UGV-only` 及纯无直连激光版 `CAM-only`：`yard_narrow_nav/cam_only` 19.2 s PASS，`CAM_ONLY=54 / LIDAR=0`）
 - [x] **M2.1** `yard` + `sparse_map` 双地图 6 拓扑路线库（`routes-v4-ral.json`）、通用空间触发门 `trigger_gate`、多地图防漂移泛化、4 级离线核查器（`routes.py`，6/6 PASS）及 `agc_ground` 规划器 `99` 环双重膨胀根治（343/343 单测全绿）；全部新路线均已在真实 Gazebo（`sim_rtf=1.0`）闭环验证（含 `directional` vs `isotropic`、`cbf_qp`、空间门 `map_delay`、`Air-Ground` vs `UGV-only`、`CAM-only` 及 `sparse_forest_cross` 动态障碍 `min_dyn_clr=1.78 m` 零碰撞零 `start_collision`）
-- [ ] **M2.2** 参数化随机场景族与有效故障注入点升级（`protocol-v4-ral`）
+- [x] **M2.2** 参数化随机场景族与有效故障注入点升级（`protocol-v4-ral.json` 草案）：分层平衡路线池（`cases.py`）、锚定交叉点的约束感知连续扰动 + 6 级离线闸门拒绝采样（`routes.py`，新增 Gate 3b 故障恢复窗/局部受限度闸门与 Gate 4b 动态遭遇有效性闸门）、`record.py` 动态障碍 SDF 航向与体坐标系速度对齐（经 `gz-sim8` 实测验证）、`score.py`/`verify.py` 故障窗包络介入探针（封死 `0/0` 零触发）与多臂配对/分地图统计；`protocol-v4-ral.json` 离线 6 级审计全绿（preflight 11 对/43 回合 + formal 88 对/346 回合，`pytest` 51/51 全绿；完整真仿真预检归 M3.1）
 - [ ] **M2.3** 边界相图（E1）与 Sim-to-Real 物理失配压测（E2）配置接入
 - [ ] **M3.1** v4 预检通过与正式冻结
 - [ ] **M3.2** 旧 v2 归档无损压缩 + DSH 正式批量取数与独立复现核验

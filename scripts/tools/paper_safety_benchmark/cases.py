@@ -175,23 +175,53 @@ def gate_reached(gate, car_pose):
     raise ValueError(f"unsupported trigger_gate type: {kind!r}")
 
 
-def resolve_route(protocol, scene):
-    """Resolve effective route dict for a scene, supporting optional named routes catalog."""
-    base = dict(protocol.get("route", {}))
-    override = protocol.get("scene_routes", {}).get(scene)
-    routes_catalog = protocol.get("routes", {})
-    if isinstance(override, str):
-        if override not in routes_catalog:
-            raise ValueError(f"unknown route_id '{override}' referenced by scene '{scene}'")
-        return {**base, **routes_catalog[override], "route_id": override}
-    if isinstance(override, dict):
-        route_id = override.get("route_id")
+def _resolve_route_entry(base, routes_catalog, entry, scene):
+    if isinstance(entry, str):
+        if entry not in routes_catalog:
+            raise ValueError(f"unknown route_id '{entry}' referenced by scene '{scene}'")
+        return {**base, **routes_catalog[entry], "route_id": entry}
+    if isinstance(entry, dict):
+        route_id = entry.get("route_id")
         if route_id is not None:
             if route_id not in routes_catalog:
                 raise ValueError(f"unknown route_id '{route_id}' referenced by scene '{scene}'")
-            return {**base, **routes_catalog[route_id], **override}
-        return {**base, **override}
-    return base
+            return {**base, **routes_catalog[route_id], **entry}
+        return {**base, **entry}
+    raise ValueError(f"unsupported route spec {entry!r} for scene '{scene}'")
+
+
+def resolve_route(protocol, scene, index=0, route_override=None):
+    """Resolve effective route dict for a scene, supporting named catalogs and balanced route pools."""
+    base = dict(protocol.get("route", {}))
+    routes_catalog = protocol.get("routes", {})
+    if route_override is not None:
+        return _resolve_route_entry(base, routes_catalog, route_override, scene)
+    override = protocol.get("scene_routes", {}).get(scene)
+    if override is None:
+        return base
+    if isinstance(override, (list, tuple)):
+        if not override:
+            raise ValueError(f"empty route pool for scene '{scene}'")
+        chosen = override[int(index) % len(override)]
+        return _resolve_route_entry(base, routes_catalog, chosen, scene)
+    return _resolve_route_entry(base, routes_catalog, override, scene)
+
+
+def resolve_perturbation(protocol, scene, level, route):
+    """Merge optional perturbation specs (scene-level -> route-level -> fault-level)."""
+    merged = {}
+    scene_spec = (protocol.get("perturbations") or {}).get(scene)
+    if isinstance(scene_spec, dict):
+        merged.update(scene_spec)
+    route_spec = route.get("perturbation")
+    if isinstance(route_spec, dict):
+        merged.update(route_spec)
+    level_spec = (protocol.get("scenes", {}).get(scene, {}).get(level) or {}).get("perturbation")
+    if isinstance(level_spec, dict):
+        merged.update(level_spec)
+    # Remove explicitly nulled keys so level/route can disable a scene default (e.g. speed jitter on over_bound).
+    cleaned = {k: v for k, v in merged.items() if v is not None}
+    return cleaned or None
 
 
 def config(path):
@@ -202,37 +232,69 @@ def config(path):
     return protocol, sha256(raw).hexdigest()
 
 
-def cases(protocol, digest, phase):
-    if phase == "formal" and protocol["status"] != "frozen":
+def cases(protocol, digest, phase, *, allow_draft=False):
+    if phase == "formal" and protocol["status"] != "frozen" and not allow_draft:
         raise ValueError("formal runs require the protocol frozen after real Gazebo preflight")
     if phase == "preflight":
-        specs = [(scene, level, speed, 1) for scene, level, speed in protocol["preflight_cases"]]
+        specs = []
+        for entry in protocol["preflight_cases"]:
+            if len(entry) == 4:
+                scene, level, speed, route_override = entry
+            else:
+                scene, level, speed = entry
+                route_override = None
+            specs.append((scene, level, speed, 1, route_override))
     elif "formal_cells" in protocol:
-        specs = [(scene, level, speed, int(count)) for scene, level, speed, count in protocol["formal_cells"]]
+        specs = [(scene, level, speed, int(count), None)
+                 for scene, level, speed, count in protocol["formal_cells"]]
     else:
         default_count = int(protocol["formal_pairs_per_cell"])
-        specs = [(scene, level, speed, default_count) for scene, levels in protocol["scenes"].items()
+        specs = [(scene, level, speed, default_count, None)
+                 for scene, levels in protocol["scenes"].items()
                  for level in levels for speed in protocol["speed_caps_mps"]]
     main_arms = tuple(protocol.get("main_arms", MAIN_ARMS))
     ablations = tuple(protocol.get("ablations", ABLATIONS))
     next_seed = protocol["formal_first_seed"]
-    for cell_index, (scene, level, speed, count) in enumerate(specs):
-        route = resolve_route(protocol, scene)
+    for cell_index, (scene, level, speed, count, route_override) in enumerate(specs):
         for index in range(count):
             if phase == "formal":
                 seed = next_seed
                 next_seed += 1
             else:
-                seed = protocol["preflight_seed"]
+                seed = protocol["preflight_seed"] + (cell_index if route_override is not None else 0)
+            base_route = resolve_route(protocol, scene, index=index, route_override=route_override)
+            base_fault = dict(protocol["scenes"][scene][level])
+            perturbation = resolve_perturbation(protocol, scene, level, base_route)
+            if phase == "preflight" and protocol.get("perturb_preflight") is False:
+                perturbation = None
+            # Strip config-only perturbation blocks from the materialized fault/route before realization.
+            base_fault.pop("perturbation", None)
+            base_route_clean = {k: v for k, v in base_route.items() if k != "perturbation"}
+            realization = None
+            if perturbation:
+                from routes import realize_route_and_fault
+
+                route, fault, realization = realize_route_and_fault(
+                    base_route_clean,
+                    base_fault,
+                    perturbation,
+                    seed=seed,
+                    scene=scene,
+                    level=level,
+                    speed=speed,
+                    speed_cap_mps=protocol["speed_caps_mps"][speed],
+                    calibration=protocol["calibration"],
+                )
+            else:
+                route, fault = base_route_clean, base_fault
             scene_arms = protocol.get("scene_arms", {}).get(scene)
             cell_main = tuple(scene_arms) if scene_arms is not None else main_arms
             arms = cell_main if (index + cell_index) % 2 == 0 else cell_main[::-1]
             if [scene, level, speed] == protocol["primary"]:
-                arms += ablations
+                arms = tuple(dict.fromkeys([*arms, *ablations]))
             pair = f"{scene}-{level}-{speed}-{seed}"
             for order, arm in enumerate(arms, 1):
                 treatment = protocol["arms"][arm]
-                fault = protocol["scenes"][scene][level]
                 sources = treatment_obstacle_sources({"treatment": treatment})
                 if fault.get("event") == "camera_drop" and "nadir_projection" not in sources:
                     raise ValueError(
@@ -249,4 +311,5 @@ def cases(protocol, digest, phase):
                        "seed": seed, "arm": arm, "order": order,
                        "treatment": treatment, "fault": fault,
                        "speed_cap_mps": protocol["speed_caps_mps"][speed],
+                       **({"realization": realization} if realization is not None else {}),
                        **({"repeat_for_reset": True} if case_id == protocol.get("repeat_for_reset") else {})}

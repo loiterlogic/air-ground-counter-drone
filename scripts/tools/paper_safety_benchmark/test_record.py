@@ -139,3 +139,30 @@ def test_recorder_triggers_generalized_spatial_gate_for_map_delay():
     Recorder.on_clock(recorder, SimpleNamespace(clock=SimpleNamespace(sec=13, nanosec=0)))
     assert recorder.planned == 13 * NS and recorder.started == 13 * NS
     recorder.write.assert_any_call("trigger", planned_t=13 * NS, event="map_delay")
+
+
+def test_obstacle_sdf_and_move_align_with_obstacle_direction():
+    import math
+    from record import obstacle_sdf, obstacle_yaw
+
+    route = {
+        "obstacle_start": [14.3, -0.35, 0.475],
+        "obstacle_direction": [-0.88, 0.475],
+        "obstacle_size": [0.7, 0.7, 0.9],
+    }
+    expected_yaw = math.atan2(0.475, -0.88)
+    assert math.isclose(obstacle_yaw(route), expected_yaw, rel_tol=1e-9)
+    sdf = obstacle_sdf(route)
+    assert f"<pose>14.3 -0.35 0.475 0 0 {expected_yaw:.6f}</pose>" in sdf
+
+    published = []
+    recorder = SimpleNamespace(
+        route=route,
+        obstacle_cmd=SimpleNamespace(publish=lambda cmd: (published.append(cmd), True)[1]),
+        error=None,
+    )
+    Recorder.move(recorder, 0.45)
+    assert recorder.error is None
+    assert len(published) == 1
+    assert math.isclose(published[0].linear.x, 0.45, rel_tol=1e-9)
+    assert math.isclose(published[0].linear.y, 0.0, abs_tol=1e-12)

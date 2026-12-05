@@ -74,6 +74,16 @@ def timeline(case, rows, scoring):
     return problems
 
 
+def _is_envelope_arm(case):
+    treatment = case["treatment"]
+    mode = treatment.get("safety_mode", "legacy")
+    return (
+        case["arm"] in {"envelope", "envelope_isotropic", "envelope_directional"}
+        or bool(treatment.get("braking_envelope_enabled"))
+        or mode in {"envelope_isotropic", "envelope_directional"}
+    )
+
+
 def mechanism(case, row, events, calibration, scoring):
     problems = []
     recurring_event = case["fault"]["event"]
@@ -104,11 +114,22 @@ def mechanism(case, row, events, calibration, scoring):
             row.get("lidar_only_after_trigger_s") and row.get("full_mode_after_release_s")
         ):
             problems.append("missing LIDAR_ONLY and recovered FULL navigation source witness")
+        if (recurring_event == "camera_drop" and case["fault"].get("require_envelope_engagement")
+                and _is_envelope_arm(case)):
+            fw_engaged = (int(row.get("fault_window_envelope_cap_ticks") or 0)
+                          + int(row.get("fault_window_envelope_stop_ticks") or 0))
+            if fw_engaged <= 0:
+                problems.append("camera_drop fault window did not engage braking envelope (0/0 trigger)")
     elif recurring_event == "map_delay":
         if (int(row.get("fault_delay_count") or 0) <= 0 or
                 float(row.get("mean_delayed_frame_age_s") or 0) < case["fault"]["delay_s"] or
                 not row.get("source_recovery_s")):
             problems.append("missing delayed frames at the configured age or fresh recovery")
+        if case["fault"].get("require_envelope_engagement") and _is_envelope_arm(case):
+            fw_engaged = (int(row.get("fault_window_envelope_cap_ticks") or 0)
+                          + int(row.get("fault_window_envelope_stop_ticks") or 0))
+            if fw_engaged <= 0:
+                problems.append("map_delay fault window did not engage braking envelope (0/0 trigger)")
     elif recurring_event == "moving_obstacle":
         maximum = float(row.get("obstacle_speed_max_mps") or 0)
         bound = calibration["braking_envelope_obstacle_speed_mps"]
@@ -118,14 +139,7 @@ def mechanism(case, row, events, calibration, scoring):
             problems.append("measured obstacle speed did not exceed the registered bound")
         if not row.get("first_lidar_clearance_m") or row.get("moving_lidar_seen") != "True":
             problems.append("missing actual lidar hit aligned with obstacle truth")
-        treatment = case["treatment"]
-        mode = treatment.get("safety_mode", "legacy")
-        is_envelope_arm = (
-            case["arm"] in {"envelope", "envelope_isotropic", "envelope_directional"}
-            or treatment.get("braking_envelope_enabled")
-            or mode in {"envelope_isotropic", "envelope_directional"}
-        )
-        if not is_envelope_arm or case["level"] != "in_bound":
+        if not _is_envelope_arm(case) or case["level"] != "in_bound":
             return problems
         if row["collision"] != "False" or float(row.get("minimum_dynamic_clearance_m") or 0) <= 0:
             problems.append("bounded arm did not establish positive obstacle clearance")

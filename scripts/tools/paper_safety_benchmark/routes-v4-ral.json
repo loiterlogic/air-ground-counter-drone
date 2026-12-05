@@ -70,9 +70,9 @@
       "car_size": [1.0074, 0.5709],
       "trigger_gate": {
         "type": "halfplane",
-        "point": [-15.0, 30.0],
+        "point": [-15.0, 27.5],
         "normal": [0.0, 1.0],
-        "radius_m": 6.0
+        "radius_m": 6.5
       },
       "audit": {
         "must_pass_near": [
