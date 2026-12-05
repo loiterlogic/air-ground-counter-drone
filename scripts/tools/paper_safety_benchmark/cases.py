@@ -12,6 +12,24 @@ MAIN_ARMS = ("fixed", "envelope")
 ABLATIONS = ("observe", "no_release", "no_lidar_veto")
 DEFAULT_OBSTACLE_SOURCES = ("nadir_projection", "car_lidar")
 VALID_OBSTACLE_SOURCES = frozenset(DEFAULT_OBSTACLE_SOURCES)
+VALID_PLANT_MISMATCH_KEYS = frozenset({
+    "wheel_mu",
+    "wheel_mu2",
+    "cmd_delay_s",
+    "body_mass",
+    "max_wheel_torque",
+    "odom_bias_m",
+    "odom_bias_yaw_rad",
+    "odom_drift_m",
+})
+SIM_CAR_MISMATCH_KEYS = frozenset({
+    "wheel_mu",
+    "wheel_mu2",
+    "cmd_delay_s",
+    "body_mass",
+    "max_wheel_torque",
+})
+ODOM_MISMATCH_KEYS = frozenset({"odom_bias_m", "odom_bias_yaw_rad", "odom_drift_m"})
 TERMINAL = {"TRACKING_SUCCESS", "MISSION_FAILED", "CAPTURE_CONFIRMED", "ABORTED", "INFRA_FAILURE"}
 NS = 1_000_000_000
 CELL_EPSILON_M = 0.3536
@@ -88,6 +106,105 @@ def treatment_obstacle_sources(case):
             f"invalid obstacle_sources={raw!r}; expected unique subset of {sorted(VALID_OBSTACLE_SOURCES)}"
         )
     return sources
+
+
+def validate_plant_mismatch(spec):
+    """Validate and normalize a raw plant_mismatch specification dict."""
+    if spec is None:
+        return {}
+    if not isinstance(spec, dict):
+        raise ValueError(f"plant_mismatch must be a dict, got {spec!r}")
+    if not spec:
+        return {}
+    unknown = sorted(set(spec) - VALID_PLANT_MISMATCH_KEYS)
+    if unknown:
+        raise ValueError(f"unsupported plant_mismatch keys: {unknown}")
+    out = {}
+    for key in ("wheel_mu", "wheel_mu2", "body_mass", "max_wheel_torque"):
+        if key in spec and spec[key] is not None:
+            val = float(spec[key])
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"plant_mismatch.{key} must be finite and > 0, got {spec[key]!r}")
+            out[key] = val
+    if "cmd_delay_s" in spec and spec["cmd_delay_s"] is not None:
+        val = float(spec["cmd_delay_s"])
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"plant_mismatch.cmd_delay_s must be finite and >= 0, got {spec['cmd_delay_s']!r}")
+        out["cmd_delay_s"] = val
+    if "odom_bias_m" in spec and spec["odom_bias_m"] is not None:
+        seq = spec["odom_bias_m"]
+        if not isinstance(seq, (list, tuple)) or len(seq) != 2:
+            raise ValueError(f"plant_mismatch.odom_bias_m must be a 2-element list [dx_fwd, dy_lat], got {seq!r}")
+        vals = [float(v) for v in seq]
+        if any(not math.isfinite(v) for v in vals):
+            raise ValueError(f"plant_mismatch.odom_bias_m must be finite, got {seq!r}")
+        out["odom_bias_m"] = vals
+    if "odom_bias_yaw_rad" in spec and spec["odom_bias_yaw_rad"] is not None:
+        val = float(spec["odom_bias_yaw_rad"])
+        if not math.isfinite(val):
+            raise ValueError(f"plant_mismatch.odom_bias_yaw_rad must be finite, got {spec['odom_bias_yaw_rad']!r}")
+        out["odom_bias_yaw_rad"] = val
+    if "odom_drift_m" in spec and spec["odom_drift_m"] is not None:
+        val = float(spec["odom_drift_m"])
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"plant_mismatch.odom_drift_m must be finite and >= 0, got {spec['odom_drift_m']!r}")
+        out["odom_drift_m"] = val
+    return out
+
+
+def sim_car_mismatch(case):
+    """Return subset of plant_mismatch targeting agc_sim car.yaml."""
+    return {k: v for k, v in resolve_plant_mismatch(case).items() if k in SIM_CAR_MISMATCH_KEYS}
+
+
+def odom_mismatch(case):
+    """Return subset of plant_mismatch targeting ground_odom_adapter GT relay."""
+    return {k: v for k, v in resolve_plant_mismatch(case).items() if k in ODOM_MISMATCH_KEYS}
+
+
+def resolve_plant_mismatch(case):
+    """Extract and validate plant_mismatch dict from a benchmark case (empty if nominal)."""
+    if not isinstance(case, dict):
+        return validate_plant_mismatch(case)
+    raw = {}
+    fault_mm = (case.get("fault") or {}).get("plant_mismatch")
+    if isinstance(fault_mm, dict):
+        raw.update(fault_mm)
+    case_mm = case.get("plant_mismatch")
+    if isinstance(case_mm, dict):
+        raw.update(case_mm)
+    return validate_plant_mismatch(raw)
+
+
+def moving_obstacle_schedule(route, fault):
+    """Resolve open-loop moving_obstacle timing schedule ('travel' or two-phase 'lunge')."""
+    lunge_raw = fault.get("lunge_duration_s", route.get("lunge_duration_s"))
+    if lunge_raw is not None:
+        lunge_s = float(lunge_raw)
+        if not math.isfinite(lunge_s) or lunge_s <= 0.0:
+            raise ValueError(f"lunge_duration_s must be > 0, got {lunge_raw!r}")
+        hold_s = float(fault.get("lunge_hold_s", route.get("lunge_hold_s", 0.35)))
+        if not math.isfinite(hold_s) or hold_s < 0.0:
+            raise ValueError(f"lunge_hold_s must be >= 0, got {hold_s!r}")
+        exit_lat = float(fault.get("exit_lateral_m", route.get("exit_lateral_m", 0.0)))
+        exit_spd = float(fault.get("exit_speed_mps", route.get("exit_speed_mps", 1.2)))
+        if not math.isfinite(exit_lat) or not math.isfinite(exit_spd) or exit_spd <= 0.0:
+            raise ValueError(f"invalid exit lateral spec: {exit_lat!r}, {exit_spd!r}")
+        exit_s = abs(exit_lat) / exit_spd if abs(exit_lat) > 1e-6 else 0.0
+        return {
+            "mode": "lunge",
+            "lunge_s": lunge_s,
+            "hold_s": hold_s,
+            "exit_lateral_m": exit_lat,
+            "exit_speed_mps": exit_spd,
+            "exit_s": exit_s,
+            "total_s": lunge_s + hold_s + exit_s,
+        }
+    speed = float(fault["speed_mps"])
+    if not math.isfinite(speed) or speed <= 0.0:
+        raise ValueError(f"moving_obstacle speed_mps must be > 0, got {fault.get('speed_mps')!r}")
+    travel = float(route["obstacle_travel_m"])
+    return {"mode": "travel", "total_s": travel / speed}
 
 
 def treatment_safety_params(protocol, case):
@@ -268,6 +385,7 @@ def cases(protocol, digest, phase, *, allow_draft=False):
             if phase == "preflight" and protocol.get("perturb_preflight") is False:
                 perturbation = None
             # Strip config-only perturbation blocks from the materialized fault/route before realization.
+            plant_mismatch = validate_plant_mismatch(base_fault.pop("plant_mismatch", None))
             base_fault.pop("perturbation", None)
             base_route_clean = {k: v for k, v in base_route.items() if k != "perturbation"}
             realization = None
@@ -287,7 +405,8 @@ def cases(protocol, digest, phase, *, allow_draft=False):
                 )
             else:
                 route, fault = base_route_clean, base_fault
-            scene_arms = protocol.get("scene_arms", {}).get(scene)
+            scene_arms_map = protocol.get("scene_arms", {})
+            scene_arms = scene_arms_map.get(f"{scene}/{level}", scene_arms_map.get(scene))
             cell_main = tuple(scene_arms) if scene_arms is not None else main_arms
             arms = cell_main if (index + cell_index) % 2 == 0 else cell_main[::-1]
             if [scene, level, speed] == protocol["primary"]:
@@ -311,5 +430,6 @@ def cases(protocol, digest, phase, *, allow_draft=False):
                        "seed": seed, "arm": arm, "order": order,
                        "treatment": treatment, "fault": fault,
                        "speed_cap_mps": protocol["speed_caps_mps"][speed],
+                       **({"plant_mismatch": plant_mismatch} if plant_mismatch else {}),
                        **({"realization": realization} if realization is not None else {}),
                        **({"repeat_for_reset": True} if case_id == protocol.get("repeat_for_reset") else {})}

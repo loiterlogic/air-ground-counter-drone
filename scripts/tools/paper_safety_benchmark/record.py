@@ -20,6 +20,7 @@ from gz.msgs10.pose_pb2 import Pose
 from gz.msgs10.pose_v_pb2 import Pose_V
 from gz.msgs10.twist_pb2 import Twist
 from gz.transport13 import Node as GzNode
+from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from px4_msgs.msg import VehicleStatus
 from ros_gz_interfaces.msg import Contacts
@@ -29,7 +30,7 @@ from sensor_msgs_py.point_cloud2 import read_points_numpy
 from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
 
-from cases import NS, TERMINAL, gate_reached, resolve_trigger_gate
+from cases import NS, TERMINAL, gate_reached, moving_obstacle_schedule, odom_mismatch, resolve_trigger_gate
 
 WORLD = "/world/agc_world"
 OBSTACLE = "agc_benchmark_obstacle"
@@ -37,6 +38,8 @@ MAP_SOURCE = "/agc/perception/map_snapshot"
 MAP_RELAY = "/agc/experiment/paper_safety/map_snapshot"
 DEPTH_SOURCE = "/agc/air/nadir/depth"
 DEPTH_RELAY = "/agc/experiment/paper_safety/depth"
+GT_CAR_SOURCE = "/agc/gt/agc_car"
+GT_CAR_RELAY = "/agc/experiment/paper_safety/gt_car"
 CONTACT = "/agc/ground/contact"
 
 
@@ -94,6 +97,7 @@ class Recorder(Node):
         self.obstacle_created = False
         self.obstacle_stable = False
         self.obstacle_rest_since = None
+        self.obstacle_phase = None
         self.pose_reset_pending = False
         self.hit = False
         self.camera_meta = deque(maxlen=4)
@@ -107,6 +111,13 @@ class Recorder(Node):
         qos = qos_profile_sensor_data
         self.map_pub = self.create_publisher(MapEvidenceSnapshot, MAP_RELAY, latched)
         self.depth_pub = self.create_publisher(Image, DEPTH_RELAY, qos)
+        self.odom_mm = odom_mismatch(case)
+        self.odom_drift_phase = float(np.random.default_rng(int(case.get("seed", 0))).uniform(0.0, 2.0 * math.pi))
+        self.odom_mm_logged = False
+        self.gt_car_pub = None
+        if self.odom_mm:
+            self.gt_car_pub = self.create_publisher(PoseStamped, GT_CAR_RELAY, 10)
+            self.create_subscription(PoseStamped, GT_CAR_SOURCE, self.on_gt_car, 10)
         self.start_client = self.create_client(Trigger, "/agc/task/start")
         self.flight_ready = {}
         for namespace in ("", "/px4_1"):
@@ -168,14 +179,17 @@ class Recorder(Node):
         ok, result = self.gz.request(WORLD + suffix, request, type(request), Boolean, 400)
         return ok and result.data
 
-    def move(self, speed):
+    def move_body(self, vx, vy=0.0):
         command = Twist()
         # Model is spawned oriented along obstacle_yaw(route) and gz-sim VelocityControl
-        # interprets Twist.linear in the model's body frame (+x along obstacle_direction).
-        command.linear.x = float(speed)
-        command.linear.y = 0.0
+        # interprets Twist.linear in the model's body frame (+x along obstacle_direction, +y left).
+        command.linear.x = float(vx)
+        command.linear.y = float(vy)
         if not self.obstacle_cmd.publish(command):
             self.error = "Gazebo obstacle velocity publish failed"
+
+    def move(self, speed):
+        Recorder.move_body(self, speed, 0.0)
 
     def on_commit(self, msg):
         if self.epoch is not None and msg.epoch_id <= self.epoch:
@@ -184,6 +198,8 @@ class Recorder(Node):
         self.write("reset", self.commit)
         needs_reposition = self.started is not None
         self.approach = self.planned = self.started = self.stopped = self.terminal = None
+        self.obstacle_phase = None
+        self.odom_mm_logged = False
         self.delay_queue.clear()
         self.hit = False
         self.camera_meta.clear()
@@ -286,6 +302,44 @@ class Recorder(Node):
         if not drop:
             self.depth_pub.publish(msg)
         self.record_forward("depth", stamp, "dropped" if drop else "forwarded")
+
+    def on_gt_car(self, msg):
+        """Inject smooth body-frame localization bias/drift after GROUND_APPROACH starts."""
+        if not self.gt_car_pub:
+            return
+        stamp_ns = ns(msg.header.stamp)
+        if self.approach is None or stamp_ns < self.approach:
+            self.gt_car_pub.publish(msg)
+            return
+        ramp = min(1.0, (stamp_ns - self.approach) / (0.5 * NS))
+        out = PoseStamped()
+        out.header = msg.header
+        x, y, yaw = xy_yaw(msg.pose)
+        dx_b, dy_b = self.odom_mm.get("odom_bias_m", [0.0, 0.0])
+        dyaw = float(self.odom_mm.get("odom_bias_yaw_rad", 0.0))
+        drift = float(self.odom_mm.get("odom_drift_m", 0.0))
+        if drift > 0.0:
+            t_s = (stamp_ns - self.approach) / NS
+            theta = 2.0 * math.pi * 0.25 * t_s + self.odom_drift_phase
+            dx_b = dx_b + drift * math.cos(theta)
+            dy_b = dy_b + drift * math.sin(theta)
+        dx_b *= ramp
+        dy_b *= ramp
+        dyaw *= ramp
+        cs, sn = math.cos(yaw), math.sin(yaw)
+        out.pose.position.x = x + cs * dx_b - sn * dy_b
+        out.pose.position.y = y + sn * dx_b + cs * dy_b
+        out.pose.position.z = msg.pose.position.z
+        new_yaw = yaw + dyaw
+        out.pose.orientation.x = 0.0
+        out.pose.orientation.y = 0.0
+        out.pose.orientation.z = math.sin(new_yaw / 2.0)
+        out.pose.orientation.w = math.cos(new_yaw / 2.0)
+        self.gt_car_pub.publish(out)
+        if not self.odom_mm_logged and ramp >= 1.0:
+            self.odom_mm_logged = True
+            self.write("odom_mismatch_active", stamp_ns, dx_body_m=round(dx_b, 4),
+                       dy_body_m=round(dy_b, 4), dyaw_rad=round(dyaw, 4), drift_m=drift)
 
     def on_lidar(self, msg):
         if self.event != "moving_obstacle" or self.approach is None or self.stopped is not None:
@@ -408,15 +462,44 @@ class Recorder(Node):
 
     def advance_event(self):
         if self.event == "moving_obstacle":
-            duration = self.route["obstacle_travel_m"] / self.fault["speed_mps"]
+            schedule = moving_obstacle_schedule(self.route, self.fault)
+            duration = schedule["total_s"]
         else:
+            schedule = None
             duration = self.fault.get("duration_s", 0)
         if self.clock >= self.started + round(duration * NS):
             self.stopped = self.clock
             self.delay_queue.clear()
             if self.event == "moving_obstacle":
-                self.move(0.0)
+                self.move_body(0.0, 0.0)
+                self.obstacle_phase = "released"
             self.write("release", event=self.event)
+        elif self.event == "moving_obstacle" and schedule["mode"] == "lunge":
+            elapsed_s = (self.clock - self.started) / NS
+            if self.spawn_at_trigger and self.obstacle_created:
+                pose = next((item[2] for item in reversed(self.recent_poses) if item[0] >= self.started
+                             and item[2] is not None), None)
+                if pose is None and self.clock - self.started > 250_000_000:
+                    self.error = "Gazebo obstacle entry was not observed in ground truth"
+            else:
+                pose = None
+            if elapsed_s < schedule["lunge_s"]:
+                if (self.obstacle_phase != "lunge"
+                        or (self.spawn_at_trigger and (pose is None
+                            or math.dist(pose[:2], self.route["obstacle_start"][:2]) < 0.01))):
+                    self.move_body(self.fault["speed_mps"], 0.0)
+                    self.obstacle_phase = "lunge"
+            elif elapsed_s < schedule["lunge_s"] + schedule["hold_s"]:
+                if self.obstacle_phase != "hold":
+                    self.move_body(0.0, 0.0)
+                    self.obstacle_phase = "hold"
+                    self.write("lunge_stop")
+            else:
+                if self.obstacle_phase != "exit":
+                    vy = math.copysign(schedule["exit_speed_mps"], schedule["exit_lateral_m"])
+                    self.move_body(0.0, vy)
+                    self.obstacle_phase = "exit"
+                    self.write("obstacle_exit", vy_body_mps=vy)
         elif self.spawn_at_trigger and self.obstacle_created:
             pose = next((item[2] for item in reversed(self.recent_poses) if item[0] >= self.started
                          and item[2] is not None), None)

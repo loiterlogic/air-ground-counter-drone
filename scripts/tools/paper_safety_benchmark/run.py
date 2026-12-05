@@ -18,7 +18,10 @@ from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from cases import CAMPAIGN, PROTOCOL, ROOT, cases, config, treatment_obstacle_sources
+from cases import (
+    CAMPAIGN, PROTOCOL, ROOT, cases, config, odom_mismatch, resolve_plant_mismatch,
+    sim_car_mismatch, treatment_obstacle_sources,
+)
 from geometry import map_yaml_path
 
 sys.path.insert(0, str(ROOT / "scripts/tools"))
@@ -52,6 +55,9 @@ def fingerprint(runtime):
             files[f"{package}/{executable}"] = sha256(binary.read_bytes()).hexdigest()
     air_library = Path(get_package_prefix("agc_air")) / "lib/libagc_air_components.so"
     files["agc_air/libagc_air_components.so"] = sha256(air_library.read_bytes()).hexdigest()
+    deadman_library = Path(get_package_prefix("agc_sim")) / "lib/libagc_cmd_deadman.so"
+    if deadman_library.is_file():
+        files["agc_sim/libagc_cmd_deadman.so"] = sha256(deadman_library.read_bytes()).hexdigest()
     cache = (ROOT / "build/agc_ground/CMakeCache.txt").read_text()
     build_line = f'CMAKE_BUILD_TYPE:STRING={runtime["build_type"]}'
     if build_line not in cache.splitlines():
@@ -91,7 +97,9 @@ def overlay(config_dir, package, changes):
 
 
 def settings(config_dir, protocol, case):
-    from record import DEPTH_RELAY, MAP_RELAY
+    from record import DEPTH_RELAY, GT_CAR_RELAY, MAP_RELAY
+
+    odom_mm = odom_mismatch(case)
 
     def ground(data):
         from cases import treatment_safety_params
@@ -107,6 +115,8 @@ def settings(config_dir, protocol, case):
     def perception(data):
         data["nadir_projection"]["ros__parameters"]["depth_topic"] = DEPTH_RELAY
         data["map_adapter"]["ros__parameters"]["obstacle_sources"] = treatment_obstacle_sources(case)
+        if odom_mm:
+            data["ground_odom_adapter"]["ros__parameters"]["gt_topic"] = GT_CAR_RELAY
 
     def task(data):
         route = case["route"]
@@ -134,10 +144,16 @@ def settings(config_dir, protocol, case):
     def tracker(data):
         data["ground_policy_rl"]["ros__parameters"]["tracking"]["v_max"] = case["speed_cap_mps"]
 
-    return [overlay(config_dir, "agc_ground", {"ground.yaml": ground}),
-            overlay(config_dir, "agc_perception", {"perception.yaml": perception}),
-            overlay(config_dir, "agc_task", {"scenarios.yaml": task, "spawn_layout.yaml": spawn}),
-            overlay(config_dir, "agc_rl", {"rl.yaml": tracker})]
+    layers = [overlay(config_dir, "agc_ground", {"ground.yaml": ground}),
+              overlay(config_dir, "agc_perception", {"perception.yaml": perception}),
+              overlay(config_dir, "agc_task", {"scenarios.yaml": task, "spawn_layout.yaml": spawn}),
+              overlay(config_dir, "agc_rl", {"rl.yaml": tracker})]
+    car_mm = sim_car_mismatch(case)
+    if car_mm:
+        def sim_car(data):
+            data["agc_sim"]["car"]["model"].update(car_mm)
+        layers.append(overlay(config_dir, "agc_sim", {"car.yaml": sim_car}))
+    return layers
 
 
 def launch_stop(process):
@@ -253,10 +269,12 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
     sim_rtf_effective = runtime.get("sim_rtf") if sim_rtf_override is None else sim_rtf_override
     world_name = case["route"]["world"]
     active_map_path = map_yaml_path(world_name)
+    mismatch = resolve_plant_mismatch(case)
     write_json(cfg / "launch.json", {
         "argv": argv, "worker_id": worker_id, "sim_rtf": sim_rtf_effective,
         "world": world_name,
         "obstacle_sources": sources,
+        **({"plant_mismatch": mismatch} if mismatch else {}),
         "cpus": sorted(os.sched_getaffinity(0)),
         "gz_partition": env["GZ_PARTITION"], "ros_domain": env["ROS_DOMAIN_ID"],
         "map_sha256": sha256(active_map_path.read_bytes()).hexdigest(),

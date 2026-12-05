@@ -28,6 +28,11 @@ agc_sim:
       # 末端失效停车守门人（ADR-0010）：GZ 侧插件的意图失效超时（s）。
       # 与 ground.yaml 的中继 watchdog_s（0.3）同量级；经 world_bringup 单一注入 SDF（ADR-0020 的 #params）。
       cmd_deadman_timeout_s: 0.3
+      # 压测用被控对象失配参数（默认全为标称零扰动，不影响常规运行与标定）：
+      # wheel_mu / wheel_mu2：车轮纵向/横向摩擦系数；cmd_delay_s：仿真时钟域执行器滞后。
+      wheel_mu: 1.0
+      wheel_mu2: 0.2
+      cmd_delay_s: 0.0
       body_length: 1.0074
       body_width: 0.5709
       body_height: 0.2675

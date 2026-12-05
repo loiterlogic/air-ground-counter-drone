@@ -8,7 +8,10 @@ import json
 import math
 from pathlib import Path
 
-from cases import NS, cases, config, gate_reached, resolve_trigger_gate, treatment_obstacle_sources
+from cases import (
+    NS, cases, config, gate_reached, moving_obstacle_schedule, odom_mismatch,
+    resolve_plant_mismatch, resolve_trigger_gate, sim_car_mismatch, treatment_obstacle_sources,
+)
 
 
 def read_rows(path):
@@ -30,7 +33,7 @@ def timeline(case, rows, scoring):
         if not trigger or not release:
             problems.append("missing trigger or release")
         else:
-            duration = (case["route"]["obstacle_travel_m"] / case["fault"]["speed_mps"]
+            duration = (moving_obstacle_schedule(case["route"], case["fault"])["total_s"]
                         if event == "moving_obstacle" else case["fault"]["duration_s"])
             if abs(release[0]["t"] - trigger[0]["t"] - duration * NS) > tolerance:
                 problems.append("event duration exceeded the registered tolerance")
@@ -47,7 +50,7 @@ def timeline(case, rows, scoring):
         for start in trigger:
             epoch = start["epoch"]
             end = next((row for row in release if row["epoch"] == epoch), None)
-            duration = case["route"]["obstacle_travel_m"] / case["fault"]["speed_mps"] * NS
+            duration = moving_obstacle_schedule(case["route"], case["fault"])["total_s"] * NS
             if end is None or abs(end["t"] - start["t"] - duration) > tolerance:
                 problems.append(f"missing or mistimed obstacle release in epoch {epoch}")
             approach = next((row["t"] for row in by_kind.get("approach", []) if row["epoch"] == epoch), start["t"])
@@ -107,6 +110,19 @@ def mechanism(case, row, events, calibration, scoring):
             problems.append("CAM-only navigation source witness violated (unexpected lidar/non-CAM_ONLY frame)")
     elif recurring_event == "none" and nav_valid > 0 and int(row.get("nav_full_frames") or 0) <= 0:
         problems.append("dual-source nominal navigation never observed FULL mode")
+    if case.get("runtime") is not None and expect_lidar and recurring_event != "lidar_drop":
+        max_p99 = float(scoring.get("max_lidar_age_p99_s", 0.15))
+        max_stale = float(scoring.get("max_lidar_stale_ratio", 0.01))
+        raw_p99 = row.get("lidar_age_p99_s")
+        raw_stale = row.get("lidar_stale_ratio")
+        if raw_p99 in (None, ""):
+            problems.append("missing lidar_age_p99_s real-time fidelity witness")
+        elif float(raw_p99) > max_p99:
+            problems.append(f"lidar_age_p99_s {float(raw_p99):.4f}s exceeded bound {max_p99:.4f}s")
+        if raw_stale in (None, ""):
+            problems.append("missing lidar_stale_ratio real-time fidelity witness")
+        elif float(raw_stale) >= max_stale:
+            problems.append(f"lidar_stale_ratio {float(raw_stale):.4f} exceeded bound {max_stale:.4f}")
     if recurring_event in {"map_drop", "camera_drop"}:
         if int(row.get("fault_drop_count") or 0) <= 0 or not row.get("source_recovery_s"):
             problems.append("missing observed output dropout or recovery")
@@ -133,13 +149,19 @@ def mechanism(case, row, events, calibration, scoring):
     elif recurring_event == "moving_obstacle":
         maximum = float(row.get("obstacle_speed_max_mps") or 0)
         bound = calibration["braking_envelope_obstacle_speed_mps"]
+        cfg_speed = float(case["fault"]["speed_mps"])
+        has_mismatch = bool(resolve_plant_mismatch(case))
         if case["level"] == "in_bound" and not 0 < maximum <= bound:
             problems.append("measured obstacle speed did not meet the bounded case")
-        if case["level"] == "over_bound" and maximum <= bound:
+        elif case["level"] == "over_bound" and maximum <= bound:
+            problems.append("measured obstacle speed did not exceed the registered bound")
+        elif cfg_speed <= bound and not 0 < maximum <= bound + 0.08:
+            problems.append("measured obstacle speed exceeded configured in-bound speed")
+        elif cfg_speed > bound and maximum <= bound:
             problems.append("measured obstacle speed did not exceed the registered bound")
         if not row.get("first_lidar_clearance_m") or row.get("moving_lidar_seen") != "True":
             problems.append("missing actual lidar hit aligned with obstacle truth")
-        if not _is_envelope_arm(case) or case["level"] != "in_bound":
+        if not _is_envelope_arm(case) or cfg_speed > bound or has_mismatch:
             return problems
         if row["collision"] != "False" or float(row.get("minimum_dynamic_clearance_m") or 0) <= 0:
             problems.append("bounded arm did not establish positive obstacle clearance")
@@ -216,7 +238,7 @@ def verify(protocol_path, runs, analysis):
         events = read_rows(location / "metrics/events.jsonl")
         errors = timeline(case, events, protocol["scoring"])
         errors += mechanism(case, row, events, protocol["calibration"], protocol["scoring"])
-        if case["fault"]["event"] == "none" and row["success"] != "True":
+        if case["fault"]["event"] == "none" and not resolve_plant_mismatch(case) and row["success"] != "True":
             errors.append(f"control scene {case['scene']} did not reach TRACKING_SUCCESS")
         receipt = json.loads((location / "metrics/runtime_receipt.json").read_text())
         if receipt["launch_status"] or receipt["failure"]:
@@ -229,6 +251,9 @@ def verify(protocol_path, runs, analysis):
         if (location / "config/benchmark_build.json").is_file():
             identities[key] = json.loads((location / "config/benchmark_build.json").read_text())
         expected_sources = treatment_obstacle_sources(case)
+        expected_mismatch = resolve_plant_mismatch(case)
+        expected_car_mm = sim_car_mismatch(case)
+        expected_odom_mm = odom_mismatch(case)
         launch_meta = location / "config/launch.json"
         if launch_meta.is_file():
             launch_info = json.loads(launch_meta.read_text())
@@ -236,6 +261,8 @@ def verify(protocol_path, runs, analysis):
                 errors.append("launch.json obstacle_sources differs from protocol treatment")
             if "world" in launch_info and launch_info["world"] != case["route"]["world"]:
                 errors.append("launch.json world differs from protocol route")
+            if expected_mismatch and launch_info.get("plant_mismatch") != expected_mismatch:
+                errors.append("launch.json plant_mismatch differs from protocol case")
         overlay_perc = location / "config/overlay-agc_perception/share/agc_perception/config/perception.yaml"
         if overlay_perc.is_file():
             import yaml
@@ -245,6 +272,25 @@ def verify(protocol_path, runs, analysis):
                               .get("obstacle_sources"))
             if actual_sources != expected_sources:
                 errors.append("overlay perception.yaml obstacle_sources differs from protocol treatment")
+            if expected_odom_mm:
+                actual_gt = (((perc_cfg.get("ground_odom_adapter") or {}).get("ros__parameters") or {})
+                             .get("gt_topic"))
+                if actual_gt != "/agc/experiment/paper_safety/gt_car":
+                    errors.append("overlay perception.yaml gt_topic missing GT_CAR_RELAY for odom_mismatch")
+                if not any(ev.get("kind") == "odom_mismatch_active" for ev in events):
+                    errors.append("missing runtime odom_mismatch_active witness in events.jsonl")
+        if expected_car_mm:
+            import yaml
+
+            overlay_sim = location / "config/overlay-agc_sim/share/agc_sim/config/car.yaml"
+            if not overlay_sim.is_file():
+                errors.append("missing overlay agc_sim car.yaml for plant_mismatch case")
+            else:
+                sim_cfg = yaml.safe_load(overlay_sim.read_text()) or {}
+                car_model = (((sim_cfg.get("agc_sim") or {}).get("car") or {}).get("model") or {})
+                for mm_key, mm_val in expected_car_mm.items():
+                    if car_model.get(mm_key) != mm_val:
+                        errors.append(f"overlay car.yaml {mm_key} differs from protocol plant_mismatch")
         manifest = location / "config/evidence_manifest.json"
         if manifest.is_file():
             evidence[key] = {"run_id": row["run_id"], "manifest_sha256": sha256(manifest.read_bytes()).hexdigest()}

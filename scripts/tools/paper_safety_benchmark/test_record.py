@@ -166,3 +166,107 @@ def test_obstacle_sdf_and_move_align_with_obstacle_direction():
     assert len(published) == 1
     assert math.isclose(published[0].linear.x, 0.45, rel_tol=1e-9)
     assert math.isclose(published[0].linear.y, 0.0, abs_tol=1e-12)
+
+
+def test_lunge_schedule_executes_lunge_hold_exit_release_phases():
+    import math
+    from collections import deque
+
+    published = []
+    written = []
+    recorder = SimpleNamespace(
+        event="moving_obstacle",
+        route={
+            "obstacle_start": [14.0, 0.35, 0.475],
+            "obstacle_direction": [0.0, 1.0],
+            "obstacle_size": [0.7, 0.7, 0.9],
+            "lunge_duration_s": 0.85,
+            "lunge_hold_s": 0.35,
+            "exit_lateral_m": 2.4,
+            "exit_speed_mps": 1.2,
+            "spawn_at_trigger": True,
+        },
+        fault={"event": "moving_obstacle", "speed_mps": 1.2},
+        spawn_at_trigger=True,
+        obstacle_created=True,
+        started=10 * NS,
+        stopped=None,
+        clock=10 * NS,
+        obstacle_phase=None,
+        recent_poses=deque([(10 * NS, [14.0, 3.2, -1.57], [14.0, 0.35, 1.57], (0, 0, 0), (0, 0, 0, 1))]),
+        delay_queue=deque(),
+        obstacle_cmd=SimpleNamespace(publish=lambda cmd: (published.append((cmd.linear.x, cmd.linear.y)), True)[1]),
+        error=None,
+        write=lambda kind, **kw: written.append((kind, kw)),
+    )
+    recorder.move_body = lambda vx, vy=0.0: Recorder.move_body(recorder, vx, vy)
+
+    # Phase 1: lunge
+    recorder.clock = 10 * NS + 100_000_000
+    Recorder.advance_event(recorder)
+    assert recorder.obstacle_phase == "lunge"
+    assert published[-1] == (1.2, 0.0)
+
+    # Phase 2: hold (at +0.90 s, inside [0.85, 1.20))
+    recorder.clock = 10 * NS + 900_000_000
+    Recorder.advance_event(recorder)
+    assert recorder.obstacle_phase == "hold"
+    assert published[-1] == (0.0, 0.0)
+    assert any(kind == "lunge_stop" for kind, _ in written)
+
+    # Phase 3: lateral exit (at +1.30 s, inside [1.20, 3.20))
+    recorder.clock = 10 * NS + 1_300_000_000
+    Recorder.advance_event(recorder)
+    assert recorder.obstacle_phase == "exit"
+    assert math.isclose(published[-1][0], 0.0, abs_tol=1e-12)
+    assert math.isclose(published[-1][1], 1.2, rel_tol=1e-9)
+    assert any(kind == "obstacle_exit" for kind, _ in written)
+
+    # Phase 4: release (at +3.25 s >= 3.20 s)
+    recorder.clock = 10 * NS + 3_250_000_000
+    Recorder.advance_event(recorder)
+    assert recorder.stopped == recorder.clock
+    assert published[-1] == (0.0, 0.0)
+    assert any(kind == "release" for kind, _ in written)
+
+
+def test_gt_car_relay_ramps_body_frame_odom_mismatch_after_approach():
+    import math
+    from geometry_msgs.msg import PoseStamped
+
+    published = []
+    written = []
+    recorder = SimpleNamespace(
+        approach=None,
+        odom_mm={"odom_bias_m": [-0.15, 0.10], "odom_bias_yaw_rad": 0.08, "odom_drift_m": 0.0},
+        odom_drift_phase=0.0,
+        odom_mm_logged=False,
+        gt_car_pub=SimpleNamespace(publish=lambda msg: published.append(msg)),
+        write=lambda kind, stamp=None, **kw: written.append((kind, stamp, kw)),
+    )
+
+    def make_pose(sec, x, y, yaw):
+        msg = PoseStamped()
+        msg.header.stamp.sec = sec
+        msg.pose.position.x = x
+        msg.pose.position.y = y
+        msg.pose.orientation.z = math.sin(yaw / 2.0)
+        msg.pose.orientation.w = math.cos(yaw / 2.0)
+        return msg
+
+    # Before approach -> exact passthrough (keeps scenario_reset rock-solid).
+    Recorder.on_gt_car(recorder, make_pose(5, 10.0, 20.0, 0.0))
+    assert published[-1].pose.position.x == 10.0
+    assert published[-1].pose.position.y == 20.0
+
+    # After approach + 1.0 s (full ramp=1.0) at yaw=0 -> body bias directly shifts x, y, yaw.
+    recorder.approach = 10 * NS
+    Recorder.on_gt_car(recorder, make_pose(11, 10.0, 20.0, 0.0))
+    assert math.isclose(published[-1].pose.position.x, 9.85, rel_tol=1e-9)
+    assert math.isclose(published[-1].pose.position.y, 20.10, rel_tol=1e-9)
+    yaw_out = 2.0 * math.atan2(published[-1].pose.orientation.z, published[-1].pose.orientation.w)
+    assert math.isclose(yaw_out, 0.08, rel_tol=1e-9)
+    assert len(written) == 1 and written[0][0] == "odom_mismatch_active"
+    # Second full-ramp sample does not spam duplicate witness events.
+    Recorder.on_gt_car(recorder, make_pose(12, 10.0, 20.0, 0.0))
+    assert len(written) == 1

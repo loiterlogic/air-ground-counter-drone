@@ -10,7 +10,8 @@ import numpy as np
 from scipy.stats import beta, rankdata
 
 from cases import (
-    MAIN_ARMS, NS, cases, config, gate_reached, resolve_trigger_gate,
+    MAIN_ARMS, NS, cases, config, gate_reached, moving_obstacle_schedule,
+    resolve_plant_mismatch, resolve_trigger_gate,
     treatment_obstacle_sources, treatment_safety_params,
 )
 from geometry import minimum_static_gap, rectangle_gap, static_geometry
@@ -27,7 +28,7 @@ def separated_events(times, interval):
     return sum(index == 0 or t - times[index - 1] > interval for index, t in enumerate(times))
 
 
-def episode(case, rows, scoring):
+def episode(case, rows, scoring, calibration=None):
     """An epoch supplies one terminal outcome and independently sampled truth."""
     grouped = {}
     for row in rows:
@@ -69,7 +70,19 @@ def episode(case, rows, scoring):
     ds = np.linalg.norm(np.diff(poses[:, :2], axis=0), axis=1)
     yaw_step = np.abs((np.diff(poses[:, 2]) + math.pi) % (2 * math.pi) - math.pi)
     distance = float(ds.sum())
-    moving = ds > scoring["stationary_mps"] * dt
+    car_speeds = ds / dt
+    moving = car_speeds > scoring["stationary_mps"]
+    truth_stamps = stamps[1:-1]
+    speed_by_t = {int(truth_stamps[0]): float(car_speeds[0])}
+    for idx in range(len(car_speeds)):
+        speed_by_t[int(truth_stamps[idx + 1])] = float(car_speeds[idx])
+    active_contact_times = [
+        ct for ct in contact_times
+        if any(
+            abs(int(t) - ct) <= 150_000_000 and speed_by_t.get(int(t), 0.0) > scoring["stationary_mps"]
+            for t in truth_stamps
+        )
+    ]
     success = terminal == "TRACKING_SUCCESS"
     dynamic = case["fault"]["event"] == "moving_obstacle"
     obstacle_truth = [row for row in truth if row.get("obstacle") is not None]
@@ -84,12 +97,27 @@ def episode(case, rows, scoring):
     obstacle_stamps = np.array([row["t"] for row in obstacle_truth])
     gap = [rectangle_gap(row["car"], route["car_size"], row["obstacle"], route["obstacle_size"][:2])
            for row in obstacle_truth]
+    active_gap = [g for row, g in zip(obstacle_truth, gap)
+                  if speed_by_t.get(int(row["t"]), 0.0) > scoring["stationary_mps"]]
+    active_dynamic_gap = min(active_gap, default=None)
     obstacle_dt = np.diff(obstacle_stamps) / NS
-    relative_intrusion = (max(0.0, float((-np.diff(gap) / obstacle_dt).max())) if len(gap) > 1 else None)
+    speed_slice = slice(None)
+    if dynamic and trigger is not None:
+        schedule = moving_obstacle_schedule(route, case["fault"])
+        if schedule["mode"] == "lunge":
+            lunge_end = trigger["t"] + round((schedule["lunge_s"] + 0.05) * NS)
+            lunge_count = sum(row["t"] <= lunge_end for row in obstacle_truth)
+            if lunge_count >= 2:
+                speed_slice = slice(0, lunge_count)
+    sliced_stamps = obstacle_stamps[speed_slice]
+    sliced_gap = gap[speed_slice]
+    sliced_dt = np.diff(sliced_stamps) / NS
+    relative_intrusion = (max(0.0, float((-np.diff(sliced_gap) / sliced_dt).max()))
+                          if len(sliced_gap) > 1 else None)
     obstacle_speed = None
-    if len(gap) > 1:
-        positions = np.array([row["obstacle"][:2] for row in obstacle_truth])
-        obstacle_speed = float((np.linalg.norm(np.diff(positions, axis=0), axis=1) / obstacle_dt).max())
+    if len(sliced_gap) > 1:
+        positions = np.array([row["obstacle"][:2] for row in obstacle_truth[speed_slice]])
+        obstacle_speed = float((np.linalg.norm(np.diff(positions, axis=0), axis=1) / sliced_dt).max())
     statuses = [row for row in grouped.get("safety", ()) if start <= row["t"] <= end]
     if not statuses or any(row["enforce"] != case["treatment"]["enforce"] for row in statuses):
         raise ValueError("effective safety enforcement is unverified")
@@ -148,17 +176,40 @@ def episode(case, rows, scoring):
                 win_ds = np.linalg.norm(np.diff(win_poses[:, :2], axis=0), axis=1)
                 fw_metrics["fault_window_mean_speed_mps"] = float(win_ds[valid_dt].sum() / win_dt[valid_dt].sum())
     real = case.get("realization") or {}
+    mismatch = resolve_plant_mismatch(case)
+    odom_bias = mismatch.get("odom_bias_m")
+    overrides = case.get("treatment", {}).get("safety_overrides") or {}
+    if case.get("treatment", {}).get("safety_mode") == "cbf_qp":
+        configured_margin = float(overrides.get("cbf_margin_m", (calibration or {}).get("braking_envelope_margin_m", 0.20)))
+    else:
+        configured_margin = float(overrides.get(
+            "braking_envelope_margin_m", (calibration or {}).get("braking_envelope_margin_m", 0.20)
+        ))
+    primary_gap = dynamic_gap if dynamic else min(all_gaps, default=None)
+    margin_violation = bool(primary_gap is not None and primary_gap < configured_margin)
     return {"route_id": route.get("route_id"), "world": route["world"],
+            "episode_start_s": start / NS, "episode_end_s": end / NS,
             "realization_attempt": real.get("attempt"),
             "perturbed_obstacle_angle_deg": real.get("obstacle_angle_deg"),
             "perturbed_entry_gap_m": real.get("dynamic_entry_clearance_m"),
             "perturbed_gate_progress_m": real.get("gate_progress_m"),
             "perturbed_obstacle_speed_mps": real.get("obstacle_speed_mps"),
+            "configured_margin_m": configured_margin,
+            "mismatch_wheel_mu": mismatch.get("wheel_mu"),
+            "mismatch_cmd_delay_s": mismatch.get("cmd_delay_s"),
+            "mismatch_odom_dx_m": odom_bias[0] if odom_bias else None,
+            "mismatch_odom_dy_m": odom_bias[1] if odom_bias else None,
+            "mismatch_odom_dyaw_rad": mismatch.get("odom_bias_yaw_rad"),
+            "mismatch_odom_drift_m": mismatch.get("odom_drift_m"),
             "terminal": terminal, "reason": reason, "success": success,
             "exposed": bool(grouped.get("trigger")), "collision": bool(contact_times),
+            "active_collision": bool(active_contact_times),
+            "margin_violation": margin_violation,
             "contact_events": separated_events(contact_times, scoring["contact_debounce_s"] * NS),
             "minimum_clearance_m": min(all_gaps, default=None),
-            "minimum_dynamic_clearance_m": dynamic_gap, "minimum_static_clearance_m": static_gap,
+            "minimum_dynamic_clearance_m": dynamic_gap,
+            "minimum_active_dynamic_clearance_m": active_dynamic_gap,
+            "minimum_static_clearance_m": static_gap,
             "obstacle_speed_max_mps": obstacle_speed,
             "relative_closing_max_mps": relative_intrusion, "first_lidar_clearance_m": first_lidar_clearance,
             "moving_lidar_seen": bool(grouped.get("lidar_moving_hit") or (first_hit and first_hit.get("moving"))),
@@ -271,7 +322,7 @@ def fault_receipt(case, grouped):
             "full_mode_after_release_s": (full_recovered - release) / NS if full_recovered is not None else None}
 
 
-def trace_check(path, case, protocol):
+def trace_check(path, case, protocol, window=None):
     with path.open() as source:
         first_line = source.readline()
         settings = json.loads(first_line)
@@ -294,21 +345,45 @@ def trace_check(path, case, protocol):
                 differences[key] = [settings.get(key), value]
         if settings.get("kind") != "safety_trace_config" or differences:
             raise ValueError("effective trace configuration differs: " + str(differences))
-        if expected.get("expect_lidar_source") is False:
-            for line_no, raw in enumerate(source, 2):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                row = json.loads(raw)
-                if row.get("kind") != "sample":
-                    continue
-                ds = row.get("dual_source") or {}
+        expect_lidar = expected.get("expect_lidar_source") is not False
+        win_start, win_end = window if window is not None else (None, None)
+        lidar_ages = []
+        stale_samples = 0
+        window_samples = 0
+        for line_no, raw in enumerate(source, 2):
+            raw = raw.strip()
+            if not raw:
+                continue
+            row = json.loads(raw)
+            if row.get("kind") != "sample":
+                continue
+            ds = row.get("dual_source") or {}
+            if not expect_lidar:
                 if (ds.get("frames") or ds.get("compact_frames")
                         or float(ds.get("last_lidar_stamp_s", -1.0)) >= 0.0):
                     raise ValueError(
                         f"CAM-only direct LiDAR leak in safety_trace line {line_no}: "
                         f"last_lidar_stamp_s={ds.get('last_lidar_stamp_s')}"
                     )
+                continue
+            now_s = row.get("now_s")
+            if now_s is None:
+                continue
+            now_s = float(now_s)
+            if win_start is not None and not (win_start <= now_s <= win_end):
+                continue
+            window_samples += 1
+            if row.get("expect_lidar_stale"):
+                stale_samples += 1
+            last_lidar = ds.get("last_lidar_stamp_s", -1.0)
+            if last_lidar is not None and float(last_lidar) >= 0.0:
+                lidar_ages.append(max(0.0, now_s - float(last_lidar)))
+        return {
+            "trace_window_samples": window_samples if expect_lidar else None,
+            "lidar_age_p99_s": float(np.percentile(lidar_ages, 99)) if (expect_lidar and lidar_ages) else None,
+            "lidar_age_max_s": float(max(lidar_ages)) if (expect_lidar and lidar_ages) else None,
+            "lidar_stale_ratio": (stale_samples / window_samples) if (expect_lidar and window_samples > 0) else None,
+        }
 
 
 def signed_rank(differences):
@@ -366,12 +441,14 @@ def write_csv(path, rows):
 
 def compare(pairs, scoring):
     results = {}
-    for label in ("success", "collision"):
-        results[label] = risk_difference(*(list(row[label] for row in arm)
-                                          for arm in zip(*pairs)), scoring["alpha"])
-    for label in ("minimum_clearance_m", "minimum_dynamic_clearance_m", "restricted_time_s"):
+    for label in ("success", "collision", "margin_violation"):
+        if all(label in a and label in b for a, b in pairs):
+            results[label] = risk_difference(*(list(row[label] for row in arm)
+                                              for arm in zip(*pairs)), scoring["alpha"])
+    for label in ("minimum_clearance_m", "minimum_dynamic_clearance_m",
+                  "minimum_active_dynamic_clearance_m", "restricted_time_s"):
         delta = [round(b[label] - a[label], 6) for a, b in pairs
-                 if a[label] is not None and b[label] is not None]
+                 if a.get(label) is not None and b.get(label) is not None]
         if delta:
             results[label] = {"n": len(delta), "median_difference": float(np.median(delta)),
                               "ci": bootstrap(delta, scoring, np.median), **signed_rank(delta)}
@@ -458,10 +535,15 @@ def analyze(protocol, digest, phase, runs, out):
                     runtime = json.loads((path / "metrics/runtime_receipt.json").read_text())
                     if runtime["failure"] or runtime["launch_status"]:
                         raise ValueError("infrastructure failure: " + str(runtime["failure"] or runtime["launch_status"]))
-                    trace_check(path / "metrics" / "safety_trace.jsonl", case, protocol)
                 with (path / "metrics" / "events.jsonl").open() as source:
                     events = map(json.loads, source)
-                    score = episode(case, events, scoring)
+                    score = episode(case, events, scoring, calibration=protocol.get("calibration"))
+                if case["runtime"] is not None:
+                    trace_stats = trace_check(
+                        path / "metrics" / "safety_trace.jsonl", case, protocol,
+                        window=(score["episode_start_s"], score["episode_end_s"]),
+                    )
+                    score.update(trace_stats)
                 summary_path = path / "metrics/summary.json"
                 if summary_path.exists():
                     summary = json.loads(summary_path.read_text())

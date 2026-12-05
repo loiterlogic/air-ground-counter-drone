@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "v4-ral-m2.1",
+  "version": "v4-ral-m2.3",
   "max_speed_cap_mps": 1.5,
   "calibration": {
     "a_brake": 3.2754,
@@ -29,6 +29,34 @@
       "obstacle_direction": [-0.88, 0.475],
       "obstacle_size": [0.7, 0.7, 0.9],
       "obstacle_travel_m": 5.5,
+      "spawn_at_trigger": true,
+      "audit": {
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "yard_corridor_headon": {
+      "world": "yard",
+      "role": "Structured open corridor with head-on fixed-window dynamic lunge (E1 phase transition & E2 actuation/margin stress probe)",
+      "car": [14.0, 18.0, -1.5707963267948966],
+      "own": [14.0, 12.0],
+      "target": [14.0, -10.5],
+      "goal": [14.0, -10.0],
+      "reference_length_m": 28.0,
+      "car_size": [1.0074, 0.5709],
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [14.0, 3.2],
+        "normal": [0.0, -1.0],
+        "radius_m": 6.0
+      },
+      "obstacle_start": [14.0, 0.0, 0.475],
+      "obstacle_direction": [0.0, 1.0],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "lunge_duration_s": 0.90,
+      "lunge_hold_s": 0.35,
+      "exit_lateral_m": 2.6,
+      "exit_speed_mps": 1.2,
       "spawn_at_trigger": true,
       "audit": {
         "cam_only_compatible": true,

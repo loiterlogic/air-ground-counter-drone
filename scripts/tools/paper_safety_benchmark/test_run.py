@@ -125,3 +125,61 @@ def test_settings_writes_single_source_perception_and_safety_overlays(tmp_path):
         safety = ground["ground_safety_filter"]["ros__parameters"]
         assert safety["expect_overhead_source"] is exp_over
         assert safety["expect_lidar_source"] is exp_lidar
+        assert not (cfg_dir / "overlay-agc_sim").exists()
+
+
+def test_settings_writes_agc_sim_car_yaml_overlay_for_plant_mismatch(tmp_path):
+    pytest = __import__("pytest")
+    pytest.importorskip("ament_index_python")
+    yaml = __import__("yaml")
+    from cases import PROTOCOL, config
+
+    protocol, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
+    mismatch = {
+        "wheel_mu": 0.38,
+        "wheel_mu2": 0.14,
+        "cmd_delay_s": 0.12,
+    }
+    case = {
+        "route": protocol["route"],
+        "speed_cap_mps": 1.5,
+        "plant_mismatch": mismatch,
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "envelope_directional",
+            "obstacle_sources": ["nadir_projection", "car_lidar"],
+            "ablation": "none",
+            "safety_overrides": {"braking_envelope_margin_m": 0.35},
+        },
+    }
+    cfg_dir = tmp_path / "cfg-mismatch"
+    cfg_dir.mkdir()
+    layers = bench_run.settings(cfg_dir, protocol, case)
+    assert any(layer.name == "overlay-agc_sim" for layer in layers)
+    car_yaml = cfg_dir / "overlay-agc_sim/share/agc_sim/config/car.yaml"
+    car_model = yaml.safe_load(car_yaml.read_text())["agc_sim"]["car"]["model"]
+    for key, val in mismatch.items():
+        assert car_model[key] == val
+    ground_yaml = cfg_dir / "overlay-agc_ground/share/agc_ground/config/ground.yaml"
+    safety = yaml.safe_load(ground_yaml.read_text())["ground_safety_filter"]["ros__parameters"]
+    assert safety["braking_envelope_margin_m"] == 0.35
+
+    # Pure odom_mismatch redirects ground_odom_adapter gt_topic without creating overlay-agc_sim.
+    odom_case = {
+        "route": protocol["route"],
+        "speed_cap_mps": 1.5,
+        "plant_mismatch": {"odom_bias_m": [-0.15, 0.12], "odom_bias_yaw_rad": 0.0873, "odom_drift_m": 0.05},
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "envelope_directional",
+            "obstacle_sources": ["nadir_projection", "car_lidar"],
+            "ablation": "none",
+        },
+    }
+    cfg_odom = tmp_path / "cfg-odom-mm"
+    cfg_odom.mkdir()
+    odom_layers = bench_run.settings(cfg_odom, protocol, odom_case)
+    assert not any(layer.name == "overlay-agc_sim" for layer in odom_layers)
+    perc_yaml = cfg_odom / "overlay-agc_perception/share/agc_perception/config/perception.yaml"
+    perc = yaml.safe_load(perc_yaml.read_text())
+    assert perc["ground_odom_adapter"]["ros__parameters"]["gt_topic"] == "/agc/experiment/paper_safety/gt_car"

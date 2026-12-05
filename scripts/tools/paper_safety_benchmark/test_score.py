@@ -748,3 +748,293 @@ def test_multi_comparisons_and_world_stratified_breakdown(tmp_path):
     assert iso_vs_dir["nav_pool/control/high@world=yard"]["restricted_time_s"]["n"] == 2
     assert iso_vs_dir["nav_pool/control/high@world=sparse_map"]["restricted_time_s"]["n"] == 2
     assert iso_vs_dir["nav_pool/control/high"]["restricted_time_s"]["median_difference"] < 0.0
+
+
+def test_episode_scores_passive_safety_margin_violation_and_lunge_speed():
+    import score
+    from cases import validate_plant_mismatch
+
+    with pytest.raises(ValueError, match="unsupported plant_mismatch"):
+        validate_plant_mismatch({"bogus": 1.0})
+    with pytest.raises(ValueError, match="odom_bias_m"):
+        validate_plant_mismatch({"odom_bias_m": [0.1]})
+
+    case = {
+        "id": "boundary_phase-u_120-high-743900-envelope_directional",
+        "pair": "boundary_phase-u_120-high-743900",
+        "phase": "formal",
+        "scene": "boundary_phase",
+        "level": "u_120",
+        "speed": "high",
+        "seed": 743900,
+        "arm": "envelope_directional",
+        "order": 1,
+        "speed_cap_mps": 1.5,
+        "plant_mismatch": {"wheel_mu": 0.45, "cmd_delay_s": 0.10},
+        "route": {
+            "route_id": "yard_corridor_headon",
+            "world": "yard",
+            "car": [14.0, 18.0, -1.5707963267948966],
+            "goal": [14.0, -10.0],
+            "reference_length_m": 28.0,
+            "car_size": [1.0074, 0.5709],
+            "trigger_gate": {"type": "halfplane", "point": [14.0, 3.2], "normal": [0.0, -1.0], "radius_m": 6.0},
+            "obstacle_start": [14.0, 0.35, 0.475],
+            "obstacle_direction": [0.0, 1.0],
+            "obstacle_size": [0.7, 0.7, 0.9],
+            "lunge_duration_s": 0.85,
+            "lunge_hold_s": 0.35,
+            "exit_lateral_m": 2.4,
+            "exit_speed_mps": 1.2,
+            "spawn_at_trigger": True,
+        },
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "envelope_directional",
+            "braking_envelope_enabled": True,
+            "braking_envelope_mode": "directional",
+            "obstacle_sources": ["nadir_projection", "car_lidar"],
+            "ablation": "none",
+        },
+        "fault": {"event": "moving_obstacle", "speed_mps": 0.30, "air_hold_s": 6.0, "map_latency_s": 0.5},
+    }
+    scoring = {
+        "horizon_s": 120.0,
+        "max_truth_gap_s": 0.80,
+        "trigger_tolerance_s": 0.15,
+        "stationary_mps": 0.05,
+        "contact_debounce_s": 0.2,
+    }
+    # Car drives south at 1.0 m/s, stops at t=1.2s; obstacle moves at 0.30 m/s during lunge [1.0, 1.85],
+    # then exits laterally at 1.2 m/s after t=2.2s. Min gap hits ~0.14 m (< 0.20 m margin) while active.
+    rows = [
+        {"kind": "approach", "t": 0, "epoch": 2},
+        {"kind": "trigger", "t": 1_000_000_000, "planned_t": 1_000_000_000, "epoch": 2, "event": "moving_obstacle"},
+        {"kind": "release", "t": 4_200_000_000, "epoch": 2, "event": "moving_obstacle"},
+        {"kind": "truth", "t": 0, "epoch": 2, "car": [14.0, 4.2, -1.5708], "obstacle": None},
+        {"kind": "truth", "t": 500_000_000, "epoch": 2, "car": [14.0, 3.7, -1.5708], "obstacle": None},
+        {"kind": "truth", "t": 1_000_000_000, "epoch": 2, "car": [14.0, 3.2, -1.5708], "obstacle": [14.0, 2.0, 1.5708]},
+        {"kind": "truth", "t": 1_200_000_000, "epoch": 2, "car": [14.0, 3.0, -1.5708], "obstacle": [14.0, 2.06, 1.5708]},
+        {"kind": "truth", "t": 1_850_000_000, "epoch": 2, "car": [14.0, 3.0, -1.5708], "obstacle": [14.0, 2.255, 1.5708]},
+        {"kind": "truth", "t": 2_400_000_000, "epoch": 2, "car": [14.0, 3.0, -1.5708], "obstacle": [13.4, 2.255, 1.5708]},
+        {"kind": "safety", "t": 1_100_000_000, "epoch": 2, "state": 2, "reason": "braking_envelope_stop",
+         "enforce": True, "raw": [1.0, 0.0], "executed": [0.0, 0.0], "intervened": True},
+        {"kind": "end_receipt", "t": 2_400_000_000, "epoch": 2, "contact_ok": True, "trace_ok": True},
+        {"kind": "terminal", "t": 2_400_000_000, "epoch": 2, "state": "TRACKING_SUCCESS", "reason": "done"},
+    ]
+    res = score.episode(case, rows, scoring, calibration={"braking_envelope_margin_m": 0.20})
+    # Lunge speed excludes the 1.2 m/s lateral exit at t=2.4s!
+    assert abs(res["obstacle_speed_max_mps"] - 0.30) < 0.02
+    assert res["margin_violation"] is True
+    assert res["minimum_active_dynamic_clearance_m"] is not None
+    assert res["active_collision"] is False
+    assert res["mismatch_wheel_mu"] == 0.45
+    assert res["mismatch_cmd_delay_s"] == 0.10
+
+
+def test_verify_preserves_case_id_keys_and_checks_plant_mismatch_witnesses(tmp_path):
+    """Regression: verify() must not shadow loop variable `key` inside car_mm checks and must check odom witness."""
+    import csv
+    import verify as bench_verify
+    from cases import cases as expand_cases, config
+
+    yaml = __import__("yaml")
+    proto_path = tmp_path / "proto.json"
+    proto = {
+        "schema": 1,
+        "status": "draft",
+        "calibration": {
+            "a_brake": 3.2754, "t_react": 0.1841,
+            "braking_envelope_tick_bound_s": 0.10, "braking_envelope_margin_m": 0.20,
+            "braking_envelope_obstacle_speed_mps": 0.50,
+        },
+        "route": {"car_size": [1.0074, 0.5709]},
+        "routes": {
+            "yard_narrow_alley": {
+                "world": "yard", "car": [-28.5, -36.0, 0.0], "own": [-26.0, -36.0],
+                "target": [-4.0, -36.0], "goal": [-5.0, -36.0], "reference_length_m": 23.5,
+            }
+        },
+        "scene_routes": {"act": ["yard_narrow_alley"], "odom": ["yard_narrow_alley"]},
+        "runtime": None,
+        "main_arms": ["envelope_directional"],
+        "primary_pair": ["envelope_directional"],
+        "ablations": [],
+        "arms": {
+            "envelope_directional": {
+                "enforce": True, "safety_mode": "envelope_directional",
+                "braking_envelope_enabled": True, "braking_envelope_mode": "directional",
+                "obstacle_sources": ["nadir_projection", "car_lidar"], "ablation": "none",
+            }
+        },
+        "scenes": {
+            "act": {"severe": {"event": "none", "plant_mismatch": {"wheel_mu": 0.18, "cmd_delay_s": 0.22}}},
+            "odom": {"severe": {"event": "none", "plant_mismatch": {"odom_bias_m": [-0.15, 0.12], "odom_bias_yaw_rad": 0.08}}},
+        },
+        "speed_caps_mps": {"high": 1.5},
+        "preflight_cases": [
+            ["act", "severe", "high", "yard_narrow_alley"],
+            ["odom", "severe", "high", "yard_narrow_alley"],
+        ],
+        "preflight_seed": 743990,
+        "formal_first_seed": 744000,
+        "formal_cells": [],
+        "primary": ["act", "severe", "high"],
+        "scoring": {"horizon_s": 120.0, "max_truth_gap_s": 0.12, "trigger_tolerance_s": 0.15, "stationary_mps": 0.05, "contact_debounce_s": 0.2},
+    }
+    proto_path.write_text(json.dumps(proto))
+    protocol, digest = config(proto_path)
+    expanded = list(expand_cases(protocol, digest, "preflight"))
+    runs_dir = tmp_path / "runs"
+    analysis_dir = tmp_path / "analysis"
+    analysis_dir.mkdir()
+    (analysis_dir / "report.json").write_text(json.dumps({"protocol_sha256": digest, "phase": "preflight"}))
+
+    ep_rows = []
+    for idx, c in enumerate(expanded):
+        run_id = f"run-{idx}"
+        rdir = runs_dir / run_id
+        (rdir / "config").mkdir(parents=True)
+        (rdir / "metrics").mkdir(parents=True)
+        (rdir / "metrics/runtime_receipt.json").write_text(json.dumps({"launch_status": 0, "failure": None}))
+        for fname in ("benchmark_build.json", "git_commit.txt", "params_applied.yaml",
+                      "workspace_fingerprint.json", "toolchain_world.json", "evidence_manifest.json"):
+            content = json.dumps({"head": "abc"}) if fname.endswith(".json") else "ok\n"
+            (rdir / "config" / fname).write_text(content)
+        (rdir / "config/launch.json").write_text(json.dumps({
+            "obstacle_sources": ["nadir_projection", "car_lidar"],
+            "world": "yard",
+            "plant_mismatch": c["plant_mismatch"],
+        }))
+        perc_p = rdir / "config/overlay-agc_perception/share/agc_perception/config/perception.yaml"
+        perc_p.parent.mkdir(parents=True)
+        perc_doc = {"map_adapter": {"ros__parameters": {"obstacle_sources": ["nadir_projection", "car_lidar"]}}}
+        if c["scene"] == "odom":
+            perc_doc["ground_odom_adapter"] = {"ros__parameters": {"gt_topic": "/agc/experiment/paper_safety/gt_car"}}
+        perc_p.write_text(yaml.safe_dump(perc_doc))
+        if c["scene"] == "act":
+            sim_p = rdir / "config/overlay-agc_sim/share/agc_sim/config/car.yaml"
+            sim_p.parent.mkdir(parents=True)
+            sim_p.write_text(yaml.safe_dump({"agc_sim": {"car": {"model": {"wheel_mu": 0.18, "cmd_delay_s": 0.22}}}}))
+        events = [{"kind": "approach", "t": 0, "epoch": 1}]
+        if c["scene"] == "odom":
+            events.append({"kind": "odom_mismatch_active", "t": NS, "epoch": 1})
+        (rdir / "metrics/events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        ep_rows.append({
+            "id": c["id"], "status": "scored", "run_id": run_id, "success": "True",
+            "configured_obstacle_sources": "nadir_projection,car_lidar",
+            "nav_valid_frames": "10", "nav_full_frames": "10",
+        })
+    with (analysis_dir / "episodes.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(ep_rows[0].keys()))
+        w.writeheader()
+        w.writerows(ep_rows)
+
+    _, result = bench_verify.verify(proto_path, runs_dir, analysis_dir)
+    assert result["problems"] == {}
+    assert set(result["evidence"].keys()) == {c["id"] for c in expanded}
+
+    # Missing runtime odom_mismatch_active witness must be flagged under the exact case ID!
+    odom_case = next(c for c in expanded if c["scene"] == "odom")
+    odom_run = runs_dir / "run-1/metrics/events.jsonl"
+    odom_run.write_text(json.dumps({"kind": "approach", "t": 0, "epoch": 1}) + "\n")
+    _, bad_res = bench_verify.verify(proto_path, runs_dir, analysis_dir)
+    assert odom_case["id"] in bad_res["problems"]
+    assert any("odom_mismatch_active" in msg for msg in bad_res["problems"][odom_case["id"]])
+
+
+def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):
+    """trace_check reports in-window lidar_age_p99_s / stale_ratio and verify.mechanism enforces bounds."""
+    import verify as bench_verify
+
+    protocol = {
+        "calibration": {
+            "a_brake": 3.2754, "t_react": 0.1841,
+            "braking_envelope_tick_bound_s": 0.10, "braking_envelope_margin_m": 0.20,
+            "braking_envelope_obstacle_speed_mps": 0.50,
+        },
+        "scoring": {
+            "stationary_mps": 0.05,
+            "trigger_tolerance_s": 0.15,
+            "max_lidar_age_p99_s": 0.15,
+            "max_lidar_stale_ratio": 0.01,
+        },
+    }
+    dual_case = {
+        "id": "nav-dual",
+        "arm": "envelope_directional",
+        "scene": "narrow_navigation",
+        "level": "control",
+        "speed": "high",
+        "speed_cap_mps": 1.5,
+        "runtime": {"backend": "full", "sim_rtf": 1.0},
+        "fault": {"event": "none"},
+        "treatment": {
+            "enforce": True,
+            "safety_mode": "envelope_directional",
+            "braking_envelope_enabled": True,
+            "braking_envelope_mode": "directional",
+            "obstacle_sources": ["nadir_projection", "car_lidar"],
+            "ablation": "none",
+        },
+    }
+    cfg_line = {
+        "kind": "safety_trace_config",
+        "enforce": True,
+        "safety_mode": "envelope_directional",
+        "braking_envelope_enabled": True,
+        "braking_envelope_mode": "directional",
+        "a_brake": 3.2754,
+        "t_react": 0.1841,
+        "braking_envelope_tick_bound_s": 0.10,
+        "braking_envelope_margin_m": 0.20,
+        "braking_envelope_obstacle_speed_mps": 0.50,
+        "expect_overhead_source": True,
+        "expect_lidar_source": True,
+        "simulation_skip_map_release": False,
+        "simulation_skip_lidar_veto": False,
+    }
+    # Pre-window sample has huge age & stale=True (must be excluded by window); in-window samples are clean.
+    samples = [
+        {"kind": "sample", "now_s": 5.0, "expect_lidar_stale": True, "dual_source": {"last_lidar_stamp_s": 1.0}},
+        *[
+            {"kind": "sample", "now_s": 10.0 + 0.1 * i, "expect_lidar_stale": False,
+             "dual_source": {"last_lidar_stamp_s": 10.0 + 0.1 * i - 0.08}}
+            for i in range(20)
+        ],
+    ]
+    trace_file = tmp_path / "safety_trace.jsonl"
+    trace_file.write_text("\n".join(json.dumps(x) for x in [cfg_line, *samples]) + "\n")
+    stats = trace_check(trace_file, dual_case, protocol, window=(10.0, 12.0))
+    assert stats["trace_window_samples"] == 20
+    assert stats["lidar_age_p99_s"] == pytest.approx(0.08, abs=1e-6)
+    assert stats["lidar_stale_ratio"] == 0.0
+
+    # Clean episode passes realtime gate.
+    clean_row = {
+        "configured_obstacle_sources": "nadir_projection,car_lidar",
+        "nav_valid_frames": "20", "nav_full_frames": "20",
+        "lidar_age_p99_s": f"{stats['lidar_age_p99_s']:.4f}",
+        "lidar_stale_ratio": f"{stats['lidar_stale_ratio']:.4f}",
+    }
+    assert bench_verify.mechanism(dual_case, clean_row, [], protocol["calibration"], protocol["scoring"]) == []
+
+    # Distorted sim_rtf (>0.15s p99 or >=1% stale) must be rejected.
+    bad_row = {**clean_row, "lidar_age_p99_s": "0.2200", "lidar_stale_ratio": "0.0200"}
+    errs = bench_verify.mechanism(dual_case, bad_row, [], protocol["calibration"], protocol["scoring"])
+    assert any("lidar_age_p99_s" in e for e in errs)
+    assert any("lidar_stale_ratio" in e for e in errs)
+
+    # CAM-only arm does not require direct lidar age/stale witnesses.
+    cam_case = {
+        **dual_case,
+        "arm": "cam_only",
+        "treatment": {**dual_case["treatment"], "obstacle_sources": ["nadir_projection"]},
+    }
+    cam_row = {
+        "configured_obstacle_sources": "nadir_projection",
+        "nav_valid_frames": "20", "nav_cam_only_frames": "20", "lidar_valid_frames": "0",
+        "lidar_age_p99_s": "", "lidar_stale_ratio": "",
+    }
+    assert bench_verify.mechanism(cam_case, cam_row, [], protocol["calibration"], protocol["scoring"]) == []
+

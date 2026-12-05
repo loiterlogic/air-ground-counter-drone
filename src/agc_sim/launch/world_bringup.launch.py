@@ -472,6 +472,9 @@ def generate_launch_description():
         DeclareLaunchArgument('car_body_mass', default_value=str(car_m['body_mass'])),
         DeclareLaunchArgument('car_payload_mass', default_value=str(car_m['payload_mass'])),
         DeclareLaunchArgument('car_cmd_deadman_timeout_s', default_value=str(car_m['cmd_deadman_timeout_s'])),
+        DeclareLaunchArgument('car_wheel_mu', default_value=str(car_m.get('wheel_mu', 1.0))),
+        DeclareLaunchArgument('car_wheel_mu2', default_value=str(car_m.get('wheel_mu2', 0.2))),
+        DeclareLaunchArgument('car_cmd_delay_s', default_value=str(car_m.get('cmd_delay_s', 0.0))),
         DeclareLaunchArgument(
             'car_enable_lidar', default_value='true', choices=['true', 'false'],
             description='是否启用车载 3D GPU LiDAR 插件（false 仅用于 P0-1 传感器消融，保留整套地面栈）'),
@@ -644,6 +647,9 @@ def generate_launch_description():
         ' body_mass:=', LaunchConfiguration('car_body_mass'),
         ' payload_mass:=', LaunchConfiguration('car_payload_mass'),
         ' cmd_deadman_timeout_s:=', LaunchConfiguration('car_cmd_deadman_timeout_s'),
+        ' wheel_mu:=', LaunchConfiguration('car_wheel_mu'),
+        ' wheel_mu2:=', LaunchConfiguration('car_wheel_mu2'),
+        ' cmd_delay_s:=', LaunchConfiguration('car_cmd_delay_s'),
         ' enable_lidar:=', LaunchConfiguration('car_enable_lidar'),
     ])
     # spawn 车 / 目标（坐标在 OpaqueFunction 内**解析后**注入——`auto` 落到 config 缺省，

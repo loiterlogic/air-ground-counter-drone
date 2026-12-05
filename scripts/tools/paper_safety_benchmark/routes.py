@@ -530,7 +530,12 @@ def check_route(
 
     # --- Gate 4: Dynamic obstacle theorem preconditions & encounter timing ---
     g4_errors = []
-    has_dynamic = all(k in route for k in ("obstacle_start", "obstacle_direction", "obstacle_travel_m", "obstacle_size"))
+    lunge_raw = (fault or {}).get("lunge_duration_s", route.get("lunge_duration_s"))
+    lunge_mode = lunge_raw is not None
+    has_dynamic = (
+        all(k in route for k in ("obstacle_start", "obstacle_direction", "obstacle_size"))
+        and ("obstacle_travel_m" in route or lunge_mode)
+    )
     if has_dynamic:
         ostart = route["obstacle_start"]
         odir = route["obstacle_direction"]
@@ -539,16 +544,39 @@ def check_route(
             g4_errors.append("obstacle_direction cannot be zero")
         else:
             ux, uy = float(odir[0]) / omag, float(odir[1]) / omag
-            travel = float(route["obstacle_travel_m"])
+            u_cal = float(cal.get("braking_envelope_obstacle_speed_mps", 0.50))
+            u_eval = float((fault or {}).get("speed_mps", u_cal)) if lunge_mode else None
+            if lunge_mode:
+                lunge_s = float(lunge_raw)
+                travel = max(0.05, u_eval * lunge_s)
+                certified_travel = max(0.05, u_cal * lunge_s)
+            else:
+                travel = float(route["obstacle_travel_m"])
+                certified_travel = travel
             osize = (float(route["obstacle_size"][0]), float(route["obstacle_size"][1]))
             oyaw = math.atan2(uy, ux)
             samples = max(4, int(math.ceil(travel / 0.15)) + 1)
             sweep_pts = [(float(ostart[0]) + ux * travel * i / (samples - 1),
                           float(ostart[1]) + uy * travel * i / (samples - 1)) for i in range(samples)]
+            cert_samples = max(4, int(math.ceil(certified_travel / 0.15)) + 1)
+            certified_sweep_pts = [
+                (float(ostart[0]) + ux * certified_travel * i / (cert_samples - 1),
+                 float(ostart[1]) + uy * certified_travel * i / (cert_samples - 1))
+                for i in range(cert_samples)
+            ]
+            exit_lat = float((fault or {}).get("exit_lateral_m", route.get("exit_lateral_m", 0.0))) if lunge_mode else 0.0
+            exit_pts = []
+            if abs(exit_lat) > 1e-6:
+                lx, ly = -uy, ux
+                ex_samples = max(3, int(math.ceil(abs(exit_lat) / 0.25)) + 1)
+                ex0, ey0 = sweep_pts[-1]
+                exit_pts = [(ex0 + lx * exit_lat * i / (ex_samples - 1),
+                             ey0 + ly * exit_lat * i / (ex_samples - 1)) for i in range(1, ex_samples)]
+            all_obs_pts = sweep_pts + exit_pts
             min_obs_static = min(
-                footprint_static_clearance((px, py, oyaw), osize, pieces) for px, py in sweep_pts
+                footprint_static_clearance((px, py, oyaw), osize, pieces) for px, py in all_obs_pts
             )
-            end_to_goal = math.hypot(sweep_pts[-1][0] - goal[0], sweep_pts[-1][1] - goal[1])
+            end_to_goal = math.hypot(all_obs_pts[-1][0] - goal[0], all_obs_pts[-1][1] - goal[1])
             metrics["obstacle_min_static_clearance_m"] = round(min_obs_static, 3)
             metrics["obstacle_end_to_goal_m"] = round(end_to_goal, 2)
             if min_obs_static < 0.15:
@@ -578,6 +606,7 @@ def check_route(
                     osize,
                 )
                 d_req = required_braking_clearance_m(cal, v_eval)
+                entry_slack = float(spec.get("min_entry_slack_m", 0.30))
                 metrics.update(
                     dynamic_entry_los=bool(los_to_obs),
                     dynamic_entry_clearance_m=round(entry_gap, 3),
@@ -585,14 +614,14 @@ def check_route(
                 )
                 if not los_to_obs:
                     g4_errors.append("static obstacle blocks lidar LOS from trigger pose to obstacle_start")
-                if entry_gap <= d_req + 0.30:
+                if entry_gap <= d_req + entry_slack:
                     g4_errors.append(
-                        f"entry clearance {entry_gap:.2f} m <= D_req({v_eval}) + 0.30 = {d_req + 0.30:.2f} m"
+                        f"entry clearance {entry_gap:.2f} m <= D_req({v_eval}) + {entry_slack:.2f} = {d_req + entry_slack:.2f} m"
                     )
                 if entry_gap > 16.0:
                     g4_errors.append(f"entry clearance {entry_gap:.2f} m > 16.0 m (outside reliable lidar engagement)")
-                # Passive-safety check (ADR-0066): scripted obstacle sweep must not run over a car
-                # that stops cleanly at the trigger gate (braking filter cannot dodge a head-on chaser).
+                # Passive-safety check (ADR-0066): scripted obstacle sweep at certified bound u_cal
+                # must not run over a car that stops cleanly at the trigger gate.
                 min_gate_stop_gap = min(
                     rectangle_gap(
                         (trigger_car_xy[0], trigger_car_xy[1], car_yaw_at_gate),
@@ -600,7 +629,7 @@ def check_route(
                         (px, py, oyaw),
                         osize,
                     )
-                    for px, py in sweep_pts
+                    for px, py in certified_sweep_pts
                 )
                 metrics["obstacle_min_gap_to_gate_stop_m"] = round(min_gate_stop_gap, 3)
                 if min_gate_stop_gap < 0.50:

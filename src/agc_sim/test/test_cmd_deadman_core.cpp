@@ -88,4 +88,69 @@ TEST(CmdDeadmanCoreTest, BackwardSimTimeResetDropsStaleIntent)
   EXPECT_DOUBLE_EQ(r3.cmd.v, 0.6);
 }
 
+TEST(CmdDeadmanCoreTest, ActuatorDelayFifoRunsInSimTimeAndClearsOnReset)
+{
+  agc_sim::CmdDeadmanCore<SimpleTwist> core(ms(300), ms(100));
+
+  // t=1000 ms 收到 1.5 m/s：未满 100 ms 延迟前输出 0。
+  core.onIntent(SimpleTwist{1.5, 0.0});
+  auto r0 = core.step(ms(1000), false);
+  EXPECT_TRUE(r0.should_publish);
+  EXPECT_FALSE(r0.forwarded);
+  EXPECT_DOUBLE_EQ(r0.cmd.v, 0.0);
+
+  auto r1 = core.step(ms(1099), false);
+  EXPECT_FALSE(r1.forwarded);
+  EXPECT_DOUBLE_EQ(r1.cmd.v, 0.0);
+
+  // t=1100 ms 到点放行 1.5 m/s。
+  auto r2 = core.step(ms(1100), false);
+  EXPECT_TRUE(r2.forwarded);
+  EXPECT_DOUBLE_EQ(r2.cmd.v, 1.5);
+
+  // t=1150 ms 安全层急停发 0.0：在 [1150, 1250) 期间车体仍继续执行旧命令 1.5 m/s。
+  core.onIntent(SimpleTwist{0.0, 0.0});
+  auto r3 = core.step(ms(1150), false);
+  EXPECT_TRUE(r3.forwarded);
+  EXPECT_DOUBLE_EQ(r3.cmd.v, 1.5);
+
+  auto r4 = core.step(ms(1249), false);
+  EXPECT_TRUE(r4.forwarded);
+  EXPECT_DOUBLE_EQ(r4.cmd.v, 1.5);
+
+  // t=1250 ms 延迟到期，零速送达。
+  auto r5 = core.step(ms(1250), false);
+  EXPECT_TRUE(r5.forwarded);
+  EXPECT_DOUBLE_EQ(r5.cmd.v, 0.0);
+
+  // 世界复位（simTime 回退）：延迟队列必须清空，不得残留旧指令。
+  core.onIntent(SimpleTwist{1.2, 0.3});
+  (void)core.step(ms(1300), false);
+  auto rr = core.step(ms(100), false);
+  EXPECT_TRUE(rr.sim_time_reset);
+  EXPECT_FALSE(rr.forwarded);
+  EXPECT_DOUBLE_EQ(rr.cmd.v, 0.0);
+
+  // 即使时间推进 200 ms，旧指令也不得重放。
+  auto rr2 = core.step(ms(300), false);
+  EXPECT_FALSE(rr2.forwarded);
+  EXPECT_DOUBLE_EQ(rr2.cmd.v, 0.0);
+}
+
+TEST(CmdDeadmanCoreTest, WatchdogTimeoutOverridesPendingDelayedCommand)
+{
+  agc_sim::CmdDeadmanCore<SimpleTwist> core(ms(300), ms(100));
+  core.onIntent(SimpleTwist{1.0, 0.0});
+  (void)core.step(ms(1000), false);
+  auto r1 = core.step(ms(1100), false);
+  EXPECT_TRUE(r1.forwarded);
+  EXPECT_DOUBLE_EQ(r1.cmd.v, 1.0);
+
+  // 超过看门狗 300 ms 无新意图，必须归零并标记 expired。
+  auto r2 = core.step(ms(1300), false);
+  EXPECT_TRUE(r2.expired);
+  EXPECT_FALSE(r2.forwarded);
+  EXPECT_DOUBLE_EQ(r2.cmd.v, 0.0);
+}
+
 }  // namespace

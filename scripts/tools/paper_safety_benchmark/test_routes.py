@@ -124,10 +124,10 @@ def test_v4_ral_route_catalog_passes_all_four_offline_gates():
     summary = check_catalog(CATALOG)
     assert summary["ok"], json.dumps(summary, indent=2)
     routes = summary["routes"]
-    assert len(routes) == 6
+    assert len(routes) == 7
     yard_routes = [k for k, v in routes.items() if v["metrics"]["world"] == "yard"]
     sparse_routes = [k for k, v in routes.items() if v["metrics"]["world"] == "sparse_map"]
-    assert len(yard_routes) == 3 and len(sparse_routes) == 3
+    assert len(yard_routes) == 4 and len(sparse_routes) == 3
     for rep in routes.values():
         assert all(rep["gates"].values())
 
@@ -254,10 +254,14 @@ def test_v4_ral_protocol_balanced_pools_determinism_and_full_audit():
     # Preflight and formal offline 6-gate audits both pass 100%.
     pre_audit = audit_protocol(v4_path, phase="preflight")
     assert pre_audit["ok"], json.dumps(pre_audit["failures"], indent=2)
+    assert pre_audit["unique_pairs"] == 17
+    assert pre_audit["total_episodes"] == 61
+    pre_cases = list(expand_cases(protocol, digest, "preflight"))
+    assert sum(bool(c.get("repeat_for_reset")) for c in pre_cases) == 1
     formal_audit = audit_protocol(v4_path, phase="formal")
     assert formal_audit["ok"], json.dumps(formal_audit["failures"], indent=2)
-    assert formal_audit["unique_pairs"] == 88
-    assert formal_audit["total_episodes"] == 346
+    assert formal_audit["unique_pairs"] == 128
+    assert formal_audit["total_episodes"] == 462
 
     # Exact determinism across repeated expansions and byte-for-byte identity across paired arms.
     run1 = list(expand_cases(protocol, digest, "formal", allow_draft=True))
@@ -288,3 +292,19 @@ def test_v4_ral_protocol_balanced_pools_determinism_and_full_audit():
 
     # High live map_delay stays strictly below t_map_timeout=2.0s.
     assert protocol["scenes"]["map_delay"]["high"]["delay_s"] == 1.6
+
+    # M2.3 E1 boundary_phase and E2 plant_mismatch cells expand cleanly with exact paired parity.
+    e1_levels = {c["level"] for c in run1 if c["scene"] == "boundary_phase"}
+    assert e1_levels == {"u_030", "u_050", "u_120", "u_180", "u_230"}
+    e2_act = [c for c in run1 if c["scene"] == "actuation_mismatch"]
+    assert len(e2_act) == 36
+    assert all("wheel_mu" in c.get("plant_mismatch", {}) and "cmd_delay_s" in c.get("plant_mismatch", {})
+               for c in e2_act)
+    e2_perc = [c for c in run1 if c["scene"] == "perception_mismatch"]
+    assert len(e2_perc) == 24
+    assert all("odom_bias_m" in c.get("plant_mismatch", {}) and "odom_bias_yaw_rad" in c.get("plant_mismatch", {})
+               for c in e2_perc)
+    e2_margin = [c for c in run1 if c["scene"] == "margin_mismatch"]
+    assert {c["arm"] for c in e2_margin} == {
+        "envelope_directional_m10", "envelope_directional", "envelope_directional_m35"
+    }

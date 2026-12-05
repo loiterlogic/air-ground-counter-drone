@@ -32,17 +32,22 @@ class CmdDeadman
     std::string inTopic = "/agc/sim/cmd_intent";
     std::string outTopic = "/model/agc_car/cmd_vel";
     double timeoutS = 0.3;
+    double cmdDelayS = 0.0;
     if (_sdf)
     {
       if (_sdf->HasElement("in_topic")) {inTopic = _sdf->Get<std::string>("in_topic");}
       if (_sdf->HasElement("out_topic")) {outTopic = _sdf->Get<std::string>("out_topic");}
       if (_sdf->HasElement("timeout")) {timeoutS = _sdf->Get<double>("timeout");}
+      if (_sdf->HasElement("cmd_delay_s")) {cmdDelayS = _sdf->Get<double>("cmd_delay_s");}
     }
     const auto timeoutDur = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::duration<double>(timeoutS));
+    const auto delayDur = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::duration<double>(cmdDelayS > 0.0 ? cmdDelayS : 0.0));
     {
       std::lock_guard<std::mutex> lk(this->mtx);
       this->core.setTimeout(timeoutDur);
+      this->core.setDelay(delayDur);
     }
 
     this->pub = this->node.Advertise<gz::msgs::Twist>(outTopic);
@@ -51,7 +56,8 @@ class CmdDeadman
       std::cerr << "[agc_cmd_deadman] 订阅意图话题失败：" << inTopic << std::endl;
     }
     std::cout << "[agc_cmd_deadman] intent='" << inTopic << "' -> cmd_vel='" << outTopic
-              << "', timeout=" << timeoutS << " s (sim_time)" << std::endl;
+              << "', timeout=" << timeoutS << " s, cmd_delay=" << (cmdDelayS > 0.0 ? cmdDelayS : 0.0)
+              << " s (sim_time)" << std::endl;
   }
 
   public: void PreUpdate(
