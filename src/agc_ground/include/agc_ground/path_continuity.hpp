@@ -354,7 +354,11 @@ inline PathRealign alignPathToPose(
   r.poses.push_back(q0);
   for (size_t i = 0; i < path.size(); ++i) {
     if (arcs.s[i] <= pr.s + 1e-9) {continue;}
-    if (std::hypot(path[i].x - r.poses.back().x, path[i].y - r.poses.back().y) < 1e-9) {
+    // 原地旋转点位置相同、航向不同：与 `extractByArcLength` / `removeDuplicates` 同口径，
+    // 只有位置与航向都重合才是冗余；只判位置会把中段旋转整段抹掉，造出折角曲率尖峰。
+    if (std::hypot(path[i].x - r.poses.back().x, path[i].y - r.poses.back().y) < 1e-9 &&
+      std::fabs(normalizeAngle(path[i].yaw - r.poses.back().yaw)) < 1e-9)
+    {
       continue;
     }
     r.poses.push_back(path[i]);

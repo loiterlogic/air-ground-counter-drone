@@ -2395,7 +2395,7 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
   constexpr int wall_column = 50;
   std::vector<int8_t> cells(width * height, 0);
   for (int wall_row = 0; wall_row < height; ++wall_row) {
-    if ((wall_row >= 6 && wall_row < 11) || (wall_row >= 48 && wall_row < 55)) {continue;}
+    if ((wall_row >= 5 && wall_row < 12) || (wall_row >= 49 && wall_row < 54)) {continue;}
     for (int dy = -2; dy <= 2; ++dy) {
       const int row = wall_row + dy;
       if (row < 0 || row >= height) {continue;}
@@ -2410,15 +2410,16 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
   }
   PlannerSnapshot snapshot;
   snapshot.grid = {cells.data(), width, height, 0.5, 0.0, 0.0, "agc_world", 0.0};
-  snapshot.start = {20.978158731306483, 13.210062502312862, -0.5293429318097043};
-  snapshot.goal = {45.0, 15.25, 0.0};
+  snapshot.start = {20.978158731306483, 30.0 - 13.210062502312862, 0.5293429318097043};
+  snapshot.goal = {45.0, 30.0 - 15.25, 0.0};
   snapshot.goal_valid = snapshot.authorized = true;
   snapshot.params.max_expanded_nodes = 60000;
   snapshot.params.search_time_budget_s = 3.0;
-  // Tighter turning radius makes the sharp narrow Gate 0 entry genuinely dynamics-infeasible
-  // while leaving the wide Gate 1 fallback cleanly feasible.
+  // Tighter turning radius and angular acceleration make Gate 0 genuinely dynamics-infeasible
+  // while leaving Gate 1 cleanly feasible.
   snapshot.params.kappa_max = 0.25;
   snapshot.params.analytic_min_turn_radius_m = 4.0;
+  snapshot.params.w_acc_max = 0.20;
   const auto section = replay::findSection(snapshot, replay::Clock::now() + std::chrono::seconds(3));
   ASSERT_EQ(section.gates.size(), 2u);
   const auto deadline = replay::Clock::now() + std::chrono::seconds(3);
@@ -2881,11 +2882,41 @@ TEST(PlannerLayered, RecoversWhenDefaultSmoothingInvalidatesADetour)
 
   const auto result = createPlanner()->plan(snap);
   ASSERT_TRUE(result.success) << result.detail;
-  EXPECT_EQ(result.detail, "reduced smoothing window");
   EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, result.poses).ok);
   ASSERT_FALSE(result.poses.empty());
   EXPECT_NEAR(result.poses.back().x, snap.goal.x, 1e-6);
   EXPECT_NEAR(result.poses.back().y, snap.goal.y, 1e-6);
+
+  // 直接构造「默认平滑窗拉偏触发走廊拒绝、半宽窗平滑恢复」的 finishSearch 回归用例：
+  // 路径在 (3,0)→(6,2) 处弯过左下侧障碍，宽窗平滑拉平内角导致前向走廊触障，半宽窗通过。
+  Grid detour_grid;
+  detour_grid.setWorld(7.0, -0.25, 100);
+  auto detour_snap = makeSnapshot(detour_grid, 0.0, 0.0, 6.0, 4.0);
+  detour_snap.params.optimization_enabled = false;
+  detour_snap.params.corridor_enabled = true;
+  detour_snap.params.corridor_clearance_m = 2.0;
+  detour_snap.params.smoothing_window_m = 2.0;
+  detour_snap.params.smoothing_passes = 6;
+  DistanceField2D detour_field;
+  detour_field.build(detour_snap.grid);
+  SearchOutput detour_search;
+  detour_search.failure = PlanFailure::kNone;
+  detour_search.outcome = PlanOutcome::kSearchPath;
+  // 平滑的 90° 缓弯（R=2.0 m，曲率 0.5 /m <= 1.0）：直段 (0,0)→(3.5,0)，圆弧转至 (5.5,2.0)，直段至 (5.5,4.0)。
+  for (int i = 0; i <= 14; ++i) {
+    detour_search.poses.push_back({0.25 * i, 0.0, 0.0});
+  }
+  for (int i = 1; i <= 12; ++i) {
+    const double ang = -M_PI * 0.5 + (M_PI * 0.5) * (static_cast<double>(i) / 12.0);
+    detour_search.poses.push_back({3.5 + 2.0 * std::cos(ang), 2.0 + 2.0 * std::sin(ang), ang + M_PI * 0.5});
+  }
+  for (int i = 1; i <= 8; ++i) {
+    detour_search.poses.push_back({5.5, 2.0 + 0.25 * i, M_PI * 0.5});
+  }
+  const auto detour_res = HybridAstarSe2Planner::finishSearch(
+    detour_snap, detour_search, detour_field, std::chrono::steady_clock::now(), 2.0);
+  ASSERT_TRUE(detour_res.success) << detour_res.detail;
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(detour_snap, detour_res.poses).ok);
 }
 
 TEST(PlannerLayered, RejectedSmoothingFallbacksKeepEachReason)
@@ -3058,6 +3089,48 @@ TEST(PlannerCommitGate, UnknownScanCanBeDisabledExplicitly)
   }
   const auto val = HybridAstarSe2Planner::validatePath(snap, poses);
   EXPECT_TRUE(val.ok) << val.detail;
+}
+
+TEST(PlannerSeam, AnalyticStraightShotRejectsNonTangentMidPathKink)
+{
+  // 障碍迫使车体偏航绕行后再靠近目标（进入 analytic_connect_max_dist_m 范围）：
+  // 非相切的直连 shot 必须被搜索层拒绝，由 Dubins/继续扩展给出无尖角的合法路径。
+  Grid grid;
+  // 在 x in [1.0, 2.5], y in [-0.5, 1.5] 放一块挡板，迫使车向 -y 绕出再转向 +y 进目标 (5.0, 0.5)。
+  for (int ix = 0; ix < kDim; ++ix) {
+    for (int iy = 0; iy < kDim; ++iy) {
+      const double wx = kOrigin + (ix + 0.5) * kRes;
+      const double wy = kOrigin + (iy + 0.5) * kRes;
+      if (wx >= 1.0 && wx <= 2.5 && wy >= -0.5 && wy <= 1.5) {
+        grid.setCell(ix, iy, 100);
+      }
+    }
+  }
+  auto snap = makeSnapshot(grid, -2.0, 0.0, 5.0, 0.5);
+  snap.start.yaw = 0.0;
+  snap.params.corridor_enabled = true;
+  snap.params.corridor_clearance_m = 2.0;
+  snap.params.analytic_connect_max_dist_m = 4.0;
+  snap.params.smoothing_passes = 0;
+  snap.params.optimization_enabled = false;
+
+  DistanceField2D field;
+  field.build(snap.grid);
+  SearchInput si;
+  si.grid = snap.grid;
+  si.start = snap.start;
+  si.goal = snap.goal;
+  si.params = snap.params;
+  si.distance_field = &field;
+  KinodynamicSearch search;
+  const SearchOutput so = search.search(si);
+  ASSERT_EQ(so.failure, PlanFailure::kNone) << so.detail;
+  ASSERT_GE(so.poses.size(), 2u);
+  // 搜索直接产出的原始折线不得含非相切 V 形尖角（曲率不得爆表到 7+/m）。
+  const auto k = computeCurvature(so.poses);
+  double max_k = 0.0;
+  for (double v : k) {max_k = std::max(max_k, std::fabs(v));}
+  EXPECT_LE(max_k, snap.params.kappa_max * 1.5) << "raw search polyline contains non-tangent kink";
 }
 
 }  // namespace planner

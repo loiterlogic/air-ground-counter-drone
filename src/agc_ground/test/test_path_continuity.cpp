@@ -390,6 +390,45 @@ TEST(PathContinuity, CommitRealignTruncatesInsteadOfMovingFirstPoint)
   EXPECT_EQ(off.reject, "lateral");
 }
 
+// 提交期对齐不得抹掉中段原地旋转点（位置重合但航向递增）。
+TEST(PathContinuity, CommitRealignPreservesMidPathInPlaceRotation)
+{
+  std::vector<Pose2D> path;
+  for (int i = 0; i <= 8; ++i) {
+    path.push_back(P(i * 0.25, 0.0, 0.0));
+  }
+  // 在 x=2.0 原地旋转 0.5 rad（若被抹掉，0.5/0.25 = 2.0 /m 曲率尖峰会直接判死整条路径）。
+  for (int k = 1; k <= 5; ++k) {
+    path.push_back(P(2.0, 0.0, 0.1 * static_cast<double>(k)));
+  }
+  const double th = 0.5;
+  for (int i = 1; i <= 8; ++i) {
+    path.push_back(P(2.0 + i * 0.25 * std::cos(th), i * 0.25 * std::sin(th), th));
+  }
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+  ProjectionOptions opt;
+  opt.max_lateral_error_m = 0.35;
+  opt.max_heading_error_rad = 0.6;
+
+  // 静止在起点（deferred_commit 典型场景）与前行半段后，均须完整保留中段旋转点。
+  for (const double car_x : {0.0, 0.5}) {
+    const auto r = alignPathToPose(path, arcs, P(car_x, 0.0, 0.0), opt, 0.25);
+    ASSERT_TRUE(r.ok) << r.reject;
+    int rot_steps = 0;
+    for (size_t i = 1; i < r.poses.size(); ++i) {
+      const double ds = std::hypot(
+        r.poses[i].x - r.poses[i - 1].x, r.poses[i].y - r.poses[i - 1].y);
+      const double dyaw = std::fabs(normalizeAngle(r.poses[i].yaw - r.poses[i - 1].yaw));
+      if (ds < 1e-6 && dyaw > 1e-3) {++rot_steps;}
+    }
+    EXPECT_EQ(rot_steps, 5) << "car_x=" << car_x;
+    const auto k = computeCurvature(r.poses);
+    for (double v : k) {
+      EXPECT_LE(std::fabs(v), 1e-3) << "旋转点保留后不应在转角处产生曲率尖峰";
+    }
+  }
+}
+
 }  // namespace
 }  // namespace planner
 }  // namespace agc_ground

@@ -691,27 +691,35 @@ public:
       const bool try_analytic = d_goal <= p.analytic_connect_max_dist_m &&
         (!wall_budget || now_s < p.search_time_budget_s - p.analytic_connect_min_budget_s);
       if (try_analytic) {
-        const std::vector<Pose2D> line = straightPoses(cur.state.pose, goal_pose, step);
-        double clr = std::numeric_limits<double>::infinity();
-        if (!sweepCollides(
-            g, line, p.footprint_half_length, p.footprint_half_width,
-            p.footprint_margin, p.clearance_target_m * 2.0, &clr, in.distance_field))
-        {
-          bool corridor_ok = true;
-          if (p.corridor_enabled) {
-            for (const Pose2D & q : line) {
-              const double c = corridorClearance(
-                g, q, p.footprint_half_length, p.footprint_half_width,
-                p.footprint_margin, p.corridor_max_scan_m, 1.0);
-              if (c >= 0.0 && c < p.corridor_clearance_m) {corridor_ok = false; break;}
+        // 直连 shot 必须与当前节点航向相切（首节点允许起步转向）；否则跳过直连，
+        // 交由下方的 Dubins CSC 或继续扩展，避免在中段造出尖角折线。
+        const double line_dir = std::atan2(
+          goal_pose.y - cur.state.pose.y, goal_pose.x - cur.state.pose.x);
+        const bool straight_aligned = (ci == 0) ||
+          std::fabs(normalizeAngle(cur.state.pose.yaw - line_dir)) <= p.seam_heading_tol_rad;
+        if (straight_aligned) {
+          const std::vector<Pose2D> line = straightPoses(cur.state.pose, goal_pose, step);
+          double clr = std::numeric_limits<double>::infinity();
+          if (!sweepCollides(
+              g, line, p.footprint_half_length, p.footprint_half_width,
+              p.footprint_margin, p.clearance_target_m * 2.0, &clr, in.distance_field))
+          {
+            bool corridor_ok = true;
+            if (p.corridor_enabled) {
+              for (const Pose2D & q : line) {
+                const double c = corridorClearance(
+                  g, q, p.footprint_half_length, p.footprint_half_width,
+                  p.footprint_margin, p.corridor_max_scan_m, 1.0);
+                if (c >= 0.0 && c < p.corridor_clearance_m) {corridor_ok = false; break;}
+              }
             }
-          }
-          if (corridor_ok) {
-            // 直连成功：把这条线接到当前节点后面。
-            if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
-            if (appendAndFinish(out, ci, line, path_clearance_min, p, g)) {
-              timed_out();
-              return out;
+            if (corridor_ok) {
+              // 直连成功：把这条线接到当前节点后面。
+              if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
+              if (appendAndFinish(out, ci, line, path_clearance_min, p, g)) {
+                timed_out();
+                return out;
+              }
             }
           }
         }
@@ -1048,8 +1056,15 @@ public:
     else if (!tail.empty()) {
       path.insert(path.end(), tail.begin() + 1, tail.end());
     }
+    // 接缝连续性闸必须**先于** `normalizeTerminalHeading`：后者会把每点航向覆写成
+    // 到下一点的段切线，使接缝航向跳变归零。不连续的候选（如非相切直连/近目标尾段）
+    // 只拒绝本候选并继续搜索，不得直接中止整次规划。
+    const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
+    if (!seam.ok) {
+      return false;
+    }
     normalizeTerminalHeading(&path);
-    // 航向归一后足迹可能变大到触及阻挡格。拒绝这条候选并继续搜索。
+    // 航向归一后足迹或走廊可能变坏。拒绝这条候选并继续搜索。
     if (std::any_of(path.begin(), path.end(), [&](const Pose2D & pose) {
         return footprintCollides(
           g, pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
@@ -1057,13 +1072,18 @@ public:
     {
       return false;
     }
-    // 接缝连续性闸：不连续的路径**不得**作为搜索结果发布。
-    const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
-    if (!seam.ok) {
-      out.poses.clear();
-      out.failure = PlanFailure::kValidationFailed;
-      out.detail = "seam discontinuity: " + seam.detail;
-      return true;
+    if (p.corridor_enabled) {
+      for (size_t i = 0; i + 1 < path.size(); ++i) {
+        const double dx = path[i + 1].x - path[i].x;
+        const double dy = path[i + 1].y - path[i].y;
+        if (std::hypot(dx, dy) < 1e-6) {continue;}
+        const double c = corridorClearance(
+          g, path[i], p.footprint_half_length, p.footprint_half_width,
+          p.footprint_margin, p.corridor_max_scan_m, 1.0);
+        if (c >= 0.0 && c < p.corridor_clearance_m) {
+          return false;
+        }
+      }
     }
     out.poses = std::move(path);
     out.outcome = PlanOutcome::kSearchPath;
