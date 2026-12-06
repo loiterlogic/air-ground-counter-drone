@@ -38,3 +38,7 @@
 `report.json` 的 `confirmatory_stratified` 只在正式评分时产生检验结果。`exploratory_per_cell` 保留单格与地图分层结果。`primary_*_pairs` 统计 `primary_pair` 的覆盖率，`total_*_pairs` 统计整个试验矩阵的 seed 组，组内所有排期臂都评分才算完整。`pairs.csv` 对应主对，`all_pairs.csv` 列出 `comparison_pairs` 中每个已排期的逐种子对照，缺失或无效样本保留状态和空差值。
 
 预检的保守基线超时豁免要求同种子、同路线的 directional 臂成功且通过所有检查。对行程不足 2 m 的 `cbf_qp_robust`，停车时间须达到 30%，停车区间采到的安全状态须有过半为 `cbf_qp_infeasible`。获准豁免的基线 `TIMEOUT` 仍以失败计入评分，原因和证据写入冻结回执的 `baseline_liveness_timeouts`。
+
+v4.1 的 `calibration.braking_envelope_tracking_error_mps` 固定经验运行值，评分以安全 trace 首行核对实际值。A4 推荐上界见 `calibration_notes`。
+
+同一回合配置了定位失配和移动障碍时，预检校验要求存在定位中继覆盖配置，并在评分 epoch 内观察到与障碍真值对齐的移动激光命中。取定位失配生效和障碍触发的较晚时刻至故障释放或任务终止的较早时刻。该窗的命中次数、最小有符号动态净空和是否达到或跨过参考裕度写入 `receipt.json` 的 `odom_mismatch_exposures`。近裕度状态是实测结果，冻结要求的是可核验的联合暴露。

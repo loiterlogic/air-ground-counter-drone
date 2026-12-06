@@ -8,7 +8,8 @@
     "t_react": 0.1841,
     "braking_envelope_tick_bound_s": 0.1,
     "braking_envelope_margin_m": 0.2,
-    "braking_envelope_obstacle_speed_mps": 0.5
+    "braking_envelope_obstacle_speed_mps": 0.5,
+    "braking_envelope_tracking_error_mps": 0.0
   },
   "route": {
     "car_size": [1.0074, 0.5709]
@@ -694,7 +695,7 @@
         "margin_m": 0.2,
         "near_margin_stress_demonstrated": false,
         "failed_episode": {"seed": 743017, "arm": "cbf_qp", "reason": "TIMEOUT"},
-        "decision": "Both routes exercised overlapping odometry mismatch and moving-obstacle exposure. Treat them as exposure probes. The observed dynamic clearances provide no near-margin stress evidence."
+        "decision": "Treat both routes as joint odometry mismatch and moving-obstacle exposure. Preflight requires a truth-aligned moving LiDAR hit in the scored epoch after the bias ramp and during the obstacle fault. Report the signed minimum clearance in that overlap window and whether it reaches the registered margin. The archived probe results support exposure only."
       }
     },
     "braking_envelope_tracking_error_mps": {
@@ -784,12 +785,12 @@
         },
         "severe_actuation_mismatch_claim_supported": false
       },
-      "decision": "Leave the operational setting unresolved. All tested values produced positive sampled residuals even in intervals with nonzero linear output. The 0.46 m/s probe completed all six observed runs across the two rounds and remains an empirical liveness candidate. A4 requires a continuous-time speed bound at every covered nonzero release and a bounded tick spacing. Pose-segment average speeds quantify sampled exceedances of the runtime bound and cannot establish the continuous-time guarantee.",
+      "decision": "All tested values produced positive sampled residuals even in intervals with nonzero linear output. The 0.46 m/s probe completed all six observed runs across the two rounds and remains an empirical liveness candidate. A4 requires a continuous-time speed bound at every covered nonzero release and a bounded tick spacing. Pose-segment average speeds quantify sampled exceedances of the runtime bound and cannot establish the continuous-time guarantee.",
       "empirical_liveness_candidate_mps": 0.46,
-      "operational_default": {
-        "source": "src/agc_ground/config/ground.yaml",
+      "empirical_runtime_setting": {
+        "source": "calibration.braking_envelope_tracking_error_mps",
         "value_mps": 0.0,
-        "interpretation": "The draft inherits the existing runtime default for empirical comparisons. The recommended A4 bound remains null, with theorem applicability conditional on independent evidence of A1–A5."
+        "interpretation": "Use the v4 operating setting for the empirical comparison and require a matching effective safety trace header. Report v4.1 outcomes as empirical results. The recommended A4 bound remains null and the theorem remains conditional on independent evidence of A1–A5."
       }
     }
   }

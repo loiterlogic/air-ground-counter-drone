@@ -644,6 +644,48 @@ def test_v41_observe_keeps_directional_config_without_enforcing_its_brake_witnes
     )
 
 
+def test_v41_empirical_tracking_error_must_match_runtime_trace(tmp_path):
+    protocol, _ = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    case = {"treatment": protocol["arms"]["envelope_directional"]}
+    assert protocol["calibration_notes"]["braking_envelope_tracking_error_mps"]["recommended_mps"] is None
+    header = {
+        "kind": "safety_trace_config", **treatment_safety_params(protocol, case),
+        "enforce": True, "simulation_skip_map_release": False, "simulation_skip_lidar_veto": False,
+    }
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(json.dumps({**header, "braking_envelope_tracking_error_mps": 0.0}) + "\n")
+    trace_check(trace, case, protocol)
+    trace.write_text(json.dumps({**header, "braking_envelope_tracking_error_mps": 0.46}) + "\n")
+    with pytest.raises(ValueError, match="braking_envelope_tracking_error_mps"):
+        trace_check(trace, case, protocol)
+
+
+def test_moving_odom_mismatch_requires_observed_overlap_in_scoring_epoch():
+    from verify import odom_mismatch_exposure
+
+    case = {"route": {"car_size": [1.0, 1.0], "obstacle_size": [1.0, 1.0, 1.0]}}
+    events = [
+        {"kind": "approach", "t": NS, "epoch": 1},
+        {"kind": "trigger", "t": 2 * NS, "epoch": 1},
+        {"kind": "odom_mismatch_active", "t": 3 * NS, "epoch": 1},
+        {"kind": "truth", "t": 4 * NS, "epoch": 1, "car": [0, 0, 0], "obstacle": [1.5, 0, 0]},
+        {"kind": "release", "t": 5 * NS, "epoch": 1},
+        {"kind": "truth", "t": 6 * NS, "epoch": 1, "car": [0, 0, 0], "obstacle": [1.1, 0, 0]},
+        {"kind": "terminal", "t": 7 * NS, "epoch": 1},
+    ]
+    hit = {"kind": "lidar_hit", "t": 4 * NS, "truth_t": 4 * NS, "epoch": 1, "moving": True}
+    exposure = odom_mismatch_exposure(case, [*events, hit], 0.20)
+    assert exposure["window_start_s"] == 3.0 and exposure["window_end_s"] == 5.0
+    assert exposure["moving_lidar_hits"] == 1
+    assert exposure["minimum_dynamic_clearance_m"] == pytest.approx(0.50)
+    assert exposure["at_or_below_margin"] is False
+    assert odom_mismatch_exposure(case, [*events, {**hit, "epoch": 2}], 0.20) is None
+    assert odom_mismatch_exposure(case, [*events, {**hit, "t": 6 * NS, "truth_t": 6 * NS}], 0.20) is None
+    assert odom_mismatch_exposure(case, [*events, {**hit, "moving": False}], 0.20) is None
+    without_mismatch = [row for row in events if row["kind"] != "odom_mismatch_active"]
+    assert odom_mismatch_exposure(case, [*without_mismatch, hit], 0.20) is None
+
+
 def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
     base, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
     proto = {
@@ -1073,6 +1115,12 @@ def test_verify_preserves_case_id_keys_and_checks_plant_mismatch_witnesses(tmp_p
     _, bad_res = bench_verify.verify(proto_path, runs_dir, analysis_dir)
     assert odom_case["id"] in bad_res["problems"]
     assert any("odom_mismatch_active" in msg for msg in bad_res["problems"][odom_case["id"]])
+
+    # Evidence must include the applied relay overlay itself.
+    odom_overlay = odom_run.parents[1] / "config/overlay-agc_perception/share/agc_perception/config/perception.yaml"
+    odom_overlay.unlink()
+    _, missing_overlay = bench_verify.verify(proto_path, runs_dir, analysis_dir)
+    assert any("missing overlay" in msg for msg in missing_overlay["problems"][odom_case["id"]])
 
 
 def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):

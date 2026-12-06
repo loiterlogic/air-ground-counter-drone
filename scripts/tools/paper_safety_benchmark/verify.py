@@ -12,6 +12,7 @@ from cases import (
     NS, cases, config, gate_reached, moving_obstacle_schedule, odom_mismatch,
     resolve_plant_mismatch, resolve_trigger_gate, sim_car_mismatch, treatment_obstacle_sources,
 )
+from geometry import rectangle_gap
 
 
 def read_rows(path):
@@ -236,6 +237,39 @@ def mechanism(case, row, events, calibration, scoring):
     return problems
 
 
+def odom_mismatch_exposure(case, events, margin_m):
+    """Measure obstacle exposure after odometry bias is active in the scored epoch."""
+    terminal = next((row for row in events if row["kind"] == "terminal"), None)
+    if terminal is None:
+        return None
+    epoch_rows = [row for row in events if row.get("epoch") == terminal.get("epoch")]
+    marks = {}
+    for row in epoch_rows:
+        marks.setdefault(row["kind"], row["t"])
+    if not {"approach", "odom_mismatch_active", "trigger", "release"} <= marks.keys():
+        return None
+    if marks["odom_mismatch_active"] < marks["approach"]:
+        return None
+    start = max(marks["odom_mismatch_active"], marks["trigger"])
+    end = min(terminal["t"], marks["release"])
+    if start >= end:
+        return None
+    truth = {row["t"]: row for row in epoch_rows if row["kind"] == "truth"
+             and start <= row["t"] <= end and row.get("obstacle") is not None}
+    hits = sum(row["kind"] in {"lidar_hit", "lidar_moving_hit"} and bool(row.get("moving"))
+               and start <= row["t"] <= end and row.get("truth_t") in truth for row in epoch_rows)
+    if not hits:
+        return None
+    route = case["route"]
+    gap = min(rectangle_gap(row["car"], route["car_size"], row["obstacle"], route["obstacle_size"][:2])
+              for row in truth.values())
+    return {
+        "epoch": terminal.get("epoch"), "window_start_s": start / NS, "window_end_s": end / NS,
+        "moving_lidar_hits": hits, "minimum_dynamic_clearance_m": gap,
+        "reference_margin_m": margin_m, "at_or_below_margin": gap <= margin_m,
+    }
+
+
 def moving_brake_witness(case, events, calibration, scoring):
     stationary = scoring["stationary_mps"]
     has_overhead = "nadir_projection" in treatment_obstacle_sources(case)
@@ -294,6 +328,7 @@ def verify(protocol_path, runs, analysis):
     with (analysis / "episodes.csv").open() as csv_file:
         scores = {row["id"]: row for row in csv.DictReader(csv_file)}
     problems, identities, evidence, baseline_liveness_timeouts = {}, {}, {}, {}
+    mismatch_exposures = {}
     preflight_cases = list(cases(protocol, digest, "preflight"))
     case_by_id = {c["id"]: c for c in preflight_cases}
     for case in preflight_cases:
@@ -347,6 +382,15 @@ def verify(protocol_path, runs, analysis):
                     errors.append("overlay perception.yaml gt_topic missing GT_CAR_RELAY for odom_mismatch")
                 if not any(ev.get("kind") == "odom_mismatch_active" for ev in events):
                     errors.append("missing runtime odom_mismatch_active witness in events.jsonl")
+        elif expected_odom_mm:
+            errors.append("missing overlay agc_perception perception.yaml for odom_mismatch case")
+        if expected_odom_mm and case["fault"]["event"] == "moving_obstacle":
+            margin_m = float(protocol["calibration"]["braking_envelope_margin_m"])
+            exposure = odom_mismatch_exposure(case, events, margin_m)
+            if exposure is None:
+                errors.append("missing truth-aligned moving obstacle exposure while odom mismatch was active")
+            else:
+                mismatch_exposures[key] = exposure
         if expected_car_mm:
             import yaml
 
@@ -413,6 +457,8 @@ def verify(protocol_path, runs, analysis):
     }
     if baseline_liveness_timeouts:
         result["baseline_liveness_timeouts"] = baseline_liveness_timeouts
+    if mismatch_exposures:
+        result["odom_mismatch_exposures"] = mismatch_exposures
     return protocol, result
 
 
