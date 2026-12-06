@@ -184,7 +184,7 @@ inline bool footprintHitsObstacle(
 //
 // 语义差异（**如实登记**）：距离场给的是「车心到最近阻挡格心」的距离，而本函数的
 // 契约是「车体外缘到最近阻挡格」。两者差一个车体外接半径，因此这里减去
-// `max(half_length, half_width)` 作为保守近似 —— 只用于**代价项**与诊断，
+// `hypot(half_length, half_width)` 作为保守近似 —— 只用于**代价项**与诊断，
 // 不用于硬判据（硬判据是 `footprintCollides`，它逐探针精确判定）。
 inline double footprintClearanceFromField(
   const DistanceField2D & df, const Pose2D & pose,
@@ -195,6 +195,50 @@ inline double footprintClearanceFromField(
   // 车体外缘比车心更靠近障碍：扣掉外接半径（保守方向 = 净空更小）。
   const double r = std::hypot(half_length, half_width);
   return std::max(0.0, d - r);
+}
+
+// 贴障盲区（`footprintClearanceFromField == 0`，如处于 `kCost` 代价带或距 `kLethal`
+// 不足外接圆半径）的定向 footprint 到最近 `kLethal` 距离（m）。
+// 沿车体航向取最小覆盖双圆 + 四角查连续 `smoothRawDistanceAt`，用于区分「拐向墙角」
+// 与「拐离墙角」，仅作搜索边代价的连续延拓，不改变硬碰撞或开阔区语义。
+inline double orientedFootprintLethalClearance(
+  const DistanceField2D & df, const Pose2D & pose,
+  double half_length, double half_width)
+{
+  if (!df.valid() || !std::isfinite(pose.x) || !std::isfinite(pose.y) ||
+    !std::isfinite(pose.yaw))
+  {
+    return 0.0;
+  }
+  const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
+  const double hl = std::max(0.0, half_length);
+  const double hw = std::max(0.0, half_width);
+  auto query = [&](double u, double v) {
+      return df.smoothRawDistanceAt(pose.x + u * c - v * s, pose.y + u * s + v * c);
+    };
+  double d_disk = std::numeric_limits<double>::infinity();
+  double r_cover = 0.0;
+  if (hl >= hw) {
+    const double du = 0.5 * hl;
+    r_cover = std::hypot(0.5 * hl, hw);
+    d_disk = std::min(query(+du, 0.0), query(-du, 0.0));
+  } else {
+    const double dv = 0.5 * hw;
+    r_cover = std::hypot(hl, 0.5 * hw);
+    d_disk = std::min(query(0.0, +dv), query(0.0, -dv));
+  }
+  const double d_corners = std::min({
+    query(+hl, +hw), query(+hl, -hw), query(-hl, +hw), query(-hl, -hw)});
+  if (!std::isfinite(d_disk) && !std::isfinite(d_corners)) {
+    return std::numeric_limits<double>::infinity();
+  }
+  const double clr_disk = std::isfinite(d_disk)
+    ? std::max(0.0, d_disk - r_cover)
+    : std::numeric_limits<double>::infinity();
+  const double clr_corner = std::isfinite(d_corners)
+    ? std::max(0.0, d_corners)
+    : std::numeric_limits<double>::infinity();
+  return std::min(clr_disk, clr_corner);
 }
 
 // 旧接口保留（逐圈扫描），供不构距离场的调用方（单测/一次性诊断）使用。

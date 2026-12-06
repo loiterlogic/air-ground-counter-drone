@@ -95,6 +95,7 @@ public:
     origin_x_ = 0.0;
     origin_y_ = 0.0;
     dist_m_.clear();
+    raw_dist_m_.clear();
     if (!gridGeometryOk(g)) {return;}
 
     width_ = g.width;
@@ -149,15 +150,17 @@ public:
       }
     }
 
-    // 转成米制；非自由格记为 0（= 贴障，优化器不会往里推）。
+    // 转成米制；`dist_m_` 仅在纯自由格保留距离（优化器防推入代价带/内切环），
+    // `raw_dist_m_` 在全图保留到真实 `kLethal` 的距离（仅 `kLethal` 处为 0，全图无 `kLethal`
+    // 时为 +inf），供贴障盲区内（`clr == 0`）的定向 footprint 离障代价使用。
     dist_m_.assign(n, 0.0f);
+    raw_dist_m_.assign(n, 0.0f);
     for (size_t i = 0; i < n; ++i) {
-      if (!is_free[i]) {dist_m_[i] = 0.0f; continue;}
-      if (grid[i] >= kDistNoSeedThreshold) {
-        dist_m_[i] = std::numeric_limits<float>::infinity();   // 全图无阻挡
-        continue;
-      }
-      dist_m_[i] = static_cast<float>(resolution_ * std::sqrt(grid[i]));
+      const float d_raw = (grid[i] >= kDistNoSeedThreshold)
+        ? std::numeric_limits<float>::infinity()
+        : static_cast<float>(resolution_ * std::sqrt(grid[i]));
+      raw_dist_m_[i] = d_raw;
+      dist_m_[i] = is_free[i] ? d_raw : 0.0f;
     }
     built_ = true;
   }
@@ -165,6 +168,7 @@ public:
   bool valid() const {return built_ && width_ > 0 && height_ > 0;}
   int width() const {return width_;}
   int height() const {return height_;}
+  double resolution() const {return resolution_;}
 
   // 世界坐标处的离障距离（m）。地图外 / 非自由格 → 0（视为贴障）。
   double distanceAt(double x, double y) const
@@ -237,6 +241,49 @@ public:
            b * (1.0 - tx) * ty + c * tx * ty;
   }
 
+  // 格心对齐的双线性插值障碍距离：对 `kFree`/`kCost`/`kInscribed` 均保留到 `kLethal`
+  // 的连续欧氏距离，仅在 `kLethal` / `kUnknown` / 图外归零。供定向 footprint 净空代价使用。
+  double smoothRawDistanceAt(double x, double y) const
+  {
+    if (!valid()) {return 0.0;}
+    const double fx = (x - origin_x_) / resolution_ - 0.5;
+    const double fy = (y - origin_y_) / resolution_ - 0.5;
+    if (!std::isfinite(fx) || !std::isfinite(fy)) {return 0.0;}
+    const int ix = static_cast<int>(std::floor(fx));
+    const int iy = static_cast<int>(std::floor(fy));
+    if (ix < -1 || iy < -1 || ix > width_ || iy > height_) {return 0.0;}
+    const double tx = fx - static_cast<double>(ix);
+    const double ty = fy - static_cast<double>(iy);
+    auto at = [&](int cx, int cy, bool * ok) {
+        if (cx < 0 || cy < 0 || cx >= width_ || cy >= height_) {
+          *ok = true;
+          return 0.0;
+        }
+        const double v = static_cast<double>(
+          raw_dist_m_[static_cast<size_t>(cy) * static_cast<size_t>(width_) +
+          static_cast<size_t>(cx)]);
+        *ok = std::isfinite(v);
+        return v;
+      };
+    bool ok00 = false, ok10 = false, ok01 = false, ok11 = false;
+    const double v00 = at(ix, iy, &ok00);
+    const double v10 = at(ix + 1, iy, &ok10);
+    const double v01 = at(ix, iy + 1, &ok01);
+    const double v11 = at(ix + 1, iy + 1, &ok11);
+    if (!ok00 && !ok10 && !ok01 && !ok11) {
+      return std::numeric_limits<double>::infinity();
+    }
+    double finite_max = 0.0;
+    for (double v : {v00, v10, v01, v11}) {
+      if (std::isfinite(v)) {finite_max = std::max(finite_max, v);}
+    }
+    auto fix = [&](double v, bool ok) {return ok ? v : finite_max;};
+    return fix(v00, ok00) * (1.0 - tx) * (1.0 - ty) +
+           fix(v10, ok10) * tx * (1.0 - ty) +
+           fix(v01, ok01) * (1.0 - tx) * ty +
+           fix(v11, ok11) * tx * ty;
+  }
+
   // 离障距离对位置的梯度（有限差分，单位 m/m）。
   //
   // **为什么用中心差分而不是解析**：EDT 的解析梯度要额外存一张「最近种子索引」表，
@@ -270,6 +317,7 @@ private:
   double origin_x_{0.0};
   double origin_y_{0.0};
   std::vector<float> dist_m_;
+  std::vector<float> raw_dist_m_;
 };
 
 }  // namespace planner

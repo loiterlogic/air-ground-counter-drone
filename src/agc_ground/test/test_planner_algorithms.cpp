@@ -3232,5 +3232,126 @@ TEST(PlannerTimeParam, AcceleratingIntoIncreasingCurvatureRespectsAngularAccel)
   EXPECT_LE(tp.max_angular_accel, p.w_acc_max + 1e-3);
 }
 
+TEST(PlannerDistanceField, SmoothRawDistancePreservesGradientInsideCostBand)
+{
+  // 代价带（1–98）与内切环（99）在 `distanceAt` 中仍返回 0（供优化器防推入），
+  // 但 `smoothRawDistanceAt` 必须保留到真实障碍（100）的连续距离梯度，只在
+  // 真实占据（100）与未知（-1）处归零。
+  Grid grid;
+  grid.setCell(10, 12, 100);
+  grid.setCell(10, 11, 99);
+  grid.setCell(10, 10, 5);
+  grid.setCell(11, 10, 0);
+  grid.setCell(9, 12, -1);
+
+  DistanceField2D df;
+  df.build(grid.view());
+  ASSERT_TRUE(df.valid());
+
+  const double cx10 = kOrigin + 10.5 * kRes;
+  const double cx11 = kOrigin + 11.5 * kRes;
+  const double cy10 = kOrigin + 10.5 * kRes;
+  const double cy11 = kOrigin + 11.5 * kRes;
+  const double cy12 = kOrigin + 12.5 * kRes;
+
+  EXPECT_DOUBLE_EQ(df.distanceAt(cx10, cy10), 0.0);
+  EXPECT_DOUBLE_EQ(df.smoothRawDistanceAt(cx10, cy12), 0.0);
+  EXPECT_NEAR(df.smoothRawDistanceAt(cx10, cy11), 0.5, 1e-4);
+  EXPECT_NEAR(df.smoothRawDistanceAt(cx10, cy10), 1.0, 1e-4);
+  EXPECT_GT(df.smoothRawDistanceAt(cx11, cy10), df.smoothRawDistanceAt(cx10, cy10));
+}
+
+TEST(PlannerFootprint, OrientedFieldClearanceDistinguishesCornerTurnDirection)
+{
+  // 车体处于代价带（val=5）中且车头略偏左面向墙角障碍（100）：
+  // 朝向拐离墙角（右转）的定向净空必须严格高于拐向墙角（左转），不能一律归零。
+  Grid grid;
+  for (int ix = 0; ix <= 10; ++ix) {
+    for (int iy = 12; iy < kDim; ++iy) {grid.setCell(ix, iy, 100);}
+  }
+  for (int ix = 0; ix <= 10; ++ix) {grid.setCell(ix, 11, 99);}
+  for (int ix = 0; ix <= 10; ++ix) {grid.setCell(ix, 10, 5);}
+
+  DistanceField2D df;
+  df.build(grid.view());
+  ASSERT_TRUE(df.valid());
+
+  PlannerParams p;
+  const double hl = p.footprint_half_length + p.footprint_margin;
+  const double hw = p.footprint_half_width + p.footprint_margin;
+  const double sx = kOrigin + 10.02 * kRes;
+  const double sy = kOrigin + 10.10 * kRes;
+
+  const Pose2D turn_left{sx + 0.18, sy + 0.07, 0.49};
+  const Pose2D turn_right{sx + 0.19, sy + 0.04, 0.05};
+  const double clr_left = orientedFootprintLethalClearance(df, turn_left, hl, hw);
+  const double clr_right = orientedFootprintLethalClearance(df, turn_right, hl, hw);
+  EXPECT_GT(clr_right, clr_left + 0.15)
+    << "turn_left=" << clr_left << " turn_right=" << clr_right;
+}
+
+TEST(PlannerSearch, CornerStartInCostBandTurnsAwayFromOccupiedCorner)
+{
+  // 复现 743020/envelope_directional 墙角停滞几何：墙角 (114,200)=100 位于车体左前方，
+  // 车在代价带（val=5）中朝向 +0.29 rad，东南与东侧开阔。规划首段必须向右/东偏离墙角
+  // 以增大左前角净空，不得向左压进墙角下方（否则方向化制动包络逐拍拦停导致死锁）。
+  constexpr int kW = 40;
+  constexpr int kH = 44;
+  std::vector<int8_t> cells(static_cast<size_t>(kW) * kH, 0);
+  auto set = [&](int ix, int iy, int8_t v) {
+      if (ix >= 0 && iy >= 0 && ix < kW && iy < kH) {
+        cells[static_cast<size_t>(iy) * kW + ix] = v;
+      }
+    };
+  // 模仿 hall_north 墙角：x in [0..14], y in [10..30] 为 100，(14,10) 对应 (114,200)
+  for (int ix = 0; ix <= 14; ++ix) {
+    for (int iy = 10; iy <= 30; ++iy) {set(ix, iy, 100);}
+  }
+  for (int ix = 0; ix <= 14; ++ix) {set(ix, 9, 99);}
+  for (int iy = 10; iy <= 30; ++iy) {set(15, iy, 99);}
+  set(15, 9, 44);
+  for (int ix = 0; ix <= 14; ++ix) {set(ix, 8, 5);}
+  for (int iy = 10; iy <= 30; ++iy) {set(16, iy, 5);}
+
+  GridView g;
+  g.width = kW;
+  g.height = kH;
+  g.resolution = 0.5;
+  g.origin_x = -25.0;  // ix=14 -> [-18.0, -17.5]
+  g.origin_y = 20.0;   // iy=10 -> [25.0, 25.5]
+  g.cells = cells.data();
+  g.frame = "agc_world";
+  g.stamp_s = 10.0;
+
+  PlannerSnapshot snap;
+  snap.grid = g;
+  snap.goal_valid = true;
+  snap.authorized = true;
+  snap.replan_reason = "test";
+  snap.start = {-17.9909, 24.0488, 0.2913};
+  snap.goal = {-20.3706, 40.6042, 0.0};
+  snap.start_speed = 0.0;
+  snap.params = PlannerParams{};
+
+  const PathResult res = createPlanner()->plan(snap);
+  ASSERT_TRUE(res.success) << toString(res.failure) << " " << res.detail;
+  ASSERT_GE(res.poses.size(), 4u);
+
+  auto front_left_dist_to_corner = [](const Pose2D & q) {
+      const double c = std::cos(q.yaw), s = std::sin(q.yaw);
+      const double flx = q.x + 0.5037 * c - 0.28545 * s;
+      const double fly = q.y + 0.5037 * s + 0.28545 * c;
+      const double dx = std::max({-18.0 - flx, 0.0, flx - (-17.5)});
+      const double dy = std::max({25.0 - fly, 0.0, fly - 25.5});
+      return std::hypot(dx, dy);
+    };
+  const double d0 = front_left_dist_to_corner(snap.start);
+  EXPECT_LT(res.poses[1].yaw, snap.start.yaw)
+    << "首段应向右偏离墙角，实测 poses[1].yaw=" << res.poses[1].yaw;
+  EXPECT_GT(front_left_dist_to_corner(res.poses[2]), d0)
+    << "路径起步不得压近墙角：d0=" << d0
+    << " d2=" << front_left_dist_to_corner(res.poses[2]);
+}
+
 }  // namespace planner
 }  // namespace agc_ground

@@ -831,9 +831,22 @@ public:
         if (!worldToCell(g, end_pose.x, end_pose.y, &ex, &ey)) {continue;}   // 出图
 
         if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
+        double cost_clr = clr;
+        if (in.distance_field != nullptr && in.distance_field->valid() && clr <= 1e-9) {
+          const double hl = p.footprint_half_length + p.footprint_margin;
+          const double hw = p.footprint_half_width + p.footprint_margin;
+          const double r_pad = std::hypot(hl, hw);
+          double worst_ori = r_pad;
+          for (const Pose2D & q : prim.sampled_poses) {
+            const double ori = orientedFootprintLethalClearance(*in.distance_field, q, hl, hw);
+            if (std::isfinite(ori) && ori < worst_ori) {worst_ori = ori;}
+          }
+          // 盲区内连续单调延拓至 [-r_pad, 0]，让紧贴墙角的搜索区分拐离与压近。
+          cost_clr = worst_ori - r_pad;
+        }
         const double mean_cost = meanCostAlong(g, prim.sampled_poses);
         const double edge = primitiveEdgeCost(
-          p, prim.duration, prim.length, c.omega, clr, mean_cost);
+          p, prim.duration, prim.length, c.omega, cost_clr, mean_cost);
         const double ng = cur.g + edge;
         const DiscreteKey nk = makeKey(g, end_pose, p.yaw_bins);
 
