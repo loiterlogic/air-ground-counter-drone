@@ -206,13 +206,11 @@ public:
           alternative_val.detail;
       }
     }
-    // **未知目标的部分路径**（ADR-0048 未知目标一节）：目标还没被观测到时，
-    // 复核会在「制动视界内有未知」处失败。这条路径的已观测前缀仍是合法可执行的，
-    // 截断到越界点之前发布 —— 与 Fast-Planner「先发布已生成部分、后续平滑接上」同旨。
-    // 只对**目标未观测**且失败原因为制动视界未知的路径生效；按去重后的真实下标截断，
-    // 并在默认平滑前缀未过动力学/曲率门时继续尝试已构造的降窗/原始候选前缀。
+    // 已观测的目标也可能处于未知阴影之后。已有的前沿候选因制动视界内的未知格
+    // 被拒时，可以提交更靠近目标且通过同一复核的前缀，由后续地图更新续接。
+    // 按去重后的真实下标截断，同时尝试降窗和原始候选的前缀。
     bool partial_truncated = false;
-    if (!raw_val.ok && goal_was_unknown) {
+    if (!raw_val.ok && (goal_was_unknown || so.outcome == PlanOutcome::kBestApproach)) {
       auto try_truncate = [&](const std::vector<Pose2D> & cand, const ValidateResult & val) {
           if (val.unknown_block_index <= 0) {return false;}
           std::vector<Pose2D> dedup = removeDuplicates(cand);
@@ -220,6 +218,11 @@ public:
           const int keep = std::min(val.unknown_block_index, cut);
           if (keep < 2) {return false;}
           std::vector<Pose2D> partial(dedup.begin(), dedup.begin() + keep);
+          // The partial-path consumer requires net progress toward the goal.
+          const auto goal_distance = [&](const Pose2D & pose) {
+              return std::hypot(pose.x - snap.goal.x, pose.y - snap.goal.y);
+            };
+          if (!(goal_distance(partial.back()) < goal_distance(partial.front()))) {return false;}
           auto partial_val = validatePath(snap, partial);
           if (partial_val.ok) {
             search_path = std::move(partial);

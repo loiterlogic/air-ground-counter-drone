@@ -265,12 +265,15 @@ TEST(PlannerCells, CostBandIsTraversableButUnknownIsNot)
   const PathResult r1 = p1->plan(makeSnapshot(cost, -2.0, 0.0, 2.0, 0.0));
   EXPECT_TRUE(r1.success) << planner::toString(r1.failure) << " " << r1.detail;
 
-  // 换成未知带：不可通行。
+  // 未知带仍不可穿越，接近结果只能在当前已观测的一侧停车。
   Grid unknown;
   for (int iy = 0; iy < kDim; ++iy) {unknown.setCell(8, iy, -1);}
-  auto p2 = createPlanner();
-  const PathResult r2 = p2->plan(makeSnapshot(unknown, -2.0, 0.0, 2.0, 0.0));
-  EXPECT_FALSE(r2.success);
+  const auto unknown_snap = makeSnapshot(unknown, -2.0, 0.0, 2.0, 0.0);
+  const PathResult r2 = createPlanner()->plan(unknown_snap);
+  ASSERT_TRUE(r2.success) << r2.detail;
+  EXPECT_EQ(r2.outcome, PlanOutcome::kBestApproach);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(unknown_snap, r2.poses).ok);
+  for (const auto & pose : r2.poses) {EXPECT_LT(pose.x, 0.0);}
 }
 
 // ---------------------------------------------------------------------------------
@@ -3171,6 +3174,31 @@ TEST(PlannerCommitGate, SearchAvoidsMidPathUnknownShadowWithinBrakingHorizon)
   ASSERT_TRUE(res.success) << planner::toString(res.failure) << ": " << res.detail;
   EXPECT_GE(res.poses.size(), 2u);
   EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, res.poses).ok);
+}
+
+TEST(PlannerCommitGate, KnownGoalFrontierKeepsValidatedPrefix)
+{
+  // The goal sits on a second observed patch. The near patch supports a
+  // partial approach, but the unchecked end of that approach faces unknown.
+  Grid grid;
+  grid.fill(-1);
+  for (int ix = 2; ix < 19; ++ix) {
+    for (int iy = 4; iy < 12; ++iy) {grid.setCell(ix, iy, 0);}
+  }
+  for (int ix = 26; ix <= 34; ++ix) {
+    for (int iy = 4; iy < 12; ++iy) {grid.setCell(ix, iy, 0);}
+  }
+  const auto snap = makeSnapshot(grid, 0.0, 0.0, 11.0, 0.0);
+  const auto result = createPlanner()->plan(snap);
+  ASSERT_TRUE(result.success) << result.detail;
+  ASSERT_GE(result.poses.size(), 2u);
+  EXPECT_EQ(result.outcome, PlanOutcome::kBestApproach);
+  EXPECT_NE(result.detail.find("truncated before unexplored area"), std::string::npos);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, result.poses).ok);
+  EXPECT_GT(result.poses.back().x, 0.3);
+  EXPECT_LT(result.poses.back().x, 5.5);
+  ASSERT_FALSE(result.speed_profile.empty());
+  EXPECT_DOUBLE_EQ(result.speed_profile.back().v, 0.0);
 }
 
 TEST(PlannerTimeParam, AcceleratingIntoIncreasingCurvatureRespectsAngularAccel)
