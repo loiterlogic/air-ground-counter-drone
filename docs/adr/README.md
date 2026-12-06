@@ -57,7 +57,7 @@
 | [0063](./0063-ground-start-self-occlusion.md) | 地面起步区分自车遮挡与环境未知 | accepted（2026-11-22，用户裁定） | 用曝光时刻的车体位姿与几何包络排除自车点。地面规划和安全层仅对当前车体、其 `0.3536 m` 量化误差带内已占据的细格使用这项证据；带内已… |
 | [0064](./0064-dual-source-ground-obstacle-perception.md) | 地面障碍双源感知与单一放行 | accepted（2026-11-29，双源地面障碍感知正式验收全矩阵通过，见 [dual-source-ground-acceptance](../../experiments/dual-source-ground-acceptance/README.md#top)） | 下视深度和车体激光仍是默认地图证据源，分别建图；融合的规划地图是唯一放行来源，直连激光只否决，源失效时限速或停车。双源基线通过全矩阵验收与 M… |
 | [0065](./0065-ground-local-controller-and-safety-decoupling.md) | 地面确定性局部避障控制器、安全层减速带解耦与激光射线穿透清除 | proposed（2026-12-01） | 地面侧新增零 ROS 依赖的 20 Hz C++ 确定性局部控制器 `local_dwa_se2`（经 `standalone_node` 与… |
-| [0066](./0066-directional-perception-braking-envelope.md) | 方向化感知-制动包络与离散一步前向不变安全集 | proposed（2026-12-04） | 在 ADR-0045 双源安全滤波的第二层中，新增零 ROS 依赖的方向化感知-制动包络模式（`braking_envelope_mode=d… |
+| [0066](./0066-directional-perception-braking-envelope.md) | 方向化感知-制动包络与离散一步前向不变安全集 | proposed（2026-12-04） | 方向化感知-制动包络用常曲率制动管核验地图和直连激光证据。直连激光使用 72 扇区自由域，地图扇区的保守边界可由原始栅格复核。方向化与各向同性… |
 | [0067](./0067-cbf-qp-baseline-and-safety-mode-boundary.md) | 外部安全滤波基线边界：独立 `safety_mode` 分流、双圆移位点 CBF-QP 与公式化 `fixed_tuned` | proposed（2026-12-04） | 在地面安全层 ADR-0045 与唯一执行口 ADR-0020 约束下，将共享基础设施闸（Gates ①–⑥、双源活性、实时看门狗、墙钟预算与… |
 
 ## 相关

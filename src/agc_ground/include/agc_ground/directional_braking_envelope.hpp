@@ -27,6 +27,8 @@ namespace agc_ground
 //   is strictly enclosed by the 3-half-plane convex truncated wedge W_tilde_k >= W_k
 //   (chord sagitta <= 0.001 * R_k). Checking dist(F(q_j), W_tilde_k) > r_buf for all
 //   poses q_j and sectors k proves B_tube(s, w, tau) \subset V_map \cap V_lidar.
+//   The map profile can conservatively reject a tube that fits the source grid.
+//   Such tubes can also be proved against the original occupied and unknown cells.
 // ---------------------------------------------------------------------------------
 
 struct PolarFreeProfile
@@ -602,6 +604,82 @@ inline bool tubeContainedInProfile(
   return true;
 }
 
+// A sector uses the nearest radius of an entire cell for every angle it covers.
+// Check the actual cells where that over-approximation cannot prove containment.
+inline bool tubeContainedInGrid(
+  const DirectionalTubeSpec & tube, const MapView & map, int cell_budget)
+{
+  const double r = map.resolution;
+  if (!map.data || !(std::isfinite(r) && r > 0.0) || map.width <= 0 || map.height <= 0 ||
+    tube.pose_count == 0 || cell_budget <= 0)
+  {
+    return false;
+  }
+  constexpr double guard_m = 1e-9;
+  for (size_t i = 0; i < tube.pose_count; ++i) {
+    const auto & pose = tube.poses[i];
+    const double x = pose.center.x - map.origin_x;
+    const double y = pose.center.y - map.origin_y;
+    const double reach = tube.active_margin_m + guard_m;
+    const double hx = std::abs(pose.cosine) * tube.box_half_length +
+      std::abs(pose.sine) * tube.box_half_width + reach;
+    const double hy = std::abs(pose.sine) * tube.box_half_length +
+      std::abs(pose.cosine) * tube.box_half_width + reach;
+    // The map exterior is unobserved. Bound the search before converting to indices.
+    if (!(x - hx > 0.0 && y - hy > 0.0 && x + hx < map.width * r && y + hy < map.height * r)) {
+      return false;
+    }
+    const int x_lo = static_cast<int>((x - hx) / r);
+    const int x_hi = std::min(map.width - 1, static_cast<int>((x + hx) / r));
+    const int y_lo = static_cast<int>((y - hy) / r);
+    const int y_hi = std::min(map.height - 1, static_cast<int>((y + hy) / r));
+    const int64_t cells = static_cast<int64_t>(x_hi - x_lo + 1) * (y_hi - y_lo + 1);
+    if (cells > cell_budget) {return false;}
+    cell_budget -= static_cast<int>(cells);
+    for (int gy = y_lo; gy <= y_hi; ++gy) {
+      const size_t row = static_cast<size_t>(gy) * static_cast<size_t>(map.width);
+      for (int gx = x_lo; gx <= x_hi; ++gx) {
+        if (!isPhysicalMapObstacleOrUnknown(map.data[row + static_cast<size_t>(gx)])) {continue;}
+        const double left = map.origin_x + gx * r;
+        const double bottom = map.origin_y + gy * r;
+        detail::SmallConvexPoly cell;
+        cell.v = {{{left, bottom}, {left + r, bottom}, {left + r, bottom + r}, {left, bottom + r}}};
+        cell.count = 4;
+        const double d_body = detail::rotatedBoxToCcwConvexPolyDist(
+          pose, tube.box_half_length, tube.box_half_width, cell);
+        if (d_body <= tube.body_margin_m + guard_m) {return false;}
+        if (d_body > reach) {continue;}
+        if (!tube.has_passive_clip) {return false;}
+
+        const auto active = detail::clipHalfPlane(cell, tube.clip_normal_world, tube.clip_rhs_world);
+        if (active.count == 0) {continue;}
+        if (active.count < 3 ||
+          detail::rotatedBoxToCcwConvexPolyDist(
+            pose, tube.box_half_length, tube.box_half_width, active) <= reach)
+        {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+struct DirectionalFreeSpace
+{
+  const PolarFreeProfile & map_profile;
+  const PolarFreeProfile * lidar_profile;
+  const MapView * map;
+  int cell_budget;
+
+  bool contains(const DirectionalTubeSpec & tube) const
+  {
+    return (!lidar_profile || tubeContainedInProfile(tube, *lidar_profile)) &&
+           (tubeContainedInProfile(tube, map_profile) ||
+           (map && tubeContainedInGrid(tube, *map, cell_budget)));
+  }
+};
+
 // Compute the minimum Euclidean clearance from the initial chassis footprint F(q_0) to the
 // verified free boundary inside the motion-active region, minus `pose_uncertainty_m`
 // (matches isotropic `effective_radius_m` semantics: clearance before subtracting `margin_m`).
@@ -656,8 +734,7 @@ inline double activeFootprintClearance(
 // search interval, preserving strict arc nesting S(s1) \subset S(s2) for s1 <= s2.
 inline double solveDirectionalSpeedLimit(
   const DirectionalEnvelopeQuery & q, double tau_s, double v_cap, double w_cap,
-  double sign_dir, double kappa,
-  const PolarFreeProfile & map_profile, const PolarFreeProfile * lidar_profile,
+  double sign_dir, double kappa, const DirectionalFreeSpace & free_space,
   int bisection_iters = 14)
 {
   if (!(std::isfinite(tau_s) && tau_s >= 0.0 && std::isfinite(v_cap) && v_cap > 0.0 &&
@@ -678,10 +755,7 @@ inline double solveDirectionalSpeedLimit(
   if (!(search_cap > 0.0)) {return 0.0;}
 
   auto feasible = [&](double speed) -> bool {
-      const auto tube = buildTranslationBrakingTube(q, tau_s, speed, sign_dir, kappa);
-      if (!tubeContainedInProfile(tube, map_profile)) {return false;}
-      if (lidar_profile && !tubeContainedInProfile(tube, *lidar_profile)) {return false;}
-      return true;
+      return free_space.contains(buildTranslationBrakingTube(q, tau_s, speed, sign_dir, kappa));
     };
 
   if (feasible(search_cap)) {return search_cap;}
@@ -700,7 +774,7 @@ inline double solveDirectionalSpeedLimit(
 // Compute the maximum safe in-place angular speed in [0, w_cap] via monotonic bisection.
 inline double solveDirectionalYawLimit(
   const DirectionalEnvelopeQuery & q, double tau_s, double w_cap, double w_sign,
-  const PolarFreeProfile & map_profile, const PolarFreeProfile * lidar_profile,
+  const DirectionalFreeSpace & free_space,
   int bisection_iters = 12)
 {
   if (!(std::isfinite(tau_s) && tau_s >= 0.0 && std::isfinite(w_cap) && w_cap > 0.0 &&
@@ -714,10 +788,7 @@ inline double solveDirectionalYawLimit(
   }
   const double sign = w_sign < 0.0 ? -1.0 : 1.0;
   auto feasible = [&](double abs_w) -> bool {
-      const auto tube = buildRotationBrakingTube(q, tau_s, sign * abs_w);
-      if (!tubeContainedInProfile(tube, map_profile)) {return false;}
-      if (lidar_profile && !tubeContainedInProfile(tube, *lidar_profile)) {return false;}
-      return true;
+      return free_space.contains(buildRotationBrakingTube(q, tau_s, sign * abs_w));
     };
 
   if (feasible(w_cap)) {return w_cap;}

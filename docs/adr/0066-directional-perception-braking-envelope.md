@@ -1,7 +1,7 @@
 <a id="top"></a>
 # 方向化感知-制动包络与离散一步前向不变安全集
 
-> **结论**：在 [ADR-0045](0045-ground-safety-layer-self-owned.md#braking-envelope) 双源安全滤波的第二层中，新增零 ROS 依赖的方向化感知-制动包络模式（`braking_envelope_mode=directional`），用双源 72 扇区星形可核验自由域上的常曲率扫掠管包含替代 360° 各向同性圆盘，并解耦出共享于各向同性/方向化两模式的离散一步前向不变三阶界（$v_{\mathrm{cmd}} \le v_{\mathrm{hold}} \le v_{\mathrm{stop}}$）与速度跟踪误差上界 $\epsilon_v$；默认保持各向同性与 $\epsilon_v=0$，确保旧配置与历史离线重放逐字节兼容。
+> **结论**：方向化感知-制动包络用常曲率制动管核验地图和直连激光证据。直连激光使用 72 扇区自由域，地图扇区的保守边界可由原始栅格复核。方向化与各向同性共享离散一步三阶界（$v_{\mathrm{cmd}} \le v_{\mathrm{hold}} \le v_{\mathrm{stop}}$）与速度跟踪误差上界 $\epsilon_v$。安全回放按记录版本选择地图判定。[安全层契约](0045-ground-safety-layer-self-owned.md#braking-envelope)
 
 ## Status
 
@@ -9,10 +9,11 @@ proposed（2026-12-04）
 
 ## 决策
 
-### (a) 72 扇区星形自由域与零原点平移失真校验
+### (a) 地图与直连激光的自由域核验
 
 - **统一自由域表示**：将地图（`verifiedMapPolarProfile`，车心原点）与直连 3D 激光（`LidarVisibility::sectorRadii()`，采样时刻传感器原点 `sensor_origin`）统一表示为世界系 72 扇区（$\Delta\phi = 5^\circ$）星形自由域 $\mathcal{V}_{\mathrm{map}}, \mathcal{V}_{\mathrm{lidar}}$。地图扫描按物理障碍（`100`）与未知（`-1`）格（`isPhysicalMapObstacleOrUnknown`）四角张开的精确方位区间取最小距离，并按四条地图外边界做扇区最不利射线截断；`ground_costmap` 在已验证自由格（`geometry==0`）上按 `robot_radius` 叠加的 `99`（`kInscribed`）点质量膨胀环不重复计为障碍，避免与显式矩形外廓发生双重膨胀；激光缺测扇区距离仍为零（fail-closed）。
-- **凸楔形严格外包**：对每扇区外部禁区 $W_k = \{\rho \ge R_k, \phi \in [\phi_k^-, \phi_k^+]\}$，用内切弦与两条扇区射线构造 3 边凸楔形 $\widetilde{W}_k \supseteq W_k$（弦矢保守量 $\le 0.001 R_k$）。直接在 `body` 坐标系校验地图、在 `sensor_origin` 坐标系校验激光，避免标量减 `offset` 带来的全向半径坍塌。激光断流时仅对 $\mathcal{V}_{\mathrm{map}}$ 车体外的净空余量按新鲜度 `trust` 线性衰减。
+- **凸楔形严格外包**：对每扇区外部禁区 $W_k = \{\rho \ge R_k, \phi \in [\phi_k^-, \phi_k^+]\}$，用内切弦与两条扇区射线构造 3 边凸楔形 $\widetilde{W}_k \supseteq W_k$（弦矢保守量 $\le 0.001 R_k$）。直接在 `body` 坐标系校验地图、在 `sensor_origin` 坐标系校验激光，避免标量减 `offset` 带来的全向半径坍塌。
+- **原始地图复核**：粗格的最短距离会沿整个扇区延伸墙角，导致制动管在实际留有净空时反复归零。地图扇区判定拒绝时，在同一风险图上用同样的扫掠管与裕度核对占据格、未知格和地图外界。直连激光仍须独立通过。激光断流时，地图车体外净空按新鲜度衰减，该衰减域只用扇区校验。历史 trace 的旧版本仅用扇区判定。
 
 ### (b) 运动耦合扫掠管与被动安全截断
 

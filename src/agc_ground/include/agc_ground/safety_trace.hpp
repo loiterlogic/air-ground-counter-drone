@@ -11,6 +11,9 @@
 namespace agc_ground
 {
 
+inline constexpr int kSafetyTraceSectorMapSchema = 1;
+inline constexpr int kSafetyTraceCellMapSchema = 2;
+
 template<typename PolicyParams, typename SourceParams, typename Visit>
 void visitReplayParameters(PolicyParams & p, SourceParams & s, Visit visit)
 {
@@ -90,8 +93,10 @@ public:
   {
     if (!out_) {throw std::runtime_error("Cannot open safety trace: " + path);}
     out_.imbue(std::locale::classic());
+    const int schema = config.braking_envelope.refine_map_cells ?
+      kSafetyTraceCellMapSchema : kSafetyTraceSectorMapSchema;
     out_ << std::boolalpha << std::setprecision(std::numeric_limits<double>::max_digits10)
-         << "{\"kind\":\"safety_trace_config\",\"schema_version\":1";
+         << "{\"kind\":\"safety_trace_config\",\"schema_version\":" << schema;
     visitReplayParameters(params, config, [&](const char * name, const auto & value) {
       out_ << ",\"" << name << "\":";
       using Value = std::decay_t<decltype(value)>;

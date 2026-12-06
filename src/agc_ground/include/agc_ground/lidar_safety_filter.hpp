@@ -90,6 +90,8 @@ struct BrakingEnvelopeConfig
   double tracking_speed_error_mps{0.0};
   // Passive-safety rear half-plane clip for dynamic u*T_stop expansion in directional mode.
   bool rear_passive_clip{true};
+  // Legacy safety traces use sector-only map containment.
+  bool refine_map_cells{true};
 
   bool valid() const
   {
@@ -821,12 +823,18 @@ inline void evaluateBrakingEnvelope(
 
     result.effective_radius_m = activeFootprintClearance(
       query, sign_cmd, map_profile, lidar_ptr);
+    // A stale LiDAR source shrinks the map profile. The raw cells cannot prove
+    // containment in that reduced trust region.
+    const DirectionalFreeSpace free_space{
+      map_profile, lidar_ptr,
+      settings.refine_map_cells && !lidar_runtime_degraded ? &in.map : nullptr,
+      p.sweep_cell_limit};
 
     if (pure_rotation) {
       const double w_stop = solveDirectionalYawLimit(
-        query, tau_stop, p.w_cap, candidate_w, map_profile, lidar_ptr);
+        query, tau_stop, p.w_cap, candidate_w, free_space);
       const double w_hold = solveDirectionalYawLimit(
-        query, tau_cmd, p.w_cap, candidate_w, map_profile, lidar_ptr);
+        query, tau_cmd, p.w_cap, candidate_w, free_space);
       result.envelope_stop_yaw_radps = w_stop;
       result.envelope_release_yaw_radps = w_hold;
       result.envelope_yaw_cap_radps = w_hold;
@@ -842,15 +850,14 @@ inline void evaluateBrakingEnvelope(
     // Immediate braking invariant and one-step release gate for the current physical motion,
     // plus one-step admissible command cap along the proposed candidate curvature.
     const double v_stop = solveDirectionalSpeedLimit(
-      query, tau_stop, p.v_cap, p.w_cap, sign_body, kappa_body, map_profile, lidar_ptr);
+      query, tau_stop, p.v_cap, p.w_cap, sign_body, kappa_body, free_space);
     const double v_hold_cmd = solveDirectionalSpeedLimit(
-      query, tau_cmd, p.v_cap, p.w_cap, sign_cmd, kappa_cmd, map_profile, lidar_ptr);
+      query, tau_cmd, p.v_cap, p.w_cap, sign_cmd, kappa_cmd, free_space);
     bool current_hold_safe = false;
     if (body_speed_finite) {
       const auto current_tube = buildTranslationBrakingTube(
         query, tau_cmd, body_speed, sign_body, kappa_body);
-      current_hold_safe = tubeContainedInProfile(current_tube, map_profile) &&
-        (!lidar_ptr || tubeContainedInProfile(current_tube, *lidar_ptr));
+      current_hold_safe = free_space.contains(current_tube);
     }
     const double v_cmd = std::max(0.0, v_hold_cmd - eps_v);
     result.envelope_stop_speed_mps = v_stop;

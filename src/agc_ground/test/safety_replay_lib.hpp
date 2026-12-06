@@ -233,10 +233,12 @@ inline ReplayReport runTraceFile(
       line.find("\"kind\": \"footer\"") != std::string::npos;
     if (line.find("\"kind\":\"safety_trace_config\"") != std::string::npos) {
       exact_trace = true;
-      if (num(line, "schema_version", 0) != 1) {
+      const auto schema = num(line, "schema_version", 0);
+      if (schema != kSafetyTraceSectorMapSchema && schema != kSafetyTraceCellMapSchema) {
         rep.error = "Unsupported safety trace schema";
         return rep;
       }
+      ds_cfg.braking_envelope.refine_map_cells = schema == kSafetyTraceCellMapSchema;
       visitReplayParameters(params, ds_cfg, [&](const char * name, auto & value) {
         using Value = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<Value, bool>) {value = boolean(line, name, value);}

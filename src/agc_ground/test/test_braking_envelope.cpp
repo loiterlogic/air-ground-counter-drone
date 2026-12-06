@@ -353,6 +353,50 @@ TEST_F(EnvelopeSafety, TurningArcProtectsCornerSweepAgainstInsidePillar)
   EXPECT_GT(turning_cap, 0.0);
 }
 
+TEST_F(EnvelopeSafety, DirectionalMapCheckDoesNotExtendAnObliqueWallPastItsCells)
+{
+  // 743020/ugv_only at 70.152 s. The south face of the wall ends to the left
+  // of the UGV. The map's polar reduction extends its near corner into the
+  // clear swept tube, even though a slow arc fits the measured grid.
+  grid.assign(24 * 24, 0);
+  in.map = {grid.data(), 24, 24, 0.5, -5.2, -5.083, true, 0.0};
+  std::fill_n(grid.begin() + 12 * 24, 10, 100);
+  std::fill_n(grid.begin() + 13 * 24, 10, 100);
+  cfg.safety_mode = SafetyMode::kEnvelopeDirectional;
+  cfg.braking_envelope.mode = BrakingEnvelopeMode::kDirectional;
+  cfg.braking_envelope.period_s = 0.10;
+  cfg.expect_overhead_source = false;
+  in.body.yaw = 0.1741;
+  in.body.speed_mps = 0.000073;
+  in.body.vx_mps = -in.body.speed_mps;
+  in.command.v = 0.8068;
+  in.command.w = 0.3637;
+  inputAt(70.152, 4.0, -1.0, false);
+  in.body.stamp_s = 70.104;
+  in.map.stamp_s = 70.0;
+  ds.map_stamp_ns = source.stamp_ns = 70000000000;
+  source.lidar_age_s = 0.10;
+
+  const auto decision = step();
+  EXPECT_GE(decision.out_v, 0.3);
+  EXPECT_NEAR(decision.out_w, decision.out_v * in.command.w / in.command.v, 1e-12);
+
+  cfg.braking_envelope.refine_map_cells = false;
+  EXPECT_EQ(step().reason, "braking_envelope_stop");
+  cfg.braking_envelope.refine_map_cells = true;
+
+  // Strong map evidence cannot overrule a restricted independent laser profile.
+  frames.back().visible_radius_m = 0.5;
+  EXPECT_EQ(step().reason, "braking_envelope_stop");
+  frames.back().visible_radius_m = 4.0;
+
+  // A cell directly ahead intersects the inflated footprint, even at rest.
+  grid[10 * 24 + 11] = -1;
+  EXPECT_EQ(step().reason, "braking_envelope_stop");
+  grid[10 * 24 + 11] = 100;
+  EXPECT_EQ(step().reason, "braking_envelope_stop");
+}
+
 TEST_F(EnvelopeSafety, RearUnknownCellClearedByPassiveSafetyAndBlocksReverse)
 {
   // Replicate real navigation trace t=27.452: isolated unknown cell (-1) at (-0.95, 0.25)
