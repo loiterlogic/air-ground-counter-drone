@@ -138,8 +138,17 @@ def settings(config_dir, protocol, case):
         }
 
     def spawn(data):
-        x, y = case["route"]["own"]
-        data["spawn_layout"]["own_uav"].update(x=x, y=y)
+        route = case["route"]
+        cx, cy, cyaw = route["car"]
+        tx, ty = route["target"]
+        ox, oy = route["own"]
+        layout = data["spawn_layout"]
+        layout["car"].update(x=cx, y=cy, yaw=cyaw)
+        layout["target"].update(x=tx, y=ty)
+        layout["own_uav"].update(x=ox, y=oy)
+        # Drop map-level defaults so load_spawn_layout(world_map=sparse_map/dense_map)
+        # cannot silently overwrite the route's own_uav pose with per_map.<world>.
+        layout.pop("per_map", None)
 
     def tracker(data):
         data["ground_policy_rl"]["ros__parameters"]["tracking"]["v_max"] = case["speed_cap_mps"]

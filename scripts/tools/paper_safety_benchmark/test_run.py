@@ -213,3 +213,34 @@ def test_settings_writes_agc_sim_car_yaml_overlay_for_plant_mismatch(tmp_path):
     perc_yaml = cfg_odom / "overlay-agc_perception/share/agc_perception/config/perception.yaml"
     perc = yaml.safe_load(perc_yaml.read_text())
     assert perc["ground_odom_adapter"]["ros__parameters"]["gt_topic"] == "/agc/experiment/paper_safety/gt_car"
+
+
+def test_settings_spawn_layout_overrides_per_map_for_sparse_map(tmp_path):
+    pytest.importorskip("ament_index_python")
+    from ament_index_python.packages import get_package_share_directory
+    from agc_task.scene_spawn import load_spawn_layout
+
+    protocol, digest = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    sparse_case = next(
+        case for case in cases(protocol, digest, "preflight", allow_draft=True)
+        if case["route"]["world"] == "sparse_map" and case["arm"] == "cam_only"
+    )
+    cfg_dir = tmp_path / "cfg-sparse-cam-only"
+    cfg_dir.mkdir()
+    bench_run.settings(cfg_dir, protocol, sparse_case)
+    spawn_yaml = cfg_dir / "overlay-agc_task/share/agc_task/config/spawn_layout.yaml"
+    layout = load_spawn_layout(
+        get_package_share_directory("agc_task"),
+        path=str(spawn_yaml),
+        world_map="sparse_map",
+        sim_share=get_package_share_directory("agc_sim"),
+    )
+    exp_own = sparse_case["route"]["own"]
+    exp_car = sparse_case["route"]["car"]
+    exp_target = sparse_case["route"]["target"]
+    assert layout["own_uav"]["x"] == pytest.approx(exp_own[0])
+    assert layout["own_uav"]["y"] == pytest.approx(exp_own[1])
+    assert layout["car"]["x"] == pytest.approx(exp_car[0])
+    assert layout["car"]["y"] == pytest.approx(exp_car[1])
+    assert layout["target"]["x"] == pytest.approx(exp_target[0])
+    assert layout["target"]["y"] == pytest.approx(exp_target[1])

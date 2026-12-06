@@ -366,6 +366,20 @@ def verify(protocol_path, runs, analysis):
                 errors.append("launch.json world differs from protocol route")
             if expected_mismatch and launch_info.get("plant_mismatch") != expected_mismatch:
                 errors.append("launch.json plant_mismatch differs from protocol case")
+        scene_manifest = location / "config/scene_manifest.json"
+        if scene_manifest.is_file():
+            manifest_spawn = ((json.loads(scene_manifest.read_text()).get("spawn_layout") or {})
+                              .get("spawn") or {})
+            for role, route_key in (("own_uav", "own"), ("car", "car"), ("target", "target")):
+                actual_pose = manifest_spawn.get(role)
+                expected_pose = case["route"].get(route_key)
+                if isinstance(actual_pose, dict) and expected_pose:
+                    ax, ay = float(actual_pose["x"]), float(actual_pose["y"])
+                    ex, ey = float(expected_pose[0]), float(expected_pose[1])
+                    if abs(ax - ex) > 1e-3 or abs(ay - ey) > 1e-3:
+                        errors.append(
+                            f"scene_manifest {role} ({ax}, {ay}) differs from protocol route.{route_key} ({ex}, {ey})"
+                        )
         overlay_perc = location / "config/overlay-agc_perception/share/agc_perception/config/perception.yaml"
         if overlay_perc.is_file():
             import yaml

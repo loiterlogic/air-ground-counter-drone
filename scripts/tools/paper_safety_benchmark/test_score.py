@@ -1346,3 +1346,64 @@ def test_verify_robust_cbf_timeout_requires_a_clean_paired_directional(tmp_path,
             assert "did not pass cleanly" in receipt["problems"][baseline_id][-1]
 
 
+def test_verify_flags_scene_manifest_own_uav_spawn_mismatch(tmp_path):
+    protocol, _ = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    protocol["preflight_cases"] = [["single_source_overhead", "control", "nominal"]]
+    protocol["scene_routes"] = {"single_source_overhead": ["sparse_forest_se"]}
+    protocol["repeat_for_reset"] = None
+    protocol_path = tmp_path / "protocol.json"
+    protocol_path.write_text(json.dumps(protocol))
+    protocol, digest = config(protocol_path)
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "report.json").write_text(json.dumps({"protocol_sha256": digest, "phase": "preflight"}))
+
+    rows = []
+    runs = tmp_path / "runs"
+    preflight = list(cases(protocol, digest, "preflight"))
+    bad_id = next(c["id"] for c in preflight if c["arm"] == "cam_only")
+    for case in preflight:
+        run_dir = runs / case["id"]
+        (run_dir / "config").mkdir(parents=True)
+        (run_dir / "metrics").mkdir()
+        (run_dir / "metrics/runtime_receipt.json").write_text(json.dumps({"launch_status": 0, "failure": None}))
+        for filename in ("benchmark_build.json", "evidence_manifest.json", "git_commit.txt", "params_applied.yaml",
+                         "workspace_fingerprint.json", "toolchain_world.json"):
+            (run_dir / "config" / filename).write_text("{}")
+        own_xy = (-34.0, -2.0) if case["id"] == bad_id else tuple(case["route"]["own"])
+        (run_dir / "config/scene_manifest.json").write_text(json.dumps({
+            "spawn_layout": {
+                "spawn": {
+                    "car": {"x": case["route"]["car"][0], "y": case["route"]["car"][1]},
+                    "target": {"x": case["route"]["target"][0], "y": case["route"]["target"][1]},
+                    "own_uav": {"x": own_xy[0], "y": own_xy[1]},
+                }
+            }
+        }))
+        (run_dir / "metrics/events.jsonl").write_text("")
+        rows.append(dict(
+            id=case["id"], run_id=case["id"], status="scored", success="True",
+            terminal="TRACKING_SUCCESS", reason="DONE", collision="False", contact_events="0",
+            fault_delay_count="0", mean_delayed_frame_age_s="", source_recovery_s="",
+            path_length_m="30.0", duration_s="30", stopped_time_s="0.0", trace_window_samples="100",
+            cbf_infeasible_ticks="0", stopped_safety_ticks="0", cbf_infeasible_stopped_ticks="0",
+            nav_valid_frames="10",
+            nav_cam_only_frames="10" if case["arm"] == "cam_only" else "0",
+            nav_lidar_only_frames="10" if case["arm"] == "ugv_only" else "0",
+            nav_full_frames="10" if case["arm"] == "envelope_directional" else "0",
+            camera_valid_frames="0" if case["arm"] == "ugv_only" else "10",
+            lidar_valid_frames="0" if case["arm"] == "cam_only" else "10",
+            lidar_age_p99_s="" if case["arm"] == "cam_only" else "0.10",
+            lidar_stale_ratio="" if case["arm"] == "cam_only" else "0",
+        ))
+    with (analysis / "episodes.csv").open("w", newline="") as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    _, receipt = verify(protocol_path, runs, analysis)
+    assert bad_id in receipt["problems"]
+    assert any("own_uav" in msg for msg in receipt["problems"][bad_id])
+    assert len(receipt["problems"]) == 1
+
+
