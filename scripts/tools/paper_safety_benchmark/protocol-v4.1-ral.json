@@ -2,7 +2,7 @@
   "schema": 1,
   "status": "draft",
   "version": "v4.1-ral-ras",
-  "purpose": "RAS / JINT / SIMPAT / RA-L preregistered dual-map benchmark. Draft pending Task 3 command-witness verification and the Task 4 case matrix.",
+  "purpose": "RAS / JINT / SIMPAT / RA-L preregistered dual-map benchmark. Task 3 probe results are recorded below. The Task 4 case matrix is pending.",
   "preflight_cases": [],
   "formal_cells": [],
   "formal_first_seed": 743100,
@@ -13,6 +13,9 @@
       "probe_protocol_sha256": "5a70c46a921e87c3eafd626de30581c8fd931303fe9b83e2d61f9a086b707ba7",
       "initial_build_record_sha256": "aa9a4b1492be47d6980d52783ed8e3750a274a03191c769d7de77f1a2e7c0f49",
       "initial_scored_episodes": 26,
+      "command_witness_scored_episodes": 9,
+      "total_scored_episodes": 35,
+      "task_timeouts": 5,
       "initial_lidar_age_p99_max_s": 0.152,
       "initial_lidar_stale_ratio_max": 0.0,
       "cbf_gamma": {
@@ -33,7 +36,7 @@
         "cbf_infeasible_ticks": [9, 68, 125, 21],
         "task_completions": 4,
         "historical_comparator_seed": 743006,
-        "decision": "The dynamic open route gained 0.857 m of minimum clearance. Narrow forest and high map delay showed more infeasible ticks and longer mission times, with both runs completing. The high-delay nominal comparison uses the archived v4 run from a different Git HEAD. These observations establish a cost of the robust configuration in these probes."
+        "decision": "The dynamic open route gained 0.857 m of minimum clearance. Narrow forest and high map delay showed more infeasible ticks and longer mission times, with both runs completing. The high-delay nominal comparison uses the archived v4 run from a different Git HEAD with matching route, fault, runtime and all seven recorded binary hashes. The probes support a cost of the robust configuration; a feasibility cliff would require additional parameter evidence."
       },
       "perception_mismatch": {
         "seeds": [743016, 743017],
@@ -47,7 +50,8 @@
       }
     },
     "braking_envelope_tracking_error_mps": {
-      "status": "pending_task3_command_witness",
+      "status": "task3_no_candidate_established_a4",
+      "recommended_mps": null,
       "source_archive": "experiments/_archive/paper-safety-v4",
       "source_receipt": "experiments/paper-safety-v4/preflight-freeze/receipt.json",
       "source_receipt_sha256": "b16973f411f759702c15dc5fe3e1205b1a7f21356e3a7c85ab71a80c56f7a00b",
@@ -94,7 +98,7 @@
         "task_completions": [2, 3, 3],
         "candidate_mps": 0.30,
         "a4_status": "unverified",
-        "reason": "The initial analysis used safety status as a proxy for the published command and could merge across intervening stop ticks. Fresh command-witness data and consecutive interval scoring are required before selecting the operational setting."
+        "reason": "The initial analysis used safety status as a proxy for the published command and could merge across intervening stop ticks. Its A4 quantiles and operational recommendation were withdrawn."
       },
       "command_witness_plan": {
         "case_matrix": "Same nine seed and epsilon combinations as the initial probe.",
@@ -104,7 +108,35 @@
         "interval_analysis_sha256": "fb68b0d5b9d5f7f8e3f3ae0e52240f9f57c9d7185789df887d3750e646193407",
         "coverage": "Match trace, status and timestamped ROS command; obtain the next command boundary from the unfiltered sequence; count missing boundaries and ground-truth gaps; summarize pass and speed_cap separately."
       },
-      "decision": "The Task 1 extra reach p99 exceeded m=0.20 m. The reported 0.30 m/s candidate remains provisional. A4 requires a continuous-time speed bound for every covered nonzero release and a bounded tick spacing. Neither endpoint statistics nor pose differences establish that guarantee."
+      "command_witness_result": {
+        "build_head": "0fc376d",
+        "build_record_sha256": "a36a1e4b1fd7e1a052c922bc97f663d9d2fd2d135fa3fbfc517e76fdfe8a1287",
+        "scores": "experiments/paper-safety-v4-cbf-calibration/_analysis/command-witness-summary.csv",
+        "tested_mps": [0.0, 0.30, 0.46],
+        "scored_episodes": 9,
+        "supplemental_task_completions": [2, 1, 3],
+        "combined_task_completions_out_of_six": [4, 4, 6],
+        "included_intervals": [1716, 2118, 2381],
+        "positive_residual_intervals": [616, 31, 17],
+        "positive_residual_with_linear_output": [589, 28, 13],
+        "pass_residual_p99_mps": [0.157947, -0.019591, -0.031799],
+        "speed_cap_residual_p99_mps": [0.263956, 0.055557, -0.045395],
+        "max_residual_with_linear_output_mps": [0.292373, 0.176781, 0.222314],
+        "max_lidar_age_p99_s": 0.152,
+        "max_lidar_stale_ratio": 0.0,
+        "max_truth_sample_gap_s": 0.020,
+        "max_matched_nonzero_release_tick_s": 0.056,
+        "max_scoring_window_tick_s": 0.124,
+        "tick_bound_exceedance": {
+          "seed": 743010,
+          "eps_mps": 0.0,
+          "first_tick_s": 62.352,
+          "next_tick_s": 62.476,
+          "command": "zero twist during braking_envelope_stop"
+        },
+        "severe_actuation_mismatch_claim_supported": false
+      },
+      "decision": "Leave the operational setting unresolved. All tested values produced positive sampled residuals even in intervals with nonzero linear output. The 0.46 m/s probe completed all six observed runs across the two rounds and remains an empirical liveness candidate. A4 requires a continuous-time speed bound at every covered nonzero release and a bounded tick spacing. Pose-segment average speeds quantify sampled exceedances of the runtime bound and cannot establish the continuous-time guarantee."
     }
   }
 }
