@@ -78,6 +78,49 @@ inline double rotationPeakOmega(double angle, const PlannerParams & p)
   return std::min(std::max(p.w_cap, 1e-9), std::sqrt(ang * a));
 }
 
+// 给定相邻点速度 v_other、两侧曲率 k_other/k_self 与弧长 ds，求不违背离散角加速度约束
+//   |k_self * v - k_other * v_other| * (v + v_other) <= 2 * ds * w_acc_max
+// 的最大可行速度 v <= v_upper。用于将 `a * kappa` 项精确纳入前向/后向速度传播。
+inline double clampSpeedForAngularAccel(
+  double v_other, double k_other, double k_self, double ds, double w_acc_max, double v_upper)
+{
+  if (!(v_upper > 0.0) || !(ds > 1e-9) || !(w_acc_max > 0.0)) {return std::max(0.0, v_upper);}
+  // 留 0.1% 数值余量，避免浮点舍入在复核门处越界。
+  const double W = 2.0 * ds * w_acc_max * 0.999;
+  const double lhs = std::fabs(k_self * v_upper - k_other * v_other) * (v_upper + v_other);
+  if (lhs <= W) {return v_upper;}
+
+  const double abs_ks = std::fabs(k_self);
+  if (abs_ks < 1e-12) {
+    const double abs_ko_vo = std::fabs(k_other) * v_other;
+    if (abs_ko_vo < 1e-12) {return v_upper;}
+    return std::clamp(W / abs_ko_vo - v_other, 0.0, v_upper);
+  }
+
+  // 归一化使 a = |k_self| > 0；b 与 k_self 同号翻转。
+  const double sign = (k_self >= 0.0) ? 1.0 : -1.0;
+  const double a = abs_ks;
+  const double b = sign * k_other * v_other;
+  const double c0 = std::max(0.0, v_other);
+
+  // 右支（a*v - b >= 0）：(a*v - b)*(v + c0) = W 总有实根且严格递增。
+  if (a * v_upper - b >= 0.0) {
+    const double disc = (a * c0 + b) * (a * c0 + b) + 4.0 * a * W;
+    const double root = ((b - a * c0) + std::sqrt(std::max(0.0, disc))) / (2.0 * a);
+    return std::clamp(root, 0.0, v_upper);
+  }
+
+  // 左支（b - a*v > 0）：若 v=0 满足约束则取左支较小根，否则留给反向传播收敛 v_other。
+  if (b * c0 <= W) {
+    const double disc = (a * c0 + b) * (a * c0 + b) - 4.0 * a * W;
+    if (disc >= 0.0) {
+      const double root = ((b - a * c0) - std::sqrt(disc)) / (2.0 * a);
+      return std::clamp(root, 0.0, v_upper);
+    }
+  }
+  return v_upper;
+}
+
 // 对一条位姿序列做弧长采样 + 速度传播 + 动力学复核。
 //
 // ## 原地旋转段不是「零弧长可以忽略」
@@ -171,20 +214,39 @@ inline TimeParamResult parameterizeTime(
     }
   }
 
-  // ---- ③ 前向传播（加速能力）----
-  std::vector<double> v_fwd = v_limit;
+  // ---- ③/④ 前向（加速）与后向（制动）传播，耦合离散角加速度约束 ----
+  // 含 `a * kappa` 项的精确离散约束 |k[i]*v[i] - k[i-1]*v[i-1]|*(v[i]+v[i-1]) <= 2*ds*w_acc_max，
+  // 避免前向加速入弯时仅因忽略 `a * kappa` 而对几何合法路径误报 `angular accel > w_acc_max`。
+  std::vector<double> v_bwd = v_limit;
   // 起点速度 = **当前车速**，不是该点上限。这是加速约束生效的前提。
-  v_fwd[0] = std::min(v_limit[0], std::max(0.0, start_speed));
-  for (size_t i = 0; i + 1 < n; ++i) {
-    const double reachable = std::sqrt(v_fwd[i] * v_fwd[i] + 2.0 * p.a_acc_max * ds[i + 1]);
-    v_fwd[i + 1] = std::min(v_limit[i + 1], reachable);
-  }
-
-  // ---- ④ 后向传播（制动能力）----
-  std::vector<double> v_bwd = v_fwd;
-  for (size_t i = n - 1; i > 0; --i) {
-    const double reachable = std::sqrt(v_bwd[i] * v_bwd[i] + 2.0 * p.a_brake_max * ds[i]);
-    v_bwd[i - 1] = std::min(v_fwd[i - 1], reachable);
+  v_bwd[0] = std::min(v_limit[0], std::max(0.0, start_speed));
+  for (int pass = 0; pass < 3; ++pass) {
+    bool changed = false;
+    for (size_t i = 0; i + 1 < n; ++i) {
+      const double reachable = std::sqrt(v_bwd[i] * v_bwd[i] + 2.0 * p.a_acc_max * ds[i + 1]);
+      double next_v = std::min(v_bwd[i + 1], reachable);
+      if (ds[i + 1] > 1e-9) {
+        next_v = clampSpeedForAngularAccel(
+          v_bwd[i], kappa[i], kappa[i + 1], ds[i + 1], p.w_acc_max, next_v);
+      }
+      if (next_v < v_bwd[i + 1] - 1e-12) {
+        v_bwd[i + 1] = next_v;
+        changed = true;
+      }
+    }
+    for (size_t i = n - 1; i > 0; --i) {
+      const double reachable = std::sqrt(v_bwd[i] * v_bwd[i] + 2.0 * p.a_brake_max * ds[i]);
+      double prev_v = std::min(v_bwd[i - 1], reachable);
+      if (ds[i] > 1e-9) {
+        prev_v = clampSpeedForAngularAccel(
+          v_bwd[i], kappa[i], kappa[i - 1], ds[i], p.w_acc_max, prev_v);
+      }
+      if (prev_v < v_bwd[i - 1] - 1e-12) {
+        v_bwd[i - 1] = prev_v;
+        changed = true;
+      }
+    }
+    if (!changed) {break;}
   }
 
   // ---- ⑤ 复核 ----

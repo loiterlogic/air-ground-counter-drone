@@ -370,3 +370,36 @@ def test_untrusted_input_gap_does_not_accumulate_stall_window():
     # 6.8s 新路径到达：不得在首拍立刻误判 no_progress
     d = fsm.step(_inp(6.8, inputs_trusted=True, cmd_v=1.0, safety_state='PASS', path_id='b'))
     assert d.state == rc.NORMAL and d.action == rc.ACTION_TRACK and d.events_total == 0
+
+
+def test_safety_stop_origin_survives_verify_and_untrusted_gap():
+    """复现 743007-iso / 743015-cbf：safety_stop 经 VERIFY 或短时路径过期后进入 FAILED_STOP，
+    一旦安全层恢复 PASS/SLOW 必须能自动释放锁存而非永久死锁。"""
+    # 场景 A：第 1 次重算收到新路进 VERIFY（覆盖 _cls=CLS_RECOVERING），第 2 次超预算锁存
+    fsm_a = rc.RecoveryFsm(_params(window_s=1.0, replan_wait_s=0.5, verify_s=0.5, max_attempts=2))
+    for i in range(6):
+        fsm_a.step(_inp(i * 0.2, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))
+    fsm_a.step(_inp(1.2, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))  # RECOVER_REPLAN #1
+    fsm_a.step(_inp(1.4, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0, path_id='p2'))  # VERIFY
+    fsm_a.step(_inp(2.0, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0, path_id='p2'))  # RECOVER_REPLAN #2
+    fsm_a.step(_inp(2.2, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0, path_id='p3'))  # VERIFY #2
+    d_latched = fsm_a.step(_inp(2.8, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0, path_id='p3'))
+    assert d_latched.state == rc.FAILED_STOP and d_latched.latched
+    # 下一拍安全层为 PASS 时必须自动释放安全拦停锁存，恢复正常跟踪
+    d_resumed = fsm_a.step(_inp(3.0, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0, path_id='p3'))
+    assert d_resumed.state == rc.NORMAL and not d_resumed.latched and d_resumed.action == rc.ACTION_TRACK
+
+    # 场景 B：743015-cbf：safety_stop 发起重算后路径短时过期（inputs_trusted=False）超总预算，
+    # 期间安全层已切回 PASS，新路到达后不得永久锁死。
+    fsm_b = rc.RecoveryFsm(_params(window_s=1.0, replan_wait_s=2.0, total_budget_s=5.0))
+    for i in range(6):
+        fsm_b.step(_inp(i * 0.2, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))
+    fsm_b.step(_inp(1.2, cmd_v=0.8, safety_state='STOP_COLLISION', body_speed_mps=0.0))  # RECOVER_REPLAN
+    # 期间路径过期且安全层恢复 PASS
+    fsm_b.step(_inp(2.0, inputs_trusted=False, cmd_v=0.0, safety_state='STOP_COLLISION', body_speed_mps=0.0))
+    fsm_b.step(_inp(7.0, inputs_trusted=False, cmd_v=0.0, safety_state='PASS', body_speed_mps=0.0))
+    # 7.2s 新路到达，因总预算已过进入 FAILED_STOP，但来源为 safety_stop，下一拍自动释放
+    d1 = fsm_b.step(_inp(7.2, inputs_trusted=True, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0, path_id='p2'))
+    assert d1.state == rc.FAILED_STOP and d1.latched
+    d2 = fsm_b.step(_inp(7.4, inputs_trusted=True, cmd_v=0.8, safety_state='PASS', body_speed_mps=0.0, path_id='p2'))
+    assert d2.state == rc.NORMAL and not d2.latched and d2.action == rc.ACTION_TRACK

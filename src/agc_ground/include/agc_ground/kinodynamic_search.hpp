@@ -803,6 +803,9 @@ public:
         }
         // 走廊判据：只对**有位移**的基元检查（纯旋转没有「前方」）。
         // 这正是安全层 `pure_rotation` 分支的同一条理由。
+        // 未知目标探索（goal_unknown）时同步按 `commit_unknown_scan_m` 预剪直指未知阴影的平移基元：
+        // `validatePath` 对任意非末端平移位姿都会硬拒 `commit_unknown_scan_m` 内的未知，
+        // 若搜索放行此类边，`best_approach` 会越过柱后阴影却被发布门逐拍拒掉。
         if (p.corridor_enabled && std::fabs(c.v) > 1e-6) {
           const double sign = (c.v >= 0.0) ? 1.0 : -1.0;
           bool corridor_ok = true;
@@ -811,6 +814,14 @@ public:
               g, q, p.footprint_half_length, p.footprint_half_width,
               p.footprint_margin, p.corridor_max_scan_m, sign);
             if (cc >= 0.0 && cc < p.corridor_clearance_m) {corridor_ok = false; break;}
+            if (goal_unknown && p.commit_unknown_scan_m > 0.0 &&
+              corridorClearance(
+                g, q, p.footprint_half_length, p.footprint_half_width,
+                p.footprint_margin, p.commit_unknown_scan_m, sign, true) >= 0.0)
+            {
+              corridor_ok = false;
+              break;
+            }
           }
           if (!corridor_ok) {continue;}
         }

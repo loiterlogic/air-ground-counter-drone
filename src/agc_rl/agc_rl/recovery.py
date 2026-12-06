@@ -162,6 +162,7 @@ class RecoveryFsm:
         self._latched = False
         self._latched_degraded = False
         self._latched_safety_stop = False
+        self._event_had_safety_stop = False
         self._win_start_s = None
         self._win_xy = None
         self._win_yaw = 0.0
@@ -194,6 +195,7 @@ class RecoveryFsm:
         self._latched = False
         self._latched_degraded = False
         self._latched_safety_stop = False
+        self._event_had_safety_stop = False
         self._win_start_s = None
         self._win_xy = None
         self._prev_xy = None
@@ -282,7 +284,10 @@ class RecoveryFsm:
         self._latched = True
         self._latched_degraded = bool(inp.degraded_perception)
         self._latched_safety_stop = bool(
-            self._safety_obstacle_stop(inp) or self._cls == CLS_SAFETY_STOP or cls == CLS_SAFETY_STOP
+            self._safety_obstacle_stop(inp)
+            or self._event_had_safety_stop
+            or self._cls == CLS_SAFETY_STOP
+            or cls == CLS_SAFETY_STOP
         )
         self._state = FAILED_STOP
         self._cls = cls
@@ -311,6 +316,8 @@ class RecoveryFsm:
         if self._event_start_s is None:
             self._events_total += 1
             self._event_start_s = float(inp.now_s)
+        if cls == CLS_SAFETY_STOP or self._safety_obstacle_stop(inp):
+            self._event_had_safety_stop = True
         self._state = SUSPECTED
         self._cls = cls
 
@@ -445,8 +452,13 @@ class RecoveryFsm:
             self._path_end_next_s = None
 
         # ⑥ 锁存后的行为：零速，直到授权/终态清除（有界：不再尝试动作）。
+        # 若锁存源于几何安全拦停且安全层此时已恢复通行（PASS/SLOW），自动释放锁存，
+        # 避免 G2 路径短时过期期间错失 STOP_COLLISION→PASS 边沿回调导致永久死锁。
         if self._state == FAILED_STOP:
-            return self._decision(inp, ACTION_STOP, reason='latched')
+            if self._latched_safety_stop and self._alignment_allowed(inp):
+                self.clear_safety_stop_latch()
+            else:
+                return self._decision(inp, ACTION_STOP, reason='latched')
 
         # ⑦ 正常进展：回到 NORMAL（含从恢复动作中恢复）。
         if progressed:
@@ -479,6 +491,8 @@ class RecoveryFsm:
             return self._decision(inp, ACTION_TRACK, reason='idle')
 
         safety_stop = self._safety_non_driving(inp)
+        if self._state in (SUSPECTED, RECOVER_REPLAN, RECOVER_ALIGN, VERIFY) and self._safety_obstacle_stop(inp):
+            self._event_had_safety_stop = True
         stalled = self._stall_s(inp) >= p.window_s
 
         # ⑨ 状态推进。
@@ -540,8 +554,11 @@ class RecoveryFsm:
     def _begin_replan(self, inp):
         self._attempts += 1
         self._state = RECOVER_REPLAN
-        self._cls = self._cls if self._cls in (
-            CLS_SAFETY_STOP, CLS_TRACKING_MISMATCH, CLS_NO_PROGRESS) else CLS_NO_PROGRESS
+        if self._safety_obstacle_stop(inp):
+            self._event_had_safety_stop = True
+            self._cls = CLS_SAFETY_STOP
+        elif self._cls not in (CLS_SAFETY_STOP, CLS_TRACKING_MISMATCH, CLS_NO_PROGRESS):
+            self._cls = CLS_SAFETY_STOP if self._event_had_safety_stop else CLS_NO_PROGRESS
         self._request_replan(inp)
         d = self._decision(inp, ACTION_REPLAN, reason='replan')
         d.replan_request = True

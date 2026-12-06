@@ -290,8 +290,10 @@ def test_v4_ral_protocol_balanced_pools_determinism_and_full_audit():
     assert len({c["fault"]["speed_mps"] for c in dyn_yard}) == 5
     assert all(0.38 <= c["fault"]["speed_mps"] <= 0.47 for c in dyn_yard)
 
-    # High live map_delay stays strictly below t_map_timeout=2.0s.
-    assert protocol["scenes"]["map_delay"]["high"]["delay_s"] == 1.6
+    # High live map_delay stays strictly below cam_max_age_s + map_publish_window_s = 1.60s
+    # (accounting for ~0.16s nominal cam_age_s) so evaluateBrakingEnvelope engages rather than
+    # immediately tripping fail-closed lidar_or_source_status_missing / MAP_STALE.
+    assert protocol["scenes"]["map_delay"]["high"]["delay_s"] == 1.25
 
     # M2.3 E1 boundary_phase and E2 plant_mismatch cells expand cleanly with exact paired parity.
     e1_levels = {c["level"] for c in run1 if c["scene"] == "boundary_phase"}

@@ -2415,10 +2415,12 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
   snapshot.goal_valid = snapshot.authorized = true;
   snapshot.params.max_expanded_nodes = 60000;
   snapshot.params.search_time_budget_s = 3.0;
-  // Tighter turning radius and angular acceleration make Gate 0 genuinely dynamics-infeasible
-  // while leaving Gate 1 cleanly feasible.
-  snapshot.params.kappa_max = 0.25;
-  snapshot.params.analytic_min_turn_radius_m = 4.0;
+  // Tighter turning radius makes Gate 0 genuinely infeasible under the online fallback predicate
+  // (kValidationFailed / kDynamicsInfeasible, see gui_channel_planner.hpp) while leaving Gate 1
+  // cleanly feasible. (w_acc_max alone no longer falsely rejects Gate 0 now that time
+  // parameterization enforces coupled a*kappa angular acceleration.)
+  snapshot.params.kappa_max = 0.20;
+  snapshot.params.analytic_min_turn_radius_m = 5.0;
   snapshot.params.w_acc_max = 0.20;
   const auto section = replay::findSection(snapshot, replay::Clock::now() + std::chrono::seconds(3));
   ASSERT_EQ(section.gates.size(), 2u);
@@ -2436,8 +2438,11 @@ TEST(GuidedChannel, OnlineFallbackUsesGateOneAfterGateZeroDynamicsFailure)
   field.build(snapshot.grid);
   HybridAstarSe2Planner planner;
   const auto first = replay::planGuidedChannel(planner, snapshot, section, *gate0, field, deadline);
-  ASSERT_FALSE(first.success) << "gate 0 unexpectedly passed; fallback trigger witness changed";
-  EXPECT_EQ(first.failure, PlanFailure::kDynamicsInfeasible);
+  ASSERT_FALSE(first.success) << "gate 0 unexpectedly passed; fallback trigger witness changed (max_k="
+    << first.max_curvature << ", max_wa=" << first.max_angular_accel << ")";
+  EXPECT_TRUE(
+    first.failure == PlanFailure::kValidationFailed ||
+    first.failure == PlanFailure::kDynamicsInfeasible) << first.detail;
   const auto fallback = replay::planGuidedChannel(planner, snapshot, section, *gate1, field, deadline);
   ASSERT_TRUE(fallback.success) << fallback.detail;
   EXPECT_EQ(replay::crossingGate(snapshot.grid, section, fallback.poses), 1);
@@ -3131,6 +3136,72 @@ TEST(PlannerSeam, AnalyticStraightShotRejectsNonTangentMidPathKink)
   double max_k = 0.0;
   for (double v : k) {max_k = std::max(max_k, std::fabs(v));}
   EXPECT_LE(max_k, snap.params.kappa_max * 1.5) << "raw search polyline contains non-tangent kink";
+}
+
+TEST(PlannerCommitGate, SearchAvoidsMidPathUnknownShadowWithinBrakingHorizon)
+{
+  // 复现 sparse_forest_se 起步死锁：目标在远处未知区，同时中段航线上有一小块柱后未知阴影；
+  // 搜索若放行直指该阴影的平移基元，best_approach 会越过阴影但发布门必然以
+  // `unknown within braking horizon` 逐拍拒掉整条路径。
+  Grid grid;
+  // 远端 x >= 11.0 全部未观测（目标在未知区）
+  for (int ix = 0; ix < kDim; ++ix) {
+    const double wx = kOrigin + (ix + 0.5) * kRes;
+    if (wx >= 11.0) {
+      for (int iy = 0; iy < kDim; ++iy) {grid.setCell(ix, iy, -1);}
+    }
+  }
+  // 中段 (x in [4.5, 5.5], y in [-0.25, 0.75]) 放一块柱后未知阴影，侧方留足通道。
+  for (int ix = 0; ix < kDim; ++ix) {
+    for (int iy = 0; iy < kDim; ++iy) {
+      const double wx = kOrigin + (ix + 0.5) * kRes;
+      const double wy = kOrigin + (iy + 0.5) * kRes;
+      if (wx >= 4.5 && wx <= 5.5 && wy >= -0.25 && wy <= 0.75) {
+        grid.setCell(ix, iy, -1);
+      }
+    }
+  }
+  auto snap = makeSnapshot(grid, 0.0, 0.0, 14.0, 0.0);
+  snap.start.yaw = 0.0;
+  snap.params.corridor_enabled = true;
+  snap.params.corridor_clearance_m = 2.0;
+  snap.params.commit_unknown_scan_m = 1.7;
+  auto planner = createPlanner();
+  const PathResult res = planner->plan(snap);
+  ASSERT_TRUE(res.success) << planner::toString(res.failure) << ": " << res.detail;
+  EXPECT_GE(res.poses.size(), 2u);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, res.poses).ok);
+}
+
+TEST(PlannerTimeParam, AcceleratingIntoIncreasingCurvatureRespectsAngularAccel)
+{
+  // 复现 743002-iso 的 dynamics_infeasible：曲率从 0.5 增至 1.0 /m 的合法曲线，
+  // 仅靠 sqrt(w_acc_max / |dk/ds|) 忽略 a*kappa 会让前向加速入弯时超 w_acc_max。
+  std::vector<Pose2D> poses;
+  double x = 0.0, y = 0.0, yaw = 0.0;
+  constexpr double ds = 0.25;
+  const std::vector<double> kappas = {
+    0.0, 0.2, 0.5, 0.8, 1.0, 1.0, 1.0, 0.8, 0.5, 0.2, 0.0, 0.0
+  };
+  poses.push_back({x, y, yaw});
+  for (double kap : kappas) {
+    const double mid_yaw = yaw + 0.5 * kap * ds;
+    x += ds * std::cos(mid_yaw);
+    y += ds * std::sin(mid_yaw);
+    yaw += kap * ds;
+    poses.push_back({x, y, yaw});
+  }
+  KinodynamicSearch::normalizeTerminalHeading(&poses);
+  PlannerParams p;
+  p.v_cap = 1.5;
+  p.w_cap = 2.0;
+  p.kappa_max = 1.0;
+  p.a_acc_max = 0.8;
+  p.a_brake_max = 1.0;
+  p.w_acc_max = 2.0;
+  const TimeParamResult tp = parameterizeTime(poses, p, 0.75);
+  ASSERT_TRUE(tp.feasible) << tp.reason;
+  EXPECT_LE(tp.max_angular_accel, p.w_acc_max + 1e-3);
 }
 
 }  // namespace planner

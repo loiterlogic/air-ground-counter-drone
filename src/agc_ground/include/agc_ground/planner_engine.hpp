@@ -209,19 +209,37 @@ public:
     // **未知目标的部分路径**（ADR-0048 未知目标一节）：目标还没被观测到时，
     // 复核会在「制动视界内有未知」处失败。这条路径的已观测前缀仍是合法可执行的，
     // 截断到越界点之前发布 —— 与 Fast-Planner「先发布已生成部分、后续平滑接上」同旨。
-    // 只对**目标未观测**且**全部失败原因就是该未知**的路径生效；其余失败照旧。
+    // 只对**目标未观测**且失败原因为制动视界未知的路径生效；按去重后的真实下标截断，
+    // 并在默认平滑前缀未过动力学/曲率门时继续尝试已构造的降窗/原始候选前缀。
     bool partial_truncated = false;
-    if (!raw_val.ok && raw_val.unknown_block_index > 0 && goal_was_unknown) {
-      const int cut = static_cast<int>(search_path.size()) - 1;
-      const int keep = std::min(raw_val.unknown_block_index, cut);
-      if (keep >= 2) {
-        std::vector<Pose2D> partial(search_path.begin(), search_path.begin() + keep);
-        auto partial_val = validatePath(snap, partial);
-        if (partial_val.ok) {
-          search_path = std::move(partial);
-          raw_val = std::move(partial_val);
-          smoothing_fallback = "truncated before unexplored area (partial path)";
-          partial_truncated = true;
+    if (!raw_val.ok && goal_was_unknown) {
+      auto try_truncate = [&](const std::vector<Pose2D> & cand, const ValidateResult & val) {
+          if (val.unknown_block_index <= 0) {return false;}
+          std::vector<Pose2D> dedup = removeDuplicates(cand);
+          const int cut = static_cast<int>(dedup.size()) - 1;
+          const int keep = std::min(val.unknown_block_index, cut);
+          if (keep < 2) {return false;}
+          std::vector<Pose2D> partial(dedup.begin(), dedup.begin() + keep);
+          auto partial_val = validatePath(snap, partial);
+          if (partial_val.ok) {
+            search_path = std::move(partial);
+            raw_val = std::move(partial_val);
+            smoothing_fallback = "truncated before unexplored area (partial path)";
+            partial_truncated = true;
+            return true;
+          }
+          return false;
+        };
+      if (!try_truncate(search_path, raw_val)) {
+        const int smaller_window = smooth_hw / 2;
+        std::vector<std::vector<Pose2D>> fallback_cands;
+        if (smaller_window > 0) {fallback_cands.push_back(smooth_and_resample(smaller_window));}
+        fallback_cands.push_back(sampled);
+        fallback_cands.push_back(so.poses);
+        for (const auto & cand : fallback_cands) {
+          if (wall_budget && elapsed(t0) >= budget_s) {break;}
+          auto cand_val = validatePath(snap, cand);
+          if (try_truncate(cand, cand_val)) {break;}
         }
       }
     }

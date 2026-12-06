@@ -411,13 +411,13 @@
       },
       "moderate": {
         "event": "map_delay",
-        "delay_s": 1.1,
+        "delay_s": 0.9,
         "duration_s": 6.0,
         "require_envelope_engagement": true
       },
       "high": {
         "event": "map_delay",
-        "delay_s": 1.6,
+        "delay_s": 1.25,
         "duration_s": 6.0,
         "require_envelope_engagement": true
       }
