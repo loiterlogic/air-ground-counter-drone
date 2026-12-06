@@ -87,6 +87,52 @@ def _is_envelope_arm(case):
     )
 
 
+def _is_isotropic_arm(case):
+    treatment = case["treatment"]
+    return (
+        case.get("arm") == "envelope_isotropic"
+        or treatment.get("safety_mode") == "envelope_isotropic"
+    )
+
+
+_ISOTROPIC_LIVENESS_EXACT_ERRORS = {
+    "missing trigger or release",
+    "missing delayed frames at the configured age or fresh recovery",
+    "map_delay fault window did not engage braking envelope (0/0 trigger)",
+    "missing observed output dropout or recovery",
+    "missing LIDAR_ONLY and recovered FULL navigation source witness",
+    "camera_drop fault window did not engage braking envelope (0/0 trigger)",
+    "measured obstacle speed did not meet the bounded case",
+    "measured obstacle speed did not exceed the registered bound",
+    "measured obstacle speed exceeded configured in-bound speed",
+    "missing actual lidar hit aligned with obstacle truth",
+    "bounded arm did not establish positive obstacle clearance",
+    "missing measured brake-to-rest with stale overhead evidence",
+}
+
+
+def _is_isotropic_liveness_error(err, case, reached_trigger):
+    if err == f"control scene {case['scene']} did not reach TRACKING_SUCCESS":
+        return True
+    if not reached_trigger and err in _ISOTROPIC_LIVENESS_EXACT_ERRORS:
+        return True
+    return False
+
+
+def _qualifies_isotropic_liveness_timeout(case, row, events):
+    """True when envelope_isotropic suffered genuine lateral-conservatism TIMEOUT
+    (zero collision, zero contact, moved >= 2m into corridor, >= 20% stop ratio)."""
+    if not _is_isotropic_arm(case) or case.get("repeat_for_reset"):
+        return False
+    if row.get("terminal") != "MISSION_FAILED" or row.get("reason") != "TIMEOUT":
+        return False
+    if row.get("collision") != "False" or int(row.get("contact_events") or 0) != 0:
+        return False
+    stop_ratio = float(row.get("envelope_stop_ratio") or 0.0)
+    path_m = float(row.get("path_length_m") or 0.0)
+    return stop_ratio >= 0.20 and path_m >= 2.0
+
+
 def mechanism(case, row, events, calibration, scoring):
     problems = []
     recurring_event = case["fault"]["event"]
@@ -227,8 +273,10 @@ def verify(protocol_path, runs, analysis):
         raise ValueError("the score report does not match this preflight protocol")
     with (analysis / "episodes.csv").open() as csv_file:
         scores = {row["id"]: row for row in csv.DictReader(csv_file)}
-    problems, identities, evidence = {}, {}, {}
-    for case in cases(protocol, digest, "preflight"):
+    problems, identities, evidence, baseline_liveness_timeouts = {}, {}, {}, {}
+    preflight_cases = list(cases(protocol, digest, "preflight"))
+    case_by_id = {c["id"]: c for c in preflight_cases}
+    for case in preflight_cases:
         key = case["id"]
         row = scores.get(key)
         if not row or row["status"] != "scored":
@@ -295,11 +343,51 @@ def verify(protocol_path, runs, analysis):
         if manifest.is_file():
             evidence[key] = {"run_id": row["run_id"], "manifest_sha256": sha256(manifest.read_bytes()).hexdigest()}
         if errors:
-            problems[key] = errors
+            reached_trigger = any(ev.get("kind") == "trigger" for ev in events)
+            if _qualifies_isotropic_liveness_timeout(case, row, events) and all(
+                _is_isotropic_liveness_error(e, case, reached_trigger) for e in errors
+            ):
+                baseline_liveness_timeouts[key] = {
+                    "run_id": row["run_id"],
+                    "pair": case["pair"],
+                    "route_id": case["route"]["route_id"],
+                    "path_length_m": float(row.get("path_length_m") or 0.0),
+                    "envelope_stop_ratio": float(row.get("envelope_stop_ratio") or 0.0),
+                    "minimum_clearance_m": row.get("minimum_clearance_m", ""),
+                    "reached_trigger": reached_trigger,
+                    "waived_liveness_checks": list(errors),
+                    "paired_directional_id": f"{case['pair']}-envelope_directional",
+                }
+            else:
+                problems[key] = errors
+    # Paired directional witness gate: an isotropic baseline liveness timeout is only accepted
+    # when the paired envelope_directional arm on the same seed/route passed 100% cleanly.
+    for key, info in list(baseline_liveness_timeouts.items()):
+        dir_id = info["paired_directional_id"]
+        dir_row = scores.get(dir_id)
+        dir_ok = (
+            dir_id in case_by_id
+            and dir_row is not None
+            and dir_row.get("status") == "scored"
+            and dir_row.get("success") == "True"
+            and dir_id not in problems
+        )
+        if not dir_ok:
+            problems[key] = info["waived_liveness_checks"] + [
+                f"paired directional witness {dir_id} did not pass cleanly"
+            ]
+            del baseline_liveness_timeouts[key]
     if identities and any(identity != next(iter(identities.values())) for identity in identities.values()):
         problems["build"] = ["preflight used more than one build identity"]
-    return protocol, {"preflight_protocol_sha256": digest, "evidence": evidence, "problems": problems,
-                      "build": next(iter(identities.values()), None)}
+    result = {
+        "preflight_protocol_sha256": digest,
+        "evidence": evidence,
+        "problems": problems,
+        "build": next(iter(identities.values()), None),
+    }
+    if baseline_liveness_timeouts:
+        result["baseline_liveness_timeouts"] = baseline_liveness_timeouts
+    return protocol, result
 
 
 def main():

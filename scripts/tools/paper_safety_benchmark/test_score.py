@@ -1038,3 +1038,55 @@ def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):
     }
     assert bench_verify.mechanism(cam_case, cam_row, [], protocol["calibration"], protocol["scoring"]) == []
 
+
+def test_verify_isotropic_baseline_liveness_timeout_rules(tmp_path):
+    """envelope_isotropic lateral-conservatism TIMEOUT is classified into
+    baseline_liveness_timeouts iff zero collision, path>=2m, stop_ratio>=0.20,
+    zero infra/realtime defects, and paired envelope_directional passed cleanly."""
+    import verify as bench_verify
+
+    iso_case = {
+        "id": "narrow_navigation-control-high-743004-envelope_isotropic",
+        "pair": "narrow_navigation-control-high-743004",
+        "scene": "narrow_navigation",
+        "arm": "envelope_isotropic",
+        "treatment": {"safety_mode": "envelope_isotropic"},
+        "fault": {"event": "none"},
+        "route": {"route_id": "sparse_forest_se"},
+    }
+    good_iso_row = {
+        "terminal": "MISSION_FAILED", "reason": "TIMEOUT",
+        "collision": "False", "contact_events": "0",
+        "envelope_stop_ratio": "0.539", "path_length_m": "22.58",
+    }
+    assert bench_verify._qualifies_isotropic_liveness_timeout(iso_case, good_iso_row, []) is True
+    assert bench_verify._is_isotropic_liveness_error(
+        "control scene narrow_navigation did not reach TRACKING_SUCCESS", iso_case, False
+    ) is True
+    # Hard realtime / infra errors are NEVER waived.
+    assert bench_verify._is_isotropic_liveness_error(
+        "lidar_age_p99_s 0.2200s exceeded bound 0.1600s", iso_case, False
+    ) is False
+    assert bench_verify._is_isotropic_liveness_error(
+        "launch did not shut down normally", iso_case, False
+    ) is False
+    # 0m planner deadlock, collision, low stop ratio, or non-isotropic arm MUST NOT qualify.
+    assert bench_verify._qualifies_isotropic_liveness_timeout(
+        iso_case, {**good_iso_row, "path_length_m": "0.0"}, []
+    ) is False
+    assert bench_verify._qualifies_isotropic_liveness_timeout(
+        iso_case, {**good_iso_row, "collision": "True"}, []
+    ) is False
+    assert bench_verify._qualifies_isotropic_liveness_timeout(
+        iso_case, {**good_iso_row, "envelope_stop_ratio": "0.05"}, []
+    ) is False
+    dir_case = {**iso_case, "arm": "envelope_directional", "treatment": {"safety_mode": "envelope_directional"}}
+    assert bench_verify._qualifies_isotropic_liveness_timeout(dir_case, good_iso_row, []) is False
+    # Post-trigger fault errors are NOT waived (only pre-trigger gate non-reach).
+    fault_iso_case = {**iso_case, "scene": "map_delay", "fault": {"event": "map_delay", "delay_s": 1.25}}
+    assert bench_verify._is_isotropic_liveness_error("missing trigger or release", fault_iso_case, False) is True
+    assert bench_verify._is_isotropic_liveness_error(
+        "map_delay fault window did not engage braking envelope (0/0 trigger)", fault_iso_case, True
+    ) is False
+
+
