@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "status": "draft",
+  "version": "v4.1-ral-ras",
+  "purpose": "RAS / JINT / SIMPAT / RA-L preregistered dual-map benchmark. Draft pending Task 3 command-witness verification and the Task 4 case matrix.",
+  "preflight_cases": [],
+  "formal_cells": [],
+  "formal_first_seed": 743100,
+  "calibration_notes": {
+    "task3": {
+      "report": "experiments/paper-safety-v4-cbf-calibration/README.md",
+      "initial_episode_scores": "experiments/paper-safety-v4-cbf-calibration/_score_final2/episodes.csv",
+      "probe_protocol_sha256": "5a70c46a921e87c3eafd626de30581c8fd931303fe9b83e2d61f9a086b707ba7",
+      "initial_build_record_sha256": "aa9a4b1492be47d6980d52783ed8e3750a274a03191c769d7de77f1a2e7c0f49",
+      "initial_scored_episodes": 26,
+      "initial_lidar_age_p99_max_s": 0.152,
+      "initial_lidar_stale_ratio_max": 0.0,
+      "cbf_gamma": {
+        "recommended": 1.0,
+        "scanned": [0.5, 1.0, 2.0],
+        "seeds": [743001, 743004, 743015],
+        "collisions_by_gamma": [0, 0, 1],
+        "margin_violations_by_gamma": [0, 1, 1],
+        "task_completions_by_gamma": [3, 3, 3],
+        "decision": "Keep the existing nominal gain 1.0 for both CBF arms under the predeclared small-sample rule. Only seed 743015 separated the gains on safety. In seed 743001 gain 0.5 took 43.4 s versus 36.2 s and had 11 versus 2 infeasible ticks. Gain 0.5 remains a candidate based on its observed safety ranking."
+      },
+      "cbf_qp_robust": {
+        "cbf_gamma": 1.0,
+        "cbf_obstacle_speed_mps": 0.5,
+        "cbf_use_sensor_age": true,
+        "seeds": [743001, 743004, 743006, 743015],
+        "minimum_clearance_m": [1.086053, 1.4886, 1.410637, 1.630155],
+        "cbf_infeasible_ticks": [9, 68, 125, 21],
+        "task_completions": 4,
+        "historical_comparator_seed": 743006,
+        "decision": "The dynamic open route gained 0.857 m of minimum clearance. Narrow forest and high map delay showed more infeasible ticks and longer mission times, with both runs completing. The high-delay nominal comparison uses the archived v4 run from a different Git HEAD. These observations establish a cost of the robust configuration in these probes."
+      },
+      "perception_mismatch": {
+        "seeds": [743016, 743017],
+        "route_ids": ["yard_corridor_headon", "sparse_forest_cross"],
+        "dynamic_exposure_episodes": 4,
+        "dynamic_clearance_range_m": [0.517427, 1.696806],
+        "margin_m": 0.2,
+        "near_margin_stress_demonstrated": false,
+        "failed_episode": {"seed": 743017, "arm": "cbf_qp", "reason": "TIMEOUT"},
+        "decision": "Both routes exercised overlapping odometry mismatch and moving-obstacle exposure. Treat them as exposure probes. The observed dynamic clearances provide no near-margin stress evidence."
+      }
+    },
+    "braking_envelope_tracking_error_mps": {
+      "status": "pending_task3_command_witness",
+      "source_archive": "experiments/_archive/paper-safety-v4",
+      "source_receipt": "experiments/paper-safety-v4/preflight-freeze/receipt.json",
+      "source_receipt_sha256": "b16973f411f759702c15dc5fe3e1205b1a7f21356e3a7c85ab71a80c56f7a00b",
+      "report": "experiments/paper-safety-v4.1/README.md",
+      "source_arm": "envelope_directional",
+      "source_seed_range_inclusive": [743001, 743017],
+      "archive_count": 17,
+      "archives_with_eligible_pairs": 11,
+      "trace_samples": 20536,
+      "adjacent_pairs": 485,
+      "rotation_only_pairs": 5,
+      "positive_overshoot_pairs": 73,
+      "overshoot_above_0p10_mps_pairs": 27,
+      "selection": "Across each complete trace, join exact braking_envelope_speed_cap status and trace output by simulation time and command. Use a nonzero executed twist at k and valid body speeds at adjacent trace samples k and k+1 within the same reset epoch.",
+      "quantile_method": "Pooled pairs including zero overshoot, linear interpolation at rank (n-1)*p.",
+      "observed_config": {
+        "braking_envelope_tracking_error_mps": 0.0,
+        "braking_envelope_margin_m": 0.20,
+        "braking_envelope_tick_bound_s": 0.10,
+        "braking_envelope_obstacle_speed_mps": 0.50,
+        "a_brake": 3.2754,
+        "t_react": 0.1841
+      },
+      "adjacent_overshoot_mps": {"p50": 0.0, "p95": 0.107488, "p99": 0.220671, "max": 0.280183},
+      "nominal_extra_braking_distance_m": {"p50": 0.0, "p95": 0.045791, "p99": 0.084422, "max": 0.103690},
+      "extra_braking_distance_with_age_and_tick_bound_m": {"p50": 0.0, "p95": 0.122826, "p99": 0.202722, "max": 0.228721},
+      "extra_reach_with_obstacle_motion_m": {"p50": 0.0, "p95": 0.142971, "p99": 0.237716, "max": 0.271492},
+      "extra_reach_above_margin_pairs": 14,
+      "next_odom_stamp_after_current_tick": {
+        "adjacent_pairs": 225,
+        "positive_overshoot_pairs": 32,
+        "adjacent_overshoot_p99_mps": 0.226099,
+        "extra_reach_p99_m": 0.240431
+      },
+      "a4_endpoint_required_error_mps": {"p50": 0.0, "p95": 0.166794, "p99": 0.289240, "max": 0.452668},
+      "probe": {
+        "seed_subset": [743004, 743007, 743010],
+        "baseline_mps": 0.0,
+        "candidate_mps": 0.30,
+        "sensitivity_mps": 0.46
+      },
+      "initial_probe_outcome": {
+        "tested_mps": [0.0, 0.30, 0.46],
+        "task_completions": [2, 3, 3],
+        "candidate_mps": 0.30,
+        "a4_status": "unverified",
+        "reason": "The initial analysis used safety status as a proxy for the published command and could merge across intervening stop ticks. Fresh command-witness data and consecutive interval scoring are required before selecting the operational setting."
+      },
+      "command_witness_plan": {
+        "case_matrix": "Same nine seed and epsilon combinations as the initial probe.",
+        "topic": "/agc/ground/cmd_vel",
+        "body_frame": "car/base_link",
+        "capture_sha256": "51fdad9381e2d33c3bf7a00faaecb881b5b0ac754fae4205357e21a21ec492ed",
+        "interval_analysis_sha256": "fb68b0d5b9d5f7f8e3f3ae0e52240f9f57c9d7185789df887d3750e646193407",
+        "coverage": "Match trace, status and timestamped ROS command; obtain the next command boundary from the unfiltered sequence; count missing boundaries and ground-truth gaps; summarize pass and speed_cap separately."
+      },
+      "decision": "The Task 1 extra reach p99 exceeded m=0.20 m. The reported 0.30 m/s candidate remains provisional. A4 requires a continuous-time speed bound for every covered nonzero release and a bounded tick spacing. Neither endpoint statistics nor pose differences establish that guarantee."
+    }
+  }
+}
