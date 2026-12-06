@@ -79,7 +79,7 @@ accepted（2026-11-20，用户裁定；2026-11-26 并入反重力；2026-11-29 �
 1. 发起方通过 `dsh-bridge` 的 `dsh_run_task` 以仓库根为工作目录派发。工具写入 `.handoff/tasks/<任务名>/request.md`，记录任务类型（调试类含自检三问，执行类省略）、基线、目标、条件、成功判据、交付物和需续接的问题。派发文本自动附带实验停跑规则，以及 `request.md` / `report.md` 路径与回报预算元信息（发起方已写路径时省略后者）。dsh 桌面端的 `dsh-agent-bridge` 接收任务并创建会话，把发起方会话号和任务名记进 `~/.dsh/codex-bindings.json`（`kind` 区分 `codex` 与 `antigravity`）作为回报绑定。
 2. dsh 按任务单执行并复核，按上节[回报预算](#report-budget)先在同目录的 `report.md` 写入最终结论、实际版本与配置、复验依据、产物路径和待续接事项（浅显修复须附改动和复验结果）。完成、阻塞或证据不足时，按绑定调用 `dsh-codex-report` 的 `report_to_codex` 或 `dsh-antigravity-report` 的 `report_to_antigravity`，把精简摘要（≤30 行）送回发起会话。两个回报插件行为同构：省略 `task_name` 默认取绑定任务名，**保留已写好的最终 `report.md` 不覆写**（仅缺失或仍为在途占位时才用 `summary` 兜底落盘），并在回报头自动附带 `report.md` 路径。
 3. 发起方确认派发成功后立即结束本轮回复，禁止挂起等待或轮询。**执行互斥**：源码修改、构建和实验在唯一主工作目录串行。dsh 跑实验期间暂停源码修改和重编 `install/`。收到 dsh 回报或用户要求续接时，先读 `report.md`，核对证据后继续。恢复会话或发送超时时，先查原会话及交接文件，确认未派发再重试。
-4. 桌面桥接不可用时，两端桥接均可回退到 headless：同样保留 dsh 自写 `report.md`，超长原始输出自动转存同目录 `headless-output.log` 并对返回摘要做行数截断，不绕过回报预算。缺少会话绑定或回报失败时，dsh 保留最终报告并在自己会话给出路径，发起方直接查读；均不可用时请用户转交路径。
+4. 通道按运行状态自动选择，不需要也不允许手动切换：DSH 桌面版在跑 → 进程内实时通道（`~/.dsh/.agent-bridge.json` 存在，GUI 可见）；桌面版没开、只开了悬浮球 → headless（`--profile headless`，结果只落 `report.md`）。悬浮球的后端是 `sdk` profile、不加载 `dsh-agent-bridge`，因此「只有球」必然是 headless，是设计而不是故障；不要为拿到 GUI 会话去启动桌面版，也不要在桌面版运行时改配置抢通道，派发前用 `dsh_bridge_status` 确认。headless 同样保留 dsh 自写 `report.md`，超长原始输出自动转存同目录 `headless-output.log` 并对返回摘要做行数截断，不绕过回报预算。缺少会话绑定或回报失败时，dsh 保留最终报告并在自己会话给出路径，发起方直接查读；均不可用时请用户转交路径。
 
 <a id="permissions"></a>
 ### 执行权限
