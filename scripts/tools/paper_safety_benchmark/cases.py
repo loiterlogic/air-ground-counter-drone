@@ -349,6 +349,14 @@ def config(path):
     return protocol, sha256(raw).hexdigest()
 
 
+def resolve_cell_arms(protocol, scene, level, speed):
+    scene_arms = protocol.get("scene_arms", {})
+    for key in (f"{scene}/{level}/{speed}", f"{scene}/{level}", scene):
+        if scene_arms.get(key) is not None:
+            return tuple(scene_arms[key])
+    return tuple(protocol.get("main_arms", MAIN_ARMS))
+
+
 def cases(protocol, digest, phase, *, allow_draft=False):
     if phase == "formal" and protocol["status"] != "frozen" and not allow_draft:
         raise ValueError("formal runs require the protocol frozen after real Gazebo preflight")
@@ -369,10 +377,10 @@ def cases(protocol, digest, phase, *, allow_draft=False):
         specs = [(scene, level, speed, default_count, None)
                  for scene, levels in protocol["scenes"].items()
                  for level in levels for speed in protocol["speed_caps_mps"]]
-    main_arms = tuple(protocol.get("main_arms", MAIN_ARMS))
     ablations = tuple(protocol.get("ablations", ABLATIONS))
     next_seed = protocol["formal_first_seed"]
     for cell_index, (scene, level, speed, count, route_override) in enumerate(specs):
+        cell_main = resolve_cell_arms(protocol, scene, level, speed)
         for index in range(count):
             if phase == "formal":
                 seed = next_seed
@@ -405,9 +413,6 @@ def cases(protocol, digest, phase, *, allow_draft=False):
                 )
             else:
                 route, fault = base_route_clean, base_fault
-            scene_arms_map = protocol.get("scene_arms", {})
-            scene_arms = scene_arms_map.get(f"{scene}/{level}", scene_arms_map.get(scene))
-            cell_main = tuple(scene_arms) if scene_arms is not None else main_arms
             arms = cell_main if (index + cell_index) % 2 == 0 else cell_main[::-1]
             if [scene, level, speed] == protocol["primary"]:
                 arms = tuple(dict.fromkeys([*arms, *ablations]))

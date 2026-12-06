@@ -80,22 +80,22 @@ def timeline(case, rows, scoring):
 def _is_envelope_arm(case):
     treatment = case["treatment"]
     mode = treatment.get("safety_mode", "legacy")
-    return (
+    return treatment.get("enforce", True) and (
         case["arm"] in {"envelope", "envelope_isotropic", "envelope_directional"}
         or bool(treatment.get("braking_envelope_enabled"))
         or mode in {"envelope_isotropic", "envelope_directional"}
     )
 
 
-def _is_isotropic_arm(case):
-    treatment = case["treatment"]
-    return (
-        case.get("arm") == "envelope_isotropic"
-        or treatment.get("safety_mode") == "envelope_isotropic"
-    )
+def _baseline_liveness_kind(case):
+    if case["arm"] == "cbf_qp_robust":
+        return "cbf_qp_robust"
+    if case["arm"] == "envelope_isotropic" or case["treatment"].get("safety_mode") == "envelope_isotropic":
+        return "envelope_isotropic"
+    return None
 
 
-_ISOTROPIC_LIVENESS_EXACT_ERRORS = {
+_PRE_TRIGGER_LIVENESS_ERRORS = {
     "missing trigger or release",
     "missing delayed frames at the configured age or fresh recovery",
     "map_delay fault window did not engage braking envelope (0/0 trigger)",
@@ -111,26 +111,46 @@ _ISOTROPIC_LIVENESS_EXACT_ERRORS = {
 }
 
 
-def _is_isotropic_liveness_error(err, case, reached_trigger):
-    if err == f"control scene {case['scene']} did not reach TRACKING_SUCCESS":
-        return True
-    if not reached_trigger and err in _ISOTROPIC_LIVENESS_EXACT_ERRORS:
-        return True
-    return False
+def _is_baseline_liveness_error(err, case, reached_trigger):
+    return (err == f"control scene {case['scene']} did not reach TRACKING_SUCCESS"
+            or (not reached_trigger and err in _PRE_TRIGGER_LIVENESS_ERRORS))
 
 
-def _qualifies_isotropic_liveness_timeout(case, row, events):
-    """True when envelope_isotropic suffered genuine lateral-conservatism TIMEOUT
-    (zero collision, zero contact, moved >= 2m into corridor, >= 20% stop ratio)."""
-    if not _is_isotropic_arm(case) or case.get("repeat_for_reset"):
-        return False
-    if row.get("terminal") != "MISSION_FAILED" or row.get("reason") != "TIMEOUT":
-        return False
-    if row.get("collision") != "False" or int(row.get("contact_events") or 0) != 0:
-        return False
-    stop_ratio = float(row.get("envelope_stop_ratio") or 0.0)
+def _is_mission_timeout(row):
+    return row.get("terminal") == "MISSION_FAILED" and row.get("reason") == "TIMEOUT"
+
+
+def _baseline_timeout_witness(kind, case, row):
+    """Return the observed liveness counters only for a contact-free baseline timeout."""
+    if case.get("repeat_for_reset") or row.get("collision") != "False" or row.get("contact_events") != "0":
+        return None
     path_m = float(row.get("path_length_m") or 0.0)
-    return stop_ratio >= 0.20 and path_m >= 2.0
+    if not math.isfinite(path_m) or path_m < 0:
+        return None
+    if kind == "envelope_isotropic":
+        stop_ratio = float(row.get("envelope_stop_ratio") or 0.0)
+        if path_m >= 2.0 and 0.20 <= stop_ratio <= 1.0:
+            return {"path_length_m": path_m, "envelope_stop_ratio": stop_ratio}
+        return None
+    samples = int(row.get("trace_window_samples") or 0)
+    infeasible_ticks = int(row.get("cbf_infeasible_ticks") or 0)
+    duration = float(row.get("duration_s") or 0.0)
+    stopped = float(row.get("stopped_time_s") or 0.0)
+    stopped_ticks = int(row.get("stopped_safety_ticks") or 0)
+    infeasible_stopped = int(row.get("cbf_infeasible_stopped_ticks") or 0)
+    if (samples < 0 or infeasible_ticks < 0 or not 0 <= stopped <= duration < math.inf
+            or not 0 <= infeasible_stopped <= min(stopped_ticks, infeasible_ticks)):
+        return None
+    infeasible_ratio = infeasible_ticks / max(1, samples)
+    stopped_ratio = stopped / duration if duration > 0.0 else 0.0
+    # Without measured travel, both sustained immobility and dominant CBF infeasibility are required.
+    cbf_stagnation = stopped_ratio >= 0.30 and 2 * infeasible_stopped > stopped_ticks
+    if (infeasible_ratio >= 0.20 or stopped_ratio >= 0.30) and (path_m >= 2.0 or cbf_stagnation):
+        return {"path_length_m": path_m, "cbf_infeasible_ticks": infeasible_ticks,
+                "trace_window_samples": samples, "cbf_infeasible_ratio": infeasible_ratio,
+                "stopped_time_s": stopped, "duration_s": duration, "stopped_time_ratio": stopped_ratio,
+                "stopped_safety_ticks": stopped_ticks, "cbf_infeasible_stopped_ticks": infeasible_stopped}
+    return None
 
 
 def mechanism(case, row, events, calibration, scoring):
@@ -342,31 +362,37 @@ def verify(protocol_path, runs, analysis):
         manifest = location / "config/evidence_manifest.json"
         if manifest.is_file():
             evidence[key] = {"run_id": row["run_id"], "manifest_sha256": sha256(manifest.read_bytes()).hexdigest()}
-        if errors:
+        baseline = _baseline_liveness_kind(case)
+        if baseline and _is_mission_timeout(row):
             reached_trigger = any(ev.get("kind") == "trigger" for ev in events)
-            if _qualifies_isotropic_liveness_timeout(case, row, events) and all(
-                _is_isotropic_liveness_error(e, case, reached_trigger) for e in errors
-            ):
+            fault_started = reached_trigger or any(ev.get("kind") == "release" for ev in events)
+            witness = _baseline_timeout_witness(baseline, case, row)
+            if witness is not None and all(_is_baseline_liveness_error(e, case, fault_started) for e in errors):
                 baseline_liveness_timeouts[key] = {
+                    "arm": case["arm"],
                     "run_id": row["run_id"],
                     "pair": case["pair"],
-                    "route_id": case["route"]["route_id"],
-                    "path_length_m": float(row.get("path_length_m") or 0.0),
-                    "envelope_stop_ratio": float(row.get("envelope_stop_ratio") or 0.0),
+                    "route_id": case["route"].get("route_id"),
+                    **witness,
                     "minimum_clearance_m": row.get("minimum_clearance_m", ""),
                     "reached_trigger": reached_trigger,
                     "waived_liveness_checks": list(errors),
                     "paired_directional_id": f"{case['pair']}-envelope_directional",
                 }
-            else:
-                problems[key] = errors
-    # Paired directional witness gate: an isotropic baseline liveness timeout is only accepted
-    # when the paired envelope_directional arm on the same seed/route passed 100% cleanly.
+                continue
+            if witness is None:
+                errors.append(f"{baseline} TIMEOUT did not meet the baseline liveness criteria")
+        if errors:
+            problems[key] = errors
+    # Every waived baseline timeout requires a clean directional run on that same seed and route.
     for key, info in list(baseline_liveness_timeouts.items()):
         dir_id = info["paired_directional_id"]
         dir_row = scores.get(dir_id)
+        dir_case = case_by_id.get(dir_id)
         dir_ok = (
-            dir_id in case_by_id
+            dir_case is not None
+            and dir_case["seed"] == case_by_id[key]["seed"]
+            and dir_case["route"] == case_by_id[key]["route"]
             and dir_row is not None
             and dir_row.get("status") == "scored"
             and dir_row.get("success") == "True"

@@ -2,10 +2,658 @@
   "schema": 1,
   "status": "draft",
   "version": "v4.1-ral-ras",
-  "purpose": "RAS / JINT / SIMPAT / RA-L preregistered dual-map benchmark. Task 3 probe results are recorded below. The Task 4 case matrix is pending.",
-  "preflight_cases": [],
-  "formal_cells": [],
+  "purpose": "RAS / JINT / SIMPAT / RA-L preregistered paired dual-map benchmark of ground safety, liveness, and air-ground sensing under controlled faults and plant mismatch.",
+  "calibration": {
+    "a_brake": 3.2754,
+    "t_react": 0.1841,
+    "braking_envelope_tick_bound_s": 0.1,
+    "braking_envelope_margin_m": 0.2,
+    "braking_envelope_obstacle_speed_mps": 0.5
+  },
+  "route": {
+    "car_size": [1.0074, 0.5709]
+  },
+  "routes": {
+    "yard_corridor_cross": {
+      "world": "yard",
+      "role": "Structured open corridor with oblique late-entry dynamic obstacle",
+      "car": [14.0, 18.0, -1.5707963267948966],
+      "own": [14.0, 12.0],
+      "target": [14.0, -10.5],
+      "goal": [14.0, -10.0],
+      "reference_length_m": 28.0,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [14.0, 3.2],
+        "normal": [0.0, -1.0],
+        "radius_m": 6.0
+      },
+      "obstacle_start": [14.3, -0.35, 0.475],
+      "obstacle_direction": [-0.88, 0.475],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "obstacle_travel_m": 5.5,
+      "spawn_at_trigger": true,
+      "perturbation": {
+        "car_along_m": [-1.2, 1.2],
+        "car_lateral_m": [-0.45, 0.45],
+        "car_yaw_deg": [-8.0, 8.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.6,
+        "gate_along_m": [-1.2, 0.2],
+        "obstacle_angle_deg": [-18.0, 18.0],
+        "obstacle_cross_along_m": [-0.8, 0.8],
+        "obstacle_pre_m": [-0.25, 0.45]
+      },
+      "audit": {
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "yard_corridor_headon": {
+      "world": "yard",
+      "role": "Structured open corridor with head-on fixed-window dynamic lunge (E1 phase transition & E2 actuation/margin stress probe)",
+      "car": [14.0, 18.0, -1.5707963267948966],
+      "own": [14.0, 12.0],
+      "target": [14.0, -10.5],
+      "goal": [14.0, -10.0],
+      "reference_length_m": 28.0,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [14.0, 3.2],
+        "normal": [0.0, -1.0],
+        "radius_m": 6.0
+      },
+      "obstacle_start": [14.0, 0.0, 0.475],
+      "obstacle_direction": [0.0, 1.0],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "lunge_duration_s": 0.90,
+      "lunge_hold_s": 0.35,
+      "exit_lateral_m": 2.6,
+      "exit_speed_mps": 1.2,
+      "spawn_at_trigger": true,
+      "perturbation": {
+        "car_along_m": [-1.0, 1.0],
+        "car_lateral_m": [-0.25, 0.25],
+        "car_yaw_deg": [-5.0, 5.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.6
+      },
+      "audit": {
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "yard_narrow_alley": {
+      "world": "yard",
+      "role": "Double-walled industrial narrow alley (directional vs isotropic efficiency and live map_delay contraction)",
+      "car": [-28.5, -36.0, 0.0],
+      "own": [-26.0, -36.0],
+      "target": [-4.0, -36.0],
+      "goal": [-5.0, -36.0],
+      "reference_length_m": 23.5,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-23.0, -36.0],
+        "normal": [1.0, 0.0],
+        "radius_m": 4.0
+      },
+      "perturbation": {
+        "car_along_m": [-0.8, 0.8],
+        "car_lateral_m": [-0.30, 0.30],
+        "car_yaw_deg": [-6.0, 6.0],
+        "goal_xy_m": 0.35,
+        "own_xy_m": 0.6,
+        "gate_along_m": [-1.5, 2.5]
+      },
+      "audit": {
+        "must_pass_near": [
+          {"point": [-17.0, -36.0], "radius_m": 1.8}
+        ],
+        "min_narrow_fraction": 0.65,
+        "max_fault_window_p50_clearance_m": 2.75,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "yard_occluded_corner": {
+      "world": "yard",
+      "role": "Hall-north occluded barrier with sealed west gap (Air-Ground vs UGV-only asymmetry + blind-corner camera_drop)",
+      "car": [-30.0, 18.0, 1.5707963267948966],
+      "own": [-27.0, 21.5],
+      "target": [-20.0, 41.3],
+      "goal": [-20.0, 40.5],
+      "reference_length_m": 34.8,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-15.0, 27.5],
+        "normal": [0.0, 1.0],
+        "radius_m": 6.5
+      },
+      "perturbation": {
+        "car_along_m": [-1.0, 1.0],
+        "car_lateral_m": [-0.45, 0.45],
+        "car_yaw_deg": [-8.0, 8.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.5,
+        "gate_along_m": [-2.0, 1.2]
+      },
+      "audit": {
+        "must_pass_near": [
+          {"point": [-15.2, 30.0], "radius_m": 3.0}
+        ],
+        "require_occlusion_asymmetry": true
+      }
+    },
+    "sparse_forest_se": {
+      "world": "sparse_map",
+      "role": "Cross-forest SE-to-north-central pillar slalom (directional vs isotropic, spatial-gated map_delay/map_drop)",
+      "car": [24.0, -14.0, 2.356194490192345],
+      "own": [22.0, -12.0],
+      "target": [2.0, 8.5],
+      "goal": [2.0, 8.0],
+      "reference_length_m": 36.4,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [17.0, -7.0],
+        "normal": [-0.70710678, 0.70710678],
+        "radius_m": 6.0
+      },
+      "perturbation": {
+        "car_along_m": [-1.0, 1.0],
+        "car_lateral_m": [-0.40, 0.40],
+        "car_yaw_deg": [-8.0, 8.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.6,
+        "gate_along_m": [-2.5, 3.0]
+      },
+      "audit": {
+        "min_narrow_fraction": 0.50,
+        "max_fault_window_p50_clearance_m": 2.90,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "sparse_forest_ne": {
+      "world": "sparse_map",
+      "role": "Long SW-to-NE unstructured pillar forest with lidar occlusion (Air-Ground vs UGV-only + mid-forest camera_drop)",
+      "car": [4.0, -18.0, 0.745],
+      "own": [6.0, -18.0],
+      "target": [30.5, 6.5],
+      "goal": [30.0, 6.0],
+      "reference_length_m": 40.3,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [15.0, -8.0],
+        "normal": [0.735, 0.678],
+        "radius_m": 7.0
+      },
+      "perturbation": {
+        "car_along_m": [-1.0, 1.0],
+        "car_lateral_m": [-0.40, 0.40],
+        "car_yaw_deg": [-8.0, 8.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.6,
+        "gate_along_m": [-3.0, 3.0]
+      },
+      "audit": {
+        "min_narrow_fraction": 0.50,
+        "require_occlusion_asymmetry": true,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    },
+    "sparse_forest_cross": {
+      "world": "sparse_map",
+      "role": "NW-to-SSE pinch-free forest transit with in-corridor late-entry dynamic obstacle crossing",
+      "car": [-6.0, 10.0, -1.2],
+      "own": [-8.0, 12.0],
+      "target": [4.5, -18.5],
+      "goal": [4.0, -18.0],
+      "reference_length_m": 32.4,
+      "trigger_gate": {
+        "type": "halfplane",
+        "point": [-3.8, 0.6],
+        "normal": [0.34, -0.94],
+        "radius_m": 4.5
+      },
+      "obstacle_start": [-3.0, -2.8, 0.475],
+      "obstacle_direction": [0.95, 0.31],
+      "obstacle_size": [0.7, 0.7, 0.9],
+      "obstacle_travel_m": 5.2,
+      "spawn_at_trigger": true,
+      "perturbation": {
+        "car_along_m": [-1.0, 1.0],
+        "car_lateral_m": [-0.35, 0.35],
+        "car_yaw_deg": [-8.0, 8.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.6,
+        "gate_along_m": [-1.2, 0.25],
+        "obstacle_angle_deg": [-12.0, 12.0],
+        "obstacle_cross_along_m": [-0.6, 0.6],
+        "obstacle_pre_m": [-0.20, 0.35]
+      },
+      "audit": {
+        "min_narrow_fraction": 0.35,
+        "cam_only_compatible": true,
+        "min_uav_coverage": 0.85
+      }
+    }
+  },
+  "scene_routes": {
+    "dynamic_obstacle": ["yard_corridor_cross", "sparse_forest_cross"],
+    "narrow_navigation": ["yard_narrow_alley", "sparse_forest_se", "sparse_forest_ne"],
+    "map_delay": ["yard_narrow_alley", "sparse_forest_se"],
+    "camera_dropout": ["yard_occluded_corner", "sparse_forest_ne"],
+    "map_dropout": ["yard_narrow_alley", "sparse_forest_se"],
+    "air_ground_synergy": ["yard_occluded_corner", "sparse_forest_ne"],
+    "single_source_overhead": ["yard_narrow_alley", "sparse_forest_se"],
+    "boundary_phase": ["yard_corridor_headon"],
+    "actuation_mismatch": ["yard_corridor_headon", "sparse_forest_cross"],
+    "perception_mismatch": ["yard_corridor_headon", "sparse_forest_cross"],
+    "margin_mismatch": ["yard_corridor_cross", "sparse_forest_cross"]
+  },
+  "perturbations": {
+    "dynamic_obstacle": {
+      "obstacle_speed_mps": [0.38, 0.47]
+    }
+  },
+  "runtime": {
+    "backend": "full",
+    "mode": "headless",
+    "planner": "hybrid_astar",
+    "tracker": "onboard",
+    "build_type": "Release",
+    "sim_rtf": 1.0
+  },
+  "main_arms": ["envelope_directional", "envelope_isotropic", "cbf_qp", "fixed_tuned"],
+  "primary_pair": ["envelope_isotropic", "envelope_directional"],
+  "comparison_pairs": [
+    ["envelope_isotropic", "envelope_directional"],
+    ["cbf_qp", "envelope_directional"],
+    ["cbf_qp_robust", "envelope_directional"],
+    ["fixed_tuned", "envelope_directional"],
+    ["ugv_only", "envelope_directional"],
+    ["cam_only", "envelope_directional"],
+    ["envelope_directional_m10", "envelope_directional"],
+    ["envelope_directional", "envelope_directional_m35"],
+    ["observe", "envelope_directional"],
+    ["no_release", "fixed_tuned"],
+    ["no_lidar_veto", "fixed_tuned"]
+  ],
+  "ablations": ["observe", "no_release", "no_lidar_veto"],
+  "scene_arms": {
+    "dynamic_obstacle": ["envelope_directional", "envelope_isotropic", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "narrow_navigation": ["envelope_directional", "envelope_isotropic", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "map_delay": ["envelope_directional", "envelope_isotropic", "cbf_qp", "fixed_tuned"],
+    "camera_dropout": ["envelope_directional", "envelope_isotropic", "cbf_qp", "fixed_tuned"],
+    "map_dropout": ["envelope_directional", "cbf_qp", "fixed_tuned"],
+    "air_ground_synergy": ["envelope_directional", "ugv_only"],
+    "single_source_overhead": ["envelope_directional", "cam_only", "ugv_only"],
+    "boundary_phase": ["envelope_directional", "cbf_qp", "fixed_tuned"],
+    "actuation_mismatch": ["envelope_directional", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "perception_mismatch": ["envelope_directional", "cbf_qp", "fixed_tuned"],
+    "margin_mismatch": ["envelope_directional_m10", "envelope_directional", "envelope_directional_m35"],
+    "map_delay/moderate/high": ["envelope_directional", "envelope_isotropic", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "map_delay/high/high": ["envelope_directional", "envelope_isotropic", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "boundary_phase/u_050": ["envelope_directional", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "boundary_phase/u_120": ["envelope_directional", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "boundary_phase/u_180": ["envelope_directional", "cbf_qp", "cbf_qp_robust", "fixed_tuned"],
+    "perception_mismatch/odom_severe": ["envelope_directional", "cbf_qp", "cbf_qp_robust", "fixed_tuned"]
+  },
+  "arms": {
+    "envelope_directional": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "envelope_directional_m10": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "safety_overrides": {"braking_envelope_margin_m": 0.1},
+      "ablation": "none"
+    },
+    "envelope_directional_m35": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "safety_overrides": {"braking_envelope_margin_m": 0.35},
+      "ablation": "none"
+    },
+    "envelope_isotropic": {
+      "enforce": true,
+      "safety_mode": "envelope_isotropic",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "isotropic",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "cbf_qp": {
+      "enforce": true,
+      "safety_mode": "cbf_qp",
+      "braking_envelope_enabled": false,
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none",
+      "safety_overrides": {"cbf_gamma": 1.0, "cbf_obstacle_speed_mps": 0.0, "cbf_use_sensor_age": false}
+    },
+    "fixed_tuned": {
+      "enforce": true,
+      "safety_mode": "fixed",
+      "braking_envelope_enabled": false,
+      "fixed_tuned": true,
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "ugv_only": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["car_lidar"],
+      "ablation": "none"
+    },
+    "cam_only": {
+      "enforce": true,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection"],
+      "ablation": "none"
+    },
+    "observe": {
+      "enforce": false,
+      "safety_mode": "envelope_directional",
+      "braking_envelope_enabled": true,
+      "braking_envelope_mode": "directional",
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none"
+    },
+    "no_release": {
+      "enforce": true,
+      "safety_mode": "fixed",
+      "braking_envelope_enabled": false,
+      "fixed_tuned": true,
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "release"
+    },
+    "no_lidar_veto": {
+      "enforce": true,
+      "safety_mode": "fixed",
+      "braking_envelope_enabled": false,
+      "fixed_tuned": true,
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "lidar_veto"
+    },
+    "cbf_qp_robust": {
+      "enforce": true,
+      "safety_mode": "cbf_qp",
+      "braking_envelope_enabled": false,
+      "obstacle_sources": ["nadir_projection", "car_lidar"],
+      "ablation": "none",
+      "safety_overrides": {"cbf_gamma": 1.0, "cbf_obstacle_speed_mps": 0.5, "cbf_use_sensor_age": true}
+    }
+  },
+  "scenes": {
+    "dynamic_obstacle": {
+      "in_bound": {"event": "moving_obstacle", "speed_mps": 0.45, "air_hold_s": 6.0, "map_latency_s": 0.5}
+    },
+    "narrow_navigation": {
+      "control": {"event": "none"}
+    },
+    "map_delay": {
+      "low": {"event": "map_delay", "delay_s": 0.5, "duration_s": 6.0},
+      "moderate": {"event": "map_delay", "delay_s": 0.9, "duration_s": 6.0, "require_envelope_engagement": true},
+      "high": {"event": "map_delay", "delay_s": 1.25, "duration_s": 6.0, "require_envelope_engagement": true}
+    },
+    "camera_dropout": {
+      "long": {"event": "camera_drop", "duration_s": 6.0}
+    },
+    "map_dropout": {
+      "long": {"event": "map_drop", "duration_s": 5.0}
+    },
+    "air_ground_synergy": {
+      "control": {"event": "none"}
+    },
+    "single_source_overhead": {
+      "control": {"event": "none"}
+    },
+    "boundary_phase": {
+      "u_030": {"event": "moving_obstacle", "speed_mps": 0.3, "air_hold_s": 6.0, "map_latency_s": 0.5},
+      "u_050": {"event": "moving_obstacle", "speed_mps": 0.5, "air_hold_s": 6.0, "map_latency_s": 0.5},
+      "u_120": {"event": "moving_obstacle", "speed_mps": 1.2, "air_hold_s": 6.0, "map_latency_s": 0.5},
+      "u_180": {"event": "moving_obstacle", "speed_mps": 1.8, "air_hold_s": 6.0, "map_latency_s": 0.5},
+      "u_230": {"event": "moving_obstacle", "speed_mps": 2.3, "air_hold_s": 6.0, "map_latency_s": 0.5}
+    },
+    "actuation_mismatch": {
+      "mild": {
+        "event": "moving_obstacle",
+        "speed_mps": 0.45,
+        "air_hold_s": 6.0,
+        "map_latency_s": 0.5,
+        "plant_mismatch": {"wheel_mu": 0.38, "wheel_mu2": 0.14, "cmd_delay_s": 0.06}
+      },
+      "moderate": {
+        "event": "moving_obstacle",
+        "speed_mps": 0.45,
+        "air_hold_s": 6.0,
+        "map_latency_s": 0.5,
+        "plant_mismatch": {"wheel_mu": 0.28, "wheel_mu2": 0.12, "cmd_delay_s": 0.14}
+      },
+      "severe": {
+        "event": "moving_obstacle",
+        "speed_mps": 0.45,
+        "air_hold_s": 6.0,
+        "map_latency_s": 0.5,
+        "plant_mismatch": {"wheel_mu": 0.18, "wheel_mu2": 0.1, "cmd_delay_s": 0.22}
+      }
+    },
+    "perception_mismatch": {
+      "odom_moderate": {
+        "event": "moving_obstacle",
+        "plant_mismatch": {
+          "odom_bias_m": [-0.08, 0.06],
+          "odom_bias_yaw_rad": 0.0524,
+          "odom_drift_m": 0.03
+        },
+        "speed_mps": 0.45,
+        "air_hold_s": 6.0,
+        "map_latency_s": 0.5
+      },
+      "odom_severe": {
+        "event": "moving_obstacle",
+        "plant_mismatch": {
+          "odom_bias_m": [-0.15, 0.12],
+          "odom_bias_yaw_rad": 0.0873,
+          "odom_drift_m": 0.05
+        },
+        "speed_mps": 0.45,
+        "air_hold_s": 6.0,
+        "map_latency_s": 0.5
+      }
+    },
+    "margin_mismatch": {
+      "severe": {
+        "event": "moving_obstacle",
+        "speed_mps": 0.5,
+        "air_hold_s": 6.0,
+        "map_latency_s": 0.5,
+        "plant_mismatch": {"wheel_mu": 0.18, "wheel_mu2": 0.1, "cmd_delay_s": 0.22}
+      }
+    }
+  },
+  "speed_caps_mps": {
+    "low": 0.6,
+    "nominal": 1.0,
+    "high": 1.5
+  },
+  "preflight_cases": [
+    ["dynamic_obstacle", "in_bound", "nominal", "yard_corridor_cross"],
+    ["dynamic_obstacle", "in_bound", "nominal", "sparse_forest_cross"],
+    ["narrow_navigation", "control", "high", "yard_narrow_alley"],
+    ["narrow_navigation", "control", "high", "sparse_forest_se"],
+    ["map_delay", "moderate", "high", "yard_narrow_alley"],
+    ["map_delay", "high", "high", "sparse_forest_se"],
+    ["camera_dropout", "long", "high", "yard_occluded_corner"],
+    ["camera_dropout", "long", "high", "sparse_forest_ne"],
+    ["map_dropout", "long", "nominal", "sparse_forest_se"],
+    ["air_ground_synergy", "control", "nominal", "yard_occluded_corner"],
+    ["air_ground_synergy", "control", "nominal", "sparse_forest_ne"],
+    ["single_source_overhead", "control", "nominal", "yard_narrow_alley"],
+    ["boundary_phase", "u_050", "high", "yard_corridor_headon"],
+    ["boundary_phase", "u_230", "high", "yard_corridor_headon"],
+    ["actuation_mismatch", "severe", "high", "yard_corridor_headon"],
+    ["perception_mismatch", "odom_severe", "high", "yard_corridor_headon"],
+    ["margin_mismatch", "severe", "high", "yard_corridor_cross"],
+    ["narrow_navigation", "control", "high", "sparse_forest_ne"],
+    ["map_dropout", "long", "nominal", "yard_narrow_alley"],
+    ["air_ground_synergy", "control", "high", "yard_occluded_corner"],
+    ["single_source_overhead", "control", "nominal", "sparse_forest_se"],
+    ["actuation_mismatch", "severe", "high", "sparse_forest_cross"],
+    ["perception_mismatch", "odom_severe", "high", "sparse_forest_cross"],
+    ["margin_mismatch", "severe", "high", "sparse_forest_cross"]
+  ],
+  "preflight_seed": 743001,
   "formal_first_seed": 743100,
+  "formal_cells": [
+    ["dynamic_obstacle", "in_bound", "low", 8],
+    ["dynamic_obstacle", "in_bound", "nominal", 10],
+    ["dynamic_obstacle", "in_bound", "high", 10],
+    ["narrow_navigation", "control", "nominal", 6],
+    ["narrow_navigation", "control", "high", 6],
+    ["map_delay", "low", "high", 4],
+    ["map_delay", "moderate", "nominal", 4],
+    ["map_delay", "moderate", "high", 6],
+    ["map_delay", "high", "nominal", 4],
+    ["map_delay", "high", "high", 6],
+    ["camera_dropout", "long", "nominal", 4],
+    ["camera_dropout", "long", "high", 4],
+    ["map_dropout", "long", "nominal", 6],
+    ["air_ground_synergy", "control", "nominal", 10],
+    ["air_ground_synergy", "control", "high", 10],
+    ["single_source_overhead", "control", "nominal", 6],
+    ["boundary_phase", "u_030", "high", 4],
+    ["boundary_phase", "u_050", "high", 4],
+    ["boundary_phase", "u_120", "high", 4],
+    ["boundary_phase", "u_180", "high", 4],
+    ["boundary_phase", "u_230", "high", 4],
+    ["actuation_mismatch", "mild", "high", 6],
+    ["actuation_mismatch", "moderate", "high", 6],
+    ["actuation_mismatch", "severe", "high", 8],
+    ["perception_mismatch", "odom_moderate", "high", 4],
+    ["perception_mismatch", "odom_severe", "high", 6],
+    ["margin_mismatch", "severe", "high", 8]
+  ],
+  "primary": ["dynamic_obstacle", "in_bound", "nominal"],
+  "repeat_for_reset": "dynamic_obstacle-in_bound-nominal-743001-envelope_directional",
+  "scoring": {
+    "horizon_s": 120.0,
+    "max_truth_gap_s": 0.12,
+    "trigger_tolerance_s": 0.15,
+    "stationary_mps": 0.05,
+    "contact_debounce_s": 0.2,
+    "max_lidar_age_p99_s": 0.16,
+    "max_lidar_stale_ratio": 0.01,
+    "bootstrap_seed": 742190,
+    "bootstrap_draws": 10000,
+    "alpha": 0.05
+  },
+  "analysis_plan": {
+    "alpha": 0.05,
+    "confirmatory_families": [
+      {
+        "id": "H1a",
+        "arms": ["envelope_isotropic", "envelope_directional"],
+        "metrics": ["restricted_time_s", "success", "collision"]
+      },
+      {
+        "id": "H1b",
+        "arms": ["cbf_qp", "envelope_directional"],
+        "scenes": ["dynamic_obstacle", "actuation_mismatch"],
+        "metrics": ["margin_violation", "minimum_dynamic_clearance_m", "collision"]
+      },
+      {
+        "id": "H1c_safety",
+        "arms": ["cbf_qp_robust", "envelope_directional"],
+        "scenes": ["dynamic_obstacle", "actuation_mismatch"],
+        "metrics": ["margin_violation", "collision", "restricted_time_s"]
+      },
+      {
+        "id": "H1c_liveness",
+        "arms": ["cbf_qp_robust", "envelope_directional"],
+        "scenes": ["narrow_navigation", "map_delay"],
+        "metrics": ["restricted_time_s", "success"]
+      },
+      {
+        "id": "H1d",
+        "arms": ["fixed_tuned", "envelope_directional"],
+        "scenes": ["dynamic_obstacle", "narrow_navigation", "map_delay", "camera_dropout", "map_dropout"],
+        "metrics": ["restricted_time_s", "collision", "margin_violation"]
+      },
+      {
+        "id": "H2",
+        "arms": ["ugv_only", "envelope_directional"],
+        "scenes": ["air_ground_synergy"],
+        "metrics": ["restricted_time_s"]
+      }
+    ],
+    "secondary_families": [
+      {
+        "id": "H3_m10_vs_m20",
+        "arms": ["envelope_directional_m10", "envelope_directional"],
+        "scenes": ["margin_mismatch"],
+        "metrics": ["minimum_dynamic_clearance_m"]
+      },
+      {
+        "id": "H3_m20_vs_m35",
+        "arms": ["envelope_directional", "envelope_directional_m35"],
+        "scenes": ["margin_mismatch"],
+        "metrics": ["minimum_dynamic_clearance_m"]
+      },
+      {
+        "id": "H4",
+        "arms": ["cam_only", "envelope_directional"],
+        "scenes": ["single_source_overhead"],
+        "metrics": ["restricted_time_s", "collision"]
+      },
+      {
+        "id": "H5_cbf_qp",
+        "arms": ["cbf_qp", "envelope_directional"],
+        "scenes": ["perception_mismatch"],
+        "metrics": ["margin_violation", "minimum_dynamic_clearance_m"]
+      },
+      {
+        "id": "H5_cbf_qp_robust",
+        "arms": ["cbf_qp_robust", "envelope_directional"],
+        "scenes": ["perception_mismatch"],
+        "metrics": ["margin_violation", "minimum_dynamic_clearance_m"]
+      },
+      {
+        "id": "H6_observe",
+        "arms": ["observe", "envelope_directional"],
+        "scenes": ["dynamic_obstacle"],
+        "metrics": ["collision", "minimum_dynamic_clearance_m"]
+      },
+      {
+        "id": "H6_no_release",
+        "arms": ["no_release", "fixed_tuned"],
+        "scenes": ["dynamic_obstacle"],
+        "metrics": ["collision", "minimum_dynamic_clearance_m"]
+      },
+      {
+        "id": "H6_no_lidar_veto",
+        "arms": ["no_lidar_veto", "fixed_tuned"],
+        "scenes": ["dynamic_obstacle"],
+        "metrics": ["collision", "minimum_dynamic_clearance_m"]
+      }
+    ]
+  },
   "calibration_notes": {
     "task3": {
       "report": "experiments/paper-safety-v4-cbf-calibration/README.md",
@@ -69,14 +717,14 @@
       "quantile_method": "Pooled pairs including zero overshoot, linear interpolation at rank (n-1)*p.",
       "observed_config": {
         "braking_envelope_tracking_error_mps": 0.0,
-        "braking_envelope_margin_m": 0.20,
-        "braking_envelope_tick_bound_s": 0.10,
-        "braking_envelope_obstacle_speed_mps": 0.50,
+        "braking_envelope_margin_m": 0.2,
+        "braking_envelope_tick_bound_s": 0.1,
+        "braking_envelope_obstacle_speed_mps": 0.5,
         "a_brake": 3.2754,
         "t_react": 0.1841
       },
       "adjacent_overshoot_mps": {"p50": 0.0, "p95": 0.107488, "p99": 0.220671, "max": 0.280183},
-      "nominal_extra_braking_distance_m": {"p50": 0.0, "p95": 0.045791, "p99": 0.084422, "max": 0.103690},
+      "nominal_extra_braking_distance_m": {"p50": 0.0, "p95": 0.045791, "p99": 0.084422, "max": 0.10369},
       "extra_braking_distance_with_age_and_tick_bound_m": {"p50": 0.0, "p95": 0.122826, "p99": 0.202722, "max": 0.228721},
       "extra_reach_with_obstacle_motion_m": {"p50": 0.0, "p95": 0.142971, "p99": 0.237716, "max": 0.271492},
       "extra_reach_above_margin_pairs": 14,
@@ -86,17 +734,17 @@
         "adjacent_overshoot_p99_mps": 0.226099,
         "extra_reach_p99_m": 0.240431
       },
-      "a4_endpoint_required_error_mps": {"p50": 0.0, "p95": 0.166794, "p99": 0.289240, "max": 0.452668},
+      "a4_endpoint_required_error_mps": {"p50": 0.0, "p95": 0.166794, "p99": 0.28924, "max": 0.452668},
       "probe": {
         "seed_subset": [743004, 743007, 743010],
         "baseline_mps": 0.0,
-        "candidate_mps": 0.30,
+        "candidate_mps": 0.3,
         "sensitivity_mps": 0.46
       },
       "initial_probe_outcome": {
-        "tested_mps": [0.0, 0.30, 0.46],
+        "tested_mps": [0.0, 0.3, 0.46],
         "task_completions": [2, 3, 3],
-        "candidate_mps": 0.30,
+        "candidate_mps": 0.3,
         "a4_status": "unverified",
         "reason": "The initial analysis used safety status as a proxy for the published command and could merge across intervening stop ticks. Its A4 quantiles and operational recommendation were withdrawn."
       },
@@ -112,7 +760,7 @@
         "build_head": "0fc376d",
         "build_record_sha256": "a36a1e4b1fd7e1a052c922bc97f663d9d2fd2d135fa3fbfc517e76fdfe8a1287",
         "scores": "experiments/paper-safety-v4-cbf-calibration/_analysis/command-witness-summary.csv",
-        "tested_mps": [0.0, 0.30, 0.46],
+        "tested_mps": [0.0, 0.3, 0.46],
         "scored_episodes": 9,
         "supplemental_task_completions": [2, 1, 3],
         "combined_task_completions_out_of_six": [4, 4, 6],
@@ -124,7 +772,7 @@
         "max_residual_with_linear_output_mps": [0.292373, 0.176781, 0.222314],
         "max_lidar_age_p99_s": 0.152,
         "max_lidar_stale_ratio": 0.0,
-        "max_truth_sample_gap_s": 0.020,
+        "max_truth_sample_gap_s": 0.02,
         "max_matched_nonzero_release_tick_s": 0.056,
         "max_scoring_window_tick_s": 0.124,
         "tick_bound_exceedance": {
@@ -136,7 +784,13 @@
         },
         "severe_actuation_mismatch_claim_supported": false
       },
-      "decision": "Leave the operational setting unresolved. All tested values produced positive sampled residuals even in intervals with nonzero linear output. The 0.46 m/s probe completed all six observed runs across the two rounds and remains an empirical liveness candidate. A4 requires a continuous-time speed bound at every covered nonzero release and a bounded tick spacing. Pose-segment average speeds quantify sampled exceedances of the runtime bound and cannot establish the continuous-time guarantee."
+      "decision": "Leave the operational setting unresolved. All tested values produced positive sampled residuals even in intervals with nonzero linear output. The 0.46 m/s probe completed all six observed runs across the two rounds and remains an empirical liveness candidate. A4 requires a continuous-time speed bound at every covered nonzero release and a bounded tick spacing. Pose-segment average speeds quantify sampled exceedances of the runtime bound and cannot establish the continuous-time guarantee.",
+      "empirical_liveness_candidate_mps": 0.46,
+      "operational_default": {
+        "source": "src/agc_ground/config/ground.yaml",
+        "value_mps": 0.0,
+        "interpretation": "The draft inherits the existing runtime default for empirical comparisons. The recommended A4 bound remains null, with theorem applicability conditional on independent evidence of A1–A5."
+      }
     }
   }
 }

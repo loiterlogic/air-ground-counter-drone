@@ -1,5 +1,7 @@
 """Hand-checkable scoring and pairing cases without ROS or Gazebo."""
 
+import csv
+from itertools import product
 import json
 import math
 
@@ -9,7 +11,10 @@ from cases import (
     NS, PROTOCOL, cases, config, fixed_tuned_safety_params,
     treatment_obstacle_sources, treatment_safety_params,
 )
-from score import analyze, episode, frontier, rectangle_gap, risk_difference, signed_rank, trace_check
+from score import (
+    analyze, episode, frontier, holm_adjust, rectangle_gap, risk_difference, signed_rank,
+    stratified_signed_rank, trace_check,
+)
 from verify import mechanism, moving_brake_witness, timeline, verify
 
 
@@ -121,6 +126,53 @@ def test_wilcoxon_ties_zero_and_paired_risk():
     assert risk["difference"] == -.25
     assert risk["ci"][0] < -.25 < risk["ci"][1]
     assert risk_difference([False] * 8, [False] * 8, .05)["ci"][1] > 0
+
+
+@pytest.mark.parametrize("n, mcnemar", [(4, .125), (6, .03125)])
+def test_paired_risk_all_wins_or_ties(n, mcnemar):
+    win = risk_difference([False] * n, [True] * n, .05)
+    tie = risk_difference([False] * n, [False] * n, .05)
+    width = 3.841458820694124 / (n + 3.841458820694124)
+    assert win["p_mcnemar"] == mcnemar
+    assert win["difference"] == 1 and win["ci"] == pytest.approx([1 - math.sqrt(2) * width, 1])
+    assert tie["p_mcnemar"] == 1
+    assert tie["difference"] == 0 and tie["ci"] == pytest.approx([-width, width])
+    assert win["ci_method"] == tie["ci_method"] == "newcombe_wilson_paired_method_10"
+
+
+def test_paired_risk_matches_newcombe_method_10_reference_table():
+    # Newcombe (1998), Table III, e/f/g/h = 20/12/2/16, with B the first classification.
+    a = [True] * 20 + [False] * 12 + [True] * 2 + [False] * 16
+    b = [True] * 32 + [False] * 18
+    result = risk_difference(a, b, .05)
+    assert result["ci"] == pytest.approx([.0562, .3292], abs=.00005)
+    assert risk_difference(b, a, .05)["ci"] == pytest.approx([-result["ci"][1], -result["ci"][0]])
+
+
+def test_stratified_signed_rank_exact_with_ties_and_zeros():
+    strata = [[1, 1, -4], [10, 20, 0]]
+    weights = [1.5, 1.5, 3, 1, 2]
+    exact = sum(abs(sum(s * w for s, w in zip(sign, weights))) >= 3
+                for sign in product((-1, 1), repeat=len(weights))) / 2 ** len(weights)
+    scoring = {"alpha": .05, "bootstrap_seed": 21, "bootstrap_draws": 10_000}
+    result = stratified_signed_rank(strata, scoring)
+    assert result["p_raw"] == exact
+    assert result["pooled_signed_rank"] == signed_rank([1, 1, -4, 10, 20, 0])
+    assert result["p_raw"] != result["pooled_signed_rank"]["p"]
+    assert result["median_difference"] == 1
+    assert result["ci"] == stratified_signed_rank(strata, scoring)["ci"]
+    assert stratified_signed_rank([[0, 0], [0]], scoring)["p_raw"] == 1
+    # Every resample retains the ten singleton strata, so the pooled median stays at zero.
+    assert stratified_signed_rank([[10, 20]] + [[0]] * 10, scoring)["ci"] == [0, 0]
+
+
+def test_holm_monotone_adjustment_uses_the_full_registered_family():
+    tests = [dict(p_raw=p, p_holm=None, reject_holm_alpha=False) for p in [.03, .012, None, .013, .8]]
+    holm_adjust(tests, .05)
+    assert [test["p_holm"] for test in tests] == [.09, .06, None, .06, 1]
+    assert all(not test["reject_holm_alpha"] for test in tests)
+    holm_adjust(tests, .06)
+    assert [test["reject_holm_alpha"] for test in tests] == [False, True, False, True, False]
 
 
 def test_frontier_removes_only_strictly_dominated_points():
@@ -297,6 +349,14 @@ def test_cbf_qp_and_fixed_tuned_trace_check_and_status_counters(tmp_path):
     res = episode(case, rows, scoring)
     assert res["cbf_filter_ticks"] == 1
     assert res["cbf_infeasible_ticks"] == 1
+    case["arm"] = "cbf_qp_robust"
+    truth = [row for row in rows if row["kind"] == "truth"]
+    truth[-1]["car"] = truth[-2]["car"]
+    rows.append({"kind": "safety", "t": NS // 10, "enforce": True, "intervened": True,
+                 "reason": "cbf_qp_infeasible"})
+    res = episode(case, rows, scoring)
+    assert res["cbf_infeasible_ticks"] == 2
+    assert res["stopped_safety_ticks"] == res["cbf_infeasible_stopped_ticks"] == 1
 
 
 def test_multi_arm_v4_analyze_and_plot_support_cbf_qp_and_fixed_tuned(tmp_path):
@@ -567,6 +627,23 @@ def test_ugv_only_moving_brake_witness_and_verify_mechanism():
     assert any("UGV-only navigation source witness violated" in e for e in errs)
 
 
+def test_v41_observe_keeps_directional_config_without_enforcing_its_brake_witness():
+    protocol, _ = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    observe = protocol["arms"]["observe"]
+    directional = protocol["arms"]["envelope_directional"]
+    assert observe == {**directional, "enforce": False}
+    case = {"level": "in_bound", "fault": protocol["scenes"]["dynamic_obstacle"]["in_bound"]}
+    row = {
+        "obstacle_speed_max_mps": "0.45", "first_lidar_clearance_m": "1.0",
+        "moving_lidar_seen": "True", "collision": "True", "minimum_dynamic_clearance_m": "-0.01",
+    }
+    args = row, [], protocol["calibration"], protocol["scoring"]
+    assert mechanism(dict(case, arm="observe", treatment=observe), *args) == []
+    assert "bounded arm did not establish positive obstacle clearance" in mechanism(
+        dict(case, arm="envelope_directional", treatment=directional), *args,
+    )
+
+
 def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
     base, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
     proto = {
@@ -703,14 +780,29 @@ def test_multi_comparisons_and_world_stratified_breakdown(tmp_path):
         },
         "scene_routes": {"nav_pool": ["yard_r", "sparse_r"]},
         "main_arms": ["envelope_directional", "envelope_isotropic", "cbf_qp"],
+        "scene_arms": {
+            "nav_pool": ["envelope_directional", "envelope_isotropic"],
+            "nav_pool/control/high": ["envelope_directional", "envelope_isotropic", "cbf_qp"],
+            "nav_pool/control/nominal": ["envelope_directional", "cbf_qp"],
+        },
         "primary_pair": ["envelope_isotropic", "envelope_directional"],
         "comparison_pairs": [
             ["envelope_isotropic", "envelope_directional"],
             ["cbf_qp", "envelope_directional"],
         ],
+        "analysis_plan": {
+            "confirmatory_families": [{
+                "id": "H1", "arms": ["envelope_isotropic", "envelope_directional"],
+                "scenes": ["nav_pool"], "metrics": ["restricted_time_s", "collision", "minimum_dynamic_clearance_m"],
+            }],
+            "secondary_families": [{
+                "id": "H2", "arms": ["cbf_qp", "envelope_directional"],
+                "cells": [["nav_pool", "control", "high", "yard_r"]], "metrics": ["restricted_time_s"],
+            }],
+        },
         "ablations": [],
         "scenes": {"nav_pool": {"control": {"event": "none"}}},
-        "formal_cells": [["nav_pool", "control", "high", 4]],
+        "formal_cells": [["nav_pool", "control", "high", 4], ["nav_pool", "control", "nominal", 1]],
         "primary": ["nav_pool", "control", "high"],
         "arms": {
             "envelope_directional": {"enforce": True, "safety_mode": "envelope_directional", "ablation": "none"},
@@ -748,6 +840,46 @@ def test_multi_comparisons_and_world_stratified_breakdown(tmp_path):
     assert iso_vs_dir["nav_pool/control/high@world=yard"]["restricted_time_s"]["n"] == 2
     assert iso_vs_dir["nav_pool/control/high@world=sparse_map"]["restricted_time_s"]["n"] == 2
     assert iso_vs_dir["nav_pool/control/high"]["restricted_time_s"]["median_difference"] < 0.0
+    assert report["exploratory_per_cell"]["multi_comparisons"] == mc
+    primary = report["confirmatory_stratified"]["primary_family"]
+    continuous, binary, unavailable = primary["tests"]
+    assert primary["n_tests"] == 3
+    assert continuous["n"] == continuous["expected_pairs"] == continuous["complete_pairs"] == 4
+    assert continuous["median_difference"] == pytest.approx(-.2)
+    assert len(continuous["strata"]) == 2 and continuous["p_raw"] == .125
+    assert continuous["p_holm"] == .375 and not continuous["reject_holm_alpha"]
+    assert binary["p_raw"] == binary["p_holm"] == 1
+    assert unavailable["n"] == 0 and unavailable["p_raw"] is unavailable["p_holm"] is None
+    assert not unavailable["reject_holm_alpha"]
+    secondary = report["confirmatory_stratified"]["secondary_family"]["tests"][0]
+    assert secondary["p_raw"] == secondary["p_holm"] == .5 and secondary["n"] == 2
+    with (out / "all_pairs.csv").open() as csv_file:
+        pair_rows = list(csv.DictReader(csv_file))
+    assert len(pair_rows) == 9
+    assert {row["arm_a"] for row in pair_rows} == {"envelope_isotropic", "cbf_qp"}
+    assert sorted(float(row["delta_restricted_time_s"]) for row in pair_rows) == pytest.approx([-.2] * 4 + [-.1] * 5)
+    assert report["primary_complete_pairs"] == report["primary_expected_pairs"] == 4
+    assert report["total_complete_pairs"] == report["total_expected_pairs"] == 5
+    assert {point["arm"]: point["n"] for point in report["pareto_points"] if point["speed"] == "high"} == dict.fromkeys(
+        proto["main_arms"], 4)
+    assert {row["delta_active_collision"] for row in pair_rows} == {"0"}
+    assert all(row["delta_minimum_dynamic_clearance_m"] == "" for row in pair_rows)
+    cbf_slot = next(case for case in cases(proto_loaded, digest, "formal") if case["arm"] == "cbf_qp")
+    (runs / cbf_slot["id"] / "config/case.json").unlink()
+    partial_out = tmp_path / "partial"
+    partial = analyze(proto_loaded, digest, "formal", runs, partial_out)
+    assert partial["primary_complete_pairs"] == 4 and partial["total_complete_pairs"] == 4
+    assert partial["total_expected_pairs"] == 5
+    assert {point["arm"]: point["n"] for point in partial["pareto_points"] if point["speed"] == "high"} == dict.fromkeys(
+        proto["main_arms"], 3)
+    secondary_partial = partial["confirmatory_stratified"]["secondary_family"]["tests"][0]
+    assert secondary_partial["expected_pairs"] == 2 and secondary_partial["complete_pairs"] == 1
+    with (partial_out / "all_pairs.csv").open() as csv_file:
+        incomplete = [row for row in csv.DictReader(csv_file) if row["status_a"] == "missing"]
+    assert len(incomplete) == 1 and incomplete[0]["delta_restricted_time_s"] == ""
+    proto_loaded["analysis_plan"]["secondary_families"][0]["cells"] = [["nav_pool", "control", "low"]]
+    with pytest.raises(ValueError, match="no scheduled contrast pairs"):
+        analyze(proto_loaded, digest, "formal", runs, tmp_path / "bad_scope")
 
 
 def test_episode_scores_passive_safety_margin_violation_and_lunge_speed():
@@ -1039,7 +1171,7 @@ def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):
     assert bench_verify.mechanism(cam_case, cam_row, [], protocol["calibration"], protocol["scoring"]) == []
 
 
-def test_verify_isotropic_baseline_liveness_timeout_rules(tmp_path):
+def test_verify_isotropic_baseline_liveness_timeout_rules():
     """envelope_isotropic lateral-conservatism TIMEOUT is classified into
     baseline_liveness_timeouts iff zero collision, path>=2m, stop_ratio>=0.20,
     zero infra/realtime defects, and paired envelope_directional passed cleanly."""
@@ -1059,34 +1191,110 @@ def test_verify_isotropic_baseline_liveness_timeout_rules(tmp_path):
         "collision": "False", "contact_events": "0",
         "envelope_stop_ratio": "0.539", "path_length_m": "22.58",
     }
-    assert bench_verify._qualifies_isotropic_liveness_timeout(iso_case, good_iso_row, []) is True
-    assert bench_verify._is_isotropic_liveness_error(
+    kind = bench_verify._baseline_liveness_kind(iso_case)
+    assert bench_verify._is_mission_timeout(good_iso_row)
+    assert bench_verify._baseline_timeout_witness(kind, iso_case, good_iso_row)
+    assert bench_verify._is_baseline_liveness_error(
         "control scene narrow_navigation did not reach TRACKING_SUCCESS", iso_case, False
     ) is True
     # Hard realtime / infra errors are NEVER waived.
-    assert bench_verify._is_isotropic_liveness_error(
+    assert bench_verify._is_baseline_liveness_error(
         "lidar_age_p99_s 0.2200s exceeded bound 0.1600s", iso_case, False
     ) is False
-    assert bench_verify._is_isotropic_liveness_error(
+    assert bench_verify._is_baseline_liveness_error(
         "launch did not shut down normally", iso_case, False
     ) is False
     # 0m planner deadlock, collision, low stop ratio, or non-isotropic arm MUST NOT qualify.
-    assert bench_verify._qualifies_isotropic_liveness_timeout(
-        iso_case, {**good_iso_row, "path_length_m": "0.0"}, []
-    ) is False
-    assert bench_verify._qualifies_isotropic_liveness_timeout(
-        iso_case, {**good_iso_row, "collision": "True"}, []
-    ) is False
-    assert bench_verify._qualifies_isotropic_liveness_timeout(
-        iso_case, {**good_iso_row, "envelope_stop_ratio": "0.05"}, []
-    ) is False
+    for override in ({"path_length_m": "0.0"}, {"collision": "True"}, {"envelope_stop_ratio": "0.05"}):
+        assert bench_verify._baseline_timeout_witness(kind, iso_case, {**good_iso_row, **override}) is None
     dir_case = {**iso_case, "arm": "envelope_directional", "treatment": {"safety_mode": "envelope_directional"}}
-    assert bench_verify._qualifies_isotropic_liveness_timeout(dir_case, good_iso_row, []) is False
+    assert bench_verify._baseline_liveness_kind(dir_case) is None
     # Post-trigger fault errors are NOT waived (only pre-trigger gate non-reach).
     fault_iso_case = {**iso_case, "scene": "map_delay", "fault": {"event": "map_delay", "delay_s": 1.25}}
-    assert bench_verify._is_isotropic_liveness_error("missing trigger or release", fault_iso_case, False) is True
-    assert bench_verify._is_isotropic_liveness_error(
+    assert bench_verify._is_baseline_liveness_error("missing trigger or release", fault_iso_case, False) is True
+    assert bench_verify._is_baseline_liveness_error(
         "map_delay fault window did not engage braking envelope (0/0 trigger)", fault_iso_case, True
     ) is False
+
+
+@pytest.mark.parametrize("outcome", [
+    "infeasible_ratio", "stopped_ratio", "short_cbf_stagnation", "short_unrelated_stop", "collision",
+    "no_liveness_witness", "directional_timeout", "directional_missing", "directional_dirty", "baseline_stale",
+    "post_trigger_fault_error",
+])
+def test_verify_robust_cbf_timeout_requires_a_clean_paired_directional(tmp_path, outcome):
+    protocol, _ = config(PROTOCOL.with_name("protocol-v4-ral.json"))
+    protocol.update(
+        route={"route_id": "test_route", "world": "yard"}, scene_routes={},
+        preflight_cases=[["map_delay", "moderate", "high"]],
+        scenes={"map_delay": {"moderate": {"event": "map_delay", "duration_s": 2, "delay_s": 1}}},
+        scene_arms={"map_delay/moderate/high": ["cbf_qp_robust", "envelope_directional"]},
+        repeat_for_reset=None,
+    )
+    protocol["arms"]["cbf_qp_robust"] = protocol["arms"]["cbf_qp"]
+    protocol_path = tmp_path / "protocol.json"
+    protocol_path.write_text(json.dumps(protocol))
+    protocol, digest = config(protocol_path)
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "report.json").write_text(json.dumps({"protocol_sha256": digest, "phase": "preflight"}))
+    rows = []
+    runs = tmp_path / "runs"
+    for case in cases(protocol, digest, "preflight"):
+        run_dir = runs / case["id"]
+        (run_dir / "config").mkdir(parents=True)
+        (run_dir / "metrics").mkdir()
+        (run_dir / "metrics/runtime_receipt.json").write_text(json.dumps({"launch_status": 0, "failure": None}))
+        for filename in ("benchmark_build.json", "evidence_manifest.json", "git_commit.txt", "params_applied.yaml",
+                         "workspace_fingerprint.json", "toolchain_world.json"):
+            (run_dir / "config" / filename).write_text("{}")
+        events = [{"kind": "trigger", "t": NS}, {"kind": "release", "t": 3 * NS}]
+        (run_dir / "metrics/events.jsonl").write_text("\n".join(map(json.dumps, events)))
+        row = dict(id=case["id"], run_id=case["id"], status="scored", success="True",
+                   terminal="TRACKING_SUCCESS", reason="DONE", collision="False", contact_events="0",
+                   fault_delay_count="5", mean_delayed_frame_age_s="1.1", source_recovery_s="1.0",
+                   path_length_m="2.0", duration_s="10", stopped_time_s="2.9", trace_window_samples="100",
+                   cbf_infeasible_ticks="20", stopped_safety_ticks="20", cbf_infeasible_stopped_ticks="0",
+                   lidar_age_p99_s="0.10", lidar_stale_ratio="0")
+        if case["arm"] == "cbf_qp_robust":
+            baseline_id = case["id"]
+            row.update(success="False", terminal="MISSION_FAILED", reason="TIMEOUT")
+            if outcome == "stopped_ratio":
+                row.update(cbf_infeasible_ticks="19", stopped_time_s="3.0")
+            elif outcome in {"short_cbf_stagnation", "short_unrelated_stop"}:
+                row.update(path_length_m="1.0", stopped_time_s="3.0",
+                           cbf_infeasible_stopped_ticks="11" if outcome == "short_cbf_stagnation" else "10")
+            elif outcome == "collision":
+                row.update(collision="True", contact_events="1")
+            elif outcome == "no_liveness_witness":
+                row.update(cbf_infeasible_ticks="19")
+            elif outcome == "baseline_stale":
+                row.update(lidar_stale_ratio="0.02")
+            elif outcome == "post_trigger_fault_error":
+                row.update(fault_delay_count="0")
+        elif outcome == "directional_timeout":
+            row.update(success="False", terminal="MISSION_FAILED", reason="TIMEOUT")
+        elif outcome == "directional_dirty":
+            (run_dir / "config/evidence_manifest.json").unlink()
+        elif outcome == "directional_missing":
+            row.update(status="missing")
+        rows.append(row)
+    with (analysis / "episodes.csv").open("w", newline="") as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    _, receipt = verify(protocol_path, runs, analysis)
+    if outcome in {"infeasible_ratio", "stopped_ratio", "short_cbf_stagnation"}:
+        assert receipt["problems"] == {}
+        waiver = receipt["baseline_liveness_timeouts"][baseline_id]
+        assert waiver["arm"] == "cbf_qp_robust" and waiver["reached_trigger"] is True
+        assert waiver["waived_liveness_checks"] == []
+        assert waiver["paired_directional_id"] in receipt["evidence"]
+    else:
+        assert baseline_id in receipt["problems"]
+        assert "baseline_liveness_timeouts" not in receipt
+        if outcome.startswith("directional_"):
+            assert "did not pass cleanly" in receipt["problems"][baseline_id][-1]
 
 

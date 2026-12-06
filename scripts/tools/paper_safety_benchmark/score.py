@@ -7,14 +7,30 @@ import math
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import beta, rankdata
+from scipy.stats import binomtest, rankdata
 
 from cases import (
     MAIN_ARMS, NS, cases, config, gate_reached, moving_obstacle_schedule,
-    resolve_plant_mismatch, resolve_trigger_gate,
+    resolve_cell_arms, resolve_plant_mismatch, resolve_trigger_gate,
     treatment_obstacle_sources, treatment_safety_params,
 )
 from geometry import minimum_static_gap, rectangle_gap, static_geometry
+
+
+BINARY_METRICS = ("success", "collision", "margin_violation", "active_collision")
+CONTINUOUS_METRICS = (
+    "minimum_clearance_m", "minimum_dynamic_clearance_m", "minimum_active_dynamic_clearance_m",
+    "restricted_time_s", "stopped_time_s", "mean_cruise_speed_mps", "path_length_m",
+    "smoothness_rad_per_m", "detour_ratio", "fault_window_mean_speed_mps", "fault_window_intervened_ratio",
+)
+PAIR_METRICS = (
+    "collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m", "restricted_time_s",
+    "stopped_time_s", "mean_cruise_speed_mps", "path_length_m", "smoothness_rad_per_m", "detour_ratio",
+    "envelope_speed_cap_ratio", "fault_window_intervened_ratio", "interventions",
+    "active_collision", "margin_violation", "minimum_active_dynamic_clearance_m", "fault_window_mean_speed_mps",
+)
+CELL_FIELDS = ("scene", "level", "speed")
+PAIR_FIELDS = ("pair", *CELL_FIELDS, "seed", "route_id", "world")
 
 
 def obstacle_contact(pair):
@@ -64,7 +80,8 @@ def episode(case, rows, scoring, calibration=None):
     contact_times = sorted(row["t"] for row in grouped.get("contact", ())
                            if start <= row["t"] <= end and any(map(obstacle_contact, row["pairs"])))
     poses = np.array([row["car"] for row in truth])
-    dt = np.diff(stamps[1:-1]) / NS
+    truth_dt_ns = np.diff(stamps[1:-1])
+    dt = truth_dt_ns / NS
     if np.any(dt <= 0):
         raise ValueError("truth sample times are not strictly increasing")
     ds = np.linalg.norm(np.diff(poses[:, :2], axis=0), axis=1)
@@ -123,6 +140,14 @@ def episode(case, rows, scoring, calibration=None):
         raise ValueError("effective safety enforcement is unverified")
     if not grouped["end_receipt"][0]["trace_ok"]:
         raise ValueError("safety trace was unavailable")
+    stopped_safety = []
+    if approach is not None and case["arm"] == "cbf_qp_robust":
+        # Attribute a status to the truth interval measuring the car at that tick.
+        for row in statuses:
+            if truth_stamps[0] < row["t"] <= truth_stamps[-1]:
+                interval = np.searchsorted(truth_stamps[1:], row["t"])
+                if not moving[interval]:
+                    stopped_safety.append(row)
     interventions = sum(row["intervened"] and (index == 0 or not statuses[index - 1]["intervened"])
                         for index, row in enumerate(statuses))
     observed = grouped.get("lidar_hit", ())
@@ -221,13 +246,15 @@ def episode(case, rows, scoring, calibration=None):
             "intervention_tick_ratio": sum(bool(row["intervened"]) for row in statuses) / n_statuses,
             "cbf_filter_ticks": sum(row.get("reason") == "cbf_qp_filter" for row in statuses),
             "cbf_infeasible_ticks": sum(row.get("reason") == "cbf_qp_infeasible" for row in statuses),
+            "stopped_safety_ticks": len(stopped_safety),
+            "cbf_infeasible_stopped_ticks": sum(row.get("reason") == "cbf_qp_infeasible" for row in stopped_safety),
             **fw_metrics,
             **nav_witness,
             **source_receipt,
             "duration_s": (end - start) / NS, "treatment_s": (end - start) / NS if success else None,
             "restricted_time_s": min(scoring["horizon_s"], (end - start) / NS)
             if success else scoring["horizon_s"],
-            "stopped_time_s": float(dt[~moving].sum()),
+            "stopped_time_s": float(truth_dt_ns[~moving].sum() / NS),
             "mean_cruise_speed_mps": distance / dt[moving].sum() if moving.any() else 0.0,
             "path_length_m": distance, "smoothness_rad_per_m": float(yaw_step.sum() / distance)
             if distance else None,
@@ -386,18 +413,35 @@ def trace_check(path, case, protocol, window=None):
         }
 
 
-def signed_rank(differences):
-    """Two-sided exact conditional permutation p, including tied midranks."""
+def doubled_signed_ranks(differences):
     x = np.asarray(differences)
     x = x[x != 0]
-    ranks = np.rint(2 * rankdata(np.abs(x))).astype(int)
-    total, observed = int(ranks.sum()), int(ranks[x > 0].sum())
+    return np.rint(2 * rankdata(np.abs(x))).astype(int) * np.sign(x).astype(int)
+
+
+def exact_signed_sum(signed_weights):
+    """Count the whole sign-flip distribution via integer subset sums."""
+    ranks = np.abs(signed_weights)
+    total = int(ranks.sum())
+    observed = int(signed_weights[signed_weights > 0].sum())
+    if 2 * observed == total:
+        return 1.0
     counts = [1] + [0] * total
+    reachable = 0
     for rank in ranks:
-        for value in range(total, rank - 1, -1):
+        rank = int(rank)
+        reachable += rank
+        for value in range(reachable, rank - 1, -1):
             counts[value] += counts[value - rank]
-    extreme = sum(c for i, c in enumerate(counts) if abs(2 * i - total) >= abs(2 * observed - total))
-    return {"n_nonzero": len(x), "w": min(observed, total - observed) / 2, "p": extreme / 2 ** len(x)}
+    lower_tail = min(observed, total - observed)
+    return 2 * sum(counts[:lower_tail + 1]) / (1 << len(ranks))
+
+
+def signed_rank(differences):
+    """Two-sided exact conditional permutation p, including tied midranks."""
+    weights = doubled_signed_ranks(differences)
+    w = min(weights[weights > 0].sum(), -weights[weights < 0].sum()) / 2
+    return {"n_nonzero": len(weights), "w": float(w), "p": exact_signed_sum(weights)}
 
 
 def bootstrap(values, scoring, statistic):
@@ -409,19 +453,32 @@ def bootstrap(values, scoring, statistic):
 
 
 def risk_difference(a, b, alpha):
-    gain = sum(not before and after for before, after in zip(a, b))
-    loss = sum(before and not after for before, after in zip(a, b))
+    """B minus A with Newcombe (1998) method 10 and two-sided exact McNemar."""
+    if not len(a) or len(a) != len(b):
+        raise ValueError("risk difference requires nonempty matched binary observations")
+    gain = sum(not before and bool(after) for before, after in zip(a, b))
+    loss = sum(bool(before) and not after for before, after in zip(a, b))
     n = len(a)
-
-    def exact(count):
-        low = float(beta.ppf(alpha / 4, count, n - count + 1)) if count else 0.0
-        high = float(beta.ppf(1 - alpha / 4, count + 1, n - count)) if count < n else 1.0
-        return low, high
-
-    a_lo, a_hi = exact(gain)
-    b_lo, b_hi = exact(loss)
-    return {"n": n, "gains": gain, "losses": loss, "difference": (gain - loss) / n,
-            "ci": [a_lo - b_hi, a_hi - b_lo]}
+    both = int(sum(a)) - loss
+    neither = n - both - gain - loss
+    a_pos, b_pos = both + loss, both + gain
+    a_lo, a_hi = binomtest(a_pos, n).proportion_ci(1 - alpha, method="wilson")
+    b_lo, b_hi = binomtest(b_pos, n).proportion_ci(1 - alpha, method="wilson")
+    phi_num = both * neither - gain * loss
+    if phi_num > 0:
+        phi_num = max(phi_num - n / 2, 0)
+    phi_den = math.sqrt(a_pos * (n - a_pos) * b_pos * (n - b_pos))
+    phi = phi_num / phi_den if phi_den else 0.0
+    a_down, a_up = a_pos / n - a_lo, a_hi - a_pos / n
+    b_down, b_up = b_pos / n - b_lo, b_hi - b_pos / n
+    lower = math.sqrt(max(0.0, b_down ** 2 + a_up ** 2 - 2 * phi * b_down * a_up))
+    upper = math.sqrt(max(0.0, b_up ** 2 + a_down ** 2 - 2 * phi * b_up * a_down))
+    difference = (gain - loss) / n
+    discordant = gain + loss
+    return {"n": n, "gains": gain, "losses": loss, "difference": difference,
+            "ci": [max(-1.0, difference - lower), min(1.0, difference + upper)],
+            "ci_method": "newcombe_wilson_paired_method_10",
+            "p_mcnemar": binomtest(min(gain, loss), discordant, .5).pvalue if discordant else 1.0}
 
 
 def frontier(points):
@@ -431,28 +488,151 @@ def frontier(points):
         for other in points)]
 
 
-def write_csv(path, rows):
-    fields = list(dict.fromkeys(key for row in rows for key in row))
-    with path.open("x") as output:
+def write_csv(path, rows, fields=None):
+    if fields is None:
+        fields = list(dict.fromkeys(key for row in rows for key in row))
+    with path.open("x", newline="") as output:
         writer = csv.DictWriter(output, fields)
         writer.writeheader()
         writer.writerows(rows)
 
 
+def pair_deltas(a, b):
+    if a["status"] != "scored" or b["status"] != "scored":
+        return {}
+    return {f"delta_{key}": b[key] - a[key] for key in PAIR_METRICS
+            if a.get(key) is not None and b.get(key) is not None
+            and math.isfinite(a[key]) and math.isfinite(b[key])}
+
+
+def metric_pairs(pairs, label):
+    return [(a, b) for a, b in pairs
+            if a.get(label) is not None and b.get(label) is not None
+            and math.isfinite(a[label]) and math.isfinite(b[label])]
+
+
 def compare(pairs, scoring):
     results = {}
-    for label in ("success", "collision", "margin_violation"):
-        if all(label in a and label in b for a, b in pairs):
-            results[label] = risk_difference(*(list(row[label] for row in arm)
-                                              for arm in zip(*pairs)), scoring["alpha"])
-    for label in ("minimum_clearance_m", "minimum_dynamic_clearance_m",
-                  "minimum_active_dynamic_clearance_m", "restricted_time_s"):
-        delta = [round(b[label] - a[label], 6) for a, b in pairs
-                 if a.get(label) is not None and b.get(label) is not None]
+    for label in BINARY_METRICS:
+        available = metric_pairs(pairs, label)
+        if available:
+            results[label] = risk_difference(*([row[label] for row in arm]
+                                                for arm in zip(*available)), scoring["alpha"])
+    for label in CONTINUOUS_METRICS:
+        delta = [round(b[label] - a[label], 6) for a, b in metric_pairs(pairs, label)]
         if delta:
             results[label] = {"n": len(delta), "median_difference": float(np.median(delta)),
                               "ci": bootstrap(delta, scoring, np.median), **signed_rank(delta)}
     return results
+
+
+def stratified_signed_rank(strata, scoring):
+    """Sum signed within-stratum midranks and resample pairs within each stratum."""
+    weights = np.concatenate([doubled_signed_ranks(values) for values in strata])
+    rng = np.random.default_rng(scoring["bootstrap_seed"])
+    draws = scoring["bootstrap_draws"]
+    samples = np.concatenate([rng.choice(values, size=(draws, len(values))) for values in strata], axis=1)
+    lower = scoring["alpha"] / 2
+    pooled = np.concatenate(strata)
+    return {
+        "median_difference": float(np.median(pooled)),
+        "ci": np.quantile(np.median(samples, axis=1), [lower, 1 - lower]).tolist(),
+        "ci_method": "stratified_paired_percentile_bootstrap",
+        "test_method": "exact_stratified_signed_rank",
+        "p_raw": exact_signed_sum(weights),
+        "pooled_signed_rank": signed_rank(pooled),
+    }
+
+
+def holm_adjust(tests, alpha):
+    # Unavailable endpoints still count in the preregistered family size.
+    tested = sorted((test for test in tests if test["p_raw"] is not None), key=lambda test: test["p_raw"])
+    adjusted = 0.0
+    for index, test in enumerate(tested):
+        adjusted = max(adjusted, min(1.0, (len(tests) - index) * test["p_raw"]))
+        test.update(p_holm=adjusted, reject_holm_alpha=adjusted <= alpha)
+
+
+def registered_pairs(hypothesis, by_pair):
+    """Resolve a registered contrast against scheduled arms, before filtering scores."""
+    arm_a, arm_b = hypothesis["arms"]
+    if arm_a == arm_b:
+        raise ValueError(f"{hypothesis['id']}: a contrast requires two different arms")
+    eligible = []
+    for pair, arms in by_pair.items():
+        if arm_a in arms and arm_b in arms:
+            a, b = arms[arm_a], arms[arm_b]
+            eligible.append((pair, a, b, tuple(a[field] for field in (*CELL_FIELDS, "route_id"))))
+    selected = eligible
+    selectors = [key for key in ("scenes", "cells") if key in hypothesis]
+    if selectors:
+        key = selectors[0]
+        values = hypothesis[key]
+        if len(selectors) != 1 or not isinstance(values, list) or not values:
+            raise ValueError(f"{hypothesis['id']}: use one nonempty scenes or cells selector")
+        prefixes = []
+        for value in values:
+            if key == "scenes" and isinstance(value, str):
+                prefixes.append((value,))
+            elif key == "cells" and isinstance(value, list) and len(value) in (3, 4):
+                prefixes.append(tuple(value))
+            else:
+                raise ValueError(f"{hypothesis['id']}: invalid {key} selector {value!r}")
+        for prefix in prefixes:
+            if not any(row[3][:len(prefix)] == prefix for row in eligible):
+                raise ValueError(f"{hypothesis['id']}: no scheduled contrast pairs for {prefix!r}")
+        selected = [row for row in eligible if any(row[3][:len(prefix)] == prefix for prefix in prefixes)]
+    if not selected:
+        raise ValueError(f"{hypothesis['id']}: no scheduled contrast pairs for {arm_a} / {arm_b}")
+    return selected
+
+
+def confirmatory_stratified(plan, by_pair, scoring):
+    if plan is not None and (not isinstance(plan, dict)
+                             or not isinstance(plan.get("confirmatory_families"), list)
+                             or not plan["confirmatory_families"]
+                             or not isinstance(plan.get("secondary_families", []), list)):
+        raise ValueError("analysis_plan requires a nonempty confirmatory_families list and a secondary_families list if supplied")
+    plan = plan or {}
+    alpha = plan.get("alpha", scoring["alpha"])
+    if not 0 < alpha < 1:
+        raise ValueError("analysis_plan alpha must be between 0 and 1")
+    families = {}
+    for plan_key, report_key in (("confirmatory_families", "primary_family"),
+                                 ("secondary_families", "secondary_family")):
+        tests, seen = [], set()
+        for hypothesis in plan.get(plan_key, []):
+            selected = registered_pairs(hypothesis, by_pair)
+            complete = [(a, b) for _, a, b, _ in selected if a["status"] == b["status"] == "scored"]
+            metrics = hypothesis["metrics"]
+            if not isinstance(metrics, list) or not metrics:
+                raise ValueError(f"{hypothesis['id']}: expected a nonempty metrics list")
+            pair_ids = frozenset(pair for pair, _, _, _ in selected)
+            for label in metrics:
+                key = (frozenset(hypothesis["arms"]), pair_ids, label)
+                if label not in (*BINARY_METRICS, *CONTINUOUS_METRICS) or key in seen:
+                    raise ValueError(f"{hypothesis['id']}: unsupported or repeated endpoint {label!r}")
+                seen.add(key)
+                available = metric_pairs(complete, label)
+                test = dict(id=hypothesis["id"], arms=hypothesis["arms"], metric=label,
+                            expected_pairs=len(selected), complete_pairs=len(complete), n=len(available),
+                            p_raw=None, p_holm=None, reject_holm_alpha=False)
+                if available and label in BINARY_METRICS:
+                    test.update(risk_difference(*([row[label] for row in arm]
+                                                   for arm in zip(*available)), scoring["alpha"]))
+                    test.update(p_raw=test["p_mcnemar"], test_method="exact_mcnemar")
+                elif available:
+                    strata = {}
+                    for a, b in available:
+                        stratum = tuple(a[field] for field in (*CELL_FIELDS, "route_id"))
+                        strata.setdefault(stratum, []).append(round(b[label] - a[label], 6))
+                    test.update(stratified_signed_rank(list(strata.values()), scoring))
+                    test["strata"] = [dict(zip((*CELL_FIELDS, "route_id", "n"), (*key, len(values))))
+                                      for key, values in strata.items()]
+                tests.append(test)
+        holm_adjust(tests, alpha)
+        families[report_key] = {"method": "holm_bonferroni", "alpha": alpha, "n_tests": len(tests), "tests": tests}
+    return families
 
 
 def plot(points, path, arms_order=None):
@@ -512,7 +692,7 @@ def analyze(protocol, digest, phase, runs, out):
     scoring = protocol["scoring"]
     main_arms = tuple(protocol.get("main_arms", MAIN_ARMS))
     pair_arms = tuple(protocol.get("primary_pair", main_arms[:2]))
-    scores, pair_rows, matched = [], [], {}
+    scores, pair_rows, all_pair_rows, matched = [], [], [], {}
     slots = {}
     for path in sorted(runs.glob("*/config/case.json")):
         case = json.loads(path.read_text())
@@ -561,31 +741,27 @@ def analyze(protocol, digest, phase, runs, out):
     points = []
     arm_a, arm_b = pair_arms[0], pair_arms[1]
     scored_by_cell_arm = {}
-    comparison_pairs = [tuple(pair) for pair in protocol.get("comparison_pairs", ())]
+    comparison_pairs = list(dict.fromkeys(tuple(pair) for pair in protocol.get("comparison_pairs", ())))
     multi_matched = {cp: {} for cp in comparison_pairs}
-    for pair, arms in by_pair.items():
+    for arms in by_pair.values():
         first_row = next(iter(arms.values()))
-        cell = tuple(first_row[key] for key in ("scene", "level", "speed"))
+        cell = tuple(first_row[key] for key in CELL_FIELDS)
+        pair_fields = {key: first_row[key] for key in PAIR_FIELDS}
         if arm_a in arms and arm_b in arms:
             a, b = arms[arm_a], arms[arm_b]
-            row = {
-                "pair": pair, "scene": cell[0], "level": cell[1], "speed": cell[2], "seed": a["seed"],
-                "route_id": a.get("route_id"), "world": a.get("world"),
-                f"{arm_a}_status": a["status"], f"{arm_b}_status": b["status"],
-            }
             if a["status"] == b["status"] == "scored":
                 matched.setdefault(cell, []).append((a, b))
-                for key in ("collision", "success", "minimum_clearance_m", "minimum_dynamic_clearance_m",
-                            "restricted_time_s", "stopped_time_s", "mean_cruise_speed_mps",
-                            "path_length_m", "smoothness_rad_per_m", "detour_ratio",
-                            "envelope_speed_cap_ratio", "fault_window_intervened_ratio", "interventions"):
-                    if a[key] is not None and b[key] is not None:
-                        row[f"delta_{key}"] = b[key] - a[key]
-            pair_rows.append(row)
+            pair_rows.append({**pair_fields, f"{arm_a}_status": a["status"], f"{arm_b}_status": b["status"],
+                              **pair_deltas(a, b)})
         for ca, cb in comparison_pairs:
-            if ca in arms and cb in arms and arms[ca]["status"] == arms[cb]["status"] == "scored":
-                multi_matched[(ca, cb)].setdefault(cell, []).append((arms[ca], arms[cb]))
-        cell_arms = tuple(protocol.get("scene_arms", {}).get(cell[0], main_arms))
+            if ca not in arms or cb not in arms:
+                continue
+            a, b = arms[ca], arms[cb]
+            if a["status"] == b["status"] == "scored":
+                multi_matched[(ca, cb)].setdefault(cell, []).append((a, b))
+            all_pair_rows.append({**pair_fields, "arm_a": ca, "arm_b": cb,
+                                  "status_a": a["status"], "status_b": b["status"], **pair_deltas(a, b)})
+        cell_arms = resolve_cell_arms(protocol, *cell)
         if all(label in arms and arms[label]["status"] == "scored" for label in cell_arms):
             for label in cell_arms:
                 scored_by_cell_arm.setdefault((cell, label), []).append(arms[label])
@@ -617,14 +793,24 @@ def analyze(protocol, digest, phase, runs, out):
                            clearance=float(np.mean(clear)), time=float(np.mean(times)),
                            clearance_ci=bootstrap(clear, scoring, np.mean),
                            time_ci=bootstrap(times, scoring, np.mean)))
+    plan = protocol.get("analysis_plan") if phase == "formal" else None
+    confirmatory = confirmatory_stratified(plan, by_pair, scoring)
+    primary_complete = sum(map(len, matched.values()))
+    total_complete = sum(all(row["status"] == "scored" for row in arms.values()) for arms in by_pair.values())
     out.mkdir(parents=True, exist_ok=False)
     write_csv(out / "episodes.csv", scores)
     write_csv(out / "pairs.csv", pair_rows)
-    report = {"phase": phase, "protocol_sha256": digest, "complete_pairs": sum(map(len, matched.values())),
+    write_csv(out / "all_pairs.csv", all_pair_rows,
+              (*PAIR_FIELDS, "arm_a", "arm_b", "status_a", "status_b", *(f"delta_{key}" for key in PAIR_METRICS)))
+    report = {"phase": phase, "protocol_sha256": digest, "complete_pairs": primary_complete,
               "expected_pairs": len(pair_rows), "expected_episodes": len(scores),
+              "primary_complete_pairs": primary_complete, "primary_expected_pairs": len(pair_rows),
+              "total_complete_pairs": total_complete, "total_expected_pairs": len(by_pair),
               "scored_episodes": sum(row["status"] == "scored" for row in scores),
               "primary": "/".join(protocol["primary"]), "comparisons": comparisons,
               **({"multi_comparisons": multi_comparisons} if multi_comparisons else {}),
+              "confirmatory_stratified": confirmatory,
+              "exploratory_per_cell": {"comparisons": comparisons, "multi_comparisons": multi_comparisons},
               "pareto_points": points}
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     arms_order = tuple(dict.fromkeys([*main_arms, *(p["arm"] for p in points)]))
@@ -640,7 +826,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     results = analyze(*config(args.protocol), args.phase, args.runs, args.out)
-    print(f'{results["complete_pairs"]}/{results["expected_pairs"]} complete pairs')
+    print(f'{results["primary_complete_pairs"]}/{results["primary_expected_pairs"]} complete primary pairs, '
+          f'{results["total_complete_pairs"]}/{results["total_expected_pairs"]} complete seed groups')
     return 0 if results["scored_episodes"] == results["expected_episodes"] else 3
 
 

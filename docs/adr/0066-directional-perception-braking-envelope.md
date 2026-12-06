@@ -30,6 +30,8 @@ proposed（2026-12-04）
   3. **可放行命令上限 $v_{\mathrm{cmd}, k} = \max(0, v_{\mathrm{hold}, k} - \epsilon_v)$**：将候选动作同比收缩至 $|v_{\mathrm{out}, k}| \le v_{\mathrm{cmd}, k}$。
 - **定理与证明要点**：若拍 $k$ 进入 $\mathcal{S}_{\mathrm{safe}, k}$ 且按上述控制律执行：（1）每当放行非零命令，由 A4 有拍内速度 $\le \max(|v_k|, v_{\mathrm{cmd}, k} + \epsilon_v) \le v_{\mathrm{hold}, k}$，故在 $\Delta t \le T_s$ 结束时剩余制动管仍包含于 $\mathcal{B}_{\mathrm{tube}}(v_{\mathrm{hold}, k}, \tau_{\mathrm{stop}, k} + T_s) \subseteq \mathcal{V}_k$，归纳证得拍 $k+1$ 保持在 $\mathcal{S}_{\mathrm{safe}, k+1}$ 内；（2）每当放行门失效或证据丢失，因上一拍归纳保证了本拍位于 $\mathcal{S}_{\mathrm{safe}, k}$，立刻发零速必以 $\ge m$ 净空刹停。同时 $\epsilon_v$ 在 $v_{\mathrm{cmd}}$ 与 $v_{\mathrm{hold}}$ 间留出物理跟踪缓冲，消除边界毛刺引发的锯齿急停。
 
+**论文定理注记（v4.1 校准）。** v4 官方预检归档中，485 个非零限速相邻拍的里程计端点过冲 p99 为 $0.2207$ m/s，计入帧龄、控制周期与障碍可达距离后的模型增量 p99 为 $0.2377$ m，超过 $m=0.20$ m。随后按 ROS 实发命令将 Gazebo 真值分入 6,215 个非零放行区间。$\epsilon_v=0.30/0.46$ m/s 各有 31/17 个区间的观测段均速超过安全层采用的上界，排除纯转动后仍有 28/13 个。另在零速拦停期间观测到一次 $124$ ms 的控制间隔，超过配置的 $T_s=100$ ms。v4.1 标定未选定 $\epsilon_v$ 的运行上界。定理只适用于独立满足 A1–A5 的条件，A4 尤其要求每次非零放行的连续时间速度峰值与相邻控制拍间隔有界；帧龄达标和离散速度分位数不足以建立这两个上界。严重执行失配缺少非零限速时的跟踪误差证据。[实发命令标定报告](../../experiments/paper-safety-v4-cbf-calibration/README.md)
+
 ## 不做什么 / 被否方案
 
 - **极坐标 1D 余弦投影（$d_{\mathrm{brake}}(s)\cos\theta$）** —— 否因：贴直墙行驶时，斜前方 $45^\circ$ 墙点会把前向制动距离错误投影到径向（2.30 m 走廊中 $(1.15, 1.15)$ 会误要求 $2.09\text{ m} > 1.63\text{ m}$），无法解决侧墙误限速。

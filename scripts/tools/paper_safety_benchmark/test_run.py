@@ -4,7 +4,10 @@ from argparse import Namespace
 from pathlib import Path
 from time import monotonic, sleep
 
+import pytest
+
 import run as bench_run
+from cases import PROTOCOL, cases, config
 from run import worker_extra_launch_args, worker_unshare_command
 
 
@@ -126,6 +129,33 @@ def test_settings_writes_single_source_perception_and_safety_overlays(tmp_path):
         assert safety["expect_overhead_source"] is exp_over
         assert safety["expect_lidar_source"] is exp_lidar
         assert not (cfg_dir / "overlay-agc_sim").exists()
+
+
+def test_settings_applies_robust_cbf_overrides_only_in_the_registered_tier(tmp_path):
+    pytest.importorskip("ament_index_python")
+    yaml = __import__("yaml")
+    protocol, digest = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    protocol["formal_cells"] = [
+        ["map_delay", "moderate", "high", 1], ["map_delay", "moderate", "nominal", 1],
+    ]
+    overrides = {"cbf_gamma": 1.0, "cbf_obstacle_speed_mps": .50, "cbf_use_sensor_age": True}
+    expanded = list(cases(protocol, digest, "formal", allow_draft=True))
+    robust = [case for case in expanded if case["arm"] == "cbf_qp_robust"]
+    assert [case["speed"] for case in robust] == ["high"]
+    for case in [*robust, next(case for case in expanded if case["arm"] == "cbf_qp" and case["speed"] == "high")]:
+        cfg_dir = tmp_path / case["arm"]
+        cfg_dir.mkdir()
+        bench_run.settings(cfg_dir, protocol, case)
+        ground_yaml = cfg_dir / "overlay-agc_ground/share/agc_ground/config/ground.yaml"
+        safety = yaml.safe_load(ground_yaml.read_text())["ground_safety_filter"]["ros__parameters"]
+        assert safety["safety_mode"] == "cbf_qp"
+        assert safety["braking_envelope_enabled"] is False
+        if case["arm"] == "cbf_qp_robust":
+            assert {key: safety[key] for key in overrides} == overrides
+        else:
+            assert safety["cbf_gamma"] == 1.0
+            assert safety["cbf_use_sensor_age"] is False
+            assert safety["cbf_obstacle_speed_mps"] == 0.0
 
 
 def test_settings_writes_agc_sim_car_yaml_overlay_for_plant_mismatch(tmp_path):

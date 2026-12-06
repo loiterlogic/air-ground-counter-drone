@@ -1,16 +1,43 @@
 """Offline unit tests for generalized trigger_gate, multi-map resolution, and 4-gate route auditing."""
 
+from collections import Counter
 from copy import deepcopy
 import json
 from pathlib import Path
 
 import pytest
 
-from cases import NS, gate_reached, resolve_route, resolve_trigger_gate
+from cases import NS, PROTOCOL, cases, config, gate_reached, resolve_route, resolve_trigger_gate
 from geometry import map_yaml_path, static_geometry
 from routes import check_catalog, check_route
-from score import episode as score_episode
+from score import confirmatory_stratified, episode as score_episode
 from verify import timeline
+
+
+def test_cell_arm_overrides_prefer_speed_then_level_then_scene_then_main():
+    protocol, digest = config(PROTOCOL.with_name("protocol-v4-ral.json"))
+    protocol.update(
+        status="frozen",
+        scene_arms={
+            "map_delay": ["envelope_directional"],
+            "map_delay/moderate": ["envelope_directional", "envelope_isotropic"],
+            "map_delay/moderate/high": ["envelope_directional", "cbf_qp_robust"],
+        },
+        formal_cells=[
+            ["map_delay", "moderate", "high", 1], ["map_delay", "moderate", "nominal", 1],
+            ["map_delay", "high", "high", 1], ["narrow_navigation", "control", "high", 1],
+        ],
+    )
+    protocol["arms"]["cbf_qp_robust"] = protocol["arms"]["cbf_qp"]
+    selected = {}
+    for case in cases(protocol, digest, "formal"):
+        selected.setdefault((case["scene"], case["level"], case["speed"]), []).append(case["arm"])
+    assert selected == {
+        ("map_delay", "moderate", "high"): ["envelope_directional", "cbf_qp_robust"],
+        ("map_delay", "moderate", "nominal"): ["envelope_isotropic", "envelope_directional"],
+        ("map_delay", "high", "high"): ["envelope_directional"],
+        ("narrow_navigation", "control", "high"): protocol["main_arms"][::-1],
+    }
 
 
 CATALOG = Path(__file__).with_name("routes-v4-ral.json")
@@ -238,6 +265,47 @@ def test_gate4b_catches_non_encounter_air_swing():
     )
     assert not rep["gates"]["gate4_dynamic"]
     assert any("clears corridor before car arrives" in p for p in rep["problems"])
+
+
+def test_v41_protocol_matrix_and_registered_sample_sizes():
+    protocol, digest = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    preflight = list(cases(protocol, digest, "preflight"))
+    formal = list(cases(protocol, digest, "formal", allow_draft=True))
+    assert protocol["status"] == "draft"
+    assert {case["seed"] for case in preflight} == set(range(743001, 743025))
+    assert {case["seed"] for case in formal} == set(range(743100, 743262))
+    assert len(preflight) == len({case["id"] for case in preflight}) == 96
+    assert len(formal) == len({case["id"] for case in formal}) == 658
+    assert [case["id"] for case in preflight if case.get("repeat_for_reset")] == [protocol["repeat_for_reset"]]
+    assert Counter(case["scene"] for case in formal) == {
+        "dynamic_obstacle": 170, "narrow_navigation": 60, "map_delay": 108,
+        "camera_dropout": 32, "map_dropout": 18, "air_ground_synergy": 40,
+        "single_source_overhead": 18, "boundary_phase": 72, "actuation_mismatch": 80,
+        "perception_mismatch": 36, "margin_mismatch": 24,
+    }
+    preflight_scene_routes = {(case["scene"], case["route"]["route_id"]) for case in preflight}
+    assert preflight_scene_routes == {(case["scene"], case["route"]["route_id"]) for case in formal}
+    assert len(preflight_scene_routes) == 22
+
+    by_pair = {}
+    for case in formal:
+        row = {**case, "route_id": case["route"]["route_id"], "status": "missing"}
+        by_pair.setdefault(case["pair"], {})[case["arm"]] = row
+    assert len(by_pair) == 162
+    assert len({case["pair"] for case in preflight}) == 24
+    analysis = confirmatory_stratified(protocol["analysis_plan"], by_pair, protocol["scoring"])
+    expected = {
+        "primary_family": {"H1a": 72, "H1b": 48, "H1c_safety": 48, "H1c_liveness": 24, "H1d": 78, "H2": 20},
+        "secondary_family": {
+            "H3_m10_vs_m20": 8, "H3_m20_vs_m35": 8, "H4": 6, "H5_cbf_qp": 10, "H5_cbf_qp_robust": 6,
+            "H6_observe": 10, "H6_no_release": 10, "H6_no_lidar_veto": 10,
+        },
+    }
+    for family, n_tests in (("primary_family", 15), ("secondary_family", 14)):
+        tests = analysis[family]["tests"]
+        assert len(tests) == analysis[family]["n_tests"] == n_tests
+        assert {test["id"]: test["expected_pairs"] for test in tests} == expected[family]
+        assert all(test["arms"] in protocol["comparison_pairs"] for test in tests)
 
 
 def test_v4_ral_protocol_balanced_pools_determinism_and_full_audit():
