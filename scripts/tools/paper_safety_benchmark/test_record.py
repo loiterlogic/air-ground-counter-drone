@@ -63,9 +63,37 @@ def repeat_recorder(terminal, stopped=None):
     return SimpleNamespace(
         clock=325 * NS, drain_truth=Mock(), approach=None, planned=None,
         active=lambda: False, first_finished=True, epoch=3, starting_epoch=2,
+        case={"repeat_for_reset": True},
         terminal=terminal, last_truth=326 * NS, stopped=stopped,
         error=None, finished=False, write=Mock(),
     )
+
+
+def test_moving_obstacle_releases_after_the_scored_terminal(tmp_path):
+    ms = NS // 1000
+    trace = tmp_path / "safety_trace.jsonl"
+    trace.write_text("trace\n")
+    recorder = SimpleNamespace(
+        clock=58600 * ms, terminal=58600 * ms, last_truth=58610 * ms,
+        started=44112 * ms, stopped=None, planned=44112 * ms, approach=None,
+        first_finished=False, finished=False, drain_truth=Mock(), write=Mock(), output=Mock(),
+        trace=trace, contact_positive=True, contact_continuous=True, case={},
+        event="moving_obstacle", route={"obstacle_travel_m": 6.0}, fault={"speed_mps": 0.4073},
+        delay_queue=deque(), spawn_at_trigger=False, move_body=Mock(),
+    )
+    recorder.active = partial(Recorder.active, recorder)
+    recorder.advance_event = partial(Recorder.advance_event, recorder)
+
+    Recorder.on_clock(recorder, SimpleNamespace(clock=SimpleNamespace(sec=58, nanosec=616 * ms)))
+    assert not recorder.finished
+    assert recorder.stopped is None
+    recorder.write.assert_called_once_with("end_receipt", contact_ok=True, trace_ok=True)
+    recorder.move_body.assert_not_called()
+
+    Recorder.on_clock(recorder, SimpleNamespace(clock=SimpleNamespace(sec=58, nanosec=844 * ms)))
+    assert recorder.finished and recorder.terminal == 58600 * ms and recorder.stopped == 58844 * ms
+    assert [call.args[0] for call in recorder.write.call_args_list] == ["end_receipt", "release"]
+    recorder.move_body.assert_called_once_with(0.0, 0.0)
 
 
 def test_repeat_terminal_before_release_fails_without_wall_watchdog():

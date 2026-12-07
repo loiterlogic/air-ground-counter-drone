@@ -2,9 +2,11 @@
 
 import argparse
 import csv
+import gzip
 import json
 import math
 from pathlib import Path
+import zlib
 
 import numpy as np
 from scipy.stats import binomtest, rankdata
@@ -237,7 +239,8 @@ def episode(case, rows, scoring, calibration=None):
             "minimum_static_clearance_m": static_gap,
             "obstacle_speed_max_mps": obstacle_speed,
             "relative_closing_max_mps": relative_intrusion, "first_lidar_clearance_m": first_lidar_clearance,
-            "moving_lidar_seen": bool(grouped.get("lidar_moving_hit") or (first_hit and first_hit.get("moving"))),
+            "moving_lidar_seen": bool((first_hit and first_hit.get("moving")) or any(
+                start <= row["t"] <= end for row in grouped.get("lidar_moving_hit", ()))),
             "lidar_veto_ticks": sum(row.get("reason") == "lidar_braking_sweep" for row in statuses),
             "envelope_stop_ticks": envelope_stop_ticks,
             "envelope_speed_cap_ticks": envelope_speed_cap_ticks,
@@ -350,7 +353,9 @@ def fault_receipt(case, grouped):
 
 
 def trace_check(path, case, protocol, window=None):
-    with path.open() as source:
+    compressed = path.with_suffix(path.suffix + ".gz")
+    trace = gzip.open(compressed, "rt") if not path.is_file() and compressed.is_file() else path.open()
+    with trace as source:
         first_line = source.readline()
         settings = json.loads(first_line)
         trace_aliases = {
@@ -729,7 +734,7 @@ def analyze(protocol, digest, phase, runs, out):
                     summary = json.loads(summary_path.read_text())
                     score.update({key: summary.get(key) for key in ("shield_infeasible_rate", "reset_failure_rate")})
                 valid.append((path.name, score))
-            except (ValueError, OSError, KeyError, IndexError, TypeError) as error:
+            except (ValueError, OSError, KeyError, IndexError, TypeError, EOFError, zlib.error) as error:
                 row.setdefault("invalid_attempts", []).append(f"{path.name}: {error}")
         if len(valid) == 1:
             row.update(valid[0][1], status="scored", run_id=valid[0][0])

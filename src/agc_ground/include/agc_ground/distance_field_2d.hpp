@@ -80,10 +80,8 @@ inline void distanceTransform1D(std::vector<double> & f, DistanceTransformScratc
   f.swap(out);
 }
 
-// 二维欧氏距离场：每个自由格到最近 `kLethal` 格的**米制**距离。
-//
-// 未知格与 `99`/`1–98` 格**不参与**（既不当初值 0，也不被当成可查询的自由格）：
-// 查询它们时返回 0（= 视为贴障），这样优化器不会把控制点往这些格里推。
+// 自由格到占据轮廓的欧氏距离（米）。与占据格共边的未知格进入离障代价，
+// 使搜索避开障碍旁不确定的边缘。孤立未知区和膨胀档 1–99 不作为种子。
 class DistanceField2D
 {
 public:
@@ -112,7 +110,12 @@ public:
         const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(width_) +
           static_cast<size_t>(ix);
         const CellBand b = classifyPlanningCell(g.cells[idx]);
-        if (b == CellBand::kLethal) {
+        const bool unknown_obstacle_edge = b == CellBand::kUnknown &&
+          (cellBandAt(g, ix - 1, iy) == CellBand::kLethal ||
+          cellBandAt(g, ix + 1, iy) == CellBand::kLethal ||
+          cellBandAt(g, ix, iy - 1) == CellBand::kLethal ||
+          cellBandAt(g, ix, iy + 1) == CellBand::kLethal);
+        if (b == CellBand::kLethal || unknown_obstacle_edge) {
           grid[idx] = 0.0;                 // 种子
         } else if (b == CellBand::kFree) {
           is_free[idx] = 1;                // 可查询
@@ -151,8 +154,7 @@ public:
     }
 
     // 转成米制；`dist_m_` 仅在纯自由格保留距离（优化器防推入代价带/内切环），
-    // `raw_dist_m_` 在全图保留到真实 `kLethal` 的距离（仅 `kLethal` 处为 0，全图无 `kLethal`
-    // 时为 +inf），供贴障盲区内（`clr == 0`）的定向 footprint 离障代价使用。
+    // `raw_dist_m_` 在全图保留到种子的距离，定向 footprint 代价在膨胀档内也有梯度。
     dist_m_.assign(n, 0.0f);
     raw_dist_m_.assign(n, 0.0f);
     for (size_t i = 0; i < n; ++i) {
@@ -241,8 +243,7 @@ public:
            b * (1.0 - tx) * ty + c * tx * ty;
   }
 
-  // 格心对齐的双线性插值障碍距离：对 `kFree`/`kCost`/`kInscribed` 均保留到 `kLethal`
-  // 的连续欧氏距离，仅在 `kLethal` / `kUnknown` / 图外归零。供定向 footprint 净空代价使用。
+  // 格心对齐的双线性插值距离，保留膨胀档到占据轮廓的净空梯度。
   double smoothRawDistanceAt(double x, double y) const
   {
     if (!valid()) {return 0.0;}

@@ -38,11 +38,13 @@
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'lib'))
@@ -62,7 +64,7 @@ def _env():
     return env
 
 
-def run_probe(node_proc, *, fault_only=False, braking_envelope=False):
+def run_probe(node_proc, *, fault_only=False, braking_envelope=False, delay_control=None):
     """在**子进程**里起 rclpy 侧发布/订阅，避免与节点共用同一 executor。"""
     import rclpy
     from rclpy.duration import Duration
@@ -162,16 +164,45 @@ def run_probe(node_proc, *, fault_only=False, braking_envelope=False):
             rclpy.spin_once(n, timeout_sec=0.01)
         return status[-1] if status else {}
 
-    def case(label, blocks, v, w, task=3, secs=1.4, unknown_all=False, wait_after=True):
+    def case(label, blocks, v, w, task=3, secs=1.4, unknown_all=False, wait_after=True,
+             stamp_offset_s=0.0):
         status.clear()
         t0 = time.monotonic()
         while time.monotonic() - t0 < secs:
-            publish_map(blocks, unknown_all)
+            publish_map(blocks, unknown_all, stamp_offset_s)
             publish_odom()
             publish_state(task)
             publish_cmd(v, w)
             rclpy.spin_once(n, timeout_sec=0.02)
         return last() if wait_after else (status[-1] if status else {})
+
+    if delay_control is not None:
+        speed = delay_control['params']['v_cap']
+        delay = delay_control['delay_s']
+        wall = [(delay_control['wall_x_m'], ORIGIN + (j + 0.5) * RES) for j in range(H)]
+        phases = {}
+        try:
+            for phase, age in (('fresh', 0.0), ('delayed', delay), ('recovered', 0.0)):
+                cmd_out.clear()
+                case(phase, wall, speed, 0.0, secs=2.0, wait_after=False, stamp_offset_s=-age)
+                samples = []
+                for row in status:
+                    if not age <= row['map_age_s'] <= age + 0.20 or row['v_raw'] != speed:
+                        continue
+                    header_stamp = row['header']['stamp']
+                    stamp_ns = header_stamp['sec'] * 10**9 + header_stamp['nanosec']
+                    out = next((m for m in cmd_out if
+                                0 <= m.header.stamp.sec * 10**9 + m.header.stamp.nanosec - stamp_ns < 25_000_000
+                                and m.header.frame_id == 'car/base_link'), None)
+                    if out is not None:
+                        fields = ('reason', 'enforce', 'map_age_s', 'v_raw', 'v_out')
+                        samples.append(dict({key: row[key] for key in fields}, stamp_ns=stamp_ns,
+                                            cmd_v=out.twist.linear.x))
+                phases[phase] = samples[-3:]
+            return phases
+        finally:
+            n.destroy_node()
+            rclpy.shutdown()
 
     if fault_only:
         try:
@@ -272,7 +303,7 @@ def run_probe(node_proc, *, fault_only=False, braking_envelope=False):
 
 
 def main():
-    from ament_index_python.packages import get_package_prefix
+    from ament_index_python.packages import get_package_prefix, get_package_share_directory
 
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--json', type=str, default=None)
@@ -281,6 +312,8 @@ def main():
                        help='在独立 ROS 图注入超龄和未来时间戳，强制先观测非零基线')
     modes.add_argument('--braking-envelope', action='store_true',
                        help='启用物理制动包络与动态碰撞档，注入净空限速用例')
+    modes.add_argument('--map-delay-control', type=Path, metavar='PROTOCOL',
+                       help='按基准协议固定候选命令，验证高档地图延迟的实时限速与恢复')
     args = ap.parse_args()
 
     env = _env()
@@ -289,27 +322,57 @@ def main():
     os.environ['ROS_DOMAIN_ID'] = PROBE_DOMAIN
     os.environ.pop('ROS_LOCALHOST_ONLY', None)
     binary = Path(get_package_prefix('agc_ground')) / 'lib/agc_ground/ground_safety_filter'
+    delay_spec = None
+    if args.map_delay_control:
+        tools = Path(__file__).resolve().parents[1] / 'tools' / 'paper_safety_benchmark'
+        sys.path.insert(0, str(tools))
+        from cases import config, map_delay_control
+        from verify import map_delay_control_errors
+
+        protocol, digest = config(args.map_delay_control)
+        delay_spec = map_delay_control(protocol)
+        safety_digest = sha256(binary.read_bytes()).hexdigest()
     # Timestamp-only cases exercise signed-age policy, independently of wall liveness trips.
     params = ['-p', 'step_mode:=lockstep_sync'] if args.timestamp_faults else []
     if args.braking_envelope:
         params += ['-p', 'braking_envelope_enabled:=true', '-p', 'dynamic_stop_distance:=true']
-    node = subprocess.Popen(
-        [str(binary), '--ros-args', '-p', 'use_sim_time:=false', *params],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        time.sleep(4.0)
-        if node.poll() is not None:
-            print('FAIL：安全层节点启动即退出（exit=%s）' % node.returncode)
-            return 2
-        res = run_probe(node, fault_only=args.timestamp_faults,
-                        braking_envelope=args.braking_envelope)
-    finally:
-        node.terminate()
+    with TemporaryDirectory(prefix='agc-safety-probe-') as scratch:
+        if delay_spec is not None:
+            import yaml
+
+            ground = Path(get_package_share_directory('agc_ground')) / 'config' / 'ground.yaml'
+            safety = yaml.safe_load(ground.read_text())['ground_safety_filter']
+            safety['ros__parameters'].update(delay_spec['params'], enforce=True, use_sim_time=False)
+            param_file = Path(scratch) / 'ground.yaml'
+            param_file.write_text(yaml.safe_dump({'ground_safety_filter': safety}))
+            params.extend(['--params-file', str(param_file)])
+        node = subprocess.Popen(
+            [str(binary), '--ros-args', '-p', 'use_sim_time:=false', *params],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            node.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            node.kill()
-            node.wait(timeout=5)
+            time.sleep(4.0)
+            if node.poll() is not None:
+                print('FAIL：安全层节点启动即退出（exit=%s）' % node.returncode)
+                return 2
+            res = run_probe(node, fault_only=args.timestamp_faults,
+                            braking_envelope=args.braking_envelope, delay_control=delay_spec)
+        finally:
+            node.terminate()
+            try:
+                node.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                node.kill()
+                node.wait(timeout=5)
+
+    if delay_spec is not None:
+        errors = map_delay_control_errors(delay_spec, res)
+        payload = {'protocol_sha256': digest, 'safety_filter_sha256': safety_digest,
+                   'control': delay_spec, 'phases': res, 'problems': errors}
+        if args.json:
+            with open(args.json, 'x', encoding='utf-8') as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2, allow_nan=False)
+        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+        return 1 if errors else 0
 
     if args.timestamp_faults:
         payload = {'pass': all(row['passed'] for row in res.values()) and len(res) == 2,

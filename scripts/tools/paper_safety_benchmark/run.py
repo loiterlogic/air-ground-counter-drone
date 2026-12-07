@@ -19,13 +19,14 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from cases import (
-    CAMPAIGN, PROTOCOL, ROOT, cases, config, odom_mismatch, resolve_plant_mismatch,
+    CAMPAIGN, PROTOCOL, ROOT, cases, config, odom_mismatch, protocol_definition_sha256, resolve_plant_mismatch,
     sim_car_mismatch, treatment_obstacle_sources,
 )
 from geometry import map_yaml_path
 
 sys.path.insert(0, str(ROOT / "scripts/tools"))
 sys.path.insert(0, str(ROOT / "scripts/demo"))
+from common import process_scope, reap_process_group
 from worker_isolation import (
     available_physical_cpus,
     build_unshare_command,
@@ -165,18 +166,25 @@ def settings(config_dir, protocol, case):
     return layers
 
 
-def launch_stop(process):
+def launch_stop(process, *, owner, scope_unit):
     if process.poll() is None:
         process.send_signal(signal.SIGINT)
         try:
-            return process.wait(timeout=24)
+            process.wait(timeout=24)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
             try:
-                return process.wait(timeout=5)
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-    return process.wait()
+                pass
+    # Launch can exit before a process in its group or a detached Gazebo wrapper.
+    return reap_process_group(
+        process.pid, proc=process, expected=owner, scope_unit=scope_unit,
+        include_detached=True, sigint_s=2.0, sigkill_s=2.0,
+    )
 
 
 def worker_extra_launch_args(
@@ -225,6 +233,19 @@ def worker_unshare_command(inner_argv, worker_id, *, shm_size="512M",
     return cmd
 
 
+def require_verified_formal_build(protocol, identity):
+    from verify import verify_map_delay_control
+
+    preflight = protocol.get("preflight", {})
+    verified_build = preflight.get("build") or {}
+    same_build = all(verified_build.get(key) == identity[key] for key in ("build_type", "binaries_sha256"))
+    if (not same_build or preflight.get("problems") != {}
+        or preflight.get("protocol_definition_sha256") != protocol_definition_sha256(protocol)
+        or verify_map_delay_control(protocol, preflight.get("preflight_protocol_sha256"),
+                                    preflight.get("map_delay_positive_control"), identity)):
+        raise ValueError("formal runs require a passing preflight and map-delay control on this build")
+
+
 def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf_override=None):
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
@@ -233,6 +254,8 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
 
     runtime = case["runtime"]
     identity = fingerprint(runtime)
+    if "map_delay_positive_control" in protocol and case["phase"] == "formal":
+        require_verified_formal_build(protocol, identity)
     stamp = datetime.now(ZoneInfo("Asia/Shanghai"))
     nonce = uuid4().hex[:4]
     name = f'{stamp:%Y%m%d}-{case["id"]}-{stamp:%H%M%S}-{nonce}'
@@ -259,6 +282,8 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
                TMPDIR=str(tmp_dir), ROS_LOG_DIR=str(ros_log))
     os.environ.update(env)
     env["AMENT_PREFIX_PATH"] = os.pathsep.join([*map(str, layers), env["AMENT_PREFIX_PATH"]])
+    launch_owner = {"AGC_EPISODE_OWNER": str(ROOT), "AGC_EPISODE_RUN": name}
+    scope_unit = process_scope(os.getpid())
     sources = treatment_obstacle_sources(case)
     extra = worker_extra_launch_args(
         runtime, worker_id, name, sim_rtf_override=sim_rtf_override, obstacle_sources=sources,
@@ -289,6 +314,7 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
         "map_sha256": sha256(active_map_path.read_bytes()).hexdigest(),
         "yard_sha256": sha256(YARD_MAP_PATH.read_bytes()).hexdigest(),
         "namespace": namespace_mount_evidence(),
+        "process_owner": launch_owner,
     })
     started = monotonic()
     failure = None
@@ -301,7 +327,7 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
             executor = SingleThreadedExecutor()
             executor.add_node(recorder)
             executor.add_node(monitor.node)
-            process = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+            process = subprocess.Popen(argv, cwd=ROOT, env={**env, **launch_owner}, stdin=subprocess.DEVNULL,
                                        stdout=launch_log, stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 while not (recorder.finished or recorder.error or process.poll() is not None):
@@ -315,7 +341,11 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
                 failure = str(error)
                 recorder.write("infrastructure_failure", reason=failure)
             finally:
-                return_code = launch_stop(process)
+                cleanup = launch_stop(process, owner=launch_owner, scope_unit=scope_unit)
+                return_code = cleanup["returncode"]
+                if not failure and (not cleanup["confirmed"] or cleanup["sigkill_sent"]):
+                    failure = ("launch process cleanup unconfirmed" if not cleanup["confirmed"]
+                               else "launch process cleanup required SIGKILL")
                 executor.shutdown()
                 monitor.destroy()
                 recorder.destroy_node()
@@ -323,7 +353,7 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
         if rclpy.ok():
             rclpy.shutdown()
     write_json(metrics / "runtime_receipt.json", {
-        "run_id": name, "launch_status": return_code, "failure": failure,
+        "run_id": name, "launch_status": return_code, "failure": failure, "launch_cleanup": cleanup,
         "wall_s": monotonic() - started})
     mission = ROOT / "experiments/mission-eval" / name
     for entry in ("config/git_commit.txt", "config/git_status_porcelain.txt", "config/git_diff.patch",

@@ -9,8 +9,9 @@ import math
 from pathlib import Path
 
 from cases import (
-    NS, cases, config, gate_reached, moving_obstacle_schedule, odom_mismatch,
-    resolve_plant_mismatch, resolve_trigger_gate, sim_car_mismatch, treatment_obstacle_sources,
+    NS, cases, config, gate_reached, map_delay_control, moving_obstacle_schedule, odom_mismatch,
+    protocol_definition_sha256, resolve_plant_mismatch, resolve_trigger_gate, sim_car_mismatch,
+    treatment_obstacle_sources,
 )
 from geometry import rectangle_gap
 
@@ -271,6 +272,9 @@ def odom_mismatch_exposure(case, events, margin_m):
 
 
 def moving_brake_witness(case, events, calibration, scoring):
+    terminal = next((row for row in events if row["kind"] == "terminal"), None)
+    if terminal is not None:
+        events = [row for row in events if row.get("epoch") == terminal.get("epoch") and row["t"] <= terminal["t"]]
     stationary = scoring["stationary_mps"]
     has_overhead = "nadir_projection" in treatment_obstacle_sources(case)
     if has_overhead:
@@ -320,6 +324,56 @@ def moving_brake_witness(case, events, calibration, scoring):
     return False
 
 
+def map_delay_control_errors(spec, phases):
+    """Require stable command output from the enforced live node in each phase."""
+    errors = []
+    speed = spec["params"]["v_cap"]
+    previous_stamp = -1
+    for phase, offset in (("fresh", 0.0), ("delayed", spec["delay_s"]), ("recovered", 0.0)):
+        rows = phases.get(phase) if isinstance(phases, dict) else None
+        if not isinstance(rows, list) or len(rows) != 3:
+            errors.append(f"{phase}: expected three paired safety and command samples")
+            continue
+        for row in rows:
+            try:
+                stamp, age = row["stamp_ns"], row["map_age_s"]
+                requested, output, command = row["v_raw"], row["v_out"], row["cmd_v"]
+                reason = row["reason"].split()[0]
+                common = (type(stamp) is int and stamp > previous_stamp
+                          and offset <= age <= offset + 0.20
+                          and abs(requested - speed) < 1e-6
+                          and abs(output - command) < 1e-6 and row["enforce"] is True)
+                if common:
+                    previous_stamp = stamp
+                if phase == "delayed":
+                    valid = common and reason == "braking_envelope_speed_cap" and 0.0 < output < speed - 1e-3
+                else:
+                    valid = common and reason == "braking_envelope_pass" and abs(output - speed) < 1e-6
+            except (KeyError, IndexError, AttributeError, TypeError):
+                valid = False
+            if not valid:
+                errors.append(f"{phase}: live output did not match the registered map-age control")
+                break
+    return errors
+
+
+def verify_map_delay_control(protocol, digest, receipt, build):
+    errors = []
+    if not isinstance(digest, str) or len(digest) != 64 or (
+        not isinstance(receipt, dict) or receipt.get("protocol_sha256") != digest
+    ):
+        return ["missing or mismatched map-delay positive control receipt"]
+    spec = map_delay_control(protocol)
+    if receipt.get("control") != spec:
+        errors.append("map-delay positive control inputs differ from the protocol")
+    expected = (build or {}).get("binaries_sha256", {}).get("agc_ground/ground_safety_filter")
+    if not expected:
+        errors.append("map-delay positive control has no benchmark safety filter identity to compare")
+    elif receipt.get("safety_filter_sha256") != expected:
+        errors.append("map-delay positive control used a different safety filter binary")
+    return errors + map_delay_control_errors(spec, receipt.get("phases"))
+
+
 def verify(protocol_path, runs, analysis):
     protocol, digest = config(protocol_path)
     report = json.loads((analysis / "report.json").read_text())
@@ -334,6 +388,15 @@ def verify(protocol_path, runs, analysis):
     for case in preflight_cases:
         key = case["id"]
         row = scores.get(key)
+        if row:
+            # Even an unscorable attempt can establish the build used to launch it.
+            run_ids = set(filter(None, row.get("attempts", "").split(",")))
+            if row.get("run_id"):
+                run_ids.add(row["run_id"])
+            for run_id in sorted(run_ids):
+                build_path = runs / run_id / "config/benchmark_build.json"
+                if build_path.is_file():
+                    identities[run_id] = json.loads(build_path.read_text())
         if not row or row["status"] != "scored":
             problems[key] = [row["status"] if row else "missing score"]
             continue
@@ -341,8 +404,12 @@ def verify(protocol_path, runs, analysis):
         events = read_rows(location / "metrics/events.jsonl")
         errors = timeline(case, events, protocol["scoring"])
         errors += mechanism(case, row, events, protocol["calibration"], protocol["scoring"])
-        if case["fault"]["event"] == "none" and not resolve_plant_mismatch(case) and row["success"] != "True":
+        fault_event = case["fault"]["event"]
+        if fault_event == "none" and not resolve_plant_mismatch(case) and row["success"] != "True":
             errors.append(f"control scene {case['scene']} did not reach TRACKING_SUCCESS")
+        if (protocol.get("preflight_map_delay_directional_success") and fault_event == "map_delay"
+                and case["arm"] == "envelope_directional" and row["success"] != "True"):
+            errors.append("directional map_delay preflight did not reach TRACKING_SUCCESS")
         receipt = json.loads((location / "metrics/runtime_receipt.json").read_text())
         if receipt["launch_status"] or receipt["failure"]:
             errors.append("launch did not shut down normally")
@@ -351,8 +418,6 @@ def verify(protocol_path, runs, analysis):
         for file in files:
             if not (location / "config" / file).is_file():
                 errors.append(f"missing {file}")
-        if (location / "config/benchmark_build.json").is_file():
-            identities[key] = json.loads((location / "config/benchmark_build.json").read_text())
         expected_sources = treatment_obstacle_sources(case)
         expected_mismatch = resolve_plant_mismatch(case)
         expected_car_mm = sim_car_mismatch(case)
@@ -463,12 +528,27 @@ def verify(protocol_path, runs, analysis):
             del baseline_liveness_timeouts[key]
     if identities and any(identity != next(iter(identities.values())) for identity in identities.values()):
         problems["build"] = ["preflight used more than one build identity"]
+    build = next(iter(identities.values()), None)
     result = {
         "preflight_protocol_sha256": digest,
         "evidence": evidence,
         "problems": problems,
-        "build": next(iter(identities.values()), None),
+        "build": build,
     }
+    if "map_delay_positive_control" in protocol:
+        result["protocol_definition_sha256"] = protocol_definition_sha256(protocol)
+        control_receipt = runs / "map-delay-control.json"
+        control = None
+        if control_receipt.is_file():
+            try:
+                control = json.loads(control_receipt.read_text())
+            except (OSError, ValueError):
+                pass
+        control_errors = verify_map_delay_control(protocol, digest, control, build)
+        if control_errors:
+            problems["map_delay_positive_control"] = control_errors
+        else:
+            result["map_delay_positive_control"] = control
     if baseline_liveness_timeouts:
         result["baseline_liveness_timeouts"] = baseline_liveness_timeouts
     if mismatch_exposures:

@@ -1,7 +1,7 @@
 <a id="top"></a>
-# RA-L / IROS / CEP 冲刺升级计划（方案 A）
+# RAS 投稿与正式取数计划
 
-> **定位**：在[论文主线](论文主线.md)既定战略（2027 年 5 月底前完成英文论文投稿与开源仓库交付，服务 2028 考研复试与顶级控制/无人系统导师套磁）与 [ADR-0020](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) 硬红线下，针对 `paper-safety-v3` 冻结前审稿审计暴露的 6 项结构性短板，执行高 ROI、纯仿真可闭环的精准补强，使稿件真正具备冲击 **IEEE RA-L** / **IROS** / **Control Engineering Practice (CEP)** / **Robotics and Autonomous Systems (RAS)** 的审稿竞争力（稳保 JINT / ICUAS / ROBIO）。
+> **定位**：在[论文主线](论文主线.md)和 [ADR-0020](../adr/0020-package-boundaries-and-runtime-topology.md#hard-constraints) 的约束下，通过可复现纯仿真证据补齐场景、方法对照与边界评测。投稿主攻 **Robotics and Autonomous Systems (RAS)**，备选 **JINT** 与 **SIMPAT**，目标于 2027 年 5 月底前完成英文论文投稿与开源仓库交付。
 >
 > **状态**：`active`（2026-12-04 启动；已暂缓原 v3 单一路线 328 回合正式跑批，先完成 M1–M2 升级后再冻结 v4 正式取数）。
 
@@ -78,36 +78,27 @@
 
 ---
 
-## 3. Milestone 3（第 3–5 周）：v4 预检、协议冻结与 DSH 正式批量取数
+## 3. Milestone 3（第 3–5 周）：v4.1 预检、协议冻结与 DSH 正式批量取数
 
-### M3.1 预检与早停门控（DSH 执行，Codex/反重力审核）
-* 先在每张地图 × 每类代表条件跑小规模预检（约 20–25 回合，`sim_rtf=1.0`，1 worker），严格设 5 项硬门控：
-  1. `lidar_age p99 ≤ 0.15 s`、`stale < 1%`（零仿真加速失真）；
-  2. `yard` 窄巷与 `sparse_map` 中，`directional` 相对 `isotropic` 显著减少无障碍/侧墙误限速并缩短完成时间，且保持 0 碰撞；
-  3. 通信/感知降级场景（`map_delay` / `camera_dropout`）中，包络真实触发调速（告别 `0/0/0`），出现清晰帕累托权衡；
-  4. `cbf_qp` 正常运行且与 `directional` 呈现出有意义的机理差异（如高时延或突发切入下的安全/平滑/耗时权衡）；
-  5. `UGV-only` 在遮挡/随机林中真实暴露无空中先验导致的绕行/耗时劣势，闭环证明空地协同价值。
-* 预检全绿后执行 `verify.py --freeze-out` 固化 `experiments/paper-safety-v4/` 协议、清单与 `SHA256SUMS`。
+### M3.1 预检与正式冻结
 
-### M3.2 正式批量取数（控制总规模 ~280–360 回合，约 6–8 小时分批完成）
-* **正式矩阵建议配比**（冻结前按预检信号微调）：
-  * **核心主对比 + 强基线 + 消融（双地图多路线随机族）**：`directional` / `isotropic` / `cbf_qp` / `fixed_tuned` / `observe` / `no_release` / `no_lidar_veto`；
-  * **通信与感知降级帕累托矩阵（多速度档 `0.6 / 1.0 / 1.5 m/s`）**：`navigation` / `map_delay` / `camera_dropout` / `map_dropout`；
-  * **空地协同价值矩阵**：`Air-Ground` vs `UGV-only`（遮挡转角 + `sparse_map`）；
-  * **边界击穿 + Sim-to-Real 失配压力测试**：E1 + E2 专项扫描。
-* **磁盘管理**：开跑前将旧 v2 `experiments/_archive/paper-safety-stratified/*.tar`（49 GiB）无损压为 `.tar.zst`（验真后删原 `.tar`），释放 ~46 GiB，v4 全程采用分段压缩归档。
+v4.1-ral-ras.3 预检 **96/96 回合、24/24 配对**，冻结校验无硬门。含激光回合的帧龄 p99 最高 0.152 s，过时比例为零。冻结回执记录正控、基线活性异常及八个定位失配联合暴露。另以三个独立工程种子验收关停、纯相机链和遮挡拐角，三臂均完赛并正常清场。 [冻结清单](../../experiments/paper-safety-v4.1/SHA256SUMS)
+
+### M3.2 正式批量取数
+
+矩阵固定为 **658 回合 / 162 对**，保持配对完整和既定顺序，分为 130、132、132、132、132 回合五批。单 worker，`sim_rtf=1.0`，回合墙钟上限 480 s。每批验证原始归档和取回文件的哈希，保留紧凑评分视图供终局分层统计。预检与工程短测使用独立种子及目录。 [操作步骤](../../experiments/paper-safety-v4.1/README.md)
 
 ---
 
 ## 4. Milestone 4（2027.01 – 2027.05）：论文定稿、开源交付与投稿
 
-* **论文结构（目标 8 页 IEEE RA-L 格式，含 4 大硬核贡献）**：
+* **论文结构**：
   1. **架构与问题**：面向通信/感知降级的全链路双源空地协同闭环架构（单一放行 + 独立激光否决）；
   2. **理论与方法**：方向化感知-制动包络（Directional Perception-Braking Envelope）与时变延迟/有界失配下的离散时间前向不变集定理；
   3. **基准与实证方法学**：双地图参数化预注册配对评测基准 + 实证审计教训（将 `v2 → v3` 的 `sim_rtf=2.0` 36× 帧龄失真、瞬移入场违背定理、恢复状态机假死锁存沉淀为 *Simulation Validity & Audit Methodology* 小节）；
   4. **全面实证分析**：跨地图主对比（含 `CBF-QP` 与 `fixed_tuned`）、`directional` vs `isotropic` 窄道消融、`Air-Ground` vs `UGV-only` 协同增益、帕累托前沿、边界击穿相图与物理失配鲁棒性。
 * **交付物清单**：
-  * 英文 LaTeX 论文终稿（2027.04 完成内部审稿人视角多轮打磨，**2027.05 首投 IEEE RA-L**；若遇大修/拒稿 2 周内快速转投 IROS / CEP / RAS / JINT）；
+  * 英文 LaTeX 论文终稿，2027 年 4 月完成内部审阅，5 月首投 RAS，备选 JINT 与 SIMPAT；
   * 开源复现仓库（精简一键复现脚本 + 冻结配置 + 绘图脚本 + Docker/环境说明）；
   * 1–2 分钟高质量对比 Demo 视频（真实 Gazebo 录屏 + 实时包络圆/锥、状态机与速度曲线叠加）。
 
@@ -121,6 +112,6 @@
 - [x] **M2.1** `yard` + `sparse_map` 双地图 6 拓扑路线库（`routes-v4-ral.json`）、通用空间触发门 `trigger_gate`、多地图防漂移泛化、4 级离线核查器（`routes.py`，6/6 PASS）及 `agc_ground` 规划器 `99` 环双重膨胀根治（343/343 单测全绿）；全部新路线均已在真实 Gazebo（`sim_rtf=1.0`）闭环验证（含 `directional` vs `isotropic`、`cbf_qp`、空间门 `map_delay`、`Air-Ground` vs `UGV-only`、`CAM-only` 及 `sparse_forest_cross` 动态障碍 `min_dyn_clr=1.78 m` 零碰撞零 `start_collision`）
 - [x] **M2.2** 参数化随机场景族与有效故障注入点升级（`protocol-v4-ral.json` 草案）：分层平衡路线池（`cases.py`）、锚定交叉点的约束感知连续扰动 + 6 级离线闸门拒绝采样（`routes.py`，新增 Gate 3b 故障恢复窗/局部受限度闸门与 Gate 4b 动态遭遇有效性闸门）、`record.py` 动态障碍 SDF 航向与体坐标系速度对齐（经 `gz-sim8` 实测验证）、`score.py`/`verify.py` 故障窗包络介入探针（封死 `0/0` 零触发）与多臂配对/分地图统计；`protocol-v4-ral.json` 离线 6 级审计全绿（preflight 11 对/43 回合 + formal 88 对/346 回合，`pytest` 51/51 全绿；完整真仿真预检归 M3.1）
 - [x] **M2.3** 边界相图（E1）与 Sim-to-Real 物理失配压测（E2）配置接入：`agc_sim` Plant 侧失配注入（`car.yaml` → `world_bringup` → `agc_car.sdf.xacro` 透传 `wheel_mu`/`wheel_mu2`/`cmd_delay_s`，零 ROS 纯核 `CmdDeadmanCore` 仿真时钟延迟队列 20/20 gtest 全绿，默认 SDF 规范化零漂移 `offline` 895/895 全绿）与实测开环制动标定（`mu=1.0→0.55→0.35→0.22`：`a_lin=5.83→3.28→2.10→1.31 m/s²`，`cmd_delay_s=0.12 s` 精确 `+0.120 s`）；`paper_safety_benchmark` 新增 E1 开环定窗正迎头路线 `yard_corridor_headon`（`lunge→hold→exit→release`）、`GT_CAR_RELAY` 平滑斜坡机体系定位失配及运行期 `odom_mismatch_active` 证人、`minimum_active_dynamic_clearance_m`/`active_collision`/`margin_violation` 指标与 `plant_mismatch` 防漂移审计（`pytest` 56/56 全绿）；`protocol-v4-ral.json` 升级为 `v4-ral-m2.3`（7 路线目录、preflight 16 对/58 回合 + formal 128 对/462 回合，6 级离线审计全绿）；真实 Gazebo 闭环探针（`sim_rtf=1.0`，`experiments/paper-safety-m23-probe{,-r2,-r3}/`）已实证闭合 E1 三段相变（`u=0.50→0.90→1.35→1.80→2.30 m/s`：`1.233→1.000→0.608→0.144[破m=0.20]→-0.004 m[真撞]`）、E2 动力学失配分化（`severe` 下 `envelope_directional` 0.342 m 安全通关 vs `cbf_qp` 真撞 `-0.0003 m`/7 contacts）、E2 定位失配 `odom_severe` 窄巷闭环（`verify.py` `problems={}`）与裕度 `m` 敏感度切片
-- [x] **M3.1** v4 预检通过与正式冻结（`main @ 6933677`，`sim_rtf=1.0`，单 worker；61/61 官方预检 `scored=61/61`、`problems={}`、`lidar_age_p99_s ≤ 0.152 s`、`stale=0.000`；7 项科学门控全部强劲通过；已执行 `verify.py --freeze-out` 固化 `experiments/paper-safety-v4/{frozen-protocol.json,formal-cases.jsonl,SHA256SUMS,README.md}`，462 回合 / 128 对 / 27 条件格正式种子 `743100–743227` 与预检零重叠；61 份预检 run 已 `.tar.zst` 验真归档至 `experiments/_archive/paper-safety-v4/`；旧 v2/v1 归档与废弃目录已同步清理压缩，`/` 可用空间 286 GiB）
-- [ ] **M3.2** DSH 单 worker 分批正式取数（462 回合 / 128 对）与独立复现核验
+- [x] **M3.1** v4.1 官方预检、归档和正式冻结。 [核验回执](../../experiments/paper-safety-v4.1/preflight-freeze/receipt.json)
+- [ ] **M3.2** DSH 单 worker 分批正式取数（658 回合 / 162 对）与独立复现核验
 - [ ] **M4** 论文撰写、图表生成、Demo 录制与 2027.05 前投稿

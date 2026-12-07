@@ -422,13 +422,14 @@ class Recorder(Node):
             self.error = "Gazebo clock moved backwards"
         self.clock = current
         self.drain_truth()
-        if self.approach is not None:
+        if self.approach is not None and self.terminal is None:
             self.contact_continuous &= self.count_publishers(CONTACT) > 0
             if self.trigger_gate is not None and self.planned is None and self.recent_poses:
                 stamp, car, *_ = self.recent_poses[-1]
                 if self.approach <= stamp <= current and gate_reached(self.trigger_gate, car):
                     self.planned = stamp
-        if self.planned is not None and current >= self.planned and self.started is None:
+        if (self.terminal is None and self.planned is not None
+                and current >= self.planned and self.started is None):
             self.started = current
             self.write("trigger", planned_t=self.planned, event=self.event)
             if self.event == "moving_obstacle":
@@ -444,7 +445,7 @@ class Recorder(Node):
         if self.active():
             self.advance_event()
         if self.first_finished:
-            if self.epoch > self.starting_epoch:
+            if self.case.get("repeat_for_reset") and self.epoch > self.starting_epoch:
                 if self.stopped is not None and (self.terminal is None or self.stopped <= self.terminal):
                     self.write("repeat_complete")
                     self.finished = True
@@ -454,11 +455,12 @@ class Recorder(Node):
             self.write("end_receipt", contact_ok=self.contact_positive and self.contact_continuous,
                        trace_ok=self.trace.is_file() and self.trace.stat().st_size > 0)
             self.output.flush()
+            self.first_finished = True
             if self.case.get("repeat_for_reset"):
-                self.first_finished = True
                 self.starting_epoch, self.future, self.start_ack = self.epoch, None, False
-            else:
-                self.finished = True
+        # Complete the injected obstacle schedule even if the scored mission ends first.
+        if self.first_finished and not self.case.get("repeat_for_reset"):
+            self.finished = self.event != "moving_obstacle" or not self.active()
 
     def advance_event(self):
         if self.event == "moving_obstacle":

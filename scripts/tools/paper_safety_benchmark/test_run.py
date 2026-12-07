@@ -1,7 +1,10 @@
 """Offline tests for multi-worker isolation and sim_rtf launch wiring in run.py."""
 
 from argparse import Namespace
+import os
 from pathlib import Path
+import subprocess
+import sys
 from time import monotonic, sleep
 
 import pytest
@@ -9,6 +12,37 @@ import pytest
 import run as bench_run
 from cases import PROTOCOL, cases, config
 from run import worker_extra_launch_args, worker_unshare_command
+
+
+def test_launch_stop_reaps_only_owned_detached_processes(tmp_path):
+    owner = {"AGC_EPISODE_OWNER": str(tmp_path), "AGC_EPISODE_RUN": "cleanup-test"}
+    # Place the wrapped launcher and detached simulator in separate process groups.
+    wait = "import signal; print('ready', flush=True); signal.pause()"
+    detached_wait = (
+        "import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+        "print('ready', flush=True); signal.pause()"
+    )
+    processes = []
+    try:
+        for code, tag in ((wait, owner), (detached_wait, owner),
+                          (detached_wait, {**owner, "AGC_EPISODE_RUN": "another-run"})):
+            proc = subprocess.Popen(
+                [sys.executable, "-c", code], env={**os.environ, **tag},
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            processes.append(proc)
+            assert proc.stdout.readline() == b"ready\n"
+        launch, detached, unrelated = processes
+        result = bench_run.launch_stop(launch, owner=owner, scope_unit=bench_run.process_scope(os.getpid()))
+        assert result["confirmed"] and result["sigkill_sent"]
+        assert detached.wait(timeout=1) != 0
+        assert unrelated.poll() is None
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=2)
+            proc.stdout.close()
 
 
 def test_worker_extra_launch_args_distinct_ports_and_sim_rtf():

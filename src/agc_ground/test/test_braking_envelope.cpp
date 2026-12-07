@@ -605,6 +605,33 @@ TEST_F(EnvelopeSafety, DirectionalModeAllowsInPlaceRotationAndThrottlesUnderMapD
   EXPECT_LT(delayed.out_v, nominal.out_v);
 }
 
+TEST_F(EnvelopeSafety, DirectionalMapDelayContractsOnlyWhenTheBrakingTubeReachesAWall)
+{
+  cfg.safety_mode = SafetyMode::kEnvelopeDirectional;
+  in.command = {1.5, 0.0, true, true, true, 0.0};
+
+  const auto decideAt = [&](double now, double map_age, double wall_y) {
+      for (int row = 0; row < 100; ++row) {
+        const double y = -5.0 + (row + 0.5) * 0.1;
+        std::fill_n(grid.begin() + row * 100, 100, std::abs(y) >= wall_y ? 100 : 0);
+      }
+      inputAt(now, 4.8);
+      in.map.stamp_s = now - map_age;
+      ds.map_stamp_ns = static_cast<int64_t>(std::llround(in.map.stamp_s * 1e9));
+      source.stamp_ns = ds.map_stamp_ns;
+      return step();
+    };
+
+  EXPECT_DOUBLE_EQ(decideAt(100.0, 0.0, 1.15).out_v, 1.5);
+  const auto narrow_delayed = decideAt(100.1, 0.9, 1.15);
+  EXPECT_EQ(narrow_delayed.reason, "braking_envelope_speed_cap");
+  EXPECT_GT(narrow_delayed.out_v, 0.0);
+  EXPECT_LT(narrow_delayed.out_v, 1.5);
+  const auto wide_delayed = decideAt(100.2, 0.9, 2.50);
+  EXPECT_EQ(wide_delayed.reason, "braking_envelope_pass");
+  EXPECT_DOUBLE_EQ(wide_delayed.out_v, 1.5);
+}
+
 TEST_F(EnvelopeSafety, DirectionalRecordedTraceReplaysExactly)
 {
   const auto path = std::filesystem::path(testing::TempDir()) / "agc-directional-envelope-trace.jsonl";

@@ -838,7 +838,7 @@ public:
           const double r_pad = std::hypot(hl, hw);
           double worst_ori = r_pad;
           for (const Pose2D & q : prim.sampled_poses) {
-            const double ori = orientedFootprintLethalClearance(*in.distance_field, q, hl, hw);
+            const double ori = orientedFootprintClearanceFromField(*in.distance_field, q, hl, hw);
             if (std::isfinite(ori) && ori < worst_ori) {worst_ori = ori;}
           }
           // 盲区内连续单调延拓至 [-r_pad, 0]，让紧贴墙角的搜索区分拐离与压近。

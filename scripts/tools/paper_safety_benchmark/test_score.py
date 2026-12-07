@@ -1,6 +1,7 @@
 """Hand-checkable scoring and pairing cases without ROS or Gazebo."""
 
 import csv
+import gzip
 from itertools import product
 import json
 import math
@@ -8,7 +9,7 @@ import math
 import pytest
 
 from cases import (
-    NS, PROTOCOL, cases, config, fixed_tuned_safety_params,
+    NS, PROTOCOL, cases, config, fixed_tuned_safety_params, map_delay_control, protocol_definition_sha256,
     treatment_obstacle_sources, treatment_safety_params,
 )
 from score import (
@@ -50,6 +51,21 @@ def test_timeout_is_scored_failure_and_contacts_are_debounced():
     assert result["minimum_clearance_m"] < 0
     assert result["mean_cruise_speed_mps"] == pytest.approx(10)
     assert result["smoothness_rad_per_m"] == 0
+
+
+def test_post_terminal_obstacle_release_does_not_extend_scoring():
+    case, scoring = dynamic_case()
+    rows = list(records(case, contact=False))
+    rows.extend([
+        {"kind": "lidar_moving_hit", "t": 4 * NS // 10, "moving": True},
+        {"kind": "contact", "t": 4 * NS // 10, "pairs": [
+            ["agc_car::car/base_link::base_collision", "agc_benchmark_obstacle::body::box"]]},
+        {"kind": "release", "t": 5 * NS // 10},
+    ])
+
+    result = episode(case, rows, scoring)
+
+    assert not result["success"] and not result["collision"] and not result["moving_lidar_seen"]
 
 
 def test_triggered_obstacle_entry_uses_only_observed_motion():
@@ -231,6 +247,8 @@ def test_lidar_veto_requires_moving_hit_without_overhead_occupancy_and_sustained
     calibration = protocol["calibration"]
     assert moving_brake_witness(case, [hit, stop, *truth], calibration, scoring)
     assert not moving_brake_witness(case, [hit, stop, *truth[:12]], calibration, scoring)
+    terminal = {"kind": "terminal", "epoch": 2, "t": truth[11]["t"]}
+    assert not moving_brake_witness(case, [hit, stop, *truth, terminal], calibration, scoring)
     hit["air_prior"]["occupied_fraction"] = 1.0
     assert not moving_brake_witness(case, [hit, stop, *truth], calibration, scoring)
 
@@ -686,7 +704,11 @@ def test_moving_odom_mismatch_requires_observed_overlap_in_scoring_epoch():
     assert odom_mismatch_exposure(case, [*without_mismatch, hit], 0.20) is None
 
 
-def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
+@pytest.mark.parametrize(("scene", "fault", "failed_arm"), [
+    ("sparse_forest", {"event": "none"}, "ugv_only"),
+    ("map_delay", {"event": "map_delay", "delay_s": 1.25}, "envelope_directional"),
+])
+def test_verify_rejects_timeout_when_preflight_requires_success(tmp_path, scene, fault, failed_arm):
     base, _ = config(PROTOCOL.with_name("protocol-v3-paper.json"))
     proto = {
         **base,
@@ -694,8 +716,9 @@ def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
         "main_arms": ["envelope_directional", "ugv_only"],
         "primary_pair": ["envelope_directional", "ugv_only"],
         "ablations": [],
-        "scenes": {"sparse_forest": {"control": {"event": "none"}}},
-        "preflight_cases": [["sparse_forest", "control", "high"]],
+        "scenes": {scene: {"control": fault}},
+        "preflight_cases": [[scene, "control", "high"]],
+        "preflight_map_delay_directional_success": True,
         "arms": {
             "envelope_directional": {
                 "enforce": True, "safety_mode": "envelope_directional",
@@ -724,22 +747,25 @@ def test_verify_rejects_timeout_on_any_control_scene(tmp_path):
         is_ugv = case["arm"] == "ugv_only"
         nav = {"kind": "navigation", "t": sample, "valid": True,
                "mode": 2 if is_ugv else 3, "camera_valid": not is_ugv, "lidar_valid": True, "receipt_t": sample}
-        term = "MISSION_FAILED" if is_ugv else "TRACKING_SUCCESS"
+        failed = case["arm"] == failed_arm
+        term = "MISSION_FAILED" if failed else "TRACKING_SUCCESS"
         ev = [
             {"kind": "approach", "t": 0, "planned_t": 0},
             nav,
             {"kind": "safety", "t": sample, "enforce": True, "intervened": False},
             {"kind": "truth", "t": 0, "car": [-22.0, 8.0, 0.0], "obstacle": None},
             {"kind": "truth", "t": sample, "car": [-21.9, 8.0, 0.0], "obstacle": None},
-            {"kind": "terminal", "t": 2 * sample, "state": term, "reason": "TIMEOUT" if is_ugv else "DONE"},
+            {"kind": "terminal", "t": 2 * sample, "state": term, "reason": "TIMEOUT" if failed else "DONE"},
             {"kind": "end_receipt", "t": 2 * sample, "contact_ok": True, "trace_ok": True},
         ]
+        if fault["event"] == "map_delay":
+            ev.append({"kind": "trigger", "t": sample, "planned_t": sample})
         (run_dir / "metrics/events.jsonl").write_text("\n".join(json.dumps(r) for r in ev) + "\n")
     analysis = tmp_path / "analysis"
     analyze(proto_loaded, digest, "preflight", runs, analysis)
     _, result = verify(proto_path, runs, analysis)
-    ugv_id = next(c["id"] for c in cases(proto_loaded, digest, "preflight") if c["arm"] == "ugv_only")
-    assert any("did not reach TRACKING_SUCCESS" in err for err in result["problems"].get(ugv_id, []))
+    failed_id = next(c["id"] for c in cases(proto_loaded, digest, "preflight") if c["arm"] == failed_arm)
+    assert any("did not reach TRACKING_SUCCESS" in err for err in result["problems"].get(failed_id, []))
 
 
 def test_fault_window_engagement_probe_and_zero_trigger_rejection():
@@ -802,6 +828,99 @@ def test_fault_window_engagement_probe_and_zero_trigger_rejection():
     assert scored_ok["fault_window_intervened_ratio"] == 1.0
     row_ok = {k: ("" if v is None else str(v)) for k, v in scored_ok.items()}
     assert mechanism(case, row_ok, ev_ok, protocol["calibration"], protocol["scoring"]) == []
+
+
+def test_v41_natural_map_delay_requires_exposure_even_without_intervention():
+    protocol, digest = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    directional = {
+        case["level"]: case for case in cases(protocol, digest, "preflight")
+        if case["scene"] == "map_delay" and case["arm"] == "envelope_directional"
+    }
+    calibration, scoring = protocol["calibration"], protocol["scoring"]
+    moderate = {
+        "fault_delay_count": "91", "mean_delayed_frame_age_s": "1.108", "source_recovery_s": "0.02",
+        "fault_window_envelope_cap_ticks": "0", "fault_window_envelope_stop_ticks": "0",
+        "lidar_age_p99_s": "0.152", "lidar_stale_ratio": "0.0",
+    }
+    assert mechanism(directional["moderate"], moderate, [], calibration, scoring) == []
+    for field, value in (("fault_delay_count", "0"), ("mean_delayed_frame_age_s", "0.899"),
+                         ("source_recovery_s", "")):
+        invalid = {**moderate, field: value}
+        assert mechanism(directional["moderate"], invalid, [], calibration, scoring) == [
+            "missing delayed frames at the configured age or fresh recovery"
+        ]
+
+    high = {**moderate, "mean_delayed_frame_age_s": "1.455"}
+    assert mechanism(directional["high"], high, [], calibration, scoring) == []
+    high["mean_delayed_frame_age_s"] = "1.249"
+    assert mechanism(directional["high"], high, [], calibration, scoring) == [
+        "missing delayed frames at the configured age or fresh recovery"
+    ]
+
+
+def map_delay_control_receipt(protocol, digest, safety_hash):
+    spec = map_delay_control(protocol)
+    speed = spec["params"]["v_cap"]
+    phases = {}
+    for i, phase in enumerate(("fresh", "delayed", "recovered")):
+        delayed = phase == "delayed"
+        age = spec["delay_s"] + 0.01 if delayed else 0.01
+        output = speed / 2 if delayed else speed
+        reason = "braking_envelope_speed_cap" if delayed else "braking_envelope_pass"
+        phases[phase] = [dict(stamp_ns=3 * i + j, reason=reason, enforce=True, map_age_s=age,
+                              v_raw=speed, v_out=output, cmd_v=output) for j in range(3)]
+    return dict(protocol_sha256=digest, safety_filter_sha256=safety_hash, control=spec, phases=phases)
+
+
+def test_formal_build_requires_bound_positive_control_and_matching_outputs():
+    from run import require_verified_formal_build
+
+    protocol, digest = config(PROTOCOL.with_name("protocol-v4.1-ral.json"))
+    identity = {"build_type": "Release", "binaries_sha256": {"agc_ground/ground_safety_filter": "a" * 64}}
+    preflight = {"problems": {}, "build": identity, "preflight_protocol_sha256": digest,
+                 "protocol_definition_sha256": protocol_definition_sha256(protocol)}
+    protocol["preflight"] = preflight
+    with pytest.raises(ValueError, match="passing preflight"):
+        require_verified_formal_build(protocol, identity)
+    control = map_delay_control_receipt(protocol, digest, "a" * 64)
+    preflight["map_delay_positive_control"] = control
+    require_verified_formal_build(protocol, identity)
+    with pytest.raises(ValueError, match="passing preflight"):
+        require_verified_formal_build(protocol, {**identity, "build_type": "Debug"})
+    with pytest.raises(ValueError, match="passing preflight"):
+        require_verified_formal_build({**protocol, "formal_first_seed": 1234}, identity)
+    control["phases"]["delayed"][0]["cmd_v"] = control["control"]["params"]["v_cap"]
+    with pytest.raises(ValueError, match="passing preflight"):
+        require_verified_formal_build(protocol, identity)
+
+
+def test_invalid_preflight_attempt_still_identifies_the_positive_control_build(tmp_path):
+    protocol_path = PROTOCOL.with_name("protocol-v4.1-ral.json")
+    protocol, digest = config(protocol_path)
+    case = next(c for c in cases(protocol, digest, "preflight") if c["seed"] == 743013)
+    runs = tmp_path / "runs"
+    attempt = runs / "shutdown-failed"
+    (attempt / "config").mkdir(parents=True)
+    safety_hash = "a" * 64
+    identity = {"binaries_sha256": {"agc_ground/ground_safety_filter": safety_hash}}
+    (attempt / "config/benchmark_build.json").write_text(json.dumps(identity))
+    control = map_delay_control_receipt(protocol, digest, safety_hash)
+    (runs / "map-delay-control.json").write_text(json.dumps(control))
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "report.json").write_text(json.dumps({"protocol_sha256": digest, "phase": "preflight"}))
+    (analysis / "episodes.csv").write_text(f"id,status,attempts\n{case['id']},invalid,{attempt.name}\n")
+
+    _, result = verify(protocol_path, runs, analysis)
+    assert result["problems"][case["id"]] == ["invalid"]
+    assert "map_delay_positive_control" not in result["problems"]
+    assert result["build"] == identity
+
+    (attempt / "config/benchmark_build.json").unlink()
+    _, result = verify(protocol_path, runs, analysis)
+    assert result["problems"]["map_delay_positive_control"] == [
+        "map-delay positive control has no benchmark safety filter identity to compare"
+    ]
 
 
 def test_multi_comparisons_and_world_stratified_breakdown(tmp_path):
@@ -1123,7 +1242,8 @@ def test_verify_preserves_case_id_keys_and_checks_plant_mismatch_witnesses(tmp_p
     assert any("missing overlay" in msg for msg in missing_overlay["problems"][odom_case["id"]])
 
 
-def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path, compressed):
     """trace_check reports in-window lidar_age_p99_s / stale_ratio and verify.mechanism enforces bounds."""
     import verify as bench_verify
 
@@ -1184,7 +1304,11 @@ def test_trace_check_lidar_age_window_and_verify_realtime_gate(tmp_path):
         ],
     ]
     trace_file = tmp_path / "safety_trace.jsonl"
-    trace_file.write_text("\n".join(json.dumps(x) for x in [cfg_line, *samples]) + "\n")
+    trace_text = "\n".join(json.dumps(x) for x in [cfg_line, *samples]) + "\n"
+    if compressed:
+        trace_file.with_suffix(".jsonl.gz").write_bytes(gzip.compress(trace_text.encode()))
+    else:
+        trace_file.write_text(trace_text)
     stats = trace_check(trace_file, dual_case, protocol, window=(10.0, 12.0))
     assert stats["trace_window_samples"] == 20
     assert stats["lidar_age_p99_s"] == pytest.approx(0.08, abs=1e-6)
@@ -1362,12 +1486,16 @@ def test_verify_flags_scene_manifest_own_uav_spawn_mismatch(tmp_path):
     runs = tmp_path / "runs"
     preflight = list(cases(protocol, digest, "preflight"))
     bad_id = next(c["id"] for c in preflight if c["arm"] == "cam_only")
+    safety_hash = "a" * 64
     for case in preflight:
         run_dir = runs / case["id"]
         (run_dir / "config").mkdir(parents=True)
         (run_dir / "metrics").mkdir()
         (run_dir / "metrics/runtime_receipt.json").write_text(json.dumps({"launch_status": 0, "failure": None}))
-        for filename in ("benchmark_build.json", "evidence_manifest.json", "git_commit.txt", "params_applied.yaml",
+        (run_dir / "config/benchmark_build.json").write_text(json.dumps({
+            "binaries_sha256": {"agc_ground/ground_safety_filter": safety_hash},
+        }))
+        for filename in ("evidence_manifest.json", "git_commit.txt", "params_applied.yaml",
                          "workspace_fingerprint.json", "toolchain_world.json"):
             (run_dir / "config" / filename).write_text("{}")
         own_xy = (-34.0, -2.0) if case["id"] == bad_id else tuple(case["route"]["own"])
@@ -1401,7 +1529,12 @@ def test_verify_flags_scene_manifest_own_uav_spawn_mismatch(tmp_path):
         writer.writeheader()
         writer.writerows(rows)
 
+    _, missing = verify(protocol_path, runs, analysis)
+    assert "map_delay_positive_control" in missing["problems"]
+    control = map_delay_control_receipt(protocol, digest, safety_hash)
+    (runs / "map-delay-control.json").write_text(json.dumps(control))
     _, receipt = verify(protocol_path, runs, analysis)
+    assert receipt["map_delay_positive_control"] == control
     assert bad_id in receipt["problems"]
     assert any("own_uav" in msg for msg in receipt["problems"][bad_id])
     assert len(receipt["problems"]) == 1

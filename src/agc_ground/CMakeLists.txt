@@ -171,7 +171,6 @@ if(BUILD_TESTING)
   # 输出路径与诊断。供真实地图（dense_map / yard）的离线取证用。
   add_executable(planner_replay test/planner_replay.cpp)
   target_include_directories(planner_replay PRIVATE include)
-  target_compile_definitions(planner_replay PRIVATE AGC_GROUND_STATIC_REPLAY_GEOMETRY)
   if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES AND
     CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND
     NOT CMAKE_CXX_FLAGS MATCHES "(^|[ \t])-O")

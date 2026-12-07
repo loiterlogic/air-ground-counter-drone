@@ -226,6 +226,15 @@ def treatment_safety_params(protocol, case):
     return params
 
 
+def map_delay_control(protocol):
+    """Resolve the isolated map-age control from the high-delay benchmark settings."""
+    case = {"treatment": protocol["arms"]["envelope_directional"]}
+    params = treatment_safety_params(protocol, case)
+    params.update(v_cap=protocol["speed_caps_mps"]["high"], expect_lidar_source=False)
+    return {"delay_s": protocol["scenes"]["map_delay"]["high"]["delay_s"],
+            "wall_x_m": protocol["map_delay_positive_control"]["wall_x_m"], "params": params}
+
+
 def resolve_trigger_gate(route, event):
     """Return normalized spatial trigger gate dict for an event, or None if time-based.
 
@@ -347,6 +356,11 @@ def config(path):
     if protocol["schema"] != 1:
         raise ValueError("unsupported protocol schema")
     return protocol, sha256(raw).hexdigest()
+
+
+def protocol_definition_sha256(protocol):
+    definition = {key: value for key, value in protocol.items() if key not in {"status", "preflight"}}
+    return sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def resolve_cell_arms(protocol, scene, level, speed):

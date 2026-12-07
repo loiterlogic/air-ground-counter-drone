@@ -219,6 +219,9 @@ TEST(PlannerFootprint, NoDoubleInflationOnInscribed99HaloAllowsNarrowStartAndBlo
   EXPECT_FALSE(footprintCollides(
       grid.view(), safe_in_cost, p.footprint_half_length, p.footprint_half_width,
       p.footprint_margin));
+  EXPECT_FALSE(sweepCollides(
+      grid.view(), {safe_in_cost}, p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin, 2.0, nullptr));
 
   // 车心本身踩入 99 仍必须严格阻挡（ADR-0035：车心进入 99 即擦碰）。
   Pose2D center_in_99 = safe_in_cost;
@@ -226,6 +229,9 @@ TEST(PlannerFootprint, NoDoubleInflationOnInscribed99HaloAllowsNarrowStartAndBlo
   EXPECT_TRUE(footprintCollides(
       grid.view(), center_in_99, p.footprint_half_length, p.footprint_half_width,
       p.footprint_margin));
+  EXPECT_TRUE(sweepCollides(
+      grid.view(), {center_in_99}, p.footprint_half_length, p.footprint_half_width,
+      p.footprint_margin, 2.0, nullptr));
 
   // 规划器应能从 kCost 格顺利起规划并绕离 99 环到达终点，而非 start_collision 僵死。
   auto planner = createPlanner();
@@ -794,16 +800,15 @@ TEST(PlannerDistanceField, DistanceIsZeroAtObstacleAndGrowsOutward)
   EXPECT_GT(d2, d1);
 }
 
-TEST(PlannerDistanceField, CostBandAndUnknownAreNotSeeds)
+TEST(PlannerDistanceField, InflationBandsAreNotSeeds)
 {
-  // 距离场的种子只有真实障碍（`100`）。`1–98` 与 `99` 不是种子 ——
-  // 否则距离场会变成「离膨胀边界多远」，优化器把控制点推得过远。
+  // 膨胀档不作为种子，避免再次外扩已有的膨胀代价。
   Grid only_cost;
   for (int iy = 0; iy < kDim; ++iy) {only_cost.setCell(8, iy, 50);}
   DistanceField2D df1;
   df1.build(only_cost.view());
   ASSERT_TRUE(df1.valid());
-  // 全图无 lethal → 所有**自由格**距离为 +inf。
+  // 全图无占据或未知种子 → 所有自由格距离为 +inf。
   // 注意 (0,0) 恰好落在那条代价带所在的格（ix=8），那里不是自由格 ⇒ 返回 0（视为贴障）。
   // 必须查一个真正的自由格。
   EXPECT_FALSE(std::isfinite(df1.distanceAt(-3.0, -3.0)));
@@ -813,6 +818,27 @@ TEST(PlannerDistanceField, CostBandAndUnknownAreNotSeeds)
   DistanceField2D df2;
   df2.build(only_inscribed.view());
   EXPECT_FALSE(std::isfinite(df2.distanceAt(-3.0, -3.0)));
+}
+
+TEST(PlannerDistanceField, ClearanceIncludesUnobservedCellsAlongOccupiedEdge)
+{
+  Grid grid;
+  for (int ix = 0; ix < kDim; ++ix) {
+    grid.setCell(ix, 14, 100);
+    grid.setCell(ix, 13, -1);
+    grid.setCell(ix, 12, -1);
+    grid.setCell(ix, 10, 5);
+  }
+  DistanceField2D field;
+  field.build(grid.view());
+  ASSERT_TRUE(field.valid());
+
+  const double x = kOrigin + 10.5 * kRes;
+  const double edge = kOrigin + 13.5 * kRes;
+  EXPECT_DOUBLE_EQ(field.distanceAt(x, edge - 2.0 * kRes), 2.0 * kRes);
+  EXPECT_DOUBLE_EQ(field.smoothRawDistanceAt(x, edge), 0.0);
+  EXPECT_NEAR(field.smoothRawDistanceAt(x, edge - 0.5 * kRes), 0.5 * kRes, 1e-6);
+  EXPECT_NEAR(field.smoothRawDistanceAt(x, edge - kRes), kRes, 1e-6);
 }
 
 TEST(PlannerCost, PrimitiveEdgeCostGrowsWithTimeLengthAndTurn)
@@ -3235,8 +3261,7 @@ TEST(PlannerTimeParam, AcceleratingIntoIncreasingCurvatureRespectsAngularAccel)
 TEST(PlannerDistanceField, SmoothRawDistancePreservesGradientInsideCostBand)
 {
   // 代价带（1–98）与内切环（99）在 `distanceAt` 中仍返回 0（供优化器防推入），
-  // 但 `smoothRawDistanceAt` 必须保留到真实障碍（100）的连续距离梯度，只在
-  // 真实占据（100）与未知（-1）处归零。
+  // `smoothRawDistanceAt` 保留到占据轮廓的连续距离梯度。
   Grid grid;
   grid.setCell(10, 12, 100);
   grid.setCell(10, 11, 99);
@@ -3284,8 +3309,8 @@ TEST(PlannerFootprint, OrientedFieldClearanceDistinguishesCornerTurnDirection)
 
   const Pose2D turn_left{sx + 0.18, sy + 0.07, 0.49};
   const Pose2D turn_right{sx + 0.19, sy + 0.04, 0.05};
-  const double clr_left = orientedFootprintLethalClearance(df, turn_left, hl, hw);
-  const double clr_right = orientedFootprintLethalClearance(df, turn_right, hl, hw);
+  const double clr_left = orientedFootprintClearanceFromField(df, turn_left, hl, hw);
+  const double clr_right = orientedFootprintClearanceFromField(df, turn_right, hl, hw);
   EXPECT_GT(clr_right, clr_left + 0.15)
     << "turn_left=" << clr_left << " turn_right=" << clr_right;
 }

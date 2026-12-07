@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "status": "draft",
-  "version": "v4.1-ral-ras",
+  "version": "v4.1-ral-ras.3",
   "purpose": "RAS / JINT / SIMPAT / RA-L preregistered paired dual-map benchmark of ground safety, liveness, and air-ground sensing under controlled faults and plant mismatch.",
   "calibration": {
     "a_brake": 3.2754,
@@ -410,8 +410,8 @@
     },
     "map_delay": {
       "low": {"event": "map_delay", "delay_s": 0.5, "duration_s": 6.0},
-      "moderate": {"event": "map_delay", "delay_s": 0.9, "duration_s": 6.0, "require_envelope_engagement": true},
-      "high": {"event": "map_delay", "delay_s": 1.25, "duration_s": 6.0, "require_envelope_engagement": true}
+      "moderate": {"event": "map_delay", "delay_s": 0.9, "duration_s": 6.0},
+      "high": {"event": "map_delay", "delay_s": 1.25, "duration_s": 6.0}
     },
     "camera_dropout": {
       "long": {"event": "camera_drop", "duration_s": 6.0}
@@ -521,6 +521,7 @@
     ["margin_mismatch", "severe", "high", "sparse_forest_cross"]
   ],
   "preflight_seed": 743001,
+  "preflight_map_delay_directional_success": true,
   "formal_first_seed": 743100,
   "formal_cells": [
     ["dynamic_obstacle", "in_bound", "low", 8],
@@ -553,6 +554,7 @@
   ],
   "primary": ["dynamic_obstacle", "in_bound", "nominal"],
   "repeat_for_reset": "dynamic_obstacle-in_bound-nominal-743001-envelope_directional",
+  "map_delay_positive_control": {"wall_x_m": 2.5},
   "scoring": {
     "horizon_s": 120.0,
     "max_truth_gap_s": 0.12,
