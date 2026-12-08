@@ -14,6 +14,7 @@
 #include "agc_ground/kinodynamic_search.hpp"
 #include "agc_ground/motion_primitive.hpp"
 #include "agc_ground/occupancy_grid_view.hpp"
+#include "agc_ground/path_continuity.hpp"
 #include "agc_ground/path_time_parameterizer.hpp"
 #include "agc_ground/planner_engine.hpp"
 #include "agc_ground/planner_interface.hpp"
@@ -3459,6 +3460,45 @@ TEST(PlannerScenario, UnknownGoalEscapesCulDeSacLocalMinimumToOpenFrontier)
     << "半程重规划不得折返西侧死胡同，实测末端=("
     << r2.poses.back().x << "," << r2.poses.back().y << ")";
   EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, r2.poses).ok);
+}
+
+// 复现 743021-directional 起点平滑/优化拉直弯弧导致首点航向漂移 > 0.6 rad、
+// 提交期 alignPathToPose 连续 36 次误报 lateral 拒发：静止起步时必须通过原地对准前缀
+// 保证规划结果在自身起点位姿上即可通过 alignPathToPose（不自相矛盾）。
+TEST(PlannerOptimization, StationaryStartCurvePreservesCommitPoseAlignment)
+{
+  Grid grid;
+  grid.fill(0);
+  // 车头朝向 +2.49 rad（西北），西北侧放一根柱子迫使路径向右大弯转至正北/东北，
+  // 此前平滑+弹性带会把首段切线拉直偏离起点航向 > 0.6 rad。
+  for (int ix = 0; ix < kDim; ++ix) {
+    for (int iy = 0; iy < kDim; ++iy) {
+      const double wx = kOrigin + (ix + 0.5) * kRes;
+      const double wy = kOrigin + (iy + 0.5) * kRes;
+      if (wx >= -3.5 && wx <= -2.0 && wy >= 1.5 && wy <= 3.5) {
+        grid.setCell(ix, iy, 100);
+      }
+    }
+  }
+  auto snap = makeSnapshot(grid, 0.0, 0.0, 0.0, 12.0);
+  snap.start.yaw = 2.4915;
+  snap.start_speed = 0.0;
+  snap.params.search_time_budget_s = 3.0;
+
+  const PathResult res = createPlanner()->plan(snap);
+  ASSERT_TRUE(res.success) << toString(res.failure) << ": " << res.detail;
+  ASSERT_GE(res.poses.size(), 2u);
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, res.poses).ok);
+
+  const auto arcs = buildArcLengthTable(res.poses);
+  ProjectionOptions popt;
+  popt.max_lateral_error_m = snap.params.footprint_margin;
+  popt.max_heading_error_rad = 0.6;
+  const auto aligned = alignPathToPose(
+    res.poses, arcs, snap.start, popt, snap.params.resample_spacing_m);
+  EXPECT_TRUE(aligned.ok)
+    << "规划结果在自身起点位姿上不得被 alignPathToPose 拒绝：reject=" << aligned.reject
+    << " dyaw0=" << normalizeAngle(res.poses.front().yaw - snap.start.yaw);
 }
 
 }  // namespace planner

@@ -337,6 +337,40 @@ public:
     chosen = removeDuplicates(chosen);
     KinodynamicSearch::normalizeTerminalHeading(&chosen);
 
+    // 静止起步时，若平滑/弹性带把首段弯弧拉直导致首点切线偏离车体当前航向超过 0.45 rad，
+    // 提交期 alignPathToPose 会因航向差超 commit_pose_heading_tol_rad(0.6) 误报 lateral 拒发。
+    // 差速车静止时在起点补一段经足迹碰检的原地对准前缀，既保平滑/曲率又保航向自洽。
+    if (p.allow_in_place_rotation && std::fabs(snap.start_speed) <= 0.1 && chosen.size() >= 2) {
+      const double ds0 = std::hypot(chosen[1].x - chosen[0].x, chosen[1].y - chosen[0].y);
+      const double dyaw = normalizeAngle(chosen[0].yaw - snap.start.yaw);
+      if (ds0 >= 1e-3 && std::fabs(dyaw) > 0.55) {
+        const int steps = std::max(1, static_cast<int>(std::ceil(std::fabs(dyaw) / 0.25)));
+        std::vector<Pose2D> prefix;
+        prefix.reserve(static_cast<size_t>(steps));
+        bool rot_clear = true;
+        for (int k = 0; k < steps; ++k) {
+          const double frac = static_cast<double>(k) / static_cast<double>(steps);
+          Pose2D q{chosen[0].x, chosen[0].y, normalizeAngle(snap.start.yaw + frac * dyaw)};
+          if (collides(q)) {rot_clear = false; break;}
+          prefix.push_back(q);
+        }
+        if (rot_clear) {
+          std::vector<Pose2D> aligned;
+          aligned.reserve(prefix.size() + chosen.size());
+          aligned.insert(aligned.end(), prefix.begin(), prefix.end());
+          aligned.insert(aligned.end(), chosen.begin(), chosen.end());
+          const ValidateResult aligned_val = validatePath(snap, aligned);
+          if (aligned_val.ok) {
+            chosen = removeDuplicates(aligned);
+            KinodynamicSearch::normalizeTerminalHeading(&chosen);
+            clearance = aligned_val.clearance_min;
+            curvature = aligned_val.curvature;
+            tp = aligned_val.time_param;
+          }
+        }
+      }
+    }
+
     res.success = true;
     res.failure = PlanFailure::kNone;
     res.outcome = outcome;
