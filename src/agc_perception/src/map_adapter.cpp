@@ -264,7 +264,7 @@ public:
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(rate_hz_, 1e-3));
     timer_ = rclcpp::create_timer(
-      this, get_clock(), rclcpp::Duration(period), std::bind(&MapAdapter::tick, this));
+      this, get_clock(), rclcpp::Duration(period), std::bind(&MapAdapter::onTimerTick, this));
     clock_guard_.trackTimer(timer_);
   }
 
@@ -283,6 +283,7 @@ private:
     core_->resetObservations();
     const auto stamp = now();
     input_floor_ns_ = stamp.nanoseconds();
+    last_tick_s_ = -1.0;
     publishInvalidSnapshot(stamp);
   }
 
@@ -408,7 +409,16 @@ private:
         scan.points.push_back({xyz[0], xyz[1], xyz[2]});
       }
     }
-    if (core_->onLidar(scan, arrival)) {
+    const bool refreshed = core_->onLidar(scan, arrival);
+    // 10 Hz 激光与 10 Hz 周期定时器若反相锁定，每帧新激光都会在缓存里白等 ~96 ms 才随地图发布，
+    // 让下游安全层的 evidence_age 凭空翻倍（0.10 s → 0.20 s）。新激光落库后立即触发一次 tick 发布，
+    // 周期定时器则作为无激光/退化时的心跳兜底，保持发布频率不变且消除反相时延。
+    const double min_lidar_tick_gap_s = 0.45 / std::max(rate_hz_, 1e-3);
+    if (last_tick_s_ < 0.0 || arrival < last_tick_s_ ||
+      (arrival - last_tick_s_) >= min_lidar_tick_gap_s)
+    {
+      tick();
+    } else if (refreshed) {
       publishRefreshedGroundSnapshot();
     }
   }
@@ -568,10 +578,23 @@ private:
             cell_meta_pub_->get_intra_process_subscription_count() > 0);
   }
 
+  void onTimerTick()
+  {
+    const double now_s = now().seconds();
+    const double min_heartbeat_gap_s = 0.85 / std::max(rate_hz_, 1e-3);
+    if (last_tick_s_ >= 0.0 && now_s >= last_tick_s_ &&
+      (now_s - last_tick_s_) < min_heartbeat_gap_s)
+    {
+      return;
+    }
+    tick();
+  }
+
   void tick()
   {
     const auto stamp = now();
     const double time_s = stamp.seconds();
+    last_tick_s_ = time_s;
     // wall_clock_ok: rebuild and publication timing diagnostics only
     const auto started = std::chrono::steady_clock::now();
     const bool need_cell_meta = always_publish_diagnostics_ || cellMetaObserved();
@@ -613,6 +636,7 @@ private:
   std::string lidar_topic_, timing_topic_;
   std::string camera_frame_, body_frame_, lidar_frame_;
   double rate_hz_{10.0};
+  double last_tick_s_{-1.0};
   bool always_publish_diagnostics_{false};
   long published_changes_{0};
   Evidence snapshot_;

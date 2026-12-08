@@ -308,6 +308,8 @@ def test_map_sources_validate_and_recover(tmp_path):
                 executor.spin_once(timeout_sec=0.04)
             assert statuses[-1].mode == MapSourceStatus.LIDAR_ONLY, log.read_text()
             assert statuses[-1].lidar_valid and not statuses[-1].cam_valid
+            # 收到新激光后应立即触发发布，消除 10 Hz 反相锁定导致的 ~100 ms 假陈旧。
+            assert 0.0 <= statuses[-1].lidar_age_s < 0.08, statuses[-1].lidar_age_s
 
             camera.publish(CameraInfo(width=100, height=100,
                                       k=[100., 0., 50., 0., 100., 50., 0., 0., 1.]))
@@ -348,6 +350,8 @@ def test_map_sources_validate_and_recover(tmp_path):
             feed_sources(0.8, with_camera=False)
             assert statuses[-1].mode == MapSourceStatus.LIDAR_ONLY, log.read_text()
             assert statuses[-1].lidar_valid and not statuses[-1].cam_valid
+            # 收到新激光后应立即触发发布，消除 10 Hz 反相锁定导致的 ~100 ms 假陈旧。
+            assert 0.0 <= statuses[-1].lidar_age_s < 0.08, statuses[-1].lidar_age_s
             assert_recovery()
             spin(2, lambda: statuses[-1].mode == MapSourceStatus.INVALID)
         finally:

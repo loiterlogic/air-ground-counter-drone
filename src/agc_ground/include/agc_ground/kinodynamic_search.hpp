@@ -806,10 +806,17 @@ public:
           (d_goal < best_approach_dist &&
           disp_from_start >= min_unknown_progress_m &&
           d_goal < start_d_goal - 0.1);
-        const double explore_score = d_goal + 0.05 * cur.g;
+        const bool is_approaching_frontier = d_goal < start_d_goal - 0.1;
+        // 正常推进未知目标时纯按 d_goal 排序，避免 +g 偏置把路径拉直贴近障碍；
+        // 仅在陷入欧氏局部极小值（d_goal >= start_d_goal - 0.1）时加小权重 0.05*g 优先选近端出口。
+        const double explore_score = is_approaching_frontier ? d_goal : (d_goal + 0.05 * cur.g);
+        const bool current_frontier_approaching =
+          explore_frontier_index >= 0 && explore_frontier_d_goal < start_d_goal - 0.1;
         const bool qualifies_explore = goal_unknown &&
           disp_from_start >= min_unknown_progress_m &&
-          explore_score < explore_frontier_score;
+          ((is_approaching_frontier && (!current_frontier_approaching || d_goal < explore_frontier_d_goal)) ||
+          (!current_frontier_approaching && !is_approaching_frontier &&
+          explore_score < explore_frontier_score));
         if (qualifies_approach || qualifies_explore) {
           // 未知目标：末端不能贴死在未知前沿上，否则发布侧 `commit_unknown_scan_m`
           // 会以 "unknown within braking horizon" 拒掉整条路径（实测 1.50005 m）。
