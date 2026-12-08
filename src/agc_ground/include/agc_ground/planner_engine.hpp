@@ -218,11 +218,18 @@ public:
           const int keep = std::min(val.unknown_block_index, cut);
           if (keep < 2) {return false;}
           std::vector<Pose2D> partial(dedup.begin(), dedup.begin() + keep);
-          // The partial-path consumer requires net progress toward the goal.
+          // The partial-path consumer requires net progress toward the goal,
+          // except on certified unknown-goal frontier detours escaping a local minimum.
           const auto goal_distance = [&](const Pose2D & pose) {
               return std::hypot(pose.x - snap.goal.x, pose.y - snap.goal.y);
             };
-          if (!(goal_distance(partial.back()) < goal_distance(partial.front()))) {return false;}
+          const bool progress_ok = so.frontier_detour ?
+            (std::hypot(
+              partial.back().x - partial.front().x,
+              partial.back().y - partial.front().y) >=
+            std::max(p.goal_position_tolerance_m * 1.5, 0.6)) :
+            (goal_distance(partial.back()) < goal_distance(partial.front()));
+          if (!progress_ok) {return false;}
           auto partial_val = validatePath(snap, partial);
           if (partial_val.ok) {
             search_path = std::move(partial);
@@ -333,6 +340,12 @@ public:
     res.success = true;
     res.failure = PlanFailure::kNone;
     res.outcome = outcome;
+    res.frontier_detour = false;
+    if (so.frontier_detour && outcome == PlanOutcome::kBestApproach && chosen.size() >= 2) {
+      const double d0 = std::hypot(chosen.front().x - snap.goal.x, chosen.front().y - snap.goal.y);
+      const double d1 = std::hypot(chosen.back().x - snap.goal.x, chosen.back().y - snap.goal.y);
+      res.frontier_detour = (d1 >= d0 - 1e-6);
+    }
     res.poses = chosen;
     res.curvature = curvature;
     res.speed_profile = tp.profile;

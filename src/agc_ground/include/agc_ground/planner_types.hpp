@@ -307,6 +307,8 @@ struct PathResult
   PlanOutcome outcome{PlanOutcome::kFailure};
   PlanOutcome search_outcome{PlanOutcome::kFailure};
   PlanFailure strict_search_failure{PlanFailure::kNone};
+  // 未知目标局部极小值脱困：路径末端暂时远离欧氏目标以绕过障碍、揭开未知前沿。
+  bool frontier_detour{false};
 
   std::vector<Pose2D> poses;             // world 系，起点→终点，末端 == goal
   std::vector<double> curvature;         // 与 poses 等长（端点用单侧差分）

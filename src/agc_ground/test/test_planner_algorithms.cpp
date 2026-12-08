@@ -3378,5 +3378,88 @@ TEST(PlannerSearch, CornerStartInCostBandTurnsAwayFromOccupiedCorner)
     << " d2=" << front_left_dist_to_corner(res.poses[2]);
 }
 
+// 复现 743020/ugv_only 在集装箱凹湾前的欧氏局部极小值死锁：
+// 目标在南侧未知区，车南侧与西侧均被已映射墙体封死，唯一出口在东侧绕过墙端进入南侧未知区；
+// 向东绕行时到目标欧氏距离暂时增大，规划器必须输出绕向东侧开放前沿的脱困路径，
+// 且在绕出半程重规划时不得被凹湾内的非前沿死胡同拉回（防乒乓振荡）。
+TEST(PlannerScenario, UnknownGoalEscapesCulDeSacLocalMinimumToOpenFrontier)
+{
+  constexpr int kW = 60;
+  constexpr int kH = 60;
+  constexpr double kResLocal = 0.5;
+  constexpr double kOx = 0.0;
+  constexpr double kOy = -40.0;
+  std::vector<int8_t> cells(static_cast<size_t>(kW) * kH, -1);
+  auto set_world_box = [&](double x0, double x1, double y0, double y1, int8_t val) {
+      for (int iy = 0; iy < kH; ++iy) {
+        const double wy = kOy + (iy + 0.5) * kResLocal;
+        if (wy < y0 || wy > y1) {continue;}
+        for (int ix = 0; ix < kW; ++ix) {
+          const double wx = kOx + (ix + 0.5) * kResLocal;
+          if (wx < x0 || wx > x1) {continue;}
+          cells[static_cast<size_t>(iy) * kW + ix] = val;
+        }
+      }
+    };
+  // 已知自由区：凹湾内部 + 东侧绕出走廊（y >= -21.0, x in [14.0, 24.5]）；
+  // 南侧 y < -21.0 全部未观测（包含目标 (9.6, -36.18)）。
+  set_world_box(14.5, 24.5, -21.0, -14.0, 0);
+  // 东侧绕过南墙端头的一小块已观测入口（让东端可安全转向朝南并直面南侧未知区）。
+  set_world_box(20.5, 24.5, -22.5, -21.0, 0);
+  // 南侧集装箱横墙（y in [-21.0, -20.0], x in [12.0, 19.5]）与内切膨胀。
+  set_world_box(12.0, 20.0, -20.0, -19.5, 99);
+  set_world_box(12.0, 19.5, -21.0, -20.0, 100);
+  // 西侧纵墙（x in [13.5, 14.5], y in [-20.0, -14.0]）与内切膨胀。
+  set_world_box(14.5, 15.0, -20.0, -14.0, 99);
+  set_world_box(13.5, 14.5, -20.0, -14.0, 100);
+  // 北侧横墙（y in [-14.0, -13.0], x in [13.5, 24.5]）。
+  set_world_box(13.5, 24.5, -14.5, -14.0, 99);
+  set_world_box(13.5, 24.5, -14.0, -13.0, 100);
+
+  GridView g;
+  g.width = kW;
+  g.height = kH;
+  g.resolution = kResLocal;
+  g.origin_x = kOx;
+  g.origin_y = kOy;
+  g.cells = cells.data();
+  g.frame = "agc_world";
+  g.stamp_s = 40.0;
+
+  PlannerSnapshot snap;
+  snap.grid = g;
+  snap.goal_valid = true;
+  snap.authorized = true;
+  snap.replan_reason = "recovery_requested";
+  snap.start = {17.0, -18.5, -2.77};
+  snap.goal = {9.6, -36.18, 0.0};
+  snap.start_speed = 0.0;
+  snap.params = PlannerParams{};
+  snap.params.search_time_budget_s = 3.0;
+
+  const PathResult r1 = createPlanner()->plan(snap);
+  ASSERT_TRUE(r1.success) << toString(r1.failure) << ": " << r1.detail;
+  EXPECT_EQ(r1.outcome, PlanOutcome::kBestApproach);
+  EXPECT_TRUE(r1.frontier_detour);
+  ASSERT_GE(r1.poses.size(), 2u);
+  const double disp1 = std::hypot(
+    r1.poses.back().x - snap.start.x, r1.poses.back().y - snap.start.y);
+  EXPECT_GT(disp1, 2.0) << "不得停在起点 0.3 m 内原地死锁，实测位移=" << disp1;
+  EXPECT_GT(r1.poses.back().x, 19.5)
+    << "应向东绕出集装箱端头，实测末端=(" << r1.poses.back().x << "," << r1.poses.back().y << ")";
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, r1.poses).ok);
+
+  // 半程重规划防乒乓：车已向东走到 (19.5, -18.0)，此时西侧凹湾内点 (17.0, -18.5)
+  // 欧氏距目标更近，但无未知视野；规划器必须继续指向东侧开放前沿而非折返凹湾。
+  snap.start = {19.5, -18.0, 0.0};
+  const PathResult r2 = createPlanner()->plan(snap);
+  ASSERT_TRUE(r2.success) << toString(r2.failure) << ": " << r2.detail;
+  EXPECT_EQ(r2.outcome, PlanOutcome::kBestApproach);
+  EXPECT_GT(r2.poses.back().x, 20.0)
+    << "半程重规划不得折返西侧死胡同，实测末端=("
+    << r2.poses.back().x << "," << r2.poses.back().y << ")";
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, r2.poses).ok);
+}
+
 }  // namespace planner
 }  // namespace agc_ground

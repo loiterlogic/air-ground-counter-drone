@@ -1358,6 +1358,7 @@ private:
       ps.pose.orientation.w = std::cos(0.5 * p.yaw);
       path.poses.push_back(ps);
     }
+    last_published_path_stamp_ns_ = stamp.nanoseconds();
     path_pub_->publish(path);
   }
 
@@ -1377,6 +1378,7 @@ private:
       ps.pose.orientation.w = std::cos(0.5 * car_yaw_);
       path.poses.push_back(ps);
     }
+    last_published_path_stamp_ns_ = stamp.nanoseconds();
     path_pub_->publish(path);
   }
 
@@ -1390,6 +1392,12 @@ private:
       json += ",\"success\":" + std::string(result->success ? "true" : "false");
       json += ",\"failure\":\"" + std::string(planner::toString(result->failure)) + "\"";
       json += ",\"outcome\":\"" + std::string(planner::toString(result->outcome)) + "\"";
+      json += ",\"frontier_detour\":" + std::string(result->frontier_detour ? "true" : "false");
+      if (result->success && last_published_path_stamp_ns_ > 0) {
+        json += ",\"path_stamp_ns\":" + std::to_string(last_published_path_stamp_ns_);
+        json += ",\"goal_x\":" + planner::fmt(planned_goal_x_);
+        json += ",\"goal_y\":" + planner::fmt(planned_goal_y_);
+      }
       json += ",\"planning_time_ms\":" + std::to_string(result->planning_time_s * 1e3);
       json += ",\"expanded_nodes\":" + std::to_string(result->expanded_nodes);
       json += ",\"raw_path_points\":" + std::to_string(result->raw_path_points);
@@ -1580,6 +1588,7 @@ private:
   std::optional<DeferredCommit> deferred_commit_;
 
   // ---- 绑定 ----
+  int64_t last_published_path_stamp_ns_{0};
   double planned_goal_x_{0.0}, planned_goal_y_{0.0};
   double planned_car_x_{0.0}, planned_car_y_{0.0};
   planner::MapSignature planned_signature_;

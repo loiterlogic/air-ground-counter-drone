@@ -308,6 +308,8 @@ class GroundPolicyRL(Node):
         self._goal_rev = None
         self._path_recv_rev = None
         self._path_recv_pilot = None
+        # 未知目标绕障前沿证明：(path_stamp_ns, goal_x, goal_y)，由 planner_status 签发。
+        self._frontier_detour_cert = None
 
         # 恢复 FSM 的观测：安全层档位（非命令输入）、odom 体速、episode 边界。
         self.odom_v = 0.0
@@ -327,9 +329,10 @@ class GroundPolicyRL(Node):
 
         trace_path = os.environ.get('AGC_GROUND_TRACKING_TRACE_PATH')
         self._tracking_trace = open(trace_path, 'x', buffering=1) if trace_path else None
-        if self._tracking_trace is not None:
+        if self.path_enabled or self._tracking_trace is not None:
             self.create_subscription(
-                String, '/agc/ground/planner_status', self._trace_planner_status, latched_qos)
+                String, '/agc/ground/planner_status', self._on_planner_status, latched_qos)
+        if self._tracking_trace is not None:
             self._trace_tracking(
                 'config', tracker=self.tracker.name, policy=self.policy.name,
                 max_path_age_s=self.path_max_age_s, life_react_s=self.path_life_react_s,
@@ -343,8 +346,25 @@ class GroundPolicyRL(Node):
             self._tracking_trace.write(json.dumps(
                 {'kind': kind, 'stamp_ns': stamp_ns, **evidence}) + '\n')
 
-    def _trace_planner_status(self, msg):
-        self._trace_tracking('planner_status', status=msg.data)
+    def _on_planner_status(self, msg):
+        if self._tracking_trace is not None:
+            self._trace_tracking('planner_status', status=msg.data)
+        try:
+            payload = json.loads(msg.data)
+        except Exception:                                    # noqa: BLE001 - 非法诊断忽略
+            return
+        if not isinstance(payload, dict) or not payload.get('success'):
+            return
+        if payload.get('frontier_detour'):
+            stamp_ns = payload.get('path_stamp_ns')
+            gx = payload.get('goal_x')
+            gy = payload.get('goal_y')
+            if (isinstance(stamp_ns, int) and stamp_ns > 0
+                    and isinstance(gx, (int, float)) and isinstance(gy, (int, float))
+                    and math.isfinite(gx) and math.isfinite(gy)):
+                self._frontier_detour_cert = (stamp_ns, float(gx), float(gy))
+        else:
+            self._frontier_detour_cert = None
 
     def destroy_node(self):
         if self._tracking_trace is not None:
@@ -366,6 +386,7 @@ class GroundPolicyRL(Node):
             self._t_safety = None
             self._last_status_s = None
             self.path = None
+            self._frontier_detour_cert = None
             self._episode_changed = True
             self.tracker.reset('clock_jump')
         self._last_clock_s = now_s
@@ -557,9 +578,12 @@ class GroundPolicyRL(Node):
             self._path_reject_reason = 'goal_info_invalid'
             return None
         allow = float('inf') if lidar_only else self.path_approach_allow_m
+        allow_detour = path_consumer.frontier_detour_certified(
+            self._frontier_detour_cert, self.path, self._path_recv_pilot,
+            self.path_goal_consistency_m, self.path_goal_tol_m)
         if not path_consumer.pilot_binding_ok(
                 self._path_recv_rev, self._path_recv_pilot, self.path,
-                self.path_goal_consistency_m, allow):
+                self.path_goal_consistency_m, allow, allow_detour=allow_detour):
             self._path_reject_reason = 'goal_mismatch'
             self._log_gate('goal_mismatch')
             return None

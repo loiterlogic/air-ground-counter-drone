@@ -51,6 +51,8 @@ struct SearchOutput
   // 目标格当时仍是 `unknown`（未观测）。引擎据此允许把路径截断到已观测区发布，
   // 而不是整条作废（ADR-0048 未知目标一节）。
   bool goal_was_unknown{false};
+  // 未知目标处于欧氏局部极小值（如宽障碍/凹湾挡路）时，绕向可达探索前沿的脱困路径。
+  bool frontier_detour{false};
   PlanOutcome outcome{PlanOutcome::kFailure};
   std::vector<Pose2D> poses;      // 起点→终点；兜底时末端 == goal
   int expanded_nodes{0};
@@ -629,6 +631,16 @@ public:
     // 那里 goal 永远不可通行，严格搜索必然失败，但仍应把车推到尽可能近的位置。
     int best_approach_index = -1;
     double best_approach_dist = std::numeric_limits<double>::infinity();
+    // 未知目标的探索前沿候选：远离起点、前向可停，且存在不被墙体/内切膨胀遮挡的未知射线。
+    // 防止在宽建筑/凹湾前陷入欧氏局部极小值（输出距车 ≤0.3m 的退化原地路径，或在绕出途中被死胡同拉回）。
+    const double start_d_goal = std::hypot(in.goal.x - in.start.x, in.goal.y - in.start.y);
+    const double min_unknown_progress_m = std::max(p.goal_position_tolerance_m * 1.5, 0.6);
+    const double frontier_scan_radius_m = std::max(p.commit_unknown_scan_m + 2.0, 3.5);
+    const int detour_stall_expansions = std::max(p.unknown_goal_stall_expansions * 3, 600);
+    int explore_frontier_index = -1;
+    double explore_frontier_score = std::numeric_limits<double>::infinity();
+    double explore_frontier_d_goal = std::numeric_limits<double>::infinity();
+    int explore_stall_since_expanded = 0;
     // 未知目标的提前收束：最佳接近连续这么多次扩展没有改善 ⇒ 已到已观测区前沿，
     // 再扩只会把预算耗在不可能到达的目标上。
     int stall_since_expanded = 0;
@@ -646,13 +658,27 @@ public:
         }
         break;
       }
-      // 未知目标：到前沿就收束，把预算留给"尽快发布可达部分"。
-      if (goal_unknown && best_approach_index >= 0 &&
-        out.expanded_nodes - stall_since_expanded > p.unknown_goal_stall_expansions)
-      {
-        out.failure = PlanFailure::kGoalNotFree;
-        out.detail = "goal not yet observed; stopped at explored frontier";
-        break;
+      // 未知目标：到前沿就收束，把预算留给"尽快发布可达部分"；
+      // 陷入欧氏局部极小值时允许更多扩展以绕出障碍并锁定真正的探索前沿。
+      if (goal_unknown && out.expanded_nodes >= p.frontier_min_expansions) {
+        if (explore_frontier_index >= 0) {
+          const bool frontier_approaching = explore_frontier_d_goal < start_d_goal - 0.1;
+          const int limit = frontier_approaching ?
+            p.unknown_goal_stall_expansions : detour_stall_expansions;
+          if (out.expanded_nodes - explore_stall_since_expanded > limit) {
+            out.failure = PlanFailure::kGoalNotFree;
+            out.detail = frontier_approaching ?
+              "goal not yet observed; stopped at explored frontier" :
+              "goal not yet observed; stopped at detour frontier";
+            break;
+          }
+        } else if (best_approach_index >= 0 &&
+          out.expanded_nodes - stall_since_expanded > detour_stall_expansions)
+        {
+          out.failure = PlanFailure::kGoalNotFree;
+          out.detail = "goal not yet observed; stopped at explored frontier";
+          break;
+        }
       }
 
       const Entry top = open.top();
@@ -765,23 +791,47 @@ public:
         }
       }
 
-      // ---- 最大接近候选：任何可通行节点都算，不要求 goal 可达 ----
+      // ---- 最大接近候选与未知目标探索前沿 ----
       // 只用**已扩展**节点（它们已经过 footprint 检查），并跳过起点本身。
-      // **未知目标**时该节点必须是"前向可停"的：它到目标之间不能再有未知，
-      // 否则发布的路径末端仍压在未观测区上（安全层 `STOP_COLLISION` 会拦）。
-      if (out.expanded_nodes >= p.frontier_min_expansions &&
-        d_goal < best_approach_dist && ci != 0)
-      {
-        // 未知目标：末端不能贴死在未知前沿上，否则发布侧 `commit_unknown_scan_m`
-        // 会以 "unknown within braking horizon" 拒掉整条路径（实测 1.50005 m）。
-        const bool forward_stoppable = !goal_unknown ||
-          corridorClearance(
-          g, cur.state.pose, p.footprint_half_length, p.footprint_half_width,
-          p.footprint_margin, p.commit_unknown_scan_m, 1.0, true) < 0.0;
-        if (forward_stoppable) {
-          best_approach_index = ci;
-          best_approach_dist = d_goal;
-          stall_since_expanded = out.expanded_nodes;
+      // **未知目标**时：
+      // 1. 该节点必须是"前向可停"的，否则发布侧 `commit_unknown_scan_m` 会拒掉整条路径；
+      // 2. 必须相对起点有明确位移（>= min_unknown_progress_m），防止输出消费侧立刻判
+      //    `path_end` 的原地死锁路径；
+      // 3. 同步记录真正面对未知空间（不被障碍/膨胀遮挡）的探索前沿，使车能绕出欧氏局部极小值。
+      if (ci != 0) {
+        const double disp_from_start = std::hypot(
+          cur.state.pose.x - in.start.x, cur.state.pose.y - in.start.y);
+        const bool qualifies_approach = !goal_unknown ?
+          (out.expanded_nodes >= p.frontier_min_expansions && d_goal < best_approach_dist) :
+          (d_goal < best_approach_dist &&
+          disp_from_start >= min_unknown_progress_m &&
+          d_goal < start_d_goal - 0.1);
+        const double explore_score = d_goal + 0.05 * cur.g;
+        const bool qualifies_explore = goal_unknown &&
+          disp_from_start >= min_unknown_progress_m &&
+          explore_score < explore_frontier_score;
+        if (qualifies_approach || qualifies_explore) {
+          // 未知目标：末端不能贴死在未知前沿上，否则发布侧 `commit_unknown_scan_m`
+          // 会以 "unknown within braking horizon" 拒掉整条路径（实测 1.50005 m）。
+          const bool forward_stoppable = !goal_unknown ||
+            corridorClearance(
+            g, cur.state.pose, p.footprint_half_length, p.footprint_half_width,
+            p.footprint_margin, p.commit_unknown_scan_m, 1.0, true) < 0.0;
+          if (forward_stoppable) {
+            if (qualifies_approach) {
+              best_approach_index = ci;
+              best_approach_dist = d_goal;
+              stall_since_expanded = out.expanded_nodes;
+            }
+            if (qualifies_explore &&
+              unobstructedUnknownRays(g, cur.state.pose, frontier_scan_radius_m) >= 2)
+            {
+              explore_frontier_index = ci;
+              explore_frontier_score = explore_score;
+              explore_frontier_d_goal = d_goal;
+              explore_stall_since_expanded = out.expanded_nodes;
+            }
+          }
         }
       }
 
@@ -938,26 +988,43 @@ public:
       // 与 `kDirectLink` 的区别：直连会**硬接一段到 goal 的直线**（几何上可能穿障），
       // 本分支**只回溯真实扩展出来的、已过 footprint 检查的路径**，末端就是那个节点，
       // 不做任何几何拼接。`out.poses.back()` 因此 ≠ goal，由调用方按"接近"语义处理。
-      if (p.best_approach_enabled && best_approach_index >= 0 &&
-        best_approach_dist < std::numeric_limits<double>::infinity())
-      {
-        std::vector<Pose2D> path = backtrack(best_approach_index);
-        if (path.size() >= 2) {
-          normalizeTerminalHeading(&path);
-          const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
-          if (seam.ok) {
-            out.poses = std::move(path);
-            out.outcome = PlanOutcome::kBestApproach;
-            out.failure = PlanFailure::kNone;
-            out.clearance_min = path_clearance_min;
-            out.seam_count = seam.seam_count;
-            out.detail = goal_unknown ?
-              "partial path (goal not yet observed; ends at explored frontier)" :
-              "best approach (goal unreachable, returned nearest reachable node)";
-            timed_out();
-            return out;
+      if (p.best_approach_enabled) {
+        std::vector<int> candidates;
+        if (goal_unknown && explore_frontier_index >= 0) {
+          candidates.push_back(explore_frontier_index);
+        }
+        if (best_approach_index >= 0 &&
+          best_approach_dist < std::numeric_limits<double>::infinity() &&
+          (candidates.empty() || candidates.front() != best_approach_index))
+        {
+          candidates.push_back(best_approach_index);
+        }
+        for (const int cand_idx : candidates) {
+          std::vector<Pose2D> path = backtrack(cand_idx);
+          if (path.size() >= 2) {
+            normalizeTerminalHeading(&path);
+            const SeamReport seam = validateSeamContinuity(path, p.seam_heading_tol_rad);
+            if (seam.ok) {
+              const Pose2D & end_pose = path.back();
+              const double end_d_goal = std::hypot(
+                in.goal.x - end_pose.x, in.goal.y - end_pose.y);
+              const bool is_detour = goal_unknown && (end_d_goal >= start_d_goal - 1e-6);
+              out.poses = std::move(path);
+              out.outcome = PlanOutcome::kBestApproach;
+              out.frontier_detour = is_detour;
+              out.failure = PlanFailure::kNone;
+              out.clearance_min = path_clearance_min;
+              out.seam_count = seam.seam_count;
+              out.detail = is_detour ?
+                "frontier detour (goal not yet observed; escaping local minimum)" :
+                (goal_unknown ?
+                  "partial path (goal not yet observed; ends at explored frontier)" :
+                  "best approach (goal unreachable, returned nearest reachable node)");
+              timed_out();
+              return out;
+            }
+            out.detail = "seam discontinuity in best approach: " + seam.detail;
           }
-          out.detail = "seam discontinuity in best approach: " + seam.detail;
         }
       }
       return out;
@@ -967,6 +1034,37 @@ public:
   }
 
 private:
+  // 统计从 `pose` 发出的 16 条均分射线中，在 `radius_m` 内先遇到未知格（未先被占据/内切膨胀阻挡）的条数。
+  // 用于识别真正能通过继续行驶揭开未知区域的探索前沿，过滤贴墙死胡同。
+  static int unobstructedUnknownRays(
+    const GridView & g, const Pose2D & pose, double radius_m)
+  {
+    const double step = std::max(g.resolution * 0.5, 0.2);
+    constexpr int kNumRays = 16;
+    constexpr double kStepAngle = 2.0 * M_PI / static_cast<double>(kNumRays);
+    int hits = 0;
+    for (int k = 0; k < kNumRays; ++k) {
+      const double ang = static_cast<double>(k) * kStepAngle;
+      const double ca = std::cos(ang);
+      const double sa = std::sin(ang);
+      for (double r = g.resolution; r <= radius_m + 1e-6; r += step) {
+        int ix = 0, iy = 0;
+        if (!worldToCell(g, pose.x + r * ca, pose.y + r * sa, &ix, &iy)) {
+          break;
+        }
+        const CellBand band = classifyPlanningCell(cellValue(g, ix, iy));
+        if (band == CellBand::kLethal || band == CellBand::kInscribed) {
+          break;
+        }
+        if (band == CellBand::kUnknown) {
+          ++hits;
+          break;
+        }
+      }
+    }
+    return hits;
+  }
+
   static bool tangentFootprintCollides(
     const GridView & grid, const std::vector<Pose2D> & poses, const PlannerParams & params)
   {

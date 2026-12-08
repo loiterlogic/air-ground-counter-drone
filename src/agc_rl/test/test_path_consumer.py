@@ -15,14 +15,21 @@ class _PoseStamped:
         self.pose = _Pose(x, y)
 
 
+class _Stamp:
+    def __init__(self, sec=0, nanosec=0):
+        self.sec = sec
+        self.nanosec = nanosec
+
+
 class _Header:
-    def __init__(self, frame_id):
+    def __init__(self, frame_id, sec=0, nanosec=0):
         self.frame_id = frame_id
+        self.stamp = _Stamp(sec, nanosec)
 
 
 class _Path:
-    def __init__(self, pts, frame_id='agc_world'):
-        self.header = _Header(frame_id)
+    def __init__(self, pts, frame_id='agc_world', stamp_ns=0):
+        self.header = _Header(frame_id, stamp_ns // 10**9, stamp_ns % 10**9)
         self.poses = [_PoseStamped(x, y) for x, y in pts]
 
 
@@ -298,3 +305,25 @@ def test_rl_yaml_approach_allow_covers_yard_long_range_frontier():
     retreat = _Path([(-19.0, 1.0), (-25.0, 4.0)], frame_id=WORLD)
     assert pc.pilot_binding_ok(1, pilot, frontier, 1.0, allow) is True
     assert pc.pilot_binding_ok(1, pilot, retreat, 1.0, allow) is False
+
+
+def test_certified_frontier_detour_allows_obstacle_escape_and_rejects_mismatch():
+    """未知目标绕障前沿证明：精确匹配 stamp + goal 且有明确位移才放行，旧目标/错戳/原地一律拒绝。"""
+    pilot = (9.6, -36.18)
+    stamp_ns = 40_500_000_000
+    detour = _Path([(16.96, -18.85), (21.75, -20.25)], frame_id=WORLD, stamp_ns=stamp_ns)
+    degenerate = _Path([(16.96, -18.85), (17.05, -18.85)], frame_id=WORLD, stamp_ns=stamp_ns)
+    cert = (stamp_ns, pilot[0], pilot[1])
+
+    # 未认证时绕障路径（末端欧氏距目标更大）仍被默认判据拒绝
+    assert pc.pilot_binding_ok(5, pilot, detour, 1.0, float('inf')) is False
+
+    # 精确匹配证明 → 放行
+    assert pc.frontier_detour_certified(cert, detour, pilot, 1.0, 0.3) is True
+    assert pc.pilot_binding_ok(5, pilot, detour, 1.0, float('inf'), allow_detour=True) is True
+
+    # 错 stamp / 错目标（旧目标） / 零位移退化路径 → 一律拒绝认证
+    assert pc.frontier_detour_certified((stamp_ns + 1, pilot[0], pilot[1]), detour, pilot, 1.0, 0.3) is False
+    assert pc.frontier_detour_certified((stamp_ns, 0.0, 0.0), detour, pilot, 1.0, 0.3) is False
+    assert pc.frontier_detour_certified(cert, degenerate, pilot, 1.0, 0.3) is False
+    assert pc.frontier_detour_certified(None, detour, pilot, 1.0, 0.3) is False

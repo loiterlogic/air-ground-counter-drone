@@ -216,7 +216,8 @@ def path_life_speed_limit(age_s, max_age_s, v_nominal, react_s, brake_accel, mar
     return max(0.0, min(float(v_nominal), v))
 
 
-def pilot_binding_ok(recv_rev, recv_pilot_xy, path, tol_m, approach_allow_m=0.0):
+def pilot_binding_ok(recv_rev, recv_pilot_xy, path, tol_m, approach_allow_m=0.0,
+                     allow_detour=False):
     """路径是否仍绑定**接收时**那个领航点版本（不拿实时目标 XY 逐拍比对）。
 
  为什么不再拿实时 goal 比：移动目标每拍都在变，拿「路径末端 vs 当前目标」做一致性
@@ -237,10 +238,36 @@ def pilot_binding_ok(recv_rev, recv_pilot_xy, path, tol_m, approach_allow_m=0.0)
         return True
     if recv_pilot_xy is None:
         return True
-    return goal_consistent_with_path(path, recv_pilot_xy, tol_m, approach_allow_m)
+    return goal_consistent_with_path(
+        path, recv_pilot_xy, tol_m, approach_allow_m, allow_detour=allow_detour)
 
 
-def goal_consistent_with_path(path, goal_xy, tol_m, approach_allow_m=0.0):
+def frontier_detour_certified(cert, path, pilot_xy, goal_tol_m, min_disp_m=0.3):
+    """校验规划器签发的未知目标前沿绕行证明是否与当前路径及领航点精确匹配。
+
+    `cert` 为 `(path_stamp_ns, goal_x, goal_y)` 或 None；仅当三项全匹配且路径存在
+    明确位移（>= `min_disp_m`）时放行，防止旧目标或退化零位移路径借道通过。
+    """
+    if cert is None or path is None or pilot_xy is None:
+        return False
+    poses = getattr(path, 'poses', None)
+    if not poses or len(poses) < 2:
+        return False
+    stamp = getattr(getattr(path, 'header', None), 'stamp', None)
+    if stamp is None:
+        return False
+    path_stamp_ns = int(stamp.sec) * 10**9 + int(stamp.nanosec)
+    cert_stamp_ns, cert_gx, cert_gy = cert
+    if path_stamp_ns <= 0 or path_stamp_ns != cert_stamp_ns:
+        return False
+    if math.hypot(cert_gx - pilot_xy[0], cert_gy - pilot_xy[1]) > max(0.0, float(goal_tol_m)):
+        return False
+    start = _xy(poses[0])
+    end = _xy(poses[-1])
+    return math.hypot(end[0] - start[0], end[1] - start[1]) >= max(0.0, float(min_disp_m))
+
+
+def goal_consistent_with_path(path, goal_xy, tol_m, approach_allow_m=0.0, allow_detour=False):
     """路径末端是否**朝 goal 推进**（ADR-0013 修订，2026-11-18）。
 
  原判据是「末端距 goal ≤ tol_m」。它在"目标机在 12 m 高空飞越障碍区"时必然失败：
@@ -250,7 +277,10 @@ def goal_consistent_with_path(path, goal_xy, tol_m, approach_allow_m=0.0):
  修订后（`approach_allow_m > 0` 才启用，缺省 0 = **旧行为逐值不变**）：
   ① 末端距 goal ≤ `tol_m` → 一致（精确到达，原有语义）；
   ② 否则，若末端距 goal ≤ `approach_allow_m` **且**末端比起点更接近 goal → 一致
- （"接近但未到达"，且方向必须是对的）。
+ （"接近但未到达"，且方向必须是对的）；
+  ③ 若 `allow_detour=True`（由规划器按 `path_stamp_ns + goal_xy` 精确认证的未知目标
+  绕障前沿路径）：允许末端暂时远离欧氏目标以绕出凹湾/宽障碍，但仍要求末端在
+  `approach_allow_m` 内且路径有非零位移。
 
  ② 的第二个条件（比起点更近）是**防退化**：没有它，一条朝反方向走的路径只要末端
  偶然落在容差内就会被放行。它同时挡住"路径指向旧目标"——旧目标的末端不会比
@@ -273,6 +303,8 @@ def goal_consistent_with_path(path, goal_xy, tol_m, approach_allow_m=0.0):
     if allow <= 0.0 or d_end > allow:
         return False
     start = _xy(poses[0])
+    if allow_detour:
+        return math.hypot(end[0] - start[0], end[1] - start[1]) > 0.0
     d_start = math.hypot(start[0] - goal_xy[0], start[1] - goal_xy[1])
     return d_end < d_start
 
