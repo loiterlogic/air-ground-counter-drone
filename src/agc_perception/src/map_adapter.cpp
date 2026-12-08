@@ -72,7 +72,7 @@ public:
     map_file_ = declare_parameter<std::string>("map_file", "");
     cfg.obstacle_source = declare_parameter<std::string>("obstacles_source", cfg.obstacle_source);
     cfg.obstacle_source = cfg.resolvedObstacleSourceTag();
-    rate_hz_ = declare_parameter<double>("rate_hz", 2.0);
+    rate_hz_ = declare_parameter<double>("rate_hz", 10.0);
     const auto geometry_topic = declare_parameter<std::string>(
       "geometry_snapshot_topic", "/agc/perception/map_snapshot");
     evidence_topic_ = declare_parameter<std::string>("evidence_map_topic", "/agc/map/evidence");
@@ -612,7 +612,7 @@ private:
   std::string self_filter_odom_topic_, cam_info_topic_, footprint_topic_;
   std::string lidar_topic_, timing_topic_;
   std::string camera_frame_, body_frame_, lidar_frame_;
-  double rate_hz_{2.0};
+  double rate_hz_{10.0};
   bool always_publish_diagnostics_{false};
   long published_changes_{0};
   Evidence snapshot_;

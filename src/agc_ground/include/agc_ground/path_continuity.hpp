@@ -336,6 +336,71 @@ inline PathRealign alignPathToPose(
     r.reject = "empty";
     return r;
   }
+  // 起点原地旋转前缀（s == 0 上多个位置重合、航向递增的点）：`projectOntoPath` 会跳过
+  // 零位移段，导致车在起点尚未转完时无法投影到首段平移，甚至在非限界搜索中误匹配到
+  // 远端同向弯段并误报 "lateral"。当车仍停在起点旋转轴上且航向落在旋转弧容差内时，
+  // 必须完整保留剩余的起点旋转段与后续平移路径。
+  size_t rot_end = 0;
+  while (rot_end + 1 < path.size() && arcs.s[rot_end + 1] <= 1e-6) {
+    ++rot_end;
+  }
+  bool has_leading_rotation = false;
+  for (size_t i = 1; i <= rot_end; ++i) {
+    if (std::fabs(normalizeAngle(path[i].yaw - path[0].yaw)) >= 1e-3) {
+      has_leading_rotation = true;
+      break;
+    }
+  }
+  if (has_leading_rotation &&
+    std::hypot(car.x - path[0].x, car.y - path[0].y) <= opt.max_lateral_error_m)
+  {
+    const double rem_yaw = std::fabs(normalizeAngle(path[rot_end].yaw - car.yaw));
+    if (rem_yaw >= 1e-3) {
+      double min_yaw_err = std::numeric_limits<double>::infinity();
+      for (size_t i = 0; i <= rot_end; ++i) {
+        min_yaw_err = std::min(min_yaw_err, std::fabs(normalizeAngle(car.yaw - path[i].yaw)));
+        if (i < rot_end) {
+          const double step_yaw = normalizeAngle(path[i + 1].yaw - path[i].yaw);
+          const double off_yaw = normalizeAngle(car.yaw - path[i].yaw);
+          if ((step_yaw > 0.0 && off_yaw >= 0.0 && off_yaw <= step_yaw) ||
+            (step_yaw < 0.0 && off_yaw <= 0.0 && off_yaw >= step_yaw))
+          {
+            min_yaw_err = 0.0;
+          }
+        }
+      }
+      if (min_yaw_err <= opt.max_heading_error_rad) {
+        r.advance_m = 0.0;
+        if (arcs.length < std::max(step_m, 1e-3)) {
+          r.reject = "remaining";
+          return r;
+        }
+        if (std::fabs(normalizeAngle(car.yaw - path[0].yaw)) < 1e-3) {
+          r.poses = removeDuplicates(path);
+        } else {
+          r.poses.clear();
+          r.poses.push_back(Pose2D{path[0].x, path[0].y, car.yaw});
+          for (size_t i = 1; i <= rot_end; ++i) {
+            const double dist_to_end = std::fabs(normalizeAngle(path[rot_end].yaw - path[i].yaw));
+            if (i == rot_end || dist_to_end < rem_yaw - 1e-6) {
+              r.poses.push_back(path[i]);
+            }
+          }
+          for (size_t i = rot_end + 1; i < path.size(); ++i) {
+            r.poses.push_back(path[i]);
+          }
+          r.poses = removeDuplicates(r.poses);
+        }
+        if (r.poses.size() < 2) {
+          r.poses.clear();
+          r.reject = "too_short";
+          return r;
+        }
+        r.ok = true;
+        return r;
+      }
+    }
+  }
   const PathProjection pr = projectOntoPath(path, arcs, car, opt);
   if (!pr.valid) {
     r.reject = pr.reject_reason.empty() ? "projection" : pr.reject_reason;

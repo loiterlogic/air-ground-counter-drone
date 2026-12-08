@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "status": "draft",
-  "version": "v4.1-ral-ras.3",
+  "version": "v4.1-ral-ras.4",
   "purpose": "RAS / JINT / SIMPAT / RA-L preregistered paired dual-map benchmark of ground safety, liveness, and air-ground sensing under controlled faults and plant mismatch.",
   "calibration": {
     "a_brake": 3.2754,
@@ -145,6 +145,25 @@
         "require_occlusion_asymmetry": true
       }
     },
+    "yard_blind_corridor": {
+      "world": "yard",
+      "role": "South-yard occluded obstacle cluster with genuine 20m ground-LiDAR blind-pocket detour (Air-Ground vs UGV-only)",
+      "car": [24.0, -4.0, -1.98],
+      "own": [22.0, -8.0],
+      "target": [10.0, -36.8],
+      "goal": [10.0, -36.0],
+      "reference_length_m": 37.8,
+      "perturbation": {
+        "car_along_m": [-1.0, 1.0],
+        "car_lateral_m": [-0.45, 0.45],
+        "car_yaw_deg": [-8.0, 8.0],
+        "goal_xy_m": 0.4,
+        "own_xy_m": 0.5
+      },
+      "audit": {
+        "require_occlusion_asymmetry": true
+      }
+    },
     "sparse_forest_se": {
       "world": "sparse_map",
       "role": "Cross-forest SE-to-north-central pillar slalom (directional vs isotropic, spatial-gated map_delay/map_drop)",
@@ -246,12 +265,12 @@
     "map_delay": ["yard_narrow_alley", "sparse_forest_se"],
     "camera_dropout": ["yard_occluded_corner", "sparse_forest_ne"],
     "map_dropout": ["yard_narrow_alley", "sparse_forest_se"],
-    "air_ground_synergy": ["yard_occluded_corner", "sparse_forest_ne"],
+    "air_ground_synergy": ["yard_blind_corridor", "sparse_forest_ne"],
     "single_source_overhead": ["yard_narrow_alley", "sparse_forest_se"],
     "boundary_phase": ["yard_corridor_headon"],
     "actuation_mismatch": ["yard_corridor_headon", "sparse_forest_cross"],
     "perception_mismatch": ["yard_corridor_headon", "sparse_forest_cross"],
-    "margin_mismatch": ["yard_corridor_cross", "sparse_forest_cross"]
+    "margin_mismatch": ["yard_corridor_headon", "sparse_forest_cross"]
   },
   "perturbations": {
     "dynamic_obstacle": {
@@ -504,17 +523,17 @@
     ["camera_dropout", "long", "high", "yard_occluded_corner"],
     ["camera_dropout", "long", "high", "sparse_forest_ne"],
     ["map_dropout", "long", "nominal", "sparse_forest_se"],
-    ["air_ground_synergy", "control", "nominal", "yard_occluded_corner"],
+    ["air_ground_synergy", "control", "nominal", "yard_blind_corridor"],
     ["air_ground_synergy", "control", "nominal", "sparse_forest_ne"],
     ["single_source_overhead", "control", "nominal", "yard_narrow_alley"],
     ["boundary_phase", "u_050", "high", "yard_corridor_headon"],
     ["boundary_phase", "u_230", "high", "yard_corridor_headon"],
     ["actuation_mismatch", "severe", "high", "yard_corridor_headon"],
     ["perception_mismatch", "odom_severe", "high", "yard_corridor_headon"],
-    ["margin_mismatch", "severe", "high", "yard_corridor_cross"],
+    ["margin_mismatch", "severe", "high", "yard_corridor_headon"],
     ["narrow_navigation", "control", "high", "sparse_forest_ne"],
     ["map_dropout", "long", "nominal", "yard_narrow_alley"],
-    ["air_ground_synergy", "control", "high", "yard_occluded_corner"],
+    ["air_ground_synergy", "control", "high", "yard_blind_corridor"],
     ["single_source_overhead", "control", "nominal", "sparse_forest_se"],
     ["actuation_mismatch", "severe", "high", "sparse_forest_cross"],
     ["perception_mismatch", "odom_severe", "high", "sparse_forest_cross"],

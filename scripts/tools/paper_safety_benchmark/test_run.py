@@ -1,6 +1,7 @@
 """Offline tests for multi-worker isolation and sim_rtf launch wiring in run.py."""
 
 from argparse import Namespace
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -278,3 +279,50 @@ def test_settings_spawn_layout_overrides_per_map_for_sparse_map(tmp_path):
     assert layout["car"]["y"] == pytest.approx(exp_car[1])
     assert layout["target"]["x"] == pytest.approx(exp_target[0])
     assert layout["target"]["y"] == pytest.approx(exp_target[1])
+
+
+def test_completed_case_ids_skips_valid_retries_invalid_and_rejects_duplicate(tmp_path):
+    protocol = json.loads((PROTOCOL.with_name("protocol-v4.1-ral.json")).read_text())
+    protocol["runtime"] = None
+    proto_path = tmp_path / "proto.json"
+    proto_path.write_text(json.dumps(protocol))
+    loaded, digest = config(proto_path)
+    selected = list(cases(loaded, digest, "preflight", allow_draft=True))[:2]
+    c0, c1 = selected
+
+    def write_attempt(name, case, *, valid_events=True):
+        run_dir = tmp_path / "runs" / name
+        (run_dir / "config").mkdir(parents=True)
+        (run_dir / "metrics").mkdir(parents=True)
+        (run_dir / "config/case.json").write_text(json.dumps(case))
+        if valid_events:
+            rows = [
+                {"kind": "start_receipt", "epoch": 1, "t": 1_000_000_000, "ok": True},
+                {"kind": "approach", "epoch": 1, "t": 1_000_000_000},
+                {"kind": "truth", "epoch": 1, "t": 1_050_000_000, "car": list(case["route"]["car"]), "obstacle": None},
+                {"kind": "truth", "epoch": 1, "t": 1_100_000_000, "car": [case["route"]["car"][0] + 0.1, case["route"]["car"][1], case["route"]["car"][2]], "obstacle": None},
+                {"kind": "safety", "epoch": 1, "t": 1_050_000_000, "enforce": case["treatment"]["enforce"], "intervened": False, "reason": "braking_envelope_pass", "executed": [0.5, 0.0]},
+                {"kind": "terminal", "epoch": 1, "t": 1_100_000_000, "state": "TRACKING_SUCCESS", "reason": "tracking_milestone"},
+                {"kind": "end_receipt", "epoch": 1, "t": 1_100_000_000, "contact_ok": True, "trace_ok": True},
+            ]
+            # For dynamic_obstacle cases, provide obstacle pose to pass episode()
+            if case["fault"]["event"] == "moving_obstacle":
+                obs = list(case["route"]["obstacle_start"][:2]) + [0.0]
+                rows.insert(2, {"kind": "trigger", "epoch": 1, "t": 1_050_000_000, "planned_t": 1_050_000_000})
+                rows[3]["obstacle"] = obs
+                rows[4]["obstacle"] = obs
+            (run_dir / "metrics/events.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        else:
+            (run_dir / "metrics/events.jsonl").write_text(json.dumps({"kind": "infrastructure_failure"}) + "\n")
+
+    write_attempt("run-c0-bad", c0, valid_events=False)
+    write_attempt("run-c0-ok", c0, valid_events=True)
+    write_attempt("run-c1-bad", c1, valid_events=False)
+
+    done = bench_run.completed_case_ids(tmp_path / "runs", loaded, digest, selected)
+    assert done == {c0["id"]}
+
+    # Adding a second valid run for c0 must raise immediately instead of hiding ambiguity.
+    write_attempt("run-c0-dup", c0, valid_events=True)
+    with pytest.raises(RuntimeError, match="ambiguous duplicate"):
+        bench_run.completed_case_ids(tmp_path / "runs", loaded, digest, selected)

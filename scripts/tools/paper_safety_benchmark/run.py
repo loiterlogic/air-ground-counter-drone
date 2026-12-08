@@ -372,6 +372,55 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
     return 3 if failure or return_code else 0
 
 
+def completed_case_ids(out_dir, protocol, digest, selected):
+    """Return case IDs that already have one valid scored attempt in out_dir."""
+    if not out_dir.is_dir():
+        return set()
+    import score as score_mod
+    import zlib
+
+    case_by_id = {case["id"]: case for case in selected}
+    slots = {}
+    for path in sorted(out_dir.glob("*/config/case.json")):
+        try:
+            executed = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if executed.get("protocol_sha256") == digest and executed.get("id") in case_by_id:
+            slots.setdefault(executed["id"], []).append((path.parents[1], executed))
+
+    scored = set()
+    for case_id, attempts in slots.items():
+        case = case_by_id[case_id]
+        valid = []
+        for run_dir, executed in attempts:
+            try:
+                if executed != case:
+                    raise ValueError("case snapshot differs from protocol")
+                if case["runtime"] is not None:
+                    runtime = json.loads((run_dir / "metrics/runtime_receipt.json").read_text())
+                    if runtime.get("failure") or runtime.get("launch_status"):
+                        raise ValueError("infrastructure failure")
+                with (run_dir / "metrics/events.jsonl").open() as source:
+                    ep = score_mod.episode(
+                        case, map(json.loads, source), protocol["scoring"],
+                        calibration=protocol.get("calibration"),
+                    )
+                if case["runtime"] is not None:
+                    score_mod.trace_check(
+                        run_dir / "metrics/safety_trace.jsonl", case, protocol,
+                        window=(ep["episode_start_s"], ep["episode_end_s"]),
+                    )
+                valid.append(run_dir.name)
+            except (ValueError, OSError, KeyError, IndexError, TypeError, EOFError, zlib.error):
+                continue
+        if len(valid) > 1:
+            raise RuntimeError(f"ambiguous duplicate scored runs for {case_id}: {valid}")
+        if len(valid) == 1:
+            scored.add(case_id)
+    return scored
+
+
 def _dispatch_cases(selected, args, protocol):
     n_workers = args.workers
     if n_workers < 1 or n_workers > 4:
@@ -479,6 +528,8 @@ def main():
     parser.add_argument("--frozen-yard", type=Path, default=None)
     parser.add_argument("--frozen-map", action="append", default=[],
                         help="Repeatable WORLD=PATH bind-mount override (e.g. sparse_map=/path/to/sparse.yaml)")
+    parser.add_argument("--skip-scored", action="store_true",
+                        help="Skip cases that already have a single valid scored run in --out-dir")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     frozen_maps = {}
@@ -500,6 +551,13 @@ def main():
             parser.error("one case per measured isolated process")
         return trial(protocol, selected[0], args.wall_timeout, args.g0,
                      worker_id=args.worker_id, out_dir=args.out_dir, sim_rtf_override=args.sim_rtf)
+    if args.skip_scored:
+        done = completed_case_ids(args.out_dir, protocol, digest, selected)
+        if done:
+            selected = [case for case in selected if case["id"] not in done]
+            print(f"skip-scored: skipped {len(done)} already-scored case(s), {len(selected)} remaining", flush=True)
+        if not selected:
+            return 0
     return _dispatch_cases(selected, args, protocol)
 
 

@@ -374,18 +374,19 @@ def verify_map_delay_control(protocol, digest, receipt, build):
     return errors + map_delay_control_errors(spec, receipt.get("phases"))
 
 
-def verify(protocol_path, runs, analysis):
+def verify(protocol_path, runs, analysis, *, phase="preflight", allow_partial=False):
     protocol, digest = config(protocol_path)
     report = json.loads((analysis / "report.json").read_text())
-    if report["protocol_sha256"] != digest or report["phase"] != "preflight":
-        raise ValueError("the score report does not match this preflight protocol")
+    if report["protocol_sha256"] != digest or report["phase"] != phase:
+        raise ValueError(f"the score report does not match this {phase} protocol")
     with (analysis / "episodes.csv").open() as csv_file:
         scores = {row["id"]: row for row in csv.DictReader(csv_file)}
     problems, identities, evidence, baseline_liveness_timeouts = {}, {}, {}, {}
     mismatch_exposures = {}
-    preflight_cases = list(cases(protocol, digest, "preflight"))
-    case_by_id = {c["id"]: c for c in preflight_cases}
-    for case in preflight_cases:
+    phase_cases = list(cases(protocol, digest, phase))
+    case_by_id = {c["id"]: c for c in phase_cases}
+    scored_count = 0
+    for case in phase_cases:
         key = case["id"]
         row = scores.get(key)
         if row:
@@ -398,18 +399,37 @@ def verify(protocol_path, runs, analysis):
                 if build_path.is_file():
                     identities[run_id] = json.loads(build_path.read_text())
         if not row or row["status"] != "scored":
+            if allow_partial and row and row["status"] == "missing":
+                continue
             problems[key] = [row["status"] if row else "missing score"]
             continue
+        scored_count += 1
         location = runs / row["run_id"]
         events = read_rows(location / "metrics/events.jsonl")
-        errors = timeline(case, events, protocol["scoring"])
-        errors += mechanism(case, row, events, protocol["calibration"], protocol["scoring"])
-        fault_event = case["fault"]["event"]
-        if fault_event == "none" and not resolve_plant_mismatch(case) and row["success"] != "True":
-            errors.append(f"control scene {case['scene']} did not reach TRACKING_SUCCESS")
-        if (protocol.get("preflight_map_delay_directional_success") and fault_event == "map_delay"
-                and case["arm"] == "envelope_directional" and row["success"] != "True"):
-            errors.append("directional map_delay preflight did not reach TRACKING_SUCCESS")
+        if phase == "preflight":
+            errors = timeline(case, events, protocol["scoring"])
+            errors += mechanism(case, row, events, protocol["calibration"], protocol["scoring"])
+            fault_event = case["fault"]["event"]
+            if fault_event == "none" and not resolve_plant_mismatch(case) and row["success"] != "True":
+                errors.append(f"control scene {case['scene']} did not reach TRACKING_SUCCESS")
+            if (protocol.get("preflight_map_delay_directional_success") and fault_event == "map_delay"
+                    and case["arm"] == "envelope_directional" and row["success"] != "True"):
+                errors.append("directional map_delay preflight did not reach TRACKING_SUCCESS")
+        else:
+            errors = []
+            sources = treatment_obstacle_sources(case)
+            if row.get("configured_obstacle_sources") and row["configured_obstacle_sources"] != ",".join(sources):
+                errors.append("configured_obstacle_sources mismatch in episode score")
+            expect_lidar = "car_lidar" in sources
+            if case.get("runtime") is not None and expect_lidar and case["fault"]["event"] != "lidar_drop":
+                max_p99 = float(protocol["scoring"].get("max_lidar_age_p99_s", 0.16))
+                max_stale = float(protocol["scoring"].get("max_lidar_stale_ratio", 0.01))
+                raw_p99 = row.get("lidar_age_p99_s")
+                raw_stale = row.get("lidar_stale_ratio")
+                if raw_p99 in (None, "") or float(raw_p99) > max_p99:
+                    errors.append(f"lidar_age_p99_s {raw_p99} exceeded bound {max_p99:.4f}s")
+                if raw_stale in (None, "") or float(raw_stale) >= max_stale:
+                    errors.append(f"lidar_stale_ratio {raw_stale} exceeded bound {max_stale:.4f}")
         receipt = json.loads((location / "metrics/runtime_receipt.json").read_text())
         if receipt["launch_status"] or receipt["failure"]:
             errors.append("launch did not shut down normally")
@@ -486,7 +506,7 @@ def verify(protocol_path, runs, analysis):
         if manifest.is_file():
             evidence[key] = {"run_id": row["run_id"], "manifest_sha256": sha256(manifest.read_bytes()).hexdigest()}
         baseline = _baseline_liveness_kind(case)
-        if baseline and _is_mission_timeout(row):
+        if phase == "preflight" and baseline and _is_mission_timeout(row):
             reached_trigger = any(ev.get("kind") == "trigger" for ev in events)
             fault_started = reached_trigger or any(ev.get("kind") == "release" for ev in events)
             witness = _baseline_timeout_witness(baseline, case, row)
@@ -526,16 +546,31 @@ def verify(protocol_path, runs, analysis):
                 f"paired directional witness {dir_id} did not pass cleanly"
             ]
             del baseline_liveness_timeouts[key]
-    if identities and any(identity != next(iter(identities.values())) for identity in identities.values()):
-        problems["build"] = ["preflight used more than one build identity"]
+    if phase == "preflight":
+        if identities and any(identity != next(iter(identities.values())) for identity in identities.values()):
+            problems["build"] = ["preflight used more than one build identity"]
+    else:
+        if identities and any(
+            {k: identity.get(k) for k in ("build_type", "binaries_sha256")}
+            != {k: next(iter(identities.values())).get(k) for k in ("build_type", "binaries_sha256")}
+            for identity in identities.values()
+        ):
+            problems["build"] = ["formal used more than one build identity"]
     build = next(iter(identities.values()), None)
+    if phase == "formal":
+        if allow_partial and scored_count == 0:
+            problems["batch"] = ["no scored formal episodes found"]
+        frozen_build = (protocol.get("preflight") or {}).get("build") or {}
+        if not build or any(frozen_build.get(k) != build.get(k) for k in ("build_type", "binaries_sha256")):
+            problems.setdefault("build", []).append("formal build identity differs from frozen preflight build")
     result = {
+        "phase": phase,
         "preflight_protocol_sha256": digest,
         "evidence": evidence,
         "problems": problems,
         "build": build,
     }
-    if "map_delay_positive_control" in protocol:
+    if phase == "preflight" and "map_delay_positive_control" in protocol:
         result["protocol_definition_sha256"] = protocol_definition_sha256(protocol)
         control_receipt = runs / "map-delay-control.json"
         control = None
@@ -559,14 +594,22 @@ def verify(protocol_path, runs, analysis):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol", type=Path, required=True)
+    parser.add_argument("--phase", choices=("preflight", "formal"), default="preflight")
+    parser.add_argument("--allow-partial", action="store_true",
+                        help="For formal batch audits, skip missing episodes while rejecting invalid/ambiguous ones")
     parser.add_argument("--runs", type=Path, required=True)
     parser.add_argument("--analysis", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--freeze-out", type=Path)
     args = parser.parse_args()
+    if args.freeze_out and (args.phase != "preflight" or args.allow_partial):
+        parser.error("--freeze-out is only valid for complete preflight verification")
     if args.freeze_out and config(args.protocol)[0].get("engineering_only"):
         parser.error("engineering protocols cannot be frozen")
-    protocol, result = verify(args.protocol, args.runs, args.analysis)
+    protocol, result = verify(
+        args.protocol, args.runs, args.analysis,
+        phase=args.phase, allow_partial=args.allow_partial,
+    )
     with args.receipt.open("x") as output:
         json.dump(result, output, indent=2)
     if result["problems"]:

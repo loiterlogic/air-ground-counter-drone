@@ -94,7 +94,9 @@ gt_adapter:
 map_adapter:
   ros__parameters:
     world_frame: "agc_world"
-    rate_hz: 2.0
+    # 与车端 10 Hz 激光对齐，消除 2 Hz（500 ms）发布锯齿在方向化制动包络中引入的
+    # +0.25 m 伪裕度膨胀与高频启停抖动（重建耗时 p95 ≈ 3.8 ms，10 Hz 约占 3.8% 单核）。
+    rate_hz: 10.0
     # ADR-0063：按专用标签保留实际车体内的自车遮挡来源。
     self_filter_enabled: true
     self_filter_odom_topic: "/agc/ground/odom"

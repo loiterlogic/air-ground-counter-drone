@@ -1540,3 +1540,63 @@ def test_verify_flags_scene_manifest_own_uav_spawn_mismatch(tmp_path):
     assert len(receipt["problems"]) == 1
 
 
+def test_verify_formal_batch_allow_partial_checks_build_and_skips_missing(tmp_path):
+    protocol = json.loads(PROTOCOL.read_text())
+    build = {
+        "build_type": "Release",
+        "binaries_sha256": {"agc_ground/ground_safety_filter": "a" * 64},
+        "head": "oldhead",
+    }
+    protocol["status"] = "frozen"
+    protocol["preflight"] = {"build": build, "problems": {}}
+    proto_path = tmp_path / "frozen.json"
+    proto_path.write_text(json.dumps(protocol))
+    loaded, digest = config(proto_path)
+    formal_cases = list(cases(loaded, digest, "formal"))
+    c0 = formal_cases[0]
+
+    runs = tmp_path / "runs"
+    run_id = f"20261208-{c0['id']}-010101-abcd"
+    run_dir = runs / run_id
+    (run_dir / "config").mkdir(parents=True)
+    (run_dir / "metrics").mkdir(parents=True)
+    (run_dir / "config/case.json").write_text(json.dumps(c0))
+    (run_dir / "config/benchmark_build.json").write_text(json.dumps({**build, "head": "newhead"}))
+    for fname in ("git_commit.txt", "params_applied.yaml", "workspace_fingerprint.json",
+                  "toolchain_world.json", "evidence_manifest.json"):
+        (run_dir / "config" / fname).write_text("{}\n")
+    (run_dir / "metrics/runtime_receipt.json").write_text(json.dumps({"launch_status": 0, "failure": None}))
+    (run_dir / "metrics/events.jsonl").write_text(json.dumps({"kind": "terminal", "epoch": 1, "t": 1_000_000_000}) + "\n")
+
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "report.json").write_text(json.dumps({"protocol_sha256": digest, "phase": "formal"}))
+    fields = ["id", "status", "run_id", "attempts", "configured_obstacle_sources", "lidar_age_p99_s", "lidar_stale_ratio"]
+    with (analysis / "episodes.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fields)
+        writer.writeheader()
+        for case in formal_cases:
+            if case["id"] == c0["id"]:
+                writer.writerow({
+                    "id": c0["id"], "status": "scored", "run_id": run_id, "attempts": run_id,
+                    "configured_obstacle_sources": "nadir_projection,car_lidar",
+                    "lidar_age_p99_s": "0.10", "lidar_stale_ratio": "0.0",
+                })
+            else:
+                writer.writerow({
+                    "id": case["id"], "status": "missing", "run_id": "", "attempts": "",
+                    "configured_obstacle_sources": "", "lidar_age_p99_s": "", "lidar_stale_ratio": "",
+                })
+
+    _, receipt = verify(proto_path, runs, analysis, phase="formal", allow_partial=True)
+    assert receipt["problems"] == {}
+    assert c0["id"] in receipt["evidence"]
+
+    # Mismatched binary hash must fail formal batch verification.
+    (run_dir / "config/benchmark_build.json").write_text(json.dumps({
+        "build_type": "Release", "binaries_sha256": {"agc_ground/ground_safety_filter": "b" * 64}, "head": "newhead",
+    }))
+    _, bad_receipt = verify(proto_path, runs, analysis, phase="formal", allow_partial=True)
+    assert "build" in bad_receipt["problems"]
+
+

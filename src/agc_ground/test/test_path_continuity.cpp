@@ -429,6 +429,61 @@ TEST(PathContinuity, CommitRealignPreservesMidPathInPlaceRotation)
   }
 }
 
+// 回归 743021：路径以起点原地旋转开场、远端另有弯段与初始航向一致时，静止在起点的
+// deferred_commit 复核不得跳过起点旋转并误报 "lateral"。
+TEST(PathContinuity, CommitRealignPreservesLeadingInPlaceRotation)
+{
+  std::vector<Pose2D> path;
+  // 起点原地旋转 0.0 -> 1.2 rad（超出 max_heading_error_rad=0.6）
+  for (int k = 0; k <= 6; ++k) {
+    path.push_back(P(0.0, 0.0, 0.2 * static_cast<double>(k)));
+  }
+  const double th = 1.2;
+  for (int i = 1; i <= 12; ++i) {
+    path.push_back(P(i * 0.25 * std::cos(th), i * 0.25 * std::sin(th), th));
+  }
+  // 远端再折回航向 0.0（旧实现会跳过起点旋转并匹配到这里，从而误报 lateral）
+  const Pose2D bend = path.back();
+  for (int i = 1; i <= 8; ++i) {
+    path.push_back(P(bend.x + i * 0.25, bend.y, 0.0));
+  }
+  const ArcLengthTable arcs = buildArcLengthTable(path);
+  ProjectionOptions opt;
+  opt.max_lateral_error_m = 0.35;
+  opt.max_heading_error_rad = 0.6;
+
+  // 1) 车静止在起点（yaw=0.0）：必须通过并完整保留 6 步起点旋转。
+  const auto r0 = alignPathToPose(path, arcs, P(0.0, 0.0, 0.0), opt, 0.25);
+  ASSERT_TRUE(r0.ok) << r0.reject;
+  EXPECT_NEAR(r0.advance_m, 0.0, 1e-9);
+  EXPECT_NEAR(r0.poses.front().yaw, 0.0, 1e-9);
+  int rot_steps = 0;
+  for (size_t i = 1; i < r0.poses.size(); ++i) {
+    const double ds = std::hypot(
+      r0.poses[i].x - r0.poses[i - 1].x, r0.poses[i].y - r0.poses[i - 1].y);
+    const double dyaw = std::fabs(normalizeAngle(r0.poses[i].yaw - r0.poses[i - 1].yaw));
+    if (ds < 1e-6 && dyaw > 1e-3) {++rot_steps;}
+  }
+  EXPECT_EQ(rot_steps, 6);
+
+  // 2) 车已在起点转过一半（yaw=0.55）：必须保留剩余旋转至 1.2 rad。
+  const auto r_mid = alignPathToPose(path, arcs, P(0.0, 0.0, 0.55), opt, 0.25);
+  ASSERT_TRUE(r_mid.ok) << r_mid.reject;
+  EXPECT_NEAR(r_mid.poses.front().yaw, 0.55, 1e-9);
+  EXPECT_NEAR(r_mid.poses.back().x, path.back().x, 1e-6);
+
+  // 3) 车横向偏离起点 1.0 m：仍须拒绝（不得放宽横向红线）。
+  const auto r_off = alignPathToPose(path, arcs, P(0.0, -1.0, 0.0), opt, 0.25);
+  EXPECT_FALSE(r_off.ok);
+  EXPECT_EQ(r_off.reject, "lateral");
+
+  // 4) 车已转完并沿平移段前进：走常规截断。
+  const auto r_fwd = alignPathToPose(
+    path, arcs, P(1.0 * std::cos(th), 1.0 * std::sin(th), th), opt, 0.25);
+  ASSERT_TRUE(r_fwd.ok) << r_fwd.reject;
+  EXPECT_NEAR(r_fwd.advance_m, 1.0, 0.05);
+}
+
 }  // namespace
 }  // namespace planner
 }  // namespace agc_ground
