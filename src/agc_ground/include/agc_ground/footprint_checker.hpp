@@ -159,6 +159,33 @@ inline bool footprintHitsObstacle(
   return detail::probesHit(g, pose, probes, [](CellBand band) {return band == CellBand::kLethal;});
 }
 
+// 仅对「外扩量化裕量环 `(0, margin]` 内的未知格 `-1`」放行：
+//  · 已知障碍（`99/100`）仍按完整 `margin` 严禁碰撞；
+//  · 物理车体本身（`margin = 0`）与车心仍严禁触碰未知格 `-1`。
+// 用于单源俯视相机（cam_only）车停在障碍阴影边缘时，允许从物理全自由的起点规划前向脱困路径，
+// 避免因车尾外 0.35 m 裕量环擦到永久阴影格而 `start_evidence_missing` 僵死。
+inline bool footprintCollidesRelaxingMarginUnknown(
+  const GridView & g, const Pose2D & pose,
+  double half_length, double half_width, double margin)
+{
+  return footprintCollides(g, pose, half_length, half_width, 0.0) ||
+         footprintHitsObstacle(g, pose, half_length, half_width, margin);
+}
+
+// 若起点满足「物理车体全自由 + 完整 margin 零已知障碍，仅外扩裕量环触及未知 `-1`」，
+// 返回脱困弧长上限（m）；普通起点或真实受阻起点一律返回 0.0（零副作用）。
+inline double startMarginUnknownEscapeDist(
+  const GridView & g, const Pose2D & start,
+  double half_length, double half_width, double margin)
+{
+  if (!(margin > 0.0) || !gridGeometryOk(g)) {return 0.0;}
+  if (!footprintCollides(g, start, half_length, half_width, margin)) {return 0.0;}
+  if (footprintCollidesRelaxingMarginUnknown(g, start, half_length, half_width, margin)) {
+    return 0.0;
+  }
+  return std::max(0.8, 2.0 * margin + g.resolution);
+}
+
 // footprint 到最近**阻挡格**的距离（m）；无阻挡时返回 +inf。
 //
 // **实现用距离场查表，不是逐圈扫描**。早先的逐圈版本对每个位姿要做
@@ -338,6 +365,59 @@ inline bool sweepCollides(
   const auto & probes = footprintProbesCached(hl, hw, g.resolution);
   for (const Pose2D & p : poses) {
     if (detail::footprintCollidesInValidGrid(g, p, probes)) {
+      if (clearance_min != nullptr) {*clearance_min = 0.0;}
+      return true;
+    }
+  }
+
+  if (clearance_min == nullptr) {return false;}
+  if (df != nullptr && df->valid()) {
+    const double radius = std::hypot(hl, hw);
+    for (const Pose2D & p : poses) {
+      const double distance = df->distanceAt(p.x, p.y);
+      const double clearance = std::isfinite(distance) ?
+        std::max(0.0, distance - radius) : distance;
+      if (clearance < worst) {worst = clearance;}
+    }
+  } else {
+    for (const Pose2D & p : poses) {
+      const double clearance = footprintClearance(g, p, half_length, half_width, margin, max_scan_m);
+      if (clearance < worst) {worst = clearance;}
+    }
+  }
+  *clearance_min = worst;
+  return false;
+}
+
+inline bool sweepCollidesWithStartEscape(
+  const GridView & g, const std::vector<Pose2D> & poses,
+  double half_length, double half_width, double margin, double max_scan_m,
+  double start_escape_m, double * clearance_min, const DistanceField2D * df = nullptr)
+{
+  if (!(start_escape_m > 0.0)) {
+    return sweepCollides(g, poses, half_length, half_width, margin, max_scan_m, clearance_min, df);
+  }
+  double worst = std::numeric_limits<double>::infinity();
+  if (poses.empty()) {
+    if (clearance_min != nullptr) {*clearance_min = worst;}
+    return false;
+  }
+  if (!gridGeometryOk(g)) {
+    if (clearance_min != nullptr) {*clearance_min = 0.0;}
+    return true;
+  }
+  const double hl = half_length + margin;
+  const double hw = half_width + margin;
+  const auto & probes = footprintProbesCached(hl, hw, g.resolution);
+  double s = 0.0;
+  for (size_t i = 0; i < poses.size(); ++i) {
+    if (i > 0) {
+      s += std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y);
+    }
+    const bool collided = (s <= start_escape_m + 1e-9) ?
+      footprintCollidesRelaxingMarginUnknown(g, poses[i], half_length, half_width, margin) :
+      detail::footprintCollidesInValidGrid(g, poses[i], probes);
+    if (collided) {
       if (clearance_min != nullptr) {*clearance_min = 0.0;}
       return true;
     }

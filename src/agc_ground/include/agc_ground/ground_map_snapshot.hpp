@@ -100,6 +100,7 @@ private:
     // `margin_m` 缺失/非有限/为负按 0 处理（旧消息兼容 = 仅车体）。
     const double margin =
       (std::isfinite(snapshot.margin_m) && snapshot.margin_m > 0.0) ? snapshot.margin_m : 0.0;
+    const double band_corner = margin > 0.0 ? 0.0 : corner_extent;
     const double half_length = std::min(body.half_length, snapshot.half_length_m) + margin;
     const double half_width = std::min(body.half_width, snapshot.half_width_m) + margin;
     bool copied = false;
@@ -145,8 +146,8 @@ private:
           const double u = dx * cosine + dy * sine;
           const double v = -dx * sine + dy * cosine;
           if (!std::isfinite(u) || !std::isfinite(v) ||
-            std::fabs(u) + corner_extent > half_length ||
-            std::fabs(v) + corner_extent > half_width)
+            std::fabs(u) + band_corner > half_length ||
+            std::fabs(v) + band_corner > half_width)
           {
             touched = false;
             break;

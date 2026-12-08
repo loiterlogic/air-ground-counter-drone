@@ -183,6 +183,7 @@ struct SearchNode
   double g{std::numeric_limits<double>::infinity()};
   double h{0.0};
   double f{std::numeric_limits<double>::infinity()};
+  double travel_m{0.0};    // 从起点到本节点的累计平移弧长（m）
   int parent{-1};          // 父节点在 node 池里的下标（-1 = 起点）
   int primitive_id{-1};    // 到达本节点所用的基元（诊断/回溯）
   // 到达本节点的**基元内部采样点**（不含起点，含终点）。

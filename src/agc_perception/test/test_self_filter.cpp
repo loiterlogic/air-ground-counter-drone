@@ -290,5 +290,38 @@ TEST(SelfFilter, ExpiredUnknownDoesNotBlockButPositiveEvidenceDoes)
   }
 }
 
+// 复现 743021-cam_only 车尾伸入相邻粗格 20 cm、斜角 2.89 rad 时，
+// 此前 `inside_band` 重复叠加 `+ projected_half`（0.152 m）把 0.3536 误差带压缩到 0.20 m，
+// 导致相邻粗格仅差 1.5 cm 被否决而永久卡死安全层。
+TEST(SelfFilter, TiltedMarginBandClaimsStraddledRearCoarseCellWithoutDoubleCountingCorner)
+{
+  const MultiResGeometry geometry{0.25, 4, 4, 20.0, -13.5, 2};
+  const double cx = 20.141749;
+  const double cy = -13.335785;
+  const double yaw = 2.890490;
+  // 粗格 (1,0) 即 x∈[20.5,21.0), y∈[-13.5,-13.0) 全未知（障碍阴影），其余自由。
+  {
+    std::vector<int8_t> cells(16, 0);
+    for (int fy = 0; fy < 2; ++fy) {
+      for (int fx = 2; fx < 4; ++fx) {cells[static_cast<size_t>(fy * 4 + fx)] = -1;}
+    }
+    const auto c = markObservedSelfOcclusion(
+      cells, geometry, {}, cx, cy, yaw, 0.5037, 0.28545, false, 0.3536, 30);
+    EXPECT_EQ(c.count(1U), 1U) << "物理车尾跨入的粗格在 margin=0.3536 下应被归属自车";
+  }
+  // margin=0 仍严格否决；任一子格存在已知障碍仍严格否决。
+  {
+    std::vector<int8_t> cells(16, 0);
+    for (int fy = 0; fy < 2; ++fy) {
+      for (int fx = 2; fx < 4; ++fx) {cells[static_cast<size_t>(fy * 4 + fx)] = -1;}
+    }
+    EXPECT_EQ(markObservedSelfOcclusion(
+      cells, geometry, {}, cx, cy, yaw, 0.5037, 0.28545, false, 0.0, 30).count(1U), 0U);
+    cells[3] = 100;
+    EXPECT_EQ(markObservedSelfOcclusion(
+      cells, geometry, {}, cx, cy, yaw, 0.5037, 0.28545, false, 0.3536, 30).count(1U), 0U);
+  }
+}
+
 }  // namespace
 }  // namespace agc_perception

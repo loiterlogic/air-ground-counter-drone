@@ -131,7 +131,15 @@ public:
     // 曲率在基元边界处跳变，角加速度复核会把它算成几十 rad/s²（ 16.9 vs 上限 2.0）。
     // 不平滑则搜索路径永远过不了动力学复核，与 ADR-0048「优化失败回退到搜索
     // 原始路径」矛盾。见 `smoothPathMovingAverage` 的注释。
+    const double start_escape_m = startMarginUnknownEscapeDist(
+      snap.grid, snap.start, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
     const auto collides = [&](const Pose2D & q) {
+        if (start_escape_m > 0.0 &&
+          std::hypot(q.x - snap.start.x, q.y - snap.start.y) <= start_escape_m)
+        {
+          return footprintCollidesRelaxingMarginUnknown(
+            snap.grid, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
+        }
         return footprintCollides(
           snap.grid, q, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
       };
@@ -450,13 +458,22 @@ public:
     }
 
     // ---- ① footprint 碰撞（阻挡档含 unknown / inscribed / lethal）----
+    const double start_escape_m = startMarginUnknownEscapeDist(
+      g, poses.front(), p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
     double clr = std::numeric_limits<double>::infinity();
-    if (sweepCollides(
+    if (sweepCollidesWithStartEscape(
         g, poses, p.footprint_half_length, p.footprint_half_width,
-        p.footprint_margin, p.clearance_target_m * 2.0, &clr))
+        p.footprint_margin, p.clearance_target_m * 2.0, start_escape_m, &clr))
     {
       v.failure = PlanFailure::kValidationFailed;
       v.detail = "footprint collision";
+      return v;
+    }
+    if (start_escape_m > 0.0 && footprintCollides(
+        g, poses.back(), p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
+    {
+      v.failure = PlanFailure::kValidationFailed;
+      v.detail = "footprint collision (did not exit start unknown margin)";
       return v;
     }
     v.clearance_min = clr;

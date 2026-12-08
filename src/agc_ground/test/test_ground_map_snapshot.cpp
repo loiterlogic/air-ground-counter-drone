@@ -322,5 +322,43 @@ TEST(GroundMapSnapshot, StationaryPathReacquisitionKeepsTheSafetyGates)
   EXPECT_DOUBLE_EQ(step(0.0, -0.653, &snapshot).out_w, 0.0);
 }
 
+TEST(GroundMapSnapshot, TiltedMarginBandVerifiesStraddledRearCoarseCell)
+{
+  nav_msgs::msg::OccupancyGrid raw;
+  raw.header.frame_id = "agc_world";
+  raw.header.stamp.sec = 70;
+  raw.info.width = 4;
+  raw.info.height = 4;
+  raw.info.resolution = 0.5;
+  raw.info.origin.position.x = 20.0;
+  raw.info.origin.position.y = -13.5;
+  raw.info.origin.orientation.w = 1.0;
+  raw.data.assign(16, 0);
+  raw.data[1] = -1;  // x∈[20.5,21.0), y∈[-13.5,-13.0)
+
+  GroundMapFootprint body{20.141749, -13.335785, 2.890490, 0.5037, 0.28545,
+    raw.header.stamp, "agc_world"};
+  GroundMapSnapshotView::Snapshot snapshot;
+  snapshot.map = raw;
+  snapshot.odom_stamp = raw.header.stamp;
+  snapshot.observation_stamp = raw.header.stamp;
+  snapshot.half_length_m = body.half_length;
+  snapshot.half_width_m = body.half_width;
+  snapshot.margin_m = 0.3536;
+  snapshot.fine_factor = 2;
+  snapshot.coarse_indices = {1};
+  snapshot.self_masks = {0xF};
+
+  GroundMapSnapshotView view;
+  const int64_t now_ns = 70LL * 1000000000LL;
+  const int8_t * cleared = view.cells(raw, &snapshot, body, now_ns);
+  ASSERT_NE(cleared, raw.data.data());
+  EXPECT_EQ(cleared[1], 0);
+
+  // margin=0 时仍严格保持原值 -1
+  snapshot.margin_m = 0.0;
+  EXPECT_EQ(view.cells(raw, &snapshot, body, now_ns), raw.data.data());
+}
+
 }  // namespace
 }  // namespace agc_ground

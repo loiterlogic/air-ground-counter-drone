@@ -19,6 +19,7 @@
 #include "agc_ground/planner_engine.hpp"
 #include "agc_ground/planner_interface.hpp"
 #include "agc_ground/planner_types.hpp"
+#include "agc_ground/replan_policy.hpp"
 #include "agc_ground/spline_optimizer_2d.hpp"
 #include "replay_channel_search.hpp"
 
@@ -3499,6 +3500,69 @@ TEST(PlannerOptimization, StationaryStartCurvePreservesCommitPoseAlignment)
   EXPECT_TRUE(aligned.ok)
     << "规划结果在自身起点位姿上不得被 alignPathToPose 拒绝：reject=" << aligned.reject
     << " dyaw0=" << normalizeAngle(res.poses.front().yaw - snap.start.yaw);
+}
+
+// 复现 743021-cam_only 车尾后方永久障碍阴影（-1）擦入起点外扩裕量环 (0, footprint_margin]：
+// 物理车体本身全自由且完整 margin 无已知障碍时，应允许规划前向脱困路径离开阴影区；
+// 但若 -1 落入物理车体（margin=0）或已知障碍（100）落入外扩裕量环，仍须严格报 kStartCollision。
+TEST(PlannerStartEscape, EscapesRearUnknownShadowInOuterMarginWhileBlockingObstaclesAndBodyUnknown)
+{
+  Grid grid;
+  grid.fill(0);
+  // 车位于 (0.0, 0.0) 朝东（yaw=0），物理车尾到 x=-0.5037，外扩裕量到 x=-0.8573。
+  // 在 x∈[-1.0, -0.5)（恰位于物理车体之外、外扩裕量之内）放置未知阴影 -1。
+  const int rear_col = static_cast<int>(std::floor((-0.75 - kOrigin) / kRes));
+  const int row0 = static_cast<int>(std::floor((0.0 - kOrigin) / kRes));
+  for (int dy = -1; dy <= 1; ++dy) {
+    grid.setCell(rear_col, row0 + dy, -1);
+  }
+  auto snap = makeSnapshot(grid, 0.05, 0.0, 8.0, 0.0);
+  snap.start.yaw = 0.0;
+  snap.start_speed = 0.0;
+  snap.params.footprint_half_length = 0.5037;
+  snap.params.footprint_half_width = 0.28545;
+  snap.params.footprint_margin = 0.3536;
+  snap.params.search_time_budget_s = 2.0;
+
+  // 起点物理车体自由但外扩裕量擦到 -1：必须可脱困
+  EXPECT_TRUE(startPosePassable(
+    snap.grid, snap.start, snap.params.footprint_half_length,
+    snap.params.footprint_half_width, snap.params.footprint_margin));
+  EXPECT_GT(startMarginUnknownEscapeDist(
+    snap.grid, snap.start, snap.params.footprint_half_length,
+    snap.params.footprint_half_width, snap.params.footprint_margin), 0.0);
+
+  const PathResult res = createPlanner()->plan(snap);
+  ASSERT_TRUE(res.success) << toString(res.failure) << ": " << res.detail;
+  EXPECT_TRUE(HybridAstarSe2Planner::validatePath(snap, res.poses).ok);
+  EXPECT_FALSE(footprintCollides(
+    snap.grid, res.poses.back(), snap.params.footprint_half_length,
+    snap.params.footprint_half_width, snap.params.footprint_margin));
+
+  // 负例 1：外扩裕量内换成已知障碍 100 → 必须严格拒绝 kStartCollision
+  Grid obs_grid = grid;
+  obs_grid.setCell(rear_col, row0, 100);
+  auto obs_snap = makeSnapshot(obs_grid, 0.05, 0.0, 8.0, 0.0);
+  obs_snap.params = snap.params;
+  EXPECT_FALSE(startPosePassable(
+    obs_snap.grid, obs_snap.start, obs_snap.params.footprint_half_length,
+    obs_snap.params.footprint_half_width, obs_snap.params.footprint_margin));
+  const PathResult obs_res = createPlanner()->plan(obs_snap);
+  EXPECT_FALSE(obs_res.success);
+  EXPECT_EQ(obs_res.failure, PlanFailure::kStartCollision);
+
+  // 负例 2：未知 -1 侵入物理车体内部（x=-0.25）→ 必须严格拒绝 kStartCollision
+  Grid body_grid = grid;
+  const int body_rear_col = static_cast<int>(std::floor((-0.25 - kOrigin) / kRes));
+  body_grid.setCell(body_rear_col, row0, -1);
+  auto body_snap = makeSnapshot(body_grid, 0.05, 0.0, 8.0, 0.0);
+  body_snap.params = snap.params;
+  EXPECT_FALSE(startPosePassable(
+    body_snap.grid, body_snap.start, body_snap.params.footprint_half_length,
+    body_snap.params.footprint_half_width, body_snap.params.footprint_margin));
+  const PathResult body_res = createPlanner()->plan(body_snap);
+  EXPECT_FALSE(body_res.success);
+  EXPECT_EQ(body_res.failure, PlanFailure::kStartCollision);
 }
 
 }  // namespace planner

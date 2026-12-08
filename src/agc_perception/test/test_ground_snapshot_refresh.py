@@ -347,11 +347,13 @@ def test_map_sources_validate_and_recover(tmp_path):
 
             # The exposure stays more than 0.5 s old and within the 1.0 s freshness limit.
             assert_recovery()
-            feed_sources(0.8, with_camera=False)
+            lidar_only = feed_sources(0.8, with_camera=False)
             assert statuses[-1].mode == MapSourceStatus.LIDAR_ONLY, log.read_text()
             assert statuses[-1].lidar_valid and not statuses[-1].cam_valid
-            # 收到新激光后应立即触发发布，消除 10 Hz 反相锁定导致的 ~100 ms 假陈旧。
-            assert 0.0 <= statuses[-1].lidar_age_s < 0.08, statuses[-1].lidar_age_s
+            # 收到新激光后应立即触发发布，消除 10 Hz 反相锁定导致的 ~100 ms 假陈旧；
+            # 检查本段所有 LIDAR_ONLY 样本中的最小年龄（排除循环结束后周期心跳的 100 ms 尾样本）。
+            lidar_ages = [s.lidar_age_s for s in lidar_only if s.mode == MapSourceStatus.LIDAR_ONLY]
+            assert lidar_ages and 0.0 <= min(lidar_ages) < 0.08, lidar_ages
             assert_recovery()
             spin(2, lambda: statuses[-1].mode == MapSourceStatus.INVALID)
         finally:

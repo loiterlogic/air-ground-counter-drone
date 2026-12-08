@@ -986,11 +986,16 @@ private:
       const bool lidar_current = lidarCurrent(snapshot_s);
       evidence_sources_.assign(fine.size(), 0);
       for (size_t i = 0; i < fine.size(); ++i) {
-        if (fine[i] >= 0 && (!have_source_ || cam_age < 0.0 ||
-          cam_age > (fine[i] == 100 ? 30.0 : 5.0)))
-        {
-          accum_.forgetCell(i);
-          fine[i] = -1;
+        if (fine[i] >= 0) {
+          if (!have_source_ || cam_age < 0.0 || cam_age > 30.0) {
+            accum_.forgetCell(i);
+            fine[i] = -1;
+          } else if (fine[i] != 100 && cam_age > 5.0) {
+            // 相机短时静默（5–30 s，如 camera_dropout 或无人机大倾角过境）期间对外按未知 -1
+            // 保守遮蔽，但不销毁 log-odds 历史：相机恢复后视野内格立即刷新、高障碍几何阴影里
+            // 已验证过的静态自由格不再在单源 cam_only 模式下永久沦为不可逃脱的 -1 死锁。
+            fine[i] = -1;
+          }
         }
         if (fine[i] >= 0) {evidence_sources_[i] |= 1;}
         if (lidar_fine_[i] < 0) {continue;}

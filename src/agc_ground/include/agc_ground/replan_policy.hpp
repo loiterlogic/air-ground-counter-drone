@@ -215,7 +215,8 @@ inline bool startPosePassable(
 {
   const auto center = classifyPlanningCell(cellValueAtWorld(grid, pose.x, pose.y));
   return (center == CellBand::kFree || center == CellBand::kCost) &&
-         !footprintCollides(grid, pose, half_length, half_width, footprint_margin);
+         !footprintCollidesRelaxingMarginUnknown(
+    grid, pose, half_length, half_width, footprint_margin);
 }
 
 inline bool startPoseBlockedByKnownRisk(

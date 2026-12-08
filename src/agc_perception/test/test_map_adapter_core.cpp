@@ -585,3 +585,57 @@ TEST(MapAdapterCoreDiagnostics, OnDemandCellMetaPreservesPlanningGrid)
     EXPECT_EQ(eager.planningGrid().hash, lazy.planningGrid().hash);
   }
 }
+
+// 复现 743021-cam_only：相机短时静默（5–30 s）期间对外自由格仍按 -1 保守遮蔽，
+// 但不得销毁 log-odds 历史，避免相机恢复后障碍几何阴影中已验证的静态自由格永久锁死。
+TEST(MapAdapterCore, CameraFreeEvidenceMasksBetween5And30sAndRestoresOnRecovery)
+{
+  auto cfg = makeTestConfig();
+  cfg.obstacle_sources = {"nadir_projection"};
+  cfg.carve_enabled = true;
+  cfg.self_filter_enabled = false;
+  MapAdapterCore core(cfg);
+
+  const double t0 = 10.0;
+  feedStandardSensorSetup(core, t0);
+  auto fp = makeFootprints();
+  fp.stamp_s = t0;
+  fp.stamp_ns = static_cast<int64_t>(std::llround(t0 * 1e9));
+  core.onFootprints(fp, t0 + 0.01);
+  core.tick(t0 + 0.2, static_cast<int64_t>(std::llround((t0 + 0.2) * 1e9)));
+  const size_t free_before = static_cast<size_t>(std::count(
+    core.planningGrid().data.begin(), core.planningGrid().data.end(), int8_t{0}));
+  ASSERT_GT(free_before, 0u);
+
+  // 静默 6.0 s（> 5.0 s 且 <= 30.0 s）：对外全部遮蔽为未知（fail-closed）
+  const double t_drop = t0 + 6.0;
+  const auto out_drop = core.tick(t_drop, static_cast<int64_t>(std::llround(t_drop * 1e9)));
+  EXPECT_FALSE(out_drop.valid);
+  EXPECT_EQ(std::count(
+    core.planningGrid().data.begin(), core.planningGrid().data.end(), int8_t{0}), 0);
+
+  // 静默 7.0 s 后相机恢复（视野偏离地图外，本帧自身不雕刻地图内格）：先前已验证的自由格应立即恢复
+  const double t_rec = t0 + 7.0;
+  auto fp_rec = makeFootprints();
+  fp_rec.stamp_s = t_rec;
+  fp_rec.stamp_ns = static_cast<int64_t>(std::llround(t_rec * 1e9));
+  fp_rec.camera_pose.body_pos = {1000.0, 1000.0, 11.758};
+  core.onFootprints(fp_rec, t_rec + 0.01);
+  const auto out_rec = core.tick(
+    t_rec + 0.2, static_cast<int64_t>(std::llround((t_rec + 0.2) * 1e9)));
+  EXPECT_TRUE(out_rec.valid);
+  const size_t free_after = static_cast<size_t>(std::count(
+    core.planningGrid().data.begin(), core.planningGrid().data.end(), int8_t{0}));
+  EXPECT_EQ(free_after, free_before);
+
+  // 静默超过 30.0 s：彻底遗忘，不再恢复
+  const double t_exp = t_rec + 31.0;
+  core.tick(t_exp, static_cast<int64_t>(std::llround(t_exp * 1e9)));
+  auto fp_late = fp_rec;
+  fp_late.stamp_s = t_exp + 0.5;
+  fp_late.stamp_ns = static_cast<int64_t>(std::llround((t_exp + 0.5) * 1e9));
+  core.onFootprints(fp_late, t_exp + 0.51);
+  core.tick(t_exp + 0.6, static_cast<int64_t>(std::llround((t_exp + 0.6) * 1e9)));
+  EXPECT_EQ(std::count(
+    core.planningGrid().data.begin(), core.planningGrid().data.end(), int8_t{0}), 0);
+}

@@ -563,7 +563,11 @@ public:
 
     // footprint 级检查：起点/目标的**完整 footprint** 不得碰不可压档。
     // 注意 `kInscribed`（99）在这里是**挡**的（车体压上去就是擦碰风险）。
-    if (footprintCollides(
+    // 若起点物理车体全自由且完整 margin 无已知障碍、仅外扩裕量环擦到未知阴影 `-1`，
+    // 开启有限弧长脱困（`start_escape_m > 0`），仅在前 `start_escape_m` 弧长内对 `-1` 按物理车体放行。
+    const double start_escape_m = startMarginUnknownEscapeDist(
+      g, in.start, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
+    if (start_escape_m <= 0.0 && footprintCollides(
         g, in.start, p.footprint_half_length, p.footprint_half_width, p.footprint_margin))
     {
       out.failure = PlanFailure::kStartCollision;
@@ -696,7 +700,7 @@ public:
       if (d_goal <= p.goal_position_tolerance_m) {
         const auto tail = d_goal > 1e-6 ? straightPoses(cur.state.pose, goal_pose, step) :
           std::vector<Pose2D>{};
-        if (appendAndFinish(out, ci, tail, path_clearance_min, p, g)) {
+        if (appendAndFinish(out, ci, tail, path_clearance_min, p, g, start_escape_m)) {
           timed_out();
           return out;
         }
@@ -726,9 +730,10 @@ public:
         if (straight_aligned) {
           const std::vector<Pose2D> line = straightPoses(cur.state.pose, goal_pose, step);
           double clr = std::numeric_limits<double>::infinity();
-          if (!sweepCollides(
+          const double rem_escape = std::max(0.0, start_escape_m - cur.travel_m);
+          if (!sweepCollidesWithStartEscape(
               g, line, p.footprint_half_length, p.footprint_half_width,
-              p.footprint_margin, p.clearance_target_m * 2.0, &clr, in.distance_field))
+              p.footprint_margin, p.clearance_target_m * 2.0, rem_escape, &clr, in.distance_field))
           {
             bool corridor_ok = true;
             if (p.corridor_enabled) {
@@ -742,7 +747,7 @@ public:
             if (corridor_ok) {
               // 直连成功：把这条线接到当前节点后面。
               if (std::isfinite(clr) && clr < path_clearance_min) {path_clearance_min = clr;}
-              if (appendAndFinish(out, ci, line, path_clearance_min, p, g)) {
+              if (appendAndFinish(out, ci, line, path_clearance_min, p, g, start_escape_m)) {
                 timed_out();
                 return out;
               }
@@ -754,9 +759,11 @@ public:
           cur.state.pose, goal_pose, p.analytic_min_turn_radius_m, step);
         if (!arc.empty()) {
           double arc_clr = std::numeric_limits<double>::infinity();
-          if (!sweepCollides(
+          const double rem_escape = std::max(0.0, start_escape_m - cur.travel_m);
+          if (!sweepCollidesWithStartEscape(
               g, arc, p.footprint_half_length, p.footprint_half_width,
-              p.footprint_margin, p.clearance_target_m * 2.0, &arc_clr, in.distance_field))
+              p.footprint_margin, p.clearance_target_m * 2.0, rem_escape, &arc_clr,
+              in.distance_field))
           {
             bool corridor_ok = true;
             if (p.corridor_enabled) {
@@ -769,7 +776,7 @@ public:
             }
             if (corridor_ok) {
               if (std::isfinite(arc_clr) && arc_clr < path_clearance_min) {path_clearance_min = arc_clr;}
-              if (appendAndFinish(out, ci, arc, path_clearance_min, p, g)) {
+              if (appendAndFinish(out, ci, arc, path_clearance_min, p, g, start_escape_m)) {
                 timed_out();
                 return out;
               }
@@ -824,7 +831,11 @@ public:
             corridorClearance(
             g, cur.state.pose, p.footprint_half_length, p.footprint_half_width,
             p.footprint_margin, p.commit_unknown_scan_m, 1.0, true) < 0.0;
-          if (forward_stoppable) {
+          const bool exited_start_shadow = (start_escape_m <= 0.0) ||
+            !footprintCollides(
+            g, cur.state.pose, p.footprint_half_length, p.footprint_half_width,
+            p.footprint_margin);
+          if (forward_stoppable && exited_start_shadow) {
             if (qualifies_approach) {
               best_approach_index = ci;
               best_approach_dist = d_goal;
@@ -843,18 +854,19 @@ public:
       }
 
       // ---- 普通扩展 ----
+      const double rem_escape = std::max(0.0, start_escape_m - cur.travel_m);
       for (const Control & c : controls) {
         const Primitive prim = makePrimitive(cur.state, c, p.primitive_dt, step);
         double clr = std::numeric_limits<double>::infinity();
-        if (sweepCollides(
+        if (sweepCollidesWithStartEscape(
             g, prim.sampled_poses, p.footprint_half_length, p.footprint_half_width,
-            p.footprint_margin, p.clearance_target_m * 2.0, &clr, in.distance_field))
+            p.footprint_margin, p.clearance_target_m * 2.0, rem_escape, &clr, in.distance_field))
         {
           continue;
         }
         // 引导搜索在扩展曲线时预检发布用的切线航向，及早舍弃压格边。
         if (in.priority_bias && c.v > 1e-6 && std::fabs(c.omega) > 1e-6 &&
-          tangentFootprintCollides(g, prim.sampled_poses, p))
+          tangentFootprintCollides(g, prim.sampled_poses, p, rem_escape))
         {
           continue;
         }
@@ -905,6 +917,7 @@ public:
         const double edge = primitiveEdgeCost(
           p, prim.duration, prim.length, c.omega, cost_clr, mean_cost);
         const double ng = cur.g + edge;
+        const double ntravel = cur.travel_m + prim.length;
         const DiscreteKey nk = makeKey(g, end_pose, p.yaw_bins);
 
         auto it = best_index.find(nk);
@@ -915,6 +928,7 @@ public:
           existing.g = ng;
           existing.h = estimate(end_pose);
           existing.f = ng + existing.h;
+          existing.travel_m = ntravel;
           existing.parent = ci;
           existing.edge_poses.assign(
             prim.sampled_poses.begin() + 1, prim.sampled_poses.end());
@@ -928,6 +942,7 @@ public:
           node.g = ng;
           node.h = estimate(end_pose);
           node.f = ng + node.h;
+          node.travel_m = ntravel;
           node.parent = ci;
           node.edge_poses.assign(
             prim.sampled_poses.begin() + 1, prim.sampled_poses.end());
@@ -1073,18 +1088,26 @@ private:
   }
 
   static bool tangentFootprintCollides(
-    const GridView & grid, const std::vector<Pose2D> & poses, const PlannerParams & params)
+    const GridView & grid, const std::vector<Pose2D> & poses, const PlannerParams & params,
+    double escape_m = 0.0)
   {
+    double s = 0.0;
     for (size_t i = 1; i < poses.size(); ++i) {
       Pose2D tangent = poses[i - 1];
-      if (std::hypot(poses[i].x - tangent.x, poses[i].y - tangent.y) < 1e-6) {continue;}
+      const double ds = std::hypot(poses[i].x - tangent.x, poses[i].y - tangent.y);
+      if (ds < 1e-6) {continue;}
       tangent.yaw = std::atan2(poses[i].y - tangent.y, poses[i].x - tangent.x);
-      if (footprintCollides(
-          grid, tangent, params.footprint_half_length, params.footprint_half_width,
-          params.footprint_margin))
-      {
+      const bool collided = (escape_m > 0.0 && s <= escape_m + 1e-9) ?
+        footprintCollidesRelaxingMarginUnknown(
+        grid, tangent, params.footprint_half_length, params.footprint_half_width,
+        params.footprint_margin) :
+        footprintCollides(
+        grid, tangent, params.footprint_half_length, params.footprint_half_width,
+        params.footprint_margin);
+      if (collided) {
         return true;
       }
+      s += ds;
     }
     return false;
   }
@@ -1178,7 +1201,8 @@ public:
 
   bool appendAndFinish(
     SearchOutput & out, int node_index, const std::vector<Pose2D> & tail,
-    double clearance, const PlannerParams & p, const GridView & g)
+    double clearance, const PlannerParams & p, const GridView & g,
+    double start_escape_m = 0.0)
   {
     std::vector<Pose2D> path = backtrack(node_index);
     if (path.empty()) {path = tail;}
@@ -1194,10 +1218,11 @@ public:
     }
     normalizeTerminalHeading(&path);
     // 航向归一后足迹或走廊可能变坏。拒绝这条候选并继续搜索。
-    if (std::any_of(path.begin(), path.end(), [&](const Pose2D & pose) {
-        return footprintCollides(
-          g, pose, p.footprint_half_length, p.footprint_half_width, p.footprint_margin);
-      }))
+    if (sweepCollidesWithStartEscape(
+        g, path, p.footprint_half_length, p.footprint_half_width, p.footprint_margin, 0.0,
+        start_escape_m, nullptr) ||
+      (start_escape_m > 0.0 && !path.empty() && footprintCollides(
+        g, path.back(), p.footprint_half_length, p.footprint_half_width, p.footprint_margin)))
     {
       return false;
     }

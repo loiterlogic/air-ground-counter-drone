@@ -364,13 +364,16 @@ inline std::map<uint32_t, uint64_t> markObservedSelfOcclusion(
              std::fabs(-dx * s + dy * c) + projected_half <= half_width_m;
     };
   // 误差带：车体矩形向外扩 `margin_m`。带内未知格归属自车（分辨率歧义），
-  // 带内**已知障碍照样否决**。`margin_m = 0` 时与 `inside` 等价。
+  // 带内**已知障碍照样否决**。`margin_m = 0` 时与 `inside` 等价（要求整细格含角点落在车体内）；
+  // `margin_m > 0` 时 `margin_m` 本身已承担半格量化裕量，不再把 `projected_half` 从误差带里重复扣掉，
+  // 否则 0.3536 m 误差带在 0.25 m 细格斜角下被压缩到 ~0.18 m，物理车尾跨入的粗格会被差 1–2 cm 否决。
   const double band_margin = std::max(0.0, margin_m);
+  const double band_corner = band_margin > 0.0 ? 0.0 : projected_half;
   const auto inside_band = [&](int x, int y) {
       const double dx = geometry.fine_origin_x + (x + 0.5) * resolution - cx;
       const double dy = geometry.fine_origin_y + (y + 0.5) * resolution - cy;
-      return std::fabs(dx * c + dy * s) + projected_half <= half_length_m + band_margin &&
-             std::fabs(-dx * s + dy * c) + projected_half <= half_width_m + band_margin;
+      return std::fabs(dx * c + dy * s) + band_corner <= half_length_m + band_margin &&
+             std::fabs(-dx * s + dy * c) + band_corner <= half_width_m + band_margin;
     };
   std::vector<size_t> observed_self;
   std::vector<uint32_t> observed_coarse;
