@@ -2501,3 +2501,30 @@ obstacles:
     size: [3.4, 1.8, 1.1]
     color: [0.72, 0.47, 0.23]
     finish: paint
+
+  # 封闭 hall_north 与 office_w 之间西侧缝隙（北段距起点 >15 m，保留 UGV-only 遮挡不对称性并阻止绕过东侧门）。
+  - id: hall_north_west_barrier
+    x: -36.0
+    y: 30.0
+    z: 0.0
+    yaw: 0.0
+    color: [0.63, 0.60, 0.54]
+    parts:
+        - id: hall_north_west_barrier_north
+          shape: box
+          x: -0.15
+          y: 3.0
+          z: 1.0
+          yaw: 0.0
+          size: [4.7, 0.8, 2.0]
+          color: [0.63, 0.60, 0.54]
+          finish: concrete
+        - id: hall_north_west_barrier_west
+          shape: box
+          x: -2.1
+          y: 0.0
+          z: 1.0
+          yaw: 0.0
+          size: [0.8, 5.1, 2.0]
+          color: [0.63, 0.60, 0.54]
+          finish: concrete

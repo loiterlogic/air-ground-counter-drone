@@ -106,6 +106,7 @@ _PRE_TRIGGER_LIVENESS_ERRORS = {
     "camera_drop fault window did not engage braking envelope (0/0 trigger)",
     "measured obstacle speed did not meet the bounded case",
     "measured obstacle speed did not exceed the registered bound",
+    "measured obstacle speed was zero (obstacle never moved)",
     "measured obstacle speed exceeded configured in-bound speed",
     "missing actual lidar hit aligned with obstacle truth",
     "bounded arm did not establish positive obstacle clearance",
@@ -223,7 +224,9 @@ def mechanism(case, row, events, calibration, scoring):
             problems.append("measured obstacle speed did not meet the bounded case")
         elif case["level"] == "over_bound" and maximum <= bound:
             problems.append("measured obstacle speed did not exceed the registered bound")
-        elif cfg_speed <= bound and not 0 < maximum <= bound + 0.08:
+        elif cfg_speed <= bound and maximum <= 0:
+            problems.append("measured obstacle speed was zero (obstacle never moved)")
+        elif cfg_speed <= bound and maximum > bound + 0.08:
             problems.append("measured obstacle speed exceeded configured in-bound speed")
         elif cfg_speed > bound and maximum <= bound:
             problems.append("measured obstacle speed did not exceed the registered bound")

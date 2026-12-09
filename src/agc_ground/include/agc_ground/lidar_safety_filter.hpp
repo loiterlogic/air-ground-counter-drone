@@ -725,7 +725,20 @@ inline void evaluateBrakingEnvelope(
 {
   const double map_age = in.now_s - in.map.stamp_s;
   const double body_age = std::max(0.0, in.now_s - in.body.stamp_s);
-  const double pose_uncertainty = p.v_cap * body_age;
+  constexpr double kMaxChassisAccelMps2 = 5.0;
+  const double a_bound = std::max(
+    std::isfinite(p.a_brake) && p.a_brake > 0.0 ? p.a_brake : kMaxChassisAccelMps2,
+    kMaxChassisAccelMps2);
+  const double fp_diag_unc = std::hypot(p.footprint_half_length, p.footprint_half_width);
+  double pose_uncertainty = p.v_cap * body_age;
+  if (std::isfinite(in.body.speed_mps)) {
+    const double rot_speed_unc = std::isfinite(in.body.wz_radps) ?
+      std::abs(in.body.wz_radps) * fp_diag_unc : 0.0;
+    pose_uncertainty = std::min(
+      pose_uncertainty,
+      (std::abs(in.body.speed_mps) + rot_speed_unc) * body_age +
+      0.5 * a_bound * body_age * body_age);
+  }
   double evidence_age = map_age;
   double trust = 1.0;
   const auto accountForSource = [&](double age, double max_age) {
@@ -860,6 +873,29 @@ inline void evaluateBrakingEnvelope(
       current_hold_safe = free_space.contains(current_tube);
     }
     const double v_cmd = std::max(0.0, v_hold_cmd - eps_v);
+    const bool translation_blocked =
+      !current_hold_safe || v_hold_cmd == 0.0 ||
+      (v_cmd == 0.0 && (eps_v == 0.0 || std::abs(candidate_v) > 1e-6));
+    if (translation_blocked && body_speed_finite && body_speed <= 1e-3 &&
+      std::abs(candidate_w) > 1e-6)
+    {
+      const double w_stop = solveDirectionalYawLimit(
+        query, tau_stop, p.w_cap, candidate_w, free_space);
+      const double w_hold = solveDirectionalYawLimit(
+        query, tau_cmd, p.w_cap, candidate_w, free_space);
+      const double measured_w = std::isfinite(in.body.wz_radps) ?
+        std::abs(in.body.wz_radps) : 0.0;
+      if (w_hold > 0.0 && measured_w <= w_hold) {
+        result.envelope_stop_yaw_radps = w_stop;
+        result.envelope_release_yaw_radps = w_hold;
+        result.envelope_yaw_cap_radps = w_hold;
+        result.envelope_stop_speed_mps = v_stop;
+        result.envelope_release_speed_mps = v_hold_cmd;
+        result.envelope_speed_mps = v_cmd;
+        result.envelope_current_hold_safe = true;
+        return;
+      }
+    }
     result.envelope_stop_speed_mps = v_stop;
     result.envelope_release_speed_mps = v_hold_cmd;
     result.envelope_speed_mps = v_cmd;
@@ -1022,10 +1058,14 @@ inline DualSourceSafetyResult applyDualSourceSafety(
         stop("braking_envelope_stop");
         return res;
       }
-      if (res.envelope_yaw_cap_radps < std::abs(decision.out_w)) {
+      const bool zeroed_v = std::abs(decision.out_v) > 1e-6;
+      if (zeroed_v || res.envelope_yaw_cap_radps < std::abs(decision.out_w)) {
+        decision.state = SafetyState::kSlow;
         decision.reason = "braking_envelope_speed_cap";
         if (p.enforce) {
-          decision.out_w = std::copysign(res.envelope_yaw_cap_radps, decision.out_w);
+          decision.out_v = 0.0;
+          decision.out_w = std::copysign(
+            std::min(std::abs(decision.out_w), res.envelope_yaw_cap_radps), decision.out_w);
         }
       }
       return res;
@@ -1200,10 +1240,11 @@ inline SafetyDecision stepSafety(
         return fail_stop("braking_envelope_stop");
       }
       decision.out_v = 0.0;
-      if (source_result.envelope_yaw_cap_radps < std::abs(cand_w)) {
+      if (std::abs(cand_v) > 1e-6 || source_result.envelope_yaw_cap_radps < std::abs(cand_w)) {
         decision.state = SafetyState::kSlow;
         decision.reason = "braking_envelope_speed_cap";
-        decision.out_w = std::copysign(source_result.envelope_yaw_cap_radps, cand_w);
+        decision.out_w = std::copysign(
+          std::min(std::abs(cand_w), source_result.envelope_yaw_cap_radps), cand_w);
       } else {
         decision.state = SafetyState::kPass;
         decision.reason = "braking_envelope_pass";

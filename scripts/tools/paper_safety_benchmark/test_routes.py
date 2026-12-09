@@ -378,3 +378,22 @@ def test_v4_ral_protocol_balanced_pools_determinism_and_full_audit():
     assert {c["arm"] for c in e2_margin} == {
         "envelope_directional_m10", "envelope_directional", "envelope_directional_m35"
     }
+
+
+def test_yard_occluded_corner_west_gap_is_sealed_without_breaking_asymmetry():
+    from routes import clearance_grid
+
+    # No passable path (clearance >= car half-width 0.30 m) may slip north through the
+    # west gap between office_w (x=-37.85) and hall_north (x=-33.4) around y=33.0.
+    grid, ox, oy, res = clearance_grid("yard", resolution=0.25)
+    gy = int(round((33.0 - oy) / res))
+    xs = [ox + (gx + 0.5) * res for gx in range(grid.shape[1]) if -38.5 <= ox + (gx + 0.5) * res <= -33.2]
+    clearances = [float(grid[gy, int(round((x - ox) / res - 0.5))]) for x in xs]
+    assert clearances and max(clearances) < 0.30, f"west gap leaked: max clearance {max(clearances):.2f} m"
+
+    # Full offline route check must still keep Air-Ground vs UGV-only occlusion asymmetry.
+    catalog = json.loads(CATALOG.read_text())
+    rep = check_route(catalog["routes"]["yard_occluded_corner"], catalog["calibration"])
+    assert rep["ok"], rep["problems"]
+    assert rep["metrics"]["ugv_blind_hits_occluded_static"] is True
+    assert rep["metrics"]["ugv_blind_midpoint_divergence_m"] >= 10.0

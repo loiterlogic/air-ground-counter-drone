@@ -28,6 +28,8 @@ sys.path.insert(0, str(ROOT / "scripts/tools"))
 sys.path.insert(0, str(ROOT / "scripts/demo"))
 from common import process_scope, reap_process_group
 from worker_isolation import (
+    _format_cpu_list,
+    _parse_cpu_list,
     available_physical_cpus,
     build_unshare_command,
     namespace_mount_evidence,
@@ -246,7 +248,8 @@ def require_verified_formal_build(protocol, identity):
         raise ValueError("formal runs require a passing preflight and map-delay control on this build")
 
 
-def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf_override=None):
+def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf_override=None,
+          startup_timeout=120.0, ready_marker=None):
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     import start
@@ -330,11 +333,20 @@ def trial(protocol, case, timeout, g0, *, worker_id=0, out_dir=CAMPAIGN, sim_rtf
             process = subprocess.Popen(argv, cwd=ROOT, env={**env, **launch_owner}, stdin=subprocess.DEVNULL,
                                        stdout=launch_log, stderr=subprocess.STDOUT, start_new_session=True)
             try:
+                ready_signaled = False
                 while not (recorder.finished or recorder.error or process.poll() is not None):
-                    if monotonic() - started > timeout:
+                    elapsed = monotonic() - started
+                    if elapsed > timeout:
                         raise RuntimeError("launch or evidence wall watchdog expired")
+                    if startup_timeout > 0 and not recorder.start_ack and elapsed > startup_timeout:
+                        raise RuntimeError(
+                            f"startup watchdog expired after {startup_timeout:g}s before start_receipt"
+                        )
                     executor.spin_once(timeout_sec=.05)
                     recorder.poll_ready(monitor.ready_report(True))
+                    if ready_marker is not None and not ready_signaled and recorder.start_ack:
+                        ready_marker.touch()
+                        ready_signaled = True
                 if not recorder.finished:
                     raise RuntimeError(recorder.error or f"launch exited {process.returncode}")
             except Exception as error:
@@ -421,6 +433,121 @@ def completed_case_ids(out_dir, protocol, digest, selected):
     return scored
 
 
+_LPT_ARM_WEIGHT = {
+    "envelope_directional_m35": 110.0,
+    "no_lidar_veto": 106.0,
+    "fixed_tuned": 105.0,
+    "envelope_isotropic": 90.0,
+    "no_release": 76.0,
+    "envelope_directional": 76.0,
+    "ugv_only": 75.0,
+    "cbf_qp": 75.0,
+    "cam_only": 72.0,
+    "cbf_qp_robust": 69.0,
+    "observe": 66.0,
+    "envelope_directional_m10": 66.0,
+}
+
+_LPT_SCENE_WEIGHT = {
+    "camera_dropout": 109.0,
+    "margin_mismatch": 94.0,
+    "map_dropout": 90.0,
+    "dynamic_obstacle": 85.0,
+    "perception_mismatch": 85.0,
+    "actuation_mismatch": 83.0,
+    "air_ground_synergy": 79.0,
+    "narrow_navigation": 76.0,
+    "map_delay": 74.0,
+    "single_source_overhead": 68.0,
+    "boundary_phase": 63.0,
+}
+
+
+def load_pairs_file(path):
+    """Load ordered unique pair IDs from a batch manifest file (one pair per line)."""
+    pairs = []
+    seen = set()
+    for raw in Path(path).read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line in seen:
+            raise ValueError(f"duplicate pair {line!r} in {path}")
+        seen.add(line)
+        pairs.append(line)
+    if not pairs:
+        raise ValueError(f"pairs file is empty: {path}")
+    return pairs
+
+
+def order_cases(selected, mode="protocol"):
+    """Order cases for dispatch without altering case definitions or counts."""
+    if mode == "protocol":
+        return list(selected)
+    if mode == "lpt":
+        return sorted(
+            selected,
+            key=lambda c: -(
+                _LPT_ARM_WEIGHT.get(c.get("arm", ""), 80.0)
+                + _LPT_SCENE_WEIGHT.get(c.get("scene", ""), 80.0)
+            ),
+        )
+    raise ValueError(f"unsupported dispatch order: {mode!r}")
+
+
+def _smt_siblings(cpu):
+    """Return all allowed logical CPUs sharing the physical core of `cpu`."""
+    allowed = os.sched_getaffinity(0)
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+    if not path.is_file():
+        return (cpu,)
+    return tuple(sorted(c for c in _parse_cpu_list(path.read_text()) if c in allowed))
+
+
+def _l3_cache_id(cpu):
+    """Return L3 cache domain ID for `cpu`, or None if unavailable."""
+    for idx in ("index3", "index2"):
+        path = Path(f"/sys/devices/system/cpu/cpu{cpu}/cache/{idx}/id")
+        if path.is_file():
+            try:
+                return int(path.read_text().strip())
+            except ValueError:
+                pass
+    return None
+
+
+def resolve_worker_cpusets(physical_cpus, n_workers, cores_per_worker, *, sim_rtf=1.0, pinning="smt"):
+    """Compute per-worker CPU sets; `smt` keeps each worker within one L3 CCD when possible."""
+    if pinning == "none":
+        return [None] * n_workers
+    plan = plan_worker_resources(
+        physical_cpus, n_workers=n_workers,
+        cores_per_worker=cores_per_worker, sim_rtf=sim_rtf,
+    )
+    if pinning == "physical":
+        return list(plan.cpusets)
+    if pinning != "smt":
+        raise ValueError(f"unsupported cpu_pinning mode: {pinning!r}")
+
+    # Prefer grouping each worker onto a single L3 cache domain (CCD) so dual-CCD CPUs
+    # never split a worker across Infinity Fabric while still keeping workers hardware-isolated.
+    by_l3 = {}
+    for cpu in sorted(physical_cpus):
+        by_l3.setdefault(_l3_cache_id(cpu), []).append(cpu)
+    width = min(cores_per_worker, len(physical_cpus))
+    domains = [cpus for _, cpus in sorted(by_l3.items(), key=lambda kv: (-len(kv[1]), str(kv[0])))]
+    if len(domains) >= n_workers and all(len(d) >= width for d in domains[:n_workers]):
+        selected_cores = [domains[i][:width] for i in range(n_workers)]
+    else:
+        selected_cores = [_parse_cpu_list(spec) for spec in plan.cpusets]
+
+    expanded = []
+    for cores in selected_cores:
+        logical = sorted({sib for cpu in cores for sib in _smt_siblings(cpu)})
+        expanded.append(_format_cpu_list(logical))
+    return expanded
+
+
 def _dispatch_cases(selected, args, protocol):
     n_workers = args.workers
     if n_workers < 1 or n_workers > 4:
@@ -429,21 +556,26 @@ def _dispatch_cases(selected, args, protocol):
     if n_workers > 1:
         sim_rtf = (args.sim_rtf if args.sim_rtf is not None
                    else protocol.get("runtime", {}).get("sim_rtf", 1.0))
-        plan = plan_worker_resources(
-            available_physical_cpus(), n_workers=n_workers,
-            cores_per_worker=args.cores_per_worker, sim_rtf=sim_rtf,
+        cpusets = resolve_worker_cpusets(
+            available_physical_cpus(), n_workers, args.cores_per_worker,
+            sim_rtf=sim_rtf, pinning=getattr(args, "cpu_pinning", "smt"),
         )
-        cpusets = list(plan.cpusets)
 
-    def build_inner(case_id, wid):
+    startup_timeout = getattr(args, "startup_timeout", 120.0)
+
+    def build_inner(case_id, wid, ready_marker=None):
         inner = [
             sys.executable, __file__, "--inside", "--phase", args.phase, "--case", case_id,
             "--protocol", str(args.protocol), "--g0", str(args.g0),
-            "--wall-timeout", str(args.wall_timeout), "--worker-id", str(wid),
+            "--wall-timeout", str(args.wall_timeout),
+            "--startup-timeout", str(startup_timeout),
+            "--worker-id", str(wid),
             "--out-dir", str(args.out_dir),
         ]
         if args.sim_rtf is not None:
             inner.extend(["--sim-rtf", str(args.sim_rtf)])
+        if ready_marker is not None:
+            inner.extend(["--ready-marker", str(ready_marker)])
         return inner
 
     frozen_maps = getattr(args, "frozen_maps", None) or None
@@ -459,6 +591,7 @@ def _dispatch_cases(selected, args, protocol):
                 return code
         return 0
 
+    Path(args.out_dir).mkdir(parents=True, exist_ok=True)
     work = Queue()
     for case in selected:
         work.put(case)
@@ -467,7 +600,7 @@ def _dispatch_cases(selected, args, protocol):
     first_error = []
     lock = threading.Lock()
 
-    def run_gated(cmd, gate_s):
+    def run_gated(cmd, gate_s, ready_marker=None):
         with bringup_lock:
             if stop_event.is_set():
                 return 0
@@ -475,6 +608,8 @@ def _dispatch_cases(selected, args, protocol):
             if gate_s > 0:
                 deadline = monotonic() + gate_s
                 while proc.poll() is None and not stop_event.is_set():
+                    if ready_marker is not None and ready_marker.exists():
+                        break
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         break
@@ -488,12 +623,16 @@ def _dispatch_cases(selected, args, protocol):
                 case = work.get_nowait()
             except Empty:
                 return
+            ready_marker = Path(args.out_dir) / f".bringup-w{wid}-{uuid4().hex[:8]}.ready"
             cmd = worker_unshare_command(
-                build_inner(case["id"], wid), wid,
+                build_inner(case["id"], wid, ready_marker=ready_marker), wid,
                 shm_size=args.shm_size, frozen_yard=args.frozen_yard,
                 frozen_maps=frozen_maps, cpuset=cpusets[slot],
             )
-            code = run_gated(cmd, args.stagger_s)
+            try:
+                code = run_gated(cmd, args.stagger_s, ready_marker=ready_marker)
+            finally:
+                ready_marker.unlink(missing_ok=True)
             if code:
                 with lock:
                     if not first_error:
@@ -515,14 +654,22 @@ def main():
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--case", help="Select a single configured case ID")
     selection.add_argument("--pair", help="Select one pair and its configured observation or ablation arms")
+    selection.add_argument("--pairs-file", type=Path,
+                           help="Select all pairs listed in a batch file (one pair ID per line)")
     parser.add_argument("--g0", type=Path, required=True)
     parser.add_argument("--wall-timeout", type=float, default=420)
+    parser.add_argument("--startup-timeout", type=float, default=120.0,
+                        help="Fast-fail watchdog (seconds) if start_receipt is not reached; 0 disables")
     parser.add_argument("--out-dir", type=Path, default=CAMPAIGN)
     parser.add_argument("--worker-id", type=int, default=0)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--cores-per-worker", type=int, default=6)
+    parser.add_argument("--cores-per-worker", type=int, default=7)
+    parser.add_argument("--cpu-pinning", choices=("smt", "physical", "none"), default="smt",
+                        help="Multi-worker CPU pinning: smt (L3-aligned cores+SMT, default), physical, or none")
     parser.add_argument("--stagger-s", type=float, default=40.0,
-                        help="Minimum startup mutex window (seconds) separating worker cold-starts")
+                        help="Maximum cold-start mutex window (seconds); released early once worker reaches start_receipt")
+    parser.add_argument("--order", choices=("protocol", "lpt"), default="protocol",
+                        help="Case dispatch order within the selected batch (lpt runs longer scenarios first)")
     parser.add_argument("--shm-size", default="512M")
     parser.add_argument("--sim-rtf", type=float, default=None)
     parser.add_argument("--frozen-yard", type=Path, default=None)
@@ -531,6 +678,7 @@ def main():
     parser.add_argument("--skip-scored", action="store_true",
                         help="Skip cases that already have a single valid scored run in --out-dir")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--ready-marker", type=Path, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
     frozen_maps = {}
     for spec in args.frozen_map:
@@ -540,8 +688,19 @@ def main():
         frozen_maps[world_key.strip()] = Path(map_file.strip())
     args.frozen_maps = frozen_maps
     protocol, digest = config(args.protocol)
-    selected = [case for case in cases(protocol, digest, args.phase)
-                if (not args.case or args.case == case["id"]) and (not args.pair or args.pair == case["pair"])]
+    all_cases = list(cases(protocol, digest, args.phase))
+    if args.pairs_file is not None:
+        wanted_pairs = load_pairs_file(args.pairs_file)
+        available_pairs = {case["pair"] for case in all_cases}
+        missing_pairs = [pair for pair in wanted_pairs if pair not in available_pairs]
+        if missing_pairs:
+            parser.error(f"unknown pair(s) in {args.pairs_file}: {missing_pairs[:5]}")
+        pair_rank = {pair: idx for idx, pair in enumerate(wanted_pairs)}
+        selected = [case for case in all_cases if case["pair"] in pair_rank]
+        selected.sort(key=lambda case: pair_rank[case["pair"]])
+    else:
+        selected = [case for case in all_cases
+                    if (not args.case or args.case == case["id"]) and (not args.pair or args.pair == case["pair"])]
     if not selected:
         parser.error("no matching cases")
     if "PASS" not in args.g0.read_text():
@@ -550,7 +709,8 @@ def main():
         if len(selected) != 1 or os.getenv("AGC_WORKER_SHM_ISOLATED") != "1":
             parser.error("one case per measured isolated process")
         return trial(protocol, selected[0], args.wall_timeout, args.g0,
-                     worker_id=args.worker_id, out_dir=args.out_dir, sim_rtf_override=args.sim_rtf)
+                     worker_id=args.worker_id, out_dir=args.out_dir, sim_rtf_override=args.sim_rtf,
+                     startup_timeout=args.startup_timeout, ready_marker=args.ready_marker)
     if args.skip_scored:
         done = completed_case_ids(args.out_dir, protocol, digest, selected)
         if done:
@@ -558,6 +718,7 @@ def main():
             print(f"skip-scored: skipped {len(done)} already-scored case(s), {len(selected)} remaining", flush=True)
         if not selected:
             return 0
+    selected = order_cases(selected, args.order)
     return _dispatch_cases(selected, args, protocol)
 
 

@@ -326,3 +326,120 @@ def test_completed_case_ids_skips_valid_retries_invalid_and_rejects_duplicate(tm
     write_attempt("run-c0-dup", c0, valid_events=True)
     with pytest.raises(RuntimeError, match="ambiguous duplicate"):
         bench_run.completed_case_ids(tmp_path / "runs", loaded, digest, selected)
+
+
+def test_load_pairs_file_and_lpt_ordering(tmp_path):
+    pairs_file = tmp_path / "batch.pairs.txt"
+    pairs_file.write_text("# batch 01\n\npair-b\npair-a  # trailing comment\n")
+    assert bench_run.load_pairs_file(pairs_file) == ["pair-b", "pair-a"]
+
+    dup_file = tmp_path / "dup.pairs.txt"
+    dup_file.write_text("pair-a\npair-a\n")
+    with pytest.raises(ValueError, match="duplicate pair"):
+        bench_run.load_pairs_file(dup_file)
+
+    empty_file = tmp_path / "empty.pairs.txt"
+    empty_file.write_text("# only comment\n\n")
+    with pytest.raises(ValueError, match="empty"):
+        bench_run.load_pairs_file(empty_file)
+
+    sample = [
+        {"id": "short", "scene": "boundary_phase", "arm": "observe"},
+        {"id": "long", "scene": "camera_dropout", "arm": "fixed_tuned"},
+        {"id": "mid", "scene": "map_delay", "arm": "envelope_directional"},
+    ]
+    assert [c["id"] for c in bench_run.order_cases(sample, "protocol")] == ["short", "long", "mid"]
+    assert [c["id"] for c in bench_run.order_cases(sample, "lpt")] == ["long", "mid", "short"]
+
+
+def test_dispatch_cases_releases_bringup_gate_early_on_ready_marker(monkeypatch, tmp_path):
+    starts = []
+
+    class ReadySignalingProc:
+        def __init__(self, cmd):
+            starts.append(monotonic())
+            marker = Path(cmd[cmd.index("--ready-marker") + 1])
+            marker.write_text("")
+            self._end = monotonic() + 0.15
+
+        def poll(self):
+            return 0 if monotonic() >= self._end else None
+
+        def wait(self):
+            rem = self._end - monotonic()
+            if rem > 0:
+                sleep(rem)
+            return 0
+
+    monkeypatch.setattr(bench_run, "available_physical_cpus", lambda: tuple(range(16)))
+    monkeypatch.setattr(bench_run, "worker_unshare_command", lambda inner, wid, **kw: inner)
+    monkeypatch.setattr(bench_run.subprocess, "Popen", ReadySignalingProc)
+    args = Namespace(
+        workers=3, worker_id=0, cores_per_worker=4, stagger_s=10.0, shm_size="512M",
+        frozen_yard=None, sim_rtf=1.0, phase="preflight", protocol=tmp_path / "p.json",
+        g0=tmp_path / "g0.log", wall_timeout=200, startup_timeout=90.0, out_dir=tmp_path,
+    )
+    selected = [{"id": f"case-{i}"} for i in range(6)]
+    t0 = monotonic()
+    assert bench_run._dispatch_cases(selected, args, {"runtime": {"sim_rtf": 1.0}}) == 0
+    elapsed = monotonic() - t0
+    assert len(starts) == 6
+    # With stagger_s=10.0, fixed sleep would take >= 50s; ready_marker must release immediately.
+    assert elapsed < 2.0, f"bringup gate did not release early: {elapsed:.2f}s"
+    assert not list(tmp_path.glob(".bringup-*.ready"))
+
+
+def test_archive_batch_matches_restore_scoring_view_byte_for_byte(tmp_path):
+    import archive_batch
+
+    runs_dir = tmp_path / "runs"
+    run_id = "20261209-demo-case-000001-abcd"
+    run_dir = runs_dir / run_id
+    (run_dir / "config").mkdir(parents=True)
+    (run_dir / "metrics").mkdir(parents=True)
+    (run_dir / "config/case.json").write_text('{"id": "demo"}\n')
+    (run_dir / "metrics/runtime_receipt.json").write_text('{"failure": null, "launch_status": 0}\n')
+    (run_dir / "metrics/events.jsonl").write_text('{"kind": "ready", "t": 1}\n')
+    (run_dir / "metrics/summary.json").write_text('{"terminal_state": "TRACKING_SUCCESS"}\n')
+    (run_dir / "metrics/safety_trace.jsonl").write_text('{"kind": "header"}\n' * 100)
+
+    archive_dir = tmp_path / "archives"
+    view_parallel = tmp_path / "view-parallel"
+    archives, restored = archive_batch.run_batch(
+        runs_dir=runs_dir, archive_dir=archive_dir, scoring_view=view_parallel,
+        jobs=2, zstd_threads=1,
+    )
+    assert len(archives) == 1 and len(restored) == 1
+    assert (archive_dir / f"{run_id}.tar.zst.sha256").is_file()
+
+    # Cross-check byte-exact output against the frozen campaign restore-scoring-view.py.
+    frozen_restore = Path(__file__).resolve().parents[3] / "experiments/paper-safety-v4.1/restore-scoring-view.py"
+    if frozen_restore.is_file():
+        view_ref = tmp_path / "view-ref"
+        subprocess.run([sys.executable, str(frozen_restore), str(view_ref), str(archives[0])], check=True)
+        for rel in ("config/case.json", "metrics/runtime_receipt.json", "metrics/events.jsonl",
+                    "metrics/summary.json", "metrics/safety_trace.jsonl.gz"):
+            assert (view_parallel / run_id / rel).read_bytes() == (view_ref / run_id / rel).read_bytes()
+
+    # Corrupted archive must be rejected.
+    bad_view = tmp_path / "view-bad"
+    bad_view.mkdir()
+    archives[0].write_bytes(archives[0].read_bytes() + b"corrupt")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        archive_batch.restore_one(archives[0], bad_view)
+
+
+def test_resolve_worker_cpusets_smt_aligns_l3_domains(monkeypatch):
+    # Simulate a 16-core / 32-thread dual-CCD CPU: cores 0..7 -> L3 0, cores 8..15 -> L3 1.
+    phys = tuple(range(0, 32, 2))
+    monkeypatch.setattr(bench_run, "_smt_siblings", lambda c: (c, c + 1))
+    monkeypatch.setattr(bench_run, "_l3_cache_id", lambda c: 0 if c < 16 else 1)
+
+    smt = bench_run.resolve_worker_cpusets(phys, 2, 7, sim_rtf=1.0, pinning="smt")
+    assert smt == ["0-13", "16-29"]
+
+    phys_only = bench_run.resolve_worker_cpusets(phys, 2, 6, sim_rtf=1.0, pinning="physical")
+    assert phys_only == ["0,2,4,6,8,10", "12,14,16,18,20,22"]
+
+    unpinned = bench_run.resolve_worker_cpusets(phys, 2, 6, sim_rtf=1.0, pinning="none")
+    assert unpinned == [None, None]

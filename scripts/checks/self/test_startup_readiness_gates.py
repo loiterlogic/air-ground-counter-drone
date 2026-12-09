@@ -753,3 +753,33 @@ def test_spawn_verify_timeout_is_configurable_and_generous():
     # ③ 语义是上界：await_entity 必须在实体出现时**立即返回**
     assert 'def await_entity' in gate
     assert 'time.monotonic()' in gate, '等待必须基于墙钟截止时间（上界语义），不是固定 sleep'
+
+
+def test_graph_stable_ignores_transient_scene_spawn_gate(monkeypatch):
+    """scene_spawn_gate 的短暂上线/退出不应重置 graph-stable 静默计时器。"""
+    mod = _load_module(STARTUP_GATE, 'startup_gate_transient')
+    now = [100.0]
+    monkeypatch.setattr(mod.time, 'monotonic', lambda: now[0])
+
+    probe = object.__new__(mod.RosProbe)
+    current = ['n1', 'n2', 'n3']
+    probe.node = type('FakeNode', (), {'get_node_names': staticmethod(lambda: list(current))})()
+    probe._last_graph = set()
+    probe._graph_changed_at = now[0]
+
+    ok, _ = probe.graph_stable(5.0, 3)
+    assert not ok
+    # +3s 时 scene_spawn_gate 出现，不应重置 quiet 计时器
+    now[0] = 103.0
+    current.append('scene_spawn_gate')
+    ok, detail = probe.graph_stable(5.0, 3)
+    assert not ok and 'quiet=3.0s/5.0s' in detail, detail
+    # +5.1s 时 scene_spawn_gate 退出，图静默时长应直接达标
+    now[0] = 105.1
+    current.remove('scene_spawn_gate')
+    ok, detail = probe.graph_stable(5.0, 3)
+    assert ok, detail
+    # 真正的新节点上线仍必须重置计时器
+    current.append('n4')
+    ok, detail = probe.graph_stable(5.0, 3)
+    assert not ok and 'quiet=0.0s/5.0s' in detail, detail

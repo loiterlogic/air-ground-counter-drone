@@ -120,6 +120,10 @@ class RosProbe:
         t = self.last_rx.get(name)
         return t is not None and (time.monotonic() - t) <= window_s
 
+    # 瞬态启动门禁节点（如 scene_spawn_gate 建完实体后保活 5 s 再退出）不计入图稳定性，
+    # 避免其计划内创建/销毁反复重置 graph-stable 静默计时器、每回合白等额外 5~9 s。
+    _TRANSIENT_GATE_NODES = frozenset({'scene_spawn_gate'})
+
     def graph_stable(self, hold_s, min_nodes):
         """ROS 图是否**已稳定**：节点数 ≥ min_nodes，且连续 hold_s 秒不再变化。
 
@@ -132,7 +136,7 @@ class RosProbe:
 
         本判据把"发现风暴已平息"变成可观测事实：节点集合连续 hold_s 秒不变。
         """
-        names = set(self.node.get_node_names())
+        names = {n.lstrip('/') for n in self.node.get_node_names()} - self._TRANSIENT_GATE_NODES
         now = time.monotonic()
         if names != self._last_graph:
             self._last_graph = names

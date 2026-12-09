@@ -382,7 +382,9 @@ TEST_F(EnvelopeSafety, DirectionalMapCheckDoesNotExtendAnObliqueWallPastItsCells
   EXPECT_NEAR(decision.out_w, decision.out_v * in.command.w / in.command.v, 1e-12);
 
   cfg.braking_envelope.refine_map_cells = false;
-  EXPECT_EQ(step().reason, "braking_envelope_stop");
+  const auto unrefined = step();
+  EXPECT_LT(unrefined.out_v, decision.out_v);
+  EXPECT_EQ(unrefined.reason, "braking_envelope_speed_cap");
   cfg.braking_envelope.refine_map_cells = true;
 
   // Strong map evidence cannot overrule a restricted independent laser profile.
@@ -950,6 +952,113 @@ TEST_F(EnvelopeSafety, StandaloneDirectionalModeAvoidsLegacyDeadlockAndDoubleInf
   EXPECT_EQ(veto.state, SafetyState::kStopCollision);
   EXPECT_EQ(veto.reason, "lidar_braking_sweep");
   EXPECT_DOUBLE_EQ(veto.out_v, 0.0);
+}
+
+TEST_F(EnvelopeSafety, StationaryKinematicPoseUncertaintyPreventsGridQuantizationDeadlock)
+{
+  cfg.safety_mode = SafetyMode::kEnvelopeDirectional;
+  cfg.braking_envelope.enabled = true;
+  cfg.braking_envelope.mode = BrakingEnvelopeMode::kDirectional;
+  cfg.braking_envelope.margin_m = 0.20;
+  cfg.braking_envelope.obstacle_speed_mps = 0.5;
+  cfg.braking_envelope.period_s = 0.10;
+  cfg.braking_envelope.refine_map_cells = true;
+
+  // 0.5 m grid with a wall at x in [0.95, 1.45] -> footprint front at x = +0.5037
+  // leaves ~0.446 m clearance: larger than margin + u*tau_cmd (~0.424 m) + kinematic
+  // stationary uncertainty (~0.009 m), but smaller than + v_cap * body_age (~0.090 m).
+  std::vector<int8_t> local_grid(24 * 24, 0);
+  for (int gy = 0; gy < 24; ++gy) {
+    local_grid[static_cast<size_t>(gy) * 24 + 14] = 100;  // x in [1.0, 1.5]
+  }
+  in.map = {local_grid.data(), 24, 24, 0.5, -6.0, -6.0, true, 0.0};
+  in.body = {0.04, 0.0, 0.0, true, true, 0.0, 0.0};
+  in.body.vx_mps = 0.0;
+  in.body.vy_mps = 0.0;
+  in.body.wz_radps = 0.0;
+  in.command = {0.0, -1.2, true, true, true, 0.0};
+
+  inputAt(170.06, 4.0);
+  in.body.stamp_s = 170.00;  // body_age = 0.06 s (typical 20-30 Hz odom lag)
+  in.map.stamp_s = 170.01;
+  ds.map_stamp_ns = 170010000000LL;
+  source.stamp_ns = ds.map_stamp_ns;
+  source.cam_age_s = 0.08;
+  source.lidar_age_s = 0.04;
+
+  // Stationary vehicle rotating away from the wall must NOT lock up at (0, 0).
+  const auto rot = step();
+  EXPECT_TRUE(isDrivingState(rot.state)) << rot.reason;
+  EXPECT_DOUBLE_EQ(rot.out_v, 0.0);
+  EXPECT_LT(rot.out_w, -0.1);
+
+  // Non-finite body speed must remain strictly fail-closed to full v_cap * body_age.
+  in.body.speed_mps = std::numeric_limits<double>::quiet_NaN();
+  inputAt(170.11, 4.0);
+  in.body.stamp_s = 170.05;
+  in.map.stamp_s = 170.06;
+  ds.map_stamp_ns = 170060000000LL;
+  source.stamp_ns = ds.map_stamp_ns;
+  const auto unknown_speed = step();
+  EXPECT_EQ(unknown_speed.state, SafetyState::kStopCollision);
+  EXPECT_EQ(unknown_speed.reason, "braking_envelope_stop");
+  EXPECT_DOUBLE_EQ(unknown_speed.out_w, 0.0);
+}
+
+TEST_F(EnvelopeSafety, StationaryBlockedTranslationFallsBackToCertifiedInPlaceRotation)
+{
+  cfg.safety_mode = SafetyMode::kEnvelopeDirectional;
+  cfg.braking_envelope.enabled = true;
+  cfg.braking_envelope.mode = BrakingEnvelopeMode::kDirectional;
+  cfg.braking_envelope.margin_m = 0.20;
+  cfg.braking_envelope.obstacle_speed_mps = 0.5;
+  cfg.braking_envelope.period_s = 0.10;
+  cfg.braking_envelope.refine_map_cells = true;
+
+  // Obstacle block directly ahead (x in [1.0, 1.5], y in [-0.5, 0.5]):
+  // forward clearance from nose (+0.5037) is ~0.496 m; margin + u*tau_cmd (~0.37 m) leaves
+  // enough room to rotate away safely, while a steep curved command with high tracking error
+  // or blocked forward arc falls back to certified in-place rotation (v = 0, w != 0).
+  std::vector<int8_t> local_grid(24 * 24, 0);
+  for (int gy = 11; gy <= 12; ++gy) {
+    local_grid[static_cast<size_t>(gy) * 24 + 14] = 100;  // x in [1.0, 1.5], y in [-0.5, 0.5]
+  }
+  in.map = {local_grid.data(), 24, 24, 0.5, -6.0, -6.0, true, 0.0};
+  in.body = {0.0, 0.0, 0.0, true, true, 0.0, 0.0};
+  in.body.vx_mps = 0.0;
+  in.body.vy_mps = 0.0;
+  in.body.wz_radps = 0.0;
+  // Require eps_v > v_hold_cmd so forward translation is blocked while pure rotation is certified.
+  cfg.braking_envelope.tracking_speed_error_mps = 1.0;
+  in.command = {1.0, -0.8, true, true, true, 0.0};
+
+  inputAt(180.02, 4.0);
+  in.body.stamp_s = 180.00;
+  in.map.stamp_s = 180.00;
+  ds.map_stamp_ns = 180000000000LL;
+  source.stamp_ns = ds.map_stamp_ns;
+  source.cam_age_s = 0.05;
+  source.lidar_age_s = 0.02;
+
+  const auto fallback = step();
+  EXPECT_EQ(fallback.state, SafetyState::kSlow);
+  EXPECT_EQ(fallback.reason, "braking_envelope_speed_cap");
+  EXPECT_DOUBLE_EQ(fallback.out_v, 0.0);
+  EXPECT_LT(fallback.out_w, -0.1);
+  EXPECT_GE(fallback.out_w, -0.8);
+
+  // If the obstacle intrudes into the 360-deg rotation envelope too, must still fail-closed.
+  local_grid[12 * 24 + 13] = 100;  // x in [0.5, 1.0], y in [0.0, 0.5] -> touches nose
+  inputAt(180.07, 4.0);
+  in.body.stamp_s = 180.05;
+  in.map.stamp_s = 180.05;
+  ds.map_stamp_ns = 180050000000LL;
+  source.stamp_ns = ds.map_stamp_ns;
+  const auto blocked = step();
+  EXPECT_EQ(blocked.state, SafetyState::kStopCollision);
+  EXPECT_EQ(blocked.reason, "braking_envelope_stop");
+  EXPECT_DOUBLE_EQ(blocked.out_v, 0.0);
+  EXPECT_DOUBLE_EQ(blocked.out_w, 0.0);
 }
 
 }  // namespace
