@@ -483,7 +483,7 @@ def risk_difference(a, b, alpha):
     return {"n": n, "gains": gain, "losses": loss, "difference": difference,
             "ci": [max(-1.0, difference - lower), min(1.0, difference + upper)],
             "ci_method": "newcombe_wilson_paired_method_10",
-            "p_mcnemar": binomtest(min(gain, loss), discordant, .5).pvalue if discordant else 1.0}
+            "p_mcnemar": float(binomtest(min(gain, loss), discordant, .5).pvalue) if discordant else 1.0}
 
 
 def frontier(points):
